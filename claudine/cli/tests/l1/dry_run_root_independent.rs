@@ -25,9 +25,9 @@ use serde_json::Value;
 
 use crate::common::{CliProcessFixture, strip_ansi};
 
-const MISSING: &str = "dm.reference.missing_transclusion";
-const EVALUATION: &str = "dm.expression.evaluation_failure";
-const SHAPE: &str = "dm.shell.failure";
+const MISSING: &str = "transclude/missing-file";
+const EVALUATION: &str = "expression/arguments/invalid-value";
+const SHAPE: &str = "shell/malformed";
 
 /// One error row: its code, the file it names, and its line when proven.
 type Error = (&'static str, &'static str, Option<u64>);
@@ -86,7 +86,7 @@ fn command_for(fixture: &CliProcessFixture) -> assert_cmd::Command {
 }
 
 fn file_name(row: &Value) -> String {
-    let file = row["source"]["file"].as_str().unwrap_or_default();
+    let file = row["location"]["file"].as_str().unwrap_or_default();
     file.rsplit(['/', '\\']).next().unwrap_or_default().to_string()
 }
 
@@ -99,13 +99,13 @@ fn malformed_root_list_keeps_root_lifecycle_and_links_task_deferral() {
         "seq.md",
         &files,
         &refused_unchecked(&[
-            ("composition.lifecycle_invalid", "seq.md", Some(5)),
-            ("composition.sequence_shape", "seq.md", Some(4)),
+            (LIFECYCLE_INVALID, "seq.md", Some(5)),
+            ("sequence/invalid-type", "seq.md", Some(4)),
         ], "tasks"),
     );
     let tasks = rows.iter().find(|row| row["code"] == "dm.check.not_checked").unwrap();
     assert_eq!(tasks["related"][0]["source"]["line"], 4);
-    assert_eq!(tasks["related"][0]["message"], rows[1]["message"]);
+    assert_eq!(tasks["related"][0]["message"], rows[1]["detail"]["reason"]);
 }
 
 fn malformed_root(
@@ -133,16 +133,16 @@ macro_rules! unread_shape_cases {
             let rows = malformed_root(stringify!($name), $file, concat!("sequence:", $value, "\n"), "when: true\n", "", &[]);
             let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
             assert_eq!(errors.len(), 2, "{rows:#?}");
-            let placement = errors.iter().find(|row| row["message"].as_str().unwrap().contains("takes no guard")).unwrap();
-            assert_eq!(placement["source"]["line"], $line + 1, "{rows:#?}");
-            let shape = errors.iter().find(|row| row["code"] == "composition.sequence_shape").unwrap();
-            assert_eq!(shape["actual_type"], $kind, "{rows:#?}");
-            assert_eq!(shape["source"]["line"], $line, "{rows:#?}");
+            let placement = errors.iter().find(|row| row["detail"]["reason"].as_str().unwrap().contains("takes no guard")).unwrap();
+            assert_eq!(placement["location"]["line"], $line + 1, "{rows:#?}");
+            let shape = errors.iter().find(|row| row["code"] == "sequence/invalid-type").unwrap();
+            assert_eq!(shape["detail"]["actual_type"], $kind, "{rows:#?}");
+            assert_eq!(shape["location"]["line"], $line, "{rows:#?}");
             assert_eq!(file_name(shape), $file, "{rows:#?}");
             let unchecked: Vec<_> = rows.iter().filter(|row| row["code"] == "dm.check.not_checked").collect();
             assert_eq!(unchecked.len(), 1, "{rows:#?}");
-            assert_eq!(unchecked[0]["related"][0]["source"], shape["source"]);
-            assert_eq!(unchecked[0]["related"][0]["message"], shape["message"]);
+            for coordinate in ["file", "line", "column"] { assert_eq!(unchecked[0]["related"][0]["source"][coordinate], shape["location"][coordinate]); }
+            assert_eq!(unchecked[0]["related"][0]["message"], shape["detail"]["reason"]);
         }
     )*};
 }
@@ -164,11 +164,11 @@ macro_rules! independent_root_cases {
             let rows = malformed_root(stringify!($name), "seq.md", "sequence: null\n", $setting, $body, $args);
             let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
             assert_eq!(errors.len(), 2, "{rows:#?}");
-            assert_eq!(errors.iter().filter(|row| row["code"] == "composition.sequence_shape").count(), 1);
-            let other = errors.iter().find(|row| row["code"] != "composition.sequence_shape").unwrap();
-            assert!(other["message"].as_str().unwrap().contains($message), "{rows:#?}");
+            assert_eq!(errors.iter().filter(|row| row["code"] == "sequence/invalid-type").count(), 1);
+            let other = errors.iter().find(|row| row["code"] != "sequence/invalid-type").unwrap();
+            assert!(other["detail"]["reason"].as_str().unwrap().contains($message), "{rows:#?}");
             if let Some(line) = $line {
-                assert_eq!(other["source"]["line"].as_u64(), Some(line), "{rows:#?}");
+                assert_eq!(other["location"]["line"].as_u64(), Some(line), "{rows:#?}");
             }
         }
     )*};
@@ -190,14 +190,17 @@ macro_rules! other_list_cases {
             let rows = malformed_root(stringify!($name), "seq.md", $list, "when: true\n", "Do it.\n", &[]);
             let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
             assert_eq!(errors.len(), $errors, "{rows:#?}");
-            assert!(errors.iter().any(|row| row["message"].as_str().unwrap().contains("takes no guard")), "{rows:#?}");
-            assert!(errors.iter().all(|row| row["code"] != "composition.sequence_shape"), "{rows:#?}");
+            assert!(errors.iter().any(|row| row["detail"]["reason"].as_str().unwrap().contains("takes no guard")), "{rows:#?}");
+            for row in errors.iter().filter(|row| row["code"] == "sequence/invalid-type") {
+                assert_eq!(row["detail"]["property"], "sequence[0]", "{rows:#?}");
+                assert_eq!(row["trail"][0]["frame"], "task", "{rows:#?}");
+            }
             let tasks: Vec<_> = rows.iter().filter(|row| row["code"] == "dm.check.not_checked"
                 && row["message"].as_str().unwrap().starts_with("not checked: tasks (")).collect();
             assert_eq!(tasks.len(), if $unchecked { 1 } else { 0 }, "{rows:#?}");
             if let Some(code) = $blocking_code {
                 let blocker = errors.iter().find(|row| row["code"] == code).unwrap();
-                assert_eq!(tasks[0]["related"][0]["message"], blocker["message"]);
+                assert_eq!(tasks[0]["related"][0]["message"], blocker["detail"]["reason"]);
             }
         }
     )*};
@@ -207,10 +210,10 @@ other_list_cases! {
     valid_list_and_misplaced_when: "sequence: [{name: child}]\n", 1, false, None::<&str>;
     empty_list_and_misplaced_when: "sequence: []\n", 1, false, None::<&str>;
     mixed_list_and_misplaced_when: "sequence: [null, {name: child}]\n", 2, false, None::<&str>;
-    missing_list_file_and_misplaced_when: "sequence: ./missing.yaml\n", 2, true, Some("dm.reference.missing_document");
+    missing_list_file_and_misplaced_when: "sequence: ./missing.yaml\n", 2, true, Some("sequence/missing-file");
     command_list_and_misplaced_when: "sequence: '$(must-not-run)'\n", 1, true, None::<&str>;
     deferred_list_and_misplaced_when: "sequence: \"{{ has_alias('zz') ? [] : [] }}\"\n", 1, true, None::<&str>;
-    undefined_list_and_misplaced_when: "", 2, true, Some("composition.sequence_undefined");
+    undefined_list_and_misplaced_when: "", 2, true, Some("sequence/missing");
 }
 
 fn referenced_list_report(name: &str, list: &str, selected_data: bool) -> Value {
@@ -240,15 +243,15 @@ fn assert_referenced_list_refusal(report: &Value) {
     let rows = report["diagnostics"].as_array().unwrap();
     let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
     assert_eq!(errors.len(), 2, "{rows:#?}");
-    assert_eq!(errors[0]["code"], "composition.lifecycle_invalid", "{rows:#?}");
+    assert_eq!(errors[0]["code"], LIFECYCLE_INVALID, "{rows:#?}");
     assert_eq!(file_name(errors[0]), "data.yaml", "{rows:#?}");
-    assert_eq!(errors[0]["source"]["line"], 3, "{rows:#?}");
+    assert_eq!(errors[0]["location"]["line"], 3, "{rows:#?}");
     assert_eq!(file_name(errors[1]), "data.yaml", "{rows:#?}");
-    assert_eq!(errors[1]["source"]["line"], 2, "{rows:#?}");
+    assert_eq!(errors[1]["location"]["line"], 2, "{rows:#?}");
     let unchecked = rows.iter().find(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap().starts_with("not checked: tasks (")).unwrap();
-    assert_eq!(unchecked["related"][0]["source"], errors[1]["source"]);
-    assert_eq!(unchecked["related"][0]["message"], errors[1]["message"]);
+    for coordinate in ["file", "line", "column"] { assert_eq!(unchecked["related"][0]["source"][coordinate], errors[1]["location"][coordinate]); }
+    assert_eq!(unchecked["related"][0]["message"], errors[1]["detail"]["reason"]);
 }
 
 #[test]
@@ -266,7 +269,7 @@ fn invalid_nested_reference_keeps_its_lifecycle_refusal_on_its_task() {
     );
     assert_referenced_list_refusal(&report);
     let rows = report["diagnostics"].as_array().unwrap();
-    let error = rows.iter().find(|row| row["code"] == "composition.lifecycle_invalid").unwrap();
+    let error = rows.iter().find(|row| row["code"] == LIFECYCLE_INVALID).unwrap();
     assert_eq!(error["trail"][0]["label"], "inner", "{report:#?}");
 }
 
@@ -289,7 +292,7 @@ fn run(name: &str, command: &str, file: &str, files: &[(&str, String)], expected
     let errors: Vec<(String, String, Option<u64>)> = rows
         .iter()
         .filter(|row| row["severity"] == "error")
-        .map(|row| (row["code"].as_str().unwrap_or_default().to_string(), file_name(row), row["source"]["line"].as_u64()))
+        .map(|row| (row["code"].as_str().unwrap_or_default().to_string(), file_name(row), row["location"]["line"].as_u64()))
         .collect();
     let wanted: Vec<(String, String, Option<u64>)> =
         expected.errors.iter().map(|(code, file, line)| ((*code).to_string(), (*file).to_string(), *line)).collect();
@@ -374,7 +377,7 @@ fn two_steps(first: u32, second: u32) -> Vec<(&'static str, String)> {
 fn step_at(rows: &[Value], line: u64) -> (&str, &str) {
     let row = rows
         .iter()
-        .find(|row| row["severity"] == "error" && row["source"]["line"].as_u64() == Some(line))
+        .find(|row| row["severity"] == "error" && row["location"]["line"].as_u64() == Some(line))
         .unwrap_or_else(|| panic!("an error at line {line}: {rows:#?}"));
     let task = &row["trail"][0];
     (task["label"].as_str().unwrap(), task["property"].as_str().unwrap())
@@ -493,8 +496,10 @@ cases! {
     explicit_fixed: "sequence", "seq.yaml", shaped_prompt_task(false, 2), launches(1);
 }
 
-const LIFECYCLE_INVALID: &str = "composition.lifecycle_invalid";
-const SCHEMA_INVALID: &str = "composition.schema_validation";
+const LIFECYCLE_INVALID: &str = "lifecycle/invalid-type";
+const RETIRED_READ: &str = "lifecycle/removed";
+const PARAMETER_TYPE: &str = "parameters/invalid-type";
+const SCHEMA_INVALID: &str = "parameters/invalid-value";
 
 macro_rules! authored_identity_cases {
     ($($name:ident: $list:literal, $settings:literal, $body:literal, $expected:expr;)*) => {$(
@@ -511,19 +516,19 @@ macro_rules! authored_identity_cases {
 
 authored_identity_cases! {
     authored_identity_body_at_one_probe: "[{name: a}]", "", "{{ outputs }}\n",
-        refused(&[(LIFECYCLE_INVALID, "seq.md", Some(6))]);
+        refused(&[(RETIRED_READ, "seq.md", Some(6))]);
     authored_identity_body_at_two_probes: "[{name: a}, {name: b}]", "", "Text {{ (outputs) }}\n",
-        refused(&[(LIFECYCLE_INVALID, "seq.md", Some(6))]);
+        refused(&[(RETIRED_READ, "seq.md", Some(6))]);
     authored_identity_body_step: "[{name: a}, {name: b}]", "", "{{ outputs }}\n",
-        refused(&[(LIFECYCLE_INVALID, "seq.md", Some(6))]);
+        refused(&[(RETIRED_READ, "seq.md", Some(6))]);
     authored_identity_frontmatter_at_probe: "[{name: a}]", "value: '{{ outputs }}'\n", "Do it.\n",
-        refused(&[(LIFECYCLE_INVALID, "seq.md", Some(4))]);
+        refused(&[(RETIRED_READ, "seq.md", Some(4))]);
     authored_identity_frontmatter_at_body_step: "[{name: a}]", "value: '{{ outputs }}'\n", "Do it.\n",
-        refused(&[(LIFECYCLE_INVALID, "seq.md", Some(4))]);
+        refused(&[(RETIRED_READ, "seq.md", Some(4))]);
     authored_identity_start_argument_at_body_step: "[{name: a}]", "start: [{stdout: '{{ outputs }}'}]\n", "Do it.\n",
-        refused(&[(LIFECYCLE_INVALID, "seq.md", Some(4))]);
+        refused(&[(RETIRED_READ, "seq.md", Some(4))]);
     authored_identity_two_static_reads: "[{name: a}]", "", "{{ outputs }}\n{{ outputs }}\n",
-        refused(&[(LIFECYCLE_INVALID, "seq.md", Some(6)), (LIFECYCLE_INVALID, "seq.md", Some(7))]);
+        refused(&[(RETIRED_READ, "seq.md", Some(6)), (RETIRED_READ, "seq.md", Some(7))]);
     authored_identity_replacement_control: "[{name: a}]", "", "Outputs {{ seq.outputs }}\n",
         launches(1);
     authored_identity_stack_at_explicit_step: "[{name: a}]", "start: 5\n", "Do it.\n",
@@ -531,7 +536,7 @@ authored_identity_cases! {
     authored_identity_stack_at_body_step: "[{name: a}]", "start: 5\n", "Do it.\n",
         refused(&[(LIFECYCLE_INVALID, "seq.md", Some(4))]);
     authored_identity_owner_and_duration_fallback: "[{name: a}]", "step_timeout_warn: true\ntimeout_warn: banana\n", "Do it.\n",
-        refused(&[(SCHEMA_INVALID, "seq.md", Some(4)), (LIFECYCLE_INVALID, "seq.md", Some(5))]);
+        refused(&[(PARAMETER_TYPE, "seq.md", Some(4)), ("parameters/invalid-value", "seq.md", Some(5))]);
 }
 
 #[test]
@@ -547,11 +552,11 @@ fn authored_identity_mixed_nested_shape_and_schema() {
         &files,
         &refused(&[
             (LIFECYCLE_INVALID, "nested.yaml", Some(3)),
-            ("composition.sequence_shape", "nested.yaml", Some(2)),
+            ("sequence/invalid-type", "nested.yaml", Some(2)),
             (SCHEMA_INVALID, "nested.yaml", Some(4)),
         ]),
     );
-    let schema = rows.iter().find(|row| row["code"] == SCHEMA_INVALID).unwrap()["message"].as_str().unwrap();
+    let schema = rows.iter().find(|row| row["code"] == SCHEMA_INVALID).unwrap()["detail"]["reason"].as_str().unwrap();
     assert!(schema.contains("/mode") && !schema.contains("/sequence") && !schema.contains("/start"), "{schema}");
 }
 
@@ -563,16 +568,16 @@ fn authored_identity_root_grammar_survives_an_independent_guard() {
     );
     let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
     assert_eq!(errors.len(), 5, "{rows:#?}");
-    assert_eq!(errors[0]["source"]["line"], 4, "{rows:#?}");
-    assert!(errors[0]["message"].as_str().unwrap().contains("takes no guard"), "{rows:#?}");
+    assert_eq!(errors[0]["location"]["line"], 4, "{rows:#?}");
+    assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("takes no guard"), "{rows:#?}");
     for (key, line) in [("template", 5), ("$state", 6)] {
-        assert!(errors.iter().any(|row| row["source"]["line"] == line
-            && row["message"].as_str().unwrap().contains(&format!("`{key}` declares the document's own inline"))), "{rows:#?}");
+        assert!(errors.iter().any(|row| row["location"]["line"] == line
+            && row["detail"]["reason"].as_str().unwrap().contains(&format!("`{key}` declares the document's own inline"))), "{rows:#?}");
     }
-    assert_eq!(errors[3]["source"]["line"], 7, "{rows:#?}");
-    assert!(errors[3]["message"].as_str().unwrap().contains("invalid loop definition"));
-    assert_eq!(errors[4]["code"], "composition.sequence_shape");
-    assert_eq!(errors[4]["source"]["line"], 3);
+    assert_eq!(errors[3]["location"]["line"], 7, "{rows:#?}");
+    assert!(errors[3]["detail"]["reason"].as_str().unwrap().contains("invalid loop definition"));
+    assert_eq!(errors[4]["code"], "sequence/invalid-type");
+    assert_eq!(errors[4]["location"]["line"], 3);
 }
 
 #[test]
@@ -583,9 +588,9 @@ fn authored_identity_two_nested_occurrences_keep_their_own_body_error() {
     ];
     let rows = run(
         "authored-identity-two-nested", "sequence", "seq.yaml", &files,
-        &refused(&[(LIFECYCLE_INVALID, "nested.md", Some(6)), (LIFECYCLE_INVALID, "nested.md", Some(6))]),
+        &refused(&[(RETIRED_READ, "nested.md", Some(6)), (RETIRED_READ, "nested.md", Some(6))]),
     );
-    let owners: Vec<_> = rows.iter().filter(|row| row["code"] == LIFECYCLE_INVALID)
+    let owners: Vec<_> = rows.iter().filter(|row| row["code"] == RETIRED_READ)
         .map(|row| row["trail"][0]["label"].as_str().unwrap()).collect();
     assert_eq!(owners, ["first", "second"]);
 }
@@ -607,10 +612,10 @@ fn authored_identity_root_grammar_and_two_distinct_body_columns() {
     ];
     let rows = run(
         "authored-identity-two-columns", "sequence", "seq.md", &files,
-        &refused(&[(LIFECYCLE_INVALID, "seq.md", Some(5)), (LIFECYCLE_INVALID, "seq.md", Some(5))]),
+        &refused(&[(RETIRED_READ, "seq.md", Some(5)), (RETIRED_READ, "seq.md", Some(5))]),
     );
-    let columns: Vec<_> = rows.iter().filter(|row| row["code"] == LIFECYCLE_INVALID)
-        .map(|row| row["source"]["column"].as_u64().unwrap()).collect();
+    let columns: Vec<_> = rows.iter().filter(|row| row["code"] == RETIRED_READ)
+        .map(|row| row["location"]["column"].as_u64().unwrap()).collect();
     assert_eq!(columns, [1, 17]);
 }
 
@@ -623,7 +628,7 @@ fn authored_identity_retired_read_in_another_file_is_independent() {
     ];
     run(
         "authored-identity-included-read", "sequence", "seq.md", &files,
-        &refused(&[(LIFECYCLE_INVALID, "seq.md", Some(6)), (LIFECYCLE_INVALID, "include.md", Some(1))]),
+        &refused(&[(RETIRED_READ, "seq.md", Some(6)), (RETIRED_READ, "include.md", Some(1))]),
     );
 }
 
@@ -633,7 +638,7 @@ macro_rules! non_owner_duration_controls {
         fn $test() {
             let files = [$(($file, $content.into())),+];
             run(stringify!($test), $command, $filename, &files,
-                &refused(&[(SCHEMA_INVALID, "doc.md", Some(3))]));
+                &refused(&[(PARAMETER_TYPE, "doc.md", Some(3))]));
         }
     )*}
 }
@@ -669,7 +674,7 @@ fn authored_identity_invalid_root_events_are_independent() {
         &refused(&[
             (LIFECYCLE_INVALID, "seq.yaml", Some(3)),
             (LIFECYCLE_INVALID, "seq.yaml", Some(4)),
-            ("composition.sequence_shape", "seq.yaml", Some(2)),
+            ("sequence/invalid-type", "seq.yaml", Some(2)),
         ]),
     );
 }
@@ -684,8 +689,8 @@ fn authored_identity_a_valid_root_event_keeps_its_authored_read_after_another_fa
         "independent-root-event-read", "sequence", "seq.yaml", &files,
         &refused(&[
             (LIFECYCLE_INVALID, "seq.yaml", Some(3)),
-            (LIFECYCLE_INVALID, "seq.yaml", Some(5)),
-            ("composition.sequence_shape", "seq.yaml", Some(2)),
+            (RETIRED_READ, "seq.yaml", Some(5)),
+            ("sequence/invalid-type", "seq.yaml", Some(2)),
         ]),
     );
 }
@@ -698,6 +703,34 @@ fn sequence_report(name: &str, root: &str, files: &[(&str, String)]) -> (Option<
     assert_eq!(launched(&fixture), 0);
     assert!(!fixture.cwd().join("command-ran").exists());
     (output.status.code(), report)
+}
+
+#[test]
+fn schema_aggregate_events_publish_every_root_owner_problem() {
+    let template = "kind: sequence\nagent: goose\n$schema: {count: 'number(required)', limit: 'number(min(1); required)'}\ncount: COUNT\nlimit: LIMIT\nsequence:\n  - name: ready\n    shell: echo ready\n";
+    let clean = template.replace("COUNT", "2").replace("LIMIT", "1");
+    let (status, control) = sequence_report("aggregate-schema-valid", "seq.yaml", &[("seq.yaml", clean)]);
+    assert_eq!(status, Some(0), "{control}");
+
+    let invalid = template.replace("COUNT", "abc").replace("LIMIT", "0");
+    let (status, report) = sequence_report("aggregate-schema-invalid", "seq.yaml", &[("seq.yaml", invalid)]);
+    assert_eq!(status, Some(2), "{report}");
+    let findings = report["diagnostics"].as_array().unwrap();
+    let schema: Vec<_> = findings.iter().filter(|row| {
+        matches!(row["code"].as_str(), Some("parameters/invalid-type" | "parameters/invalid-value"))
+    }).collect();
+    assert_eq!(schema.len(), 1, "{report}");
+    assert_eq!(schema[0]["code"], "parameters/invalid-type");
+    assert_eq!(schema[0]["detail"]["property"], "/count");
+    let problems = schema[0]["detail"]["validation_problems"].as_array().expect("ordered validation summaries");
+    assert_eq!(problems.len(), 2);
+    assert_eq!(problems[0]["property"], "/count");
+    assert_eq!(problems[0]["location"]["line"], 4);
+    assert_eq!(problems[1]["code"], "parameters/invalid-value");
+    assert_eq!(problems[1]["property"], "/limit");
+    assert_eq!(problems[1]["schema_path"], "/properties/limit/minimum");
+    assert_eq!(problems[1]["minimum"], 1);
+    assert_eq!(problems[1]["location"]["line"], 5);
 }
 
 struct InvocationInclusion {
@@ -725,14 +758,14 @@ fn invocation_inclusion(name: &str, case: InvocationInclusion, target_present: b
     let rows = report["diagnostics"].as_array().unwrap();
     let errors: Vec<_> = rows.iter().filter(|row| row["severity"] == "error").collect();
     let inclusions: Vec<_> = errors.iter().copied().filter(|row| {
-        row["reference"].as_str().is_some_and(|reference| reference.contains("included.md"))
+        row["detail"]["reference"].as_str().is_some_and(|reference| reference.contains("included.md"))
     }).collect();
     let expected_inclusions = usize::from(!target_present);
     assert_eq!(inclusions.len(), expected_inclusions, "{report:#}");
     for row in inclusions {
         assert_eq!(file_name(row), file, "{report:#}");
         assert_eq!(row["trail"][0]["label"].as_str(), body_task, "{report:#}");
-        assert_eq!(row["source"]["line"].as_u64(), line, "{report:#}");
+        assert_eq!(row["location"]["line"].as_u64(), line, "{report:#}");
     }
     assert_eq!(errors.len(), expected_inclusions + usize::from(list_error.is_some()), "{report:#}");
     assert_eq!(exit, Some(if errors.is_empty() { 0 } else { 2 }), "{report:#}");
@@ -741,20 +774,20 @@ fn invocation_inclusion(name: &str, case: InvocationInclusion, target_present: b
     assert_eq!(tasks.len(), usize::from(unchecked), "{report:#}");
     if let Some(code) = list_error {
         let error = errors.iter().find(|row| row["code"] == code).unwrap_or_else(|| panic!("{report:#}"));
-        if code == "composition.failed" {
+        if code == "frontmatter/malformed" {
             assert_eq!(file_name(error), "broken.yaml", "{report:#}");
-            assert_eq!(error["source"]["line"], 1, "{report:#}");
-            assert!(error["message"].as_str().unwrap().contains("is not valid YAML"), "{report:#}");
+            assert_eq!(error["location"]["line"], 1, "{report:#}");
+            assert!(error["detail"]["reason"].as_str().unwrap().contains("is not valid YAML"), "{report:#}");
         }
         if let Some(task) = tasks.first() {
-            assert_eq!(task["related"][0]["source"], error["source"], "{report:#}");
-            assert_eq!(task["related"][0]["message"], error["message"], "{report:#}");
+            for coordinate in ["file", "line", "column"] { assert_eq!(task["related"][0]["source"][coordinate], error["location"][coordinate], "{report:#}"); }
+            assert_eq!(task["related"][0]["message"], error["detail"]["reason"], "{report:#}");
         }
     }
 }
 
 const NULL_LIST: &str = "sequence:\n";
-const LIST_SHAPE: &str = "composition.sequence_shape";
+const LIST_SHAPE: &str = "sequence/invalid-type";
 const FILE_INCLUSION: &str = "::file ./included.md\n";
 
 // Separate nextest cases keep the missing-file probe and the positive control
@@ -790,9 +823,9 @@ invocation_inclusion_cases! {
     unread_epilogue: "seq.md", NULL_LIST, "epilogue: ./included.md\n", "Body.\n", &[], Some(LIST_SHAPE), true, Some(5), None;
     unread_inline_prompt: "seq.md", NULL_LIST, "prompt: |\n  ::file ./included.md\n", "", &[], Some(LIST_SHAPE), true, None, None;
     unread_yaml_section: "seq.yaml", NULL_LIST, "prologue: ./included.md\n", "", &[], Some(LIST_SHAPE), true, None, None;
-    absent_list: "seq.md", "", "", FILE_INCLUSION, &[], Some("composition.sequence_undefined"), true, Some(5), None;
-    missing_list: "seq.md", "sequence: ./absent.yaml\n", "", FILE_INCLUSION, &[], Some("dm.reference.missing_document"), true, Some(6), None;
-    parse_refused_list: "seq.md", "sequence: ./broken.yaml\n", "", FILE_INCLUSION, &[("broken.yaml", "[unfinished")], Some("composition.failed"), true, Some(6), None;
+    absent_list: "seq.md", "", "", FILE_INCLUSION, &[], Some("sequence/missing"), true, Some(5), None;
+    missing_list: "seq.md", "sequence: ./absent.yaml\n", "", FILE_INCLUSION, &[], Some("sequence/missing-file"), true, Some(6), None;
+    parse_refused_list: "seq.md", "sequence: ./broken.yaml\n", "", FILE_INCLUSION, &[("broken.yaml", "[unfinished")], Some("frontmatter/malformed"), true, Some(6), None;
     skipped_command_list: "seq.md", "sequence: '$(echo ran > command-ran)'\n", "", FILE_INCLUSION, &[], None, true, Some(6), None;
     deferred_expression_list: "seq.md", "sequence: \"{{ has_alias('zz') ? [] : [] }}\"\n", "", FILE_INCLUSION, &[], None, true, Some(6), None;
     readable_whole_list: "seq.md", "sequence: ./data.yaml\n", "", FILE_INCLUSION, &[("data.yaml", "kind: sequence\nsequence: [{name: child, prompt: ./child.md}]\n")], None, false, Some(6), None;
@@ -814,7 +847,7 @@ fn readable_list_keeps_its_owners_schema_problem_beside_a_misplaced_guard() {
     assert_eq!(exit, Some(2), "{report:#}");
     assert_eq!(errors.len(), 2, "{report:#}");
     for line in [4, 5] {
-        let count = errors.iter().filter(|row| file_name(row) == "seq.md" && row["source"]["line"] == line).count();
+        let count = errors.iter().filter(|row| file_name(row) == "seq.md" && row["location"]["line"] == line).count();
         assert_eq!(count, 1, "{report:#}");
     }
 }
@@ -849,7 +882,7 @@ fn unavailable_referenced_list_keeps_schema_beside_the_removed_read_and_misplace
     assert_eq!(exit, Some(2), "{report:#}");
     assert_eq!(errors.len(), 4, "{report:#}");
     for line in [3, 4, 5, 6] {
-        let count = errors.iter().filter(|row| file_name(row) == "list.md" && row["source"]["line"] == line).count();
+        let count = errors.iter().filter(|row| file_name(row) == "list.md" && row["location"]["line"] == line).count();
         assert_eq!(count, 1, "{report:#}");
     }
 }
@@ -865,11 +898,11 @@ fn unavailable_list_leaves_the_invocation_walk_unchecked_under_invalid_policy() 
     let rows = report["diagnostics"].as_array().unwrap();
     assert_eq!(output.status.code(), Some(2), "{report:#}");
     assert_eq!(launched(&fixture), 0);
-    let config = rows.iter().find(|row| row["code"] == "dm.config.invalid").unwrap();
+    let config = rows.iter().find(|row| row["code"] == "config/invalid-value").unwrap();
     assert_eq!(file_name(config), ".darkmatter.yaml", "{report:#}");
     let unchecked = rows.iter().find(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap().starts_with("not checked: transclusion (")).unwrap();
-    assert_eq!(unchecked["related"][0]["source"], config["source"], "{report:#}");
+    for coordinate in ["file", "line", "column"] { assert_eq!(unchecked["related"][0]["source"][coordinate], config["location"][coordinate], "{report:#}"); }
     assert_eq!(rows.iter().filter(|row| row["severity"] == "error").count(), 2, "{report:#}");
     assert!(rows.iter().all(|row| row["code"] != MISSING), "{report:#}");
 }
@@ -884,10 +917,10 @@ fn assert_unavailable_owner(name: &str, files: &[(&str, String)], root: &str, ow
     for (code, line) in [(LIST_SHAPE, first_line), (SCHEMA_INVALID, first_line + 1)] {
         let row = errors.iter().find(|row| row["code"] == code).unwrap_or_else(|| panic!("{report:#}"));
         assert_eq!(file_name(row), owner, "{report:#}");
-        assert_eq!(row["source"]["line"], line, "{report:#}");
+        assert_eq!(row["location"]["line"], line, "{report:#}");
         assert_eq!(row["trail"][0]["label"].as_str(), task, "{report:#}");
         if code == SCHEMA_INVALID {
-            let message = row["message"].as_str().unwrap();
+            let message = row["detail"]["reason"].as_str().unwrap();
             assert!(message.contains("/mode") && !message.contains("/sequence"), "{report:#}");
         }
     }
@@ -921,19 +954,19 @@ mod mixed_owner {
         assert_eq!(item_rows.len(), items.len(), "{report:#}");
         for (row, site) in owner_rows.into_iter().zip(owners) {
             assert_site(row, site, &report);
-            let message = row["message"].as_str().unwrap();
+            let message = row["detail"]["reason"].as_str().unwrap();
             assert!(message.contains("/mode"), "{report:#}");
             assert!(!message.contains("/sequence/"), "{report:#}");
         }
         for (row, site) in item_rows.into_iter().zip(items) {
             assert_site(row, site, &report);
-            assert!(row["message"].as_str().unwrap().contains(item_phrase), "{report:#}");
+            assert!(row["detail"]["reason"].as_str().unwrap().contains(item_phrase), "{report:#}");
         }
     }
 
     fn assert_site(row: &Value, site: &Site, report: &Value) {
         assert_eq!(file_name(row), site.file, "{report:#}");
-        assert_eq!(row["source"]["line"].as_u64(), site.line, "{report:#}");
+        assert_eq!(row["location"]["line"].as_u64(), site.line, "{report:#}");
         assert_eq!(row["trail"][0]["label"].as_str(), site.task, "{report:#}");
     }
 
@@ -1141,9 +1174,9 @@ mod mixed_owner {
         let errors: Vec<_> = diagnostics.iter().filter(|row| row["severity"] == "error").collect();
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
-        let bad_item = errors.iter().find(|error| error["message"].as_str().unwrap().contains("is null")).unwrap();
+        let bad_item = errors.iter().find(|error| error["detail"]["reason"].as_str().unwrap().contains("is null")).unwrap();
         assert_eq!(file_name(bad_item), owner, "{report:#}");
-        assert_eq!(bad_item["source"]["line"], row, "{report:#}");
+        assert_eq!(bad_item["location"]["line"], row, "{report:#}");
         let inclusion = errors.iter().find(|error| error["code"] == MISSING).unwrap();
         assert_eq!(file_name(inclusion), owner, "{report:#}");
         assert!(diagnostics.iter().all(|row| row["code"] != SCHEMA_INVALID
@@ -1175,9 +1208,9 @@ mod mixed_owner {
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
         assert_eq!(errors[0]["code"], SCHEMA_INVALID, "{report:#}");
-        assert!(errors[0]["message"].as_str().unwrap().contains("/sequence"), "{report:#}");
-        assert_eq!(errors[0]["source"]["line"], 4, "{report:#}");
-        assert_eq!(errors[1]["code"], "dm.reference.missing_document", "{report:#}");
+        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("/sequence"), "{report:#}");
+        assert_eq!(errors[0]["location"]["line"], 4, "{report:#}");
+        assert_eq!(errors[1]["code"], "sequence/missing-file", "{report:#}");
     }
 
     #[test]
@@ -1194,10 +1227,10 @@ mod mixed_owner {
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
         assert_eq!(errors[0]["code"], SCHEMA_INVALID, "{report:#}");
-        let message = errors[0]["message"].as_str().unwrap();
+        let message = errors[0]["detail"]["reason"].as_str().unwrap();
         assert!(message.contains("/mode") && message.contains("/sequence/0/group/tasks: [] has less than 2 items"), "{report:#}");
-        assert!(errors[1]["message"].as_str().unwrap().contains("must declare at least one task"), "{report:#}");
-        assert_eq!(errors[1]["source"]["line"], 9, "{report:#}");
+        assert!(errors[1]["detail"]["reason"].as_str().unwrap().contains("must declare at least one task"), "{report:#}");
+        assert_eq!(errors[1]["location"]["line"], 9, "{report:#}");
     }
 
     #[test]
@@ -1213,10 +1246,10 @@ mod mixed_owner {
         let errors: Vec<_> = report["diagnostics"].as_array().unwrap().iter().filter(|row| row["severity"] == "error").collect();
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
-        let owner = errors[0]["message"].as_str().unwrap();
+        let owner = errors[0]["detail"]["reason"].as_str().unwrap();
         assert!(owner.contains("/mode") && owner.contains("/sequence/0/group"), "{report:#}");
-        assert!(errors[1]["message"].as_str().unwrap().contains("must be an inline group object or a file reference"), "{report:#}");
-        assert_eq!(errors[1]["source"]["line"], 8, "{report:#}");
+        assert!(errors[1]["detail"]["reason"].as_str().unwrap().contains("must be an inline group object or a file reference"), "{report:#}");
+        assert_eq!(errors[1]["location"]["line"], 8, "{report:#}");
     }
 
     #[test]
@@ -1226,12 +1259,12 @@ mod mixed_owner {
         let errors: Vec<_> = report["diagnostics"].as_array().unwrap().iter().filter(|row| row["severity"] == "error").collect();
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 3, "{report:#}");
-        let owner = errors.iter().find(|row| row["code"] == SCHEMA_INVALID).unwrap();
-        let message = owner["message"].as_str().unwrap();
+        let owner = errors.iter().find(|row| row["code"] == PARAMETER_TYPE).unwrap();
+        let message = owner["detail"]["reason"].as_str().unwrap();
         assert!(message.contains("/step_timeout_warn") && !message.contains("/sequence"), "{report:#}");
-        assert_eq!(owner["source"]["line"], 3, "{report:#}");
-        assert_eq!(errors.iter().filter(|row| row["source"]["line"] == 4).count(), 1, "{report:#}");
-        assert_eq!(errors.iter().filter(|row| row["source"]["line"] == 6).count(), 1, "{report:#}");
+        assert_eq!(owner["location"]["line"], 3, "{report:#}");
+        assert_eq!(errors.iter().filter(|row| row["location"]["line"] == 4).count(), 1, "{report:#}");
+        assert_eq!(errors.iter().filter(|row| row["location"]["line"] == 6).count(), 1, "{report:#}");
     }
 }
 
@@ -1241,9 +1274,9 @@ fn pending_section_leaves_the_invalid_invocation_list_refusal_intact() {
         "pending-section-unread-list", "seq.md", "sequence: null\n",
         "prologue: '$(echo ./zz.md)'\n", "Visible.\n", &[],
     );
-    assert_eq!(rows.iter().filter(|row| row["code"] == "composition.sequence_shape").count(), 1, "{rows:#?}");
-    assert!(!rows.iter().any(|row| row["code"] == "dm.transclusion.pending_section_target"), "{rows:#?}");
-    assert!(!rows.iter().any(|row| row["code"] == "dm.reference.missing_transclusion"), "{rows:#?}");
+    assert_eq!(rows.iter().filter(|row| row["code"] == "sequence/invalid-type").count(), 1, "{rows:#?}");
+    assert!(!rows.iter().any(|row| row["code"] == "transclude/not-ready"), "{rows:#?}");
+    assert!(!rows.iter().any(|row| row["code"] == "transclude/missing-file"), "{rows:#?}");
     assert!(rows.iter().any(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap() == "not checked: transclusion (reads `prologue`, which is not known until the document runs)"), "{rows:#?}");
 }

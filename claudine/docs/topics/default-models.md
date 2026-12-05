@@ -84,6 +84,6 @@ from using a valid project `opencode.jsonc`.
 
 When no tier supplies a model, Claudine displays `default` and lets the
 provider choose. Non-interactive OpenCode requires a model and reports
-`composition.model_required` if no choice or native model flag is
+`agent/missing` if no choice or native model flag is
 available. The [forwarding rules](./composition.md#model-resolution)
 determine when Claudine passes a Tier 6 choice to the child.

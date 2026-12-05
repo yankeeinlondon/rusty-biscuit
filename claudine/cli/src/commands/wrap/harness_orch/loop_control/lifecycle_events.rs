@@ -93,7 +93,7 @@ pub(super) fn execute_terminal_event(
             // `error` directive keep their effects.
             guard.redesignate_terminal_to_failure();
             // A reasonless `error` gets the same default message as one raised
-            // from `start`, so `err.msg` and the rendered error never go blank.
+            // from `start`, so `err.message` and the rendered error never go blank.
             let action_error = LifecycleErrorInfo::from_action_failure(
                 "error",
                 reason

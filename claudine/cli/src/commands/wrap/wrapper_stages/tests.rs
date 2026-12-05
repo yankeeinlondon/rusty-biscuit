@@ -450,6 +450,7 @@ fn reject_interactive_timeouts_refuses_each_timeout_with_interactive() {
         let args = wrapper_args_from(argv);
         let err = reject_interactive_timeouts(&args, true).unwrap_err();
         assert_eq!(err.to_string(), message, "argv: {argv:?}");
+        assert_timeout_caller_entry(&err, argv[0]);
     }
 }
 
@@ -490,6 +491,20 @@ fn validate_timeout_constraints_still_requires_non_interactive_for_timeouts() {
             err.to_string().starts_with(message),
             "argv {argv:?} got: {err}"
         );
+        assert_timeout_caller_entry(&err, argv[0]);
         assert!(validate_timeout_constraints(&args, true).is_ok());
     }
+}
+
+/// F2/L1: the real CLI validator crosses the shared event and terminal crates.
+fn assert_timeout_caller_entry(error: &color_eyre::eyre::Report, option: &str) {
+    let occurrence = crate::output::error_walker::selected_occurrence(error.as_ref()).expect("a typed caller refusal");
+    let value = serde_json::to_value(occurrence.finished()).unwrap();
+    assert_eq!(value["code"], "command/invalid-value");
+    assert_eq!(value["origin"], "caller");
+    assert_eq!(value["detail"]["option"], option);
+    assert!(value.get("location").is_none());
+    let shown = crate::output::error_walker::try_render_block_report(error, &Terminal::new_optimistic(100)).unwrap();
+    assert!(shown.contains("command/invalid-value"), "{shown}");
+    assert!(!shown.contains("internal/bug"), "{shown}");
 }

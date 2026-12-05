@@ -112,7 +112,7 @@ They take every wrapper switch above, plus:
   - Setters are `key=value`. The value is parsed as JSON5 (`count=3` is a
     number) and falls back to a string. A setter beats `--set`.
   - A provider flag plus an `agent` setter, or `--model` plus a
-    `model` setter, exits 2 with `usage.invalid_argument`. Setters
+    `model` setter, exits 2 with `command/invalid-value`. Setters
     passed with `--set` count too.
   - Everything after `--` goes to the agent untouched.
 - **File references.** `./x.md`, a bare `x.md` (the launch folder, then the

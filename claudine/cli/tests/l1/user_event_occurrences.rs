@@ -1,5 +1,5 @@
 //! F2/L1: Claudine consumes Darkmatter's classified warning without changing
-//! the command's preview verdict, provider dispatch, or legacy report envelope.
+//! the command's preview verdict, provider dispatch, or classified report envelope.
 
 use std::fs;
 use std::sync::Arc;
@@ -47,8 +47,10 @@ fn assert_launch(route: &str, source: &str, status: i32) {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(status), "{stderr}");
     assert_eq!(launches(&fixture), 1, "a tolerated warning must permit provider dispatch: {stderr}");
-    assert_eq!(stderr.matches("■ Warning (dm.expression.undeclared_property)").count(), 1, "{stderr}");
+    if status == 1 { assert_eq!(stderr.matches("(output/unchanged)").count(), 1, "{stderr}"); }
+    assert_eq!(stderr.matches("■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)").count(), 1, "{stderr}");
     assert!(stderr.contains("nmae"), "{stderr}");
+    assert_ne!(crate::common::stable_entry_times(&stderr), stderr, "Claudine entries include local occurrence time");
 }
 
 #[test]
@@ -77,7 +79,7 @@ fn sequence_body_warning_is_delivered_once_after_validation_probes() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(0), "{stderr}");
     assert_eq!(launches(&fixture), 1);
-    assert_eq!(stderr.matches("■ Warning (dm.expression.undeclared_property)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)").count(), 1, "{stderr}");
 }
 
 fn assert_preview(route: &str, source: &str) {
@@ -88,11 +90,16 @@ fn assert_preview(route: &str, source: &str) {
     assert_eq!(launches(&fixture), 0);
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     let warnings: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
-        .filter(|row| row["code"] == "dm.expression.undeclared_property").collect();
+        .filter(|row| row["code"] == "interpolate/undefined-untyped").collect();
     assert_eq!(warnings.len(), 1, "{report:#}");
-    assert_eq!(warnings[0]["severity"], "warning");
-    assert!(warnings[0]["message"].as_str().unwrap().contains("nmae"));
-    assert!(warnings[0].get("at").is_none(), "the public envelope changes at cutover: {report:#}");
+    assert_eq!(warnings[0]["severity"], "warn");
+    assert_eq!(warnings[0]["detail"]["name"], "nmae");
+    assert!(warnings[0]["title"].as_str().unwrap().contains("nmae"));
+    assert!(warnings[0]["message"].as_str().unwrap().contains("no value at run time"));
+    assert!(warnings[0]["at"].as_str().is_some(), "the occurrence time is public: {report:#}");
+    assert_eq!(warnings[0]["type"], "interpolate");
+    assert!(warnings[0].get("hint").is_none());
+    assert!(warnings[0].get("source").is_none());
 }
 
 #[test]
@@ -159,7 +166,7 @@ fn direct_inline_and_sequence_prompt_preparation_project_the_shared_classified_f
         assert!(value["detail"].get("suggestion").is_none());
         assert_eq!(value["title"], "Undefined Variable: nmae");
         assert!(value["message"].as_str().unwrap().contains("no value at run time"));
-        assert_eq!(serde_json::to_value(record).unwrap()["code"], json!("dm.expression.undeclared_property"));
+        assert_eq!(serde_json::to_value(record).unwrap()["code"], json!("interpolate/undefined-untyped"));
         let stop = CompositionError::ComposeFailed(darkmatter::markdown::MarkdownError::BlockedDiagnostics {
             blocking: vec![warning.clone()], earlier: Vec::new(),
         });
@@ -169,10 +176,73 @@ fn direct_inline_and_sequence_prompt_preparation_project_the_shared_classified_f
         let lifecycle = LifecycleErrorInfo::from_error_or_action_with(&ClaudineDiagnostics, "compose", &stop);
         let lifecycle_event = lifecycle.user_event().expect("the wrapper retains the stopping occurrence");
         assert!(Arc::ptr_eq(&event, &lifecycle_event));
-        assert_eq!(serde_json::to_value(&*lifecycle_event).unwrap(), value,
+        assert_eq!(lifecycle.to_value(), value,
             "machine and lifecycle views keep identical observation, message, and evidence");
         details.push(value["detail"].clone());
     }
     assert_eq!(details[0], details[1], "direct and inline composition established the same facts");
     assert_eq!(details[0], details[2], "the sequence task established the same facts");
+}
+
+#[test]
+fn two_classified_problems_keep_report_order() {
+    let fixture = fixture("---\nagent: goose\nname: Ada\nage: 35\n---\nHello {{ nmae }} {{ agge }}.\n");
+    let output = run(&fixture, "compose", &["--dry-run", "--json"]);
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(output.stderr.is_empty());
+    assert_eq!(launches(&fixture), 0);
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let events = envelope["diagnostics"].as_array().unwrap();
+    assert_eq!(events.len(), 2, "{envelope:#}");
+    assert_eq!(events.iter().map(|event| event["detail"]["name"].as_str().unwrap()).collect::<Vec<_>>(), ["nmae", "agge"]);
+    for event in events {
+        assert_eq!(event["code"], "interpolate/undefined-untyped");
+        assert_eq!(event["severity"], "warn");
+        assert!(event["at"].is_string());
+    }
+}
+
+/// F2/L1: captured native evidence, lifecycle handlers, and terminal delivery share one verdict.
+#[test]
+fn native_rejection_reuses_the_occurrence_in_handlers_and_terminal() {
+    let fixture = fixture("---\nagent: goose\nfailure:\n  - append_line: [events.txt, '{{ err.at }}|{{ err.code }}|{{ err.detail.option }}']\nfinalize:\n  - append_line: [events.txt, '{{ err.at }}|{{ err.code }}|{{ err.detail.option }}']\n---\nDo the work.\n");
+    let launch_dir = fixture.cwd().join("native-launches");
+    let output = fixture.command().env("FAKE_DIR", &launch_dir).env("FAKE_PLAN", "fail")
+        .env("FAKE_STDERR", "error: unexpected argument '--bogus' found")
+        .args(["compose", "doc.md", "--", "--bogus"]).output().unwrap();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(7), "{stderr}");
+    assert!(launch_dir.join("launch-1.txt").exists());
+    assert!(!launch_dir.join("launch-2.txt").exists());
+    let records = fs::read_to_string(fixture.cwd().join("events.txt")).unwrap();
+    let rows: Vec<_> = records.lines().collect();
+    assert_eq!(rows.len(), 2, "{records}\n{stderr}");
+    assert_eq!(rows[0], rows[1], "failure and finalize retain the same occurrence");
+    let values: Vec<_> = rows[0].split('|').collect();
+    assert_eq!(values[1], "parameters/invalid-value", "{records}\n{stderr}");
+    assert_eq!(values[2], "--bogus");
+    let at = chrono::DateTime::parse_from_rfc3339(values[0]).unwrap().with_timezone(&chrono::Local);
+    assert!(stderr.contains(&at.format("%H:%M:%S %:z").to_string()), "{stderr}");
+    assert_eq!(stderr.matches("(parameters/invalid-value)").count(), 1, "{stderr}");
+    assert!(!stderr.contains("The message for this event could not be prepared."), "{stderr}");
+}
+
+/// F2/L1: provider stderr stays provider output; the selected failure owns its log entry.
+#[test]
+fn native_api_failure_preserves_provider_json_and_the_shared_entry() {
+    let fixture = fixture("---\nagent: codex\nfailure:\n  - append_line: [events.txt, '{{ err.at }}|{{ err.code }}']\nfinalize:\n  - append_line: [events.txt, '{{ err.at }}|{{ err.code }}']\n---\nDo the work.\n");
+    fixture.install_fake_provider("codex");
+    let line = r#"API Error: 529 {"type":"error","error":{"type":"overloaded_error","message":"Overloaded"},"request_id":"req_abc123"}"#;
+    let output = fixture.command().env("FAKE_DIR", fixture.cwd().join("native-api-launches"))
+        .env("FAKE_PLAN", "fail").env("FAKE_STDERR", line).args(["compose", "doc.md"]).output().unwrap();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(7), "{stderr}");
+    assert!(stderr.contains(line), "the original provider record remains intact: {stderr}");
+    let records = fs::read_to_string(fixture.cwd().join("events.txt")).unwrap();
+    let rows: Vec<_> = records.lines().collect();
+    assert_eq!(rows.len(), 2, "{records}");
+    assert_eq!(rows[0], rows[1]);
+    assert!(rows[0].ends_with("|system/network/failed"), "{records}\n{stderr}");
+    assert_eq!(stderr.matches("(system/network/failed)").count(), 1, "{stderr}");
+    assert!(!stderr.contains("The message for this event could not be prepared."));
 }

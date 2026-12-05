@@ -7,28 +7,35 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.selection_key_as_data",
-      "severity": "warning",
-      "message": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
-      "source": {
+      "code": "parameters/invalid-value",
+      "type": "parameters",
+      "subtype": "invalid-value",
+      "severity": "warn",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 3,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "ask",
           "property": "sequence[0].agent"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "property": "agent",
+        "value": "claude",
+        "reason": "`agent: claude` is step data (read as `seq.agent`), not the task's provider",
+        "certain": false,
+        "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`"
+      },
+      "title": "Invalid Value for Parameter: agent",
+      "message": "\\`agent: claude\\` is step data (read as \\`seq.agent\\`), not the task's provider\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     }
   ],
   "summary": {

@@ -83,6 +83,7 @@ fn a_proxy_target_earns_its_own_retry_budget_rather_than_inheriting_the_sources(
     // The source's `retry: {max_attempts: 1}` fires at attempt 1, earning
     // ceiling 2.
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &retry(1),
         1,
         active.iteration_mut(),
@@ -121,6 +122,7 @@ fn a_proxy_target_earns_its_own_retry_budget_rather_than_inheriting_the_sources(
     // it has three attempts to spend.
     arm_failure(&mut guard);
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &retry(3),
         2,
         active.iteration_mut(),
@@ -165,6 +167,7 @@ fn a_proxy_target_earns_its_own_resume_budget_rather_than_inheriting_the_sources
     let mut coord = coordinator(&fx.source_path);
 
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &resume(1),
         1,
         active.iteration_mut(),
@@ -199,6 +202,7 @@ fn a_proxy_target_earns_its_own_resume_budget_rather_than_inheriting_the_sources
 
     arm_failure(&mut guard);
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &resume(3),
         2,
         active.iteration_mut(),
@@ -329,6 +333,7 @@ fn a_retry_cannot_reset_its_own_ceiling_by_firing_again() {
     let mut active = claudine::composition::ActiveDocumentState::initial();
 
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &retry(1),
         1,
         active.iteration_mut(),
@@ -351,6 +356,7 @@ fn a_retry_cannot_reset_its_own_ceiling_by_firing_again() {
     // ceiling 3; the retained ceiling of 2 is exhausted.
     arm_failure(&mut guard);
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &retry(1),
         2,
         active.iteration_mut(),

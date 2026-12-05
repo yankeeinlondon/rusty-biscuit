@@ -382,7 +382,7 @@ impl Check {
     /// reader rejecting a whole setting identifies only its authored key.
     fn push_launch_error<E>(&mut self, task: &PromptTask<'_>, error: &E, at: Option<(Option<&str>, &str)>, hint: &str)
     where
-        E: claudine::diagnostics::Diagnostic + std::fmt::Display,
+        E: claudine::diagnostics::Diagnostic + std::error::Error + 'static,
     {
         let path = &task.prompt.resolved_path;
         // The run's message leads with the document's path, which the row's
@@ -411,6 +411,8 @@ impl Check {
         {
             finding = finding.with_note(format!("`{key}` was supplied by the caller"));
         }
+        if let Some(occurrence) = claudine::diagnostics::user_events::selected(error) { finding.event = occurrence.into(); }
+        darkmatter::user_events::document::refresh(&mut finding);
         self.push_row(task.subject, finding);
     }
 

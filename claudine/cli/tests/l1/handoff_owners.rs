@@ -463,7 +463,7 @@ fn failing_target_row(name: &str, fail_fast: bool) {
     }
     assert_eq!(events(&fixture), expected, "{}", run.output);
     assert_eq!(
-        run.output.matches("step 1/2 failed").count(),
+        run.output.lines().filter(|line| line.trim() == "⤫ step 1/2 failed").count(),
         1,
         "{}",
         run.output
@@ -675,11 +675,12 @@ fn refused_handoff_row(name: &str, refused_action: &str, refusal: &str) {
 
     assert_eq!(events(&fixture), ["refused request 1"], "{}", run.output);
     assert_eq!(
-        collapsed(&run).matches(refusal).count(),
+        run.output.lines().filter(|line| line.contains("■ Error:")).count(),
         1,
         "the refusal is reported exactly once: {}",
         run.output
     );
+    assert!(collapsed(&run).contains(refusal), "the refusal keeps its cause: {}", run.output);
     assert_eq!(run.code, Some(1), "{}", run.output);
 }
 

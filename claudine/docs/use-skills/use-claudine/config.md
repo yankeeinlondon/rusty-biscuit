@@ -231,7 +231,7 @@ registration carries.
   `.darkmatter.yaml`.
 - **Don't edit the published files.** `md` and DMLS check each member (and
   any derived `.facts.json` companion) against the manifest's digest; one edited, missing, or half-written file makes them refuse the
-  whole registration with a `dm.host.registration` warning. `claudine doctor`
+  whole registration with a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning. `claudine doctor`
   reports a missing file or companion (or an unsupported manifest format
   version) as an `error` and a modified file or companion as a `warn`;
   `claudine doctor --fix` restores them in place. `claudine` runs are

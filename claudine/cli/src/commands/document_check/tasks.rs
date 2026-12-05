@@ -14,7 +14,10 @@ use claudine::composition::{
     SiteFrame, TaskSite, check_sequence_tree,
 };
 use darkmatter::findings::TrailFrame;
+use darkmatter::markdown::compose::SupplySite;
 use darkmatter::markdown::compose::passive::DeferralReason;
+use darkmatter::user_events::EventOrigin;
+use darkmatter::user_events::document_schema::ValidationProblemSite;
 use simplified_schema::{ValidationEvidence, ValidationProblem, ValidationProblemCode, ValidationProblemKind};
 use simplified_schema::validation::ScalarRejection;
 
@@ -494,16 +497,14 @@ impl Check {
             };
             let source = self.locate(&[YamlPathSegment::Key("interactive".into())], false);
             let code = claudine::diagnostics::as_diagnostic(&error).map_or(INTERNAL_BUG, |known| known.code());
-            self.sink.push(
-                subject,
-                Diagnostic::actionable(
-                    code,
-                    Severity::Error,
-                    error.to_string(),
-                    CompositionError::SEQUENCE_INTERACTIVE_REMEDY,
-                )
-                .with_source(source),
-            );
+            let mut row = Diagnostic::actionable(
+                code,
+                Severity::Error,
+                error.to_string(),
+                CompositionError::SEQUENCE_INTERACTIVE_REMEDY,
+            ).with_source(source);
+            error.attach_user_event(&mut row);
+            self.sink.push(subject, row);
         }
         let Some(invocation) = self.invocation.clone() else {
             self.push_key_rows(root_subject, &Trail::default(), &pending.iter().collect::<Vec<_>>(), false);
@@ -814,11 +815,12 @@ impl Check {
             Some(finding) => {
                 let finding = finding.clone().with_trail(trail);
                 let source = self.task_error_source(&failure.error, task);
-                let finding = match source {
+                let mut finding = match source {
                     Some(source) => finding.with_source(source),
                     None => finding,
-                };
-                Some(self.sink.push(subject, finding.identified_by_reference()))
+                }.identified_by_reference();
+                failure.error.attach_user_event(&mut finding);
+                Some(self.sink.push(subject, finding))
             }
             None => self.push_error_context(subject, &failure.error, trail, None, task),
         };
@@ -1000,26 +1002,11 @@ impl Check {
             return represented;
         }
         let narrowed = remaining.len() < violations.len();
-        let first = if narrowed { remaining.first().map(|problem| &problem.path) } else { problems.first() };
-        if !narrowed && first.is_none_or(|pointer| !pointer.starts_with('/')) {
+        let first_path = remaining.first().map(|problem| problem.path.as_str())
+            .or_else(|| problems.first().map(String::as_str));
+        if !narrowed && first_path.is_none_or(|pointer| !pointer.starts_with('/')) {
             return self.push_failure(subject, &owner.failure, trail, None);
         }
-        let source = match first.filter(|pointer| pointer.starts_with('/')) {
-            Some(first) => {
-                let property = super::launch::pointer_property(first);
-                // A list's minimum length belongs to the list declaration
-                // even when its first item starts on the following line.
-                let at_value = !remaining.iter().any(|problem| &problem.path == first
-                    && matches!(problem.evidence, Some(ValidationEvidence::MinimumItems(_))));
-                let supplied = first.trim_start_matches('/').split('/').next()
-                    .and_then(|key| self.supplied_value_source(source_path, key, None));
-                supplied.unwrap_or_else(|| {
-                    let source = self.locate_in(source_path, &property, None, at_value);
-                    if source.line.is_some() { source } else { self.locate_in(source_path, &property, None, !at_value) }
-                })
-            }
-            None => DiagnosticSource::file_only(Some(source_path.clone())),
-        };
         let code = claudine::diagnostics::as_diagnostic(&owner.failure.error).map_or(INTERNAL_BUG, |known| known.code());
         let hint = owner.failure.error.remedy();
         let message = if narrowed {
@@ -1030,7 +1017,17 @@ impl Check {
         } else {
             owner.failure.error.to_string()
         };
-        let mut diagnostic = Diagnostic::projected(code, Severity::Error, message, hint).with_source(source);
+        let mut diagnostic = Diagnostic::projected(code, Severity::Error, message, hint);
+        if remaining.is_empty() {
+            let pointer = simplified_schema::JsonPointer::parse(first_path.unwrap_or_default());
+            diagnostic.source = Some(self.locate_schema_pointer(source_path, pointer.segments(), None, true));
+            owner.failure.error.attach_user_event(&mut diagnostic);
+        } else {
+            let problems_with_sites = remaining.iter().map(|&problem| {
+                (problem, self.schema_problem_site(source_path, problem, None))
+            });
+            darkmatter::user_events::document_schema::validation_problems(&mut diagnostic, problems_with_sites, false);
+        }
         if self.root_subject == Some(subject) && *source_path == self.root_ref().resolved_path {
             for key in &self.assigned_at_run {
                 if remaining.iter().any(|problem| problem.instance_path.segments().first() == Some(key)) {
@@ -1047,15 +1044,55 @@ impl Check {
         Some(id)
     }
 
-    /// The position of `problem` with `document`'s value: its supplier's when
-    /// the run supplied the key ([`Self::supplied_value_source`]), else the
-    /// document's own.
-    fn schema_problem_source(
+    /// The evidence for `problem` with `document`'s effective value.
+    fn schema_problem_site(
+        &self, document: &Path, problem: &ValidationProblem, task: Option<&PromptTask<'_>>,
+    ) -> ValidationProblemSite {
+        let file_only = || DiagnosticSource::file_only(Some(document.to_path_buf()));
+        if problem.default.is_some() || problem.caller_file.is_some()
+            || problem.evidence == Some(ValidationEvidence::DefaultPreparationFailed)
+        {
+            return ValidationProblemSite { source: Some(file_only()), ..Default::default() };
+        }
+        if let Some(key) = problem.instance_path.segments().first() {
+            // Preparation folds explicit task input over the values retained
+            // by the run, which include runtime writes over caller setters.
+            if let Some(task) = task.filter(|task| task.with_evaluated.contains_key(key)) {
+                let supplier = claudine::composition::task_with_supplier(key);
+                let source = self.with_field_source(task, key, true)
+                    .unwrap_or_else(|| DiagnosticSource::file_only(Some(task.task_path.clone())));
+                return ValidationProblemSite {
+                    source: Some(source), supply: Some(supplier.site()), origin: Some(supplier.origin()),
+                };
+            }
+            if self.root.as_ref().is_some_and(|root| root.resolved_path == document)
+                && self.assigned_at_run.contains(key)
+            {
+                let supplier = claudine::composition::runtime_set_supplier();
+                return ValidationProblemSite {
+                    source: Some(file_only()), supply: Some(supplier.site()), origin: Some(supplier.origin()),
+                };
+            }
+            if self.setters.contains_key(key) {
+                return ValidationProblemSite {
+                    source: Some(file_only()), supply: Some(SupplySite::Setter), origin: Some(EventOrigin::Caller),
+                };
+            }
+        }
+        // A list's minimum length belongs to its declaration even when its
+        // first item starts on the next line.
+        let at_value = !matches!(problem.evidence, Some(ValidationEvidence::MinimumItems(_)))
+            && problem.offending_property.is_none();
+        let source = self.locate_schema_pointer(
+            document, problem.instance_path.segments(), problem.offending_property.as_deref(), at_value,
+        );
+        ValidationProblemSite { source: Some(source), ..Default::default() }
+    }
+
+    pub(super) fn schema_problem_source(
         &self, document: &Path, problem: &ValidationProblem, task: Option<&PromptTask<'_>>,
     ) -> DiagnosticSource {
-        problem.instance_path.segments().first()
-            .and_then(|key| self.supplied_value_source(document, key, task))
-            .unwrap_or_else(|| self.locate_in(document, &super::launch::pointer_property(&problem.path), None, true))
+        self.schema_problem_site(document, problem, task).source.expect("schema problem has a file")
     }
 
     /// A body preview or root probe can reach schema evidence already
@@ -1085,10 +1122,14 @@ impl Check {
         if let Some(first) = remaining.first() {
             let details = remaining.iter().map(|problem| format!("{}: {}", problem.path, problem.message)).collect::<Vec<_>>().join("; ");
             let message = format!("schema validation failed for {}: {details}", biscuit_file::to_forward_slash_string(document));
-            let source = self.schema_problem_source(document, first, Some(task));
             let code = claudine::diagnostics::as_diagnostic(error).map_or(INTERNAL_BUG, |known| known.code());
-            self.push_row(task.subject, Diagnostic::projected(code, Severity::Error, message, first.hint.clone())
-                .with_source(source).with_trail(task.trail.clone()));
+            let mut row = Diagnostic::projected(code, Severity::Error, message, first.hint.clone())
+                .with_trail(task.trail.clone());
+            let problems_with_sites = remaining.iter().map(|&problem| {
+                (problem, self.schema_problem_site(document, problem, Some(task)))
+            });
+            darkmatter::user_events::document_schema::validation_problems(&mut row, problems_with_sites, false);
+            self.push_row(task.subject, row);
         } else if stopped_preview && let Some(first) = violations.first() {
             let source = self.schema_problem_source(document, first, Some(task));
             let reason = format!("{} has a task failure already reported by the sequence check", shown(document, self.launch_dir.as_deref()));
@@ -1154,7 +1195,7 @@ impl Check {
                     } else {
                         self.locate_path(authored_file, &field, false)
                     };
-                    let finding = Diagnostic::actionable(
+                    let finding = classified(Diagnostic::actionable(
                         SELECTION_KEY_AS_DATA,
                         Severity::Warning,
                         format!("`{key}: {written}` is step data (read as `seq.{key}`), not the task's {noun}"),
@@ -1171,7 +1212,7 @@ impl Check {
                             }
                             _ => format!("remove `{key}:` if the sequence does not read `seq.{key}`"),
                         },
-                    )
+                    ), "parameters/invalid-value", serde_json::json!({"property":key, "value":value}))
                     .with_source(source)
                     .with_trail(task_field_trail(task, &trail, authored_file, &field));
                     self.sink.push(subject, finding);
@@ -1186,12 +1227,12 @@ impl Check {
             let keys: Vec<String> = executables.iter().map(|field| format!("`{}`", field.key())).collect();
             let blocker = self.sink.push(
                 subject,
-                Diagnostic::actionable(
+                classified(Diagnostic::actionable(
                     MULTIPLE_EXECUTABLES,
                     Severity::Error,
                     format!("this task names more than one executable: {}", keys.join(", ")),
                     "keep exactly one executable per task, and move the others into their own tasks",
-                )
+                ), "sequence/conflict", serde_json::json!({"executables":keys}))
                 .with_source(self.locate_task_field(task, Vec::new(), true))
                 .with_trail(trail.clone()),
             );
@@ -1387,7 +1428,7 @@ impl Check {
             let source = self.task_anchor(task);
             let blocker = self.sink.push(
                 subject,
-                Diagnostic::actionable(
+                classified(Diagnostic::actionable(
                     NO_EXECUTABLE,
                     Severity::Error,
                     format!("this task has no executable, so it would compose the body of {label}, {why}"),
@@ -1401,7 +1442,7 @@ impl Check {
                             .collect();
                         format!("add an executable that names a document: {}, or {}", named[..2].join(", "), named[2])
                     },
-                )
+                ), "sequence/missing", serde_json::json!({"key":"executable"}))
                 .with_source(source)
                 .with_trail(trail),
             );
@@ -1779,3 +1820,7 @@ impl Check {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "tasks/tests.rs"]
+mod schema_aggregate_events;

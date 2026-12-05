@@ -5,15 +5,19 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task both (sequence[0])
-  ■ Error (composition.multiple_executables)
+  ■ Error: Conflicting Sequence Executables (sequence/conflict)  [TIME]
+  ┃ A sequence step declares conflicting executable actions.
+  ┃
   ┃ this task names more than one executable: `shell`, `prompt`
+  ┃
+  ┃ Keep the intended executable action for this step.
+  ┃
+  ┃ keep exactly one executable per task, and move the others into their own
+  ┃ tasks
   ┃
   ┃ seq.yaml:2:5
   ┃ 2 │   - name: both
   ┃   │     ^
-  ┃
-  ┃ hint: keep exactly one executable per task, and move the others into their
-  ┃ own tasks
 
   ℹ not checked: task (more than one executable)
 

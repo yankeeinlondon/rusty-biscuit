@@ -1012,7 +1012,7 @@ mod stages {
             json!({
                 "name": "alpha",
                 "shell": "primary-command",
-                "teardown": [{ "message": "cleanup after: {{ err.msg }}" }],
+                "teardown": [{ "message": "cleanup after: {{ err.message }}" }],
             }),
         );
         let fixture = Fixture::build(dir, &source).unwrap();
@@ -2554,8 +2554,9 @@ mod side_effect_tasks {
         let portable_source = biscuit_file::to_forward_slash_string(Path::new(&source));
         assert!(snapshot.message.contains(&portable_source), "{}", snapshot.message);
         let err_value = info.to_value();
-        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"]);
-        assert_eq!(err_value["code"], json!(snapshot.code));
+        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
+        assert_eq!(err_value["code"], json!("expression/unknown"));
+        assert_eq!(err_value["detail"]["reason"], "Unknown function: unknown_root");
 
         let restored = crate::diagnostics::RestoredDiagnostic::new((**snapshot).clone());
         let rendered = strip_escape_codes(restored.report_block_error_optimistic(Some(200)));
@@ -3005,6 +3006,7 @@ mod task_stack_diagnostics {
         outcome: &TaskOutcome,
         expected_source: &Path,
         expected_property: &str,
+        expected_code: &str,
         expected_excerpt: Option<&str>,
     ) {
         use biscuit_terminal::errors::BlockError;
@@ -3023,9 +3025,13 @@ mod task_stack_diagnostics {
             assert_eq!(property, expected_property);
         }
         assert_eq!(snapshot.detail["property"], json!(expected_property));
-        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"]);
-        assert_eq!(err_value["code"], json!(snapshot.code));
-        assert_eq!(err_value["msg"], json!(snapshot.message));
+        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
+        assert_eq!(err_value["code"], expected_code);
+        if expected_code == "expression/unknown" {
+            assert_eq!(err_value["detail"]["reason"], "Unknown function: unknown_root");
+        } else {
+            assert_eq!(err_value["detail"]["reason"], snapshot.message);
+        }
         assert!(snapshot.message.contains(&source), "{}", snapshot.message);
 
         let restored = crate::diagnostics::RestoredDiagnostic::new((**snapshot).clone());
@@ -3077,6 +3083,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].setup[0].set",
+            "lifecycle/invalid-type",
             None,
         );
         // A stack that will not parse fails the task before setup starts.
@@ -3114,6 +3121,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].teardown[0].set",
+            "lifecycle/removed",
             None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3143,7 +3151,7 @@ mod task_stack_diagnostics {
         let (outcome, runtime, commands) = run(&mut fixture);
 
         // A YAML data document has no frontmatter block to excerpt.
-        assert_stack_failure(&outcome, &task_path, "setup[0].set", None);
+        assert_stack_failure(&outcome, &task_path, "setup[0].set", "lifecycle/invalid-type", None);
         assert!(
             !failure_message(&outcome).contains("seq.yaml"),
             "the invoking sequence is not the authoring document: {}",
@@ -3179,6 +3187,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].setup[0].set.metadata.files[0]",
+            "expression/unknown",
             None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Setup);
@@ -3214,6 +3223,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].teardown[0].set.metadata.files[0]",
+            "expression/unknown",
             None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Teardown);
@@ -3253,6 +3263,7 @@ mod task_stack_diagnostics {
             &outcome,
             &task_path,
             "setup[0].set.metadata.files[0]",
+            "expression/unknown",
             // An external task document is data, not Markdown, so there is no
             // frontmatter block to excerpt — the same outcome the file-backed
             // group cases record. Enrichment still has to run against *this*
@@ -3299,6 +3310,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].setup[0].set.metadata.files[0]",
+            "expression/unknown",
             None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3328,6 +3340,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].side_effect.set",
+            "lifecycle/invalid-type",
             None,
         );
         assert_eq!(outcome.error.as_ref().unwrap().stage, TaskStage::Primary);
@@ -3360,6 +3373,7 @@ mod task_stack_diagnostics {
             &outcome,
             Path::new(&source),
             "tasks[0].group.tasks[0].side_effect.set",
+            "lifecycle/removed",
             None,
         );
         assert!(runtime.snapshot().mutations.is_empty());
@@ -3383,7 +3397,7 @@ mod task_stack_diagnostics {
 
         let (outcome, runtime, _) = run(&mut fixture);
 
-        assert_stack_failure(&outcome, &task_path, "side_effect.set", None);
+        assert_stack_failure(&outcome, &task_path, "side_effect.set", "lifecycle/invalid-type", None);
         assert!(
             !failure_message(&outcome).contains("seq.yaml"),
             "the invoking sequence is not the authoring document: {}",
@@ -4050,9 +4064,10 @@ mod group_definitions {
 
         assert_eq!(info.property.as_deref(), Some(expected_property));
         assert_eq!(snapshot.detail["property"], json!(expected_property));
-        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"]);
-        assert_eq!(err_value["code"], json!(snapshot.code));
-        assert_eq!(err_value["msg"], json!(snapshot.message));
+        assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
+        assert_eq!(err_value["code"], json!("expression/unknown"));
+        assert_eq!(err_value["detail"]["reason"], "Unknown function: unknown_root");
+        assert_eq!(err_value["location"]["file"], source);
         assert!(
             serde_json::to_value(&**snapshot)
                 .unwrap()
@@ -5959,7 +5974,7 @@ mod document_environment {
         assert_eq!(error.stage, TaskStage::Setup, "the first command that would run is named");
 
         // The full diagnostic names the variable whose change moved the text;
-        // the concise `err.msg` above is clamped before it.
+        // the concise `err.message` above is clamped before it.
         let primary = fixture
             .task()
             .preflight_approvals

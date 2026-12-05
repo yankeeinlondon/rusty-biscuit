@@ -35,11 +35,96 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
             .and_then(CompositionError::frontmatter_excerpt).and_then(|excerpt| excerpt.document());
     }
     let context = &context;
-    let mut records = project_failure_diagnostics(error, context);
+    let mut records = match error.downcast_ref::<CompositionError>().and_then(CompositionError::captured_records) {
+        Some(records) => records.iter().cloned().map(|mut record| {
+            if record.source.is_none() { record.source = context.source.clone().or_else(|| context.document.map(|file| DiagnosticSource::file_only(Some(file.to_path_buf())))); }
+            with_context(record, context)
+        }).collect(),
+        None => project_failure_diagnostics(error, context),
+    };
+    if let Some(composition) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
+        let scope = match composition {
+            CompositionError::LifecyclePrepFailed { source_path, property, target, .. } => Some((
+                format!("`prep` of `{target}` failed"), Some(("task", format!("prep {target}"), property.clone(), Some(source_path.clone()))),
+            )),
+            CompositionError::SequenceTaskPromptLaunch { task, site, .. } => Some((
+                format!("task `{task}` failed"), Some(("task", task.clone(), site.property.clone().unwrap_or_default(), site.file.clone())),
+            )),
+            CompositionError::SequenceTaskProviderSelection { task, task_path, site, property, .. } => Some((
+                format!("while selecting the provider for task `{task}`"), Some(("task", task.clone(), site.property.clone().unwrap_or_else(|| property.clone()), Some(task_path.clone()))),
+            )),
+            CompositionError::SequenceContainerSchemaViolation { source_path, container, property, .. } => Some((
+                format!("sequence container `{container}` failed its schema check at `{property}`"), Some(("sequence", container.clone(), container.clone(), Some(source_path.clone()))),
+            )),
+            CompositionError::LoopIterationFailed { iteration, exit_code, exit_reason, .. } => Some((
+                format!("iteration {iteration} failed with exit code {exit_code}{}", exit_reason.as_ref().map(|kind| format!(" ({kind})")).unwrap_or_default()), None,
+            )),
+            CompositionError::LoopEvaluationFailed { source_path, property, iteration, .. } => Some((
+                format!("`{property}` failed after pass {iteration}"), Some(("task", format!("loop pass {iteration}"), property.clone(), Some(source_path.clone()))),
+            )),
+            CompositionError::TaskWhenEvaluationFailed { source_path, property, .. } => Some((
+                format!("task guard `{property}` could not be evaluated"), Some(("task", "guard".into(), property.clone(), Some(source_path.clone()))),
+            )),
+            CompositionError::LoopMaxTemplateInvalid { source_path, property, .. } => Some((
+                format!("`{property}` could not be evaluated"), Some(("task", "loop cap".into(), property.clone(), Some(source_path.clone()))),
+            )),
+            _ => None,
+        };
+        if let CompositionError::SequenceTaskProviderSelection { containers, .. } = composition {
+            for record in &mut records {
+                for container in containers.iter() {
+                    let note = format!("inside {container}");
+                    if !record.display.notes.contains(&note) { record.display.notes.push(note); }
+                }
+            }
+        }
+        if let Some((note, frame)) = scope {
+            for record in &mut records {
+                if !record.display.notes.contains(&note) { record.display.notes.push(note.clone()); }
+                if let Some((host, label, property, file)) = &frame {
+                    let source = file.as_ref().map(|file| DiagnosticSource::file_only(Some(file.clone())));
+                    let frame = darkmatter::findings::TrailFrame::Host { host, label: label.clone(), property: property.clone(), source: source.clone() };
+                    if !record.trail.frames().contains(&frame) {
+                        let mut frames = vec![frame];
+                        frames.extend_from_slice(record.trail.frames());
+                        record.trail = darkmatter::findings::Trail::new(frames);
+                    }
+                    if record.source.is_none() { record.source = source; }
+                }
+            }
+        }
+    }
+    if let Some(CompositionError::CompletionSchemaFailed { problems, status, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
+        let mut notes = Vec::new();
+        if !status.raw_json_schema {
+            notes.push("Authored schema:".to_string());
+            for property in status.required.iter().chain(&status.optional) {
+                let state = match property.state {
+                    crate::composition::schema::PropertyState::Valid => "valid",
+                    crate::composition::schema::PropertyState::Invalid => "invalid",
+                    crate::composition::schema::PropertyState::Missing => "missing",
+                    crate::composition::schema::PropertyState::Deferred => "deferred",
+                    crate::composition::schema::PropertyState::Defaulted => "defaulted",
+                };
+                let description = property.description.as_ref().map(|text| format!(" — {text}")).unwrap_or_default();
+                notes.push(format!("{}: {} ({state}){description}", property.name, property.type_label));
+            }
+        }
+        if !problems.is_empty() {
+            notes.push("Problems:".to_string());
+            notes.extend(problems.iter().map(|problem| format!("{}: {}", problem.property, problem.message)));
+        }
+        for record in &mut records {
+            for note in &notes {
+                if !record.display.notes.contains(note) { record.display.notes.push(note.clone()); }
+            }
+        }
+    }
     if let Some(CompositionError::LifecycleEvaluationError { source_path, event, surface, property, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
         let site = property.clone().unwrap_or_else(|| format!("{event}.{surface}"));
         for record in &mut records {
-            record.display.notes.push(format!("in `{site}` ({event} event)"));
+            let note = format!("in `{site}` ({event} event)");
+            if !record.display.notes.contains(&note) { record.display.notes.push(note); }
             if record.source.is_none() {
                 record.source = Some(DiagnosticSource::file_only(Some(source_path.clone())));
             }
@@ -47,7 +132,10 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
     }
     if let Some(CompositionError::LifecycleNestedSpanInLiteral { source_path, suggestion, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
         for record in &mut records {
-            if let Some(suggestion) = suggestion { record.display.notes.push(format!("suggestion: {suggestion}")); }
+            if let Some(suggestion) = suggestion {
+                let note = format!("suggestion: {suggestion}");
+                if !record.display.notes.contains(&note) { record.display.notes.push(note); }
+            }
             if record.source.is_none() { record.source = Some(DiagnosticSource::file_only(Some(source_path.clone()))); }
         }
     }
@@ -74,12 +162,13 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
                 continue;
             }
             let Some(source) = record.source.as_mut().filter(|source| !source.inserted && source.file.as_deref() == document && document.is_some()) else { continue };
-            let property_line = match composition.presented() {
-                CompositionError::SchemaValidation { violations, .. } => violations.get(index)
+            let fallback_line = match composition.presented() {
+                CompositionError::SchemaValidation { violations, .. } if !violations.is_empty() => violations.get(index)
+                    .filter(|problem| problem.default.is_none() && problem.caller_file.is_none())
                     .and_then(|problem| excerpt.property_line(&problem.path)),
-                _ => None,
+                _ => excerpt.single_focus(),
             };
-            let Some(line) = source.line.or(property_line).or_else(|| excerpt.single_focus()) else { continue };
+            let Some(line) = source.line.or(fallback_line) else { continue };
             let Some(text) = excerpt.retained_line(line) else { continue };
             source.line = Some(line);
             record.display.excerpt = Some(darkmatter::findings::DiagnosticExcerpt::of_line(
@@ -92,11 +181,32 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
 }
 
 fn attach_events(error: &(dyn StdError + 'static), records: &mut [Diagnostic]) {
-    for record in records {
+    for record in &mut *records {
         if let Some(composition) = error.downcast_ref::<CompositionError>() {
             composition.attach_user_event(record);
+        } else if let Some(occurrence) = error.downcast_ref::<crate::diagnostics::RestoredDiagnostic>()
+            .and_then(crate::diagnostics::RestoredDiagnostic::occurrence)
+        {
+            for note in &occurrence.evidence().notes {
+                if !record.display.notes.contains(note) { record.display.notes.push(note.clone()); }
+            }
+            record.event = occurrence.clone().into();
         }
         darkmatter::user_events::document::refresh(record);
+    }
+    let Some(CompositionError::SchemaValidation { violations, .. }) =
+        error.downcast_ref::<CompositionError>().map(CompositionError::presented)
+    else {
+        return;
+    };
+    // The ordinary projection publishes one record per validator problem
+    // in that order. Its first occurrence also serves the lifecycle reader.
+    if violations.len() > 1 && violations.len() == records.len() {
+        use darkmatter::user_events::document_schema::{ValidationProblemSite, retain_validation_problems};
+        let sites = violations.iter().zip(records.iter().map(|record| ValidationProblemSite {
+            source: record.source.clone(), ..Default::default()
+        })).collect::<Vec<_>>();
+        retain_validation_problems(&mut records[0], &sites);
     }
 }
 
@@ -378,6 +488,9 @@ pub fn darkmatter_diagnostics(error: &(dyn StdError + 'static), document: Option
     let error = presented(error);
     let mut records = match error.downcast_ref::<CompositionError>() {
         Some(CompositionError::SchemaSlotFailed { slots, .. }) if !slots.is_empty() => slots.clone(),
+        // The authored edit owns the primary record. Its I/O verdict
+        // belongs to the independently classified cause.
+        Some(CompositionError::LifecycleEditFailed { .. }) => return None,
         _ => error_diagnostics(error),
     };
     with_document_fallback(&mut records, document);
@@ -421,7 +534,8 @@ pub fn typed_failure_diagnostic(error: &(dyn StdError + 'static), context: &Repo
         match composition? {
             CompositionError::SchemaParse { source_path, .. }
             | CompositionError::SchemaLoad { source_path, .. }
-            | CompositionError::SchemaSlotFailed { source_path, .. } => {
+            | CompositionError::SchemaSlotFailed { source_path, .. }
+            | CompositionError::LifecycleEditFailed { source_path, .. } => {
                 return Some(DiagnosticSource::file_only(Some(source_path.clone())));
             }
             _ => {}
@@ -532,11 +646,11 @@ pub fn missing_property_diagnostic(
         Severity::Warning => format!("`{}`{note} has no value; an interactive run asks for it", property.name),
         _ => format!("`{}`{note} is required and has no value; a non-interactive run fails here", property.name),
     };
+    let mut detail = serde_json::json!({"reason": message, "property": property.name});
+    if let Some(label) = &property.type_label { detail["expected_type"] = label.clone().into(); }
     let mut record = Diagnostic::actionable(MISSING_INPUT, severity, message, hint)
         .with_source(DiagnosticSource::file_only(Some(declared_in.to_path_buf())));
-    darkmatter::user_events::document::attach(&mut record, "parameters/missing", serde_json::json!({
-        "reason": "required parameter has no value", "property": property.name,
-    }), severity != Severity::Warning);
+    darkmatter::user_events::document::attach(&mut record, "parameters/missing", detail, severity != Severity::Warning);
     record
 }
 

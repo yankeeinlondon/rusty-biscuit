@@ -81,6 +81,7 @@ fn dispatch_resume_under(
         max_attempts: 1,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Success,
         &outcome,
         1,
         active.iteration_mut(),

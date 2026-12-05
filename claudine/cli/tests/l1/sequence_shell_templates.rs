@@ -220,7 +220,7 @@ fn an_absent_caller_value_fails_preflight_before_step_one() {
 /// `err`, `timing`, and `current` are not late values: a command reading one
 /// is still refused at preflight, even beside an allowed late root.
 #[rstest::rstest]
-#[case::err("{{ err.msg }}", "err")]
+#[case::err("{{ err.message }}", "err")]
 #[case::timing("{{ timing.total }}", "timing")]
 #[case::current_beside_late_root("{{ last(seq.outputs) }} {{ current.branch }}", "current")]
 fn forbidden_roots_are_still_refused(#[case] read: &str, #[case] root: &str) {
@@ -722,8 +722,8 @@ referenced_lifecycle_known_refusal!(referenced_shell_absent_known, "shell", "out
 referenced_lifecycle_known_refusal!(referenced_set_absent_known, "set", "out", "");
 referenced_lifecycle_known_refusal!(referenced_shell_null_known, "shell", "out", "out: null\n");
 referenced_lifecycle_known_refusal!(referenced_set_null_known, "set", "out", "out: null\n");
-referenced_lifecycle_known_refusal!(referenced_shell_compound_err, "shell", "last(seq.outputs) }} {{ err.msg", "");
-referenced_lifecycle_known_refusal!(referenced_set_compound_err, "set", "last(seq.outputs) }} {{ err.msg", "");
+referenced_lifecycle_known_refusal!(referenced_shell_compound_err, "shell", "last(seq.outputs) }} {{ err.message", "");
+referenced_lifecycle_known_refusal!(referenced_set_compound_err, "set", "last(seq.outputs) }} {{ err.message", "");
 referenced_lifecycle_known_refusal!(referenced_shell_compound_current, "shell", "last(seq.outputs) }} {{ current.branch", "");
 referenced_lifecycle_known_refusal!(referenced_set_compound_current, "set", "last(seq.outputs) }} {{ current.branch", "");
 
@@ -1112,7 +1112,7 @@ macro_rules! byte_grammar_first_late_refusal {
 }
 byte_grammar_first_late_refusal!(byte_grammar_first_late_program, "{{ last(seq.outputs) }} probe", "invalid shell template grammar");
 byte_grammar_first_late_refusal!(byte_grammar_first_late_chain, "argv-recorder {{ last(seq.outputs) }}; argv-recorder tail", "invalid shell template grammar");
-byte_grammar_first_late_refusal!(byte_grammar_first_forbidden_error, "{{ tool }} {{ last(seq.outputs) }} {{ err.msg }}", "err");
+byte_grammar_first_late_refusal!(byte_grammar_first_forbidden_error, "{{ tool }} {{ last(seq.outputs) }} {{ err.message }}", "err");
 byte_grammar_first_late_refusal!(byte_grammar_first_forbidden_current, "{{ tool }} {{ current.branch }}", "current");
 
 /// A sequence task's quoted empty words are empty arguments: the first

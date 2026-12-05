@@ -8,15 +8,9 @@
 //! failure, whether a value was supplied) through [`ReportContext`], and
 //! still decides which checks run and which records it keeps.
 //!
-//! A report record is not the typed failure a lifecycle handler reads:
-//! [`select_effective_diagnostic`](crate::diagnostics::select_effective_diagnostic)
-//! keeps choosing `err.*` from the error itself. The report follows a
-//! wrapper to the failure it presents and prefers Darkmatter's more specific
-//! records where Darkmatter owns the fact, so a wrapped parse failure is
-//! `dm.expression.parse_failure` in a report while a handler still reads
-//! Claudine's code. See `claudine/docs/topics/error-architecture.md`.
-//! The additive user-event attachment carries the typed verdict through both
-//! boundaries while those legacy code projections remain in place.
+//! Classified records serialize as finished user events. A captured failure keeps
+//! those same occurrences through lifecycle and terminal delivery; the legacy
+//! diagnostic identity remains internal to policy and persisted snapshots.
 
 mod failure;
 mod warning;

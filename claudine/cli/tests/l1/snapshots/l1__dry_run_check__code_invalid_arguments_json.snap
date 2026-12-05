@@ -7,15 +7,22 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.invalid_arguments",
+      "code": "command/invalid-value",
+      "type": "command",
+      "subtype": "invalid-value",
       "severity": "error",
-      "message": "no file reference was given",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "name the document to check, such as `claudine sequence plan.md --dry-run`"
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "no file reference was given",
+        "certain": false,
+        "hint": "name the document to check, such as `claudine sequence plan.md --dry-run`"
+      },
+      "title": "Invalid Command Argument",
+      "message": "A command argument does not satisfy its accepted values.\n\nno file reference was given\n\nCorrect the argument and run the command again."
     }
   ],
   "summary": {

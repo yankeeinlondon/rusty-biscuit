@@ -79,6 +79,7 @@ mod composition_seams;
 mod contamination_probes;
 mod context_command;
 mod contextual_errors;
+mod restored_events;
 mod ctx_launch_anchor;
 mod ctx_per_run;
 mod detached_audio;
@@ -173,6 +174,7 @@ mod dry_run_invocation_prerequisites;
 #[cfg(feature = "test-fixtures")]
 mod document_environment_routes;
 mod effective_diagnostic_render;
+mod invalid_setter_events;
 mod entry_point_parity;
 mod error_guards;
 mod errors_command;

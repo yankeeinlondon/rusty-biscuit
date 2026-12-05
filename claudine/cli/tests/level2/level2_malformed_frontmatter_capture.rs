@@ -129,7 +129,7 @@ fn capture_command(harness: &mut TmuxHarness, subcommand: &str, staged: &Staged)
 
 fn assert_malformed_fence_diagnostic(frame: &CapturedFrame, subcommand: &str) {
     for needle in [
-        "■ Error (dm.frontmatter.yaml_parse)",
+        "■ Error: Malformed Frontmatter (frontmatter/malformed)",
         "1 │ ----",
         "│ ^",
         "use exactly three dashes (`---`)",

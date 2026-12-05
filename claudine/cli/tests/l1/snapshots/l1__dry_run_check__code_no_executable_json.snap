@@ -7,28 +7,34 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.no_executable",
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
       "severity": "error",
-      "message": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 2,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "add an executable that names a document: a compose file (`compose: ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "metadata",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "key": "executable",
+        "reason": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
+        "certain": false,
+        "hint": "add an executable that names a document: a compose file (`compose: ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)"
+      },
+      "title": "Required Sequence Value Is Missing",
+      "message": "A required sequence declaration, name, or executable is missing.\n\nthis task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body\n\nSupply the indicated key before running the sequence."
     },
     {
       "code": "dm.check.not_checked",

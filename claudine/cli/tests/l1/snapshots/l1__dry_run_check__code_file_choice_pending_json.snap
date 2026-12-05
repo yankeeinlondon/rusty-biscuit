@@ -7,23 +7,32 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.file_choice_pending",
-      "severity": "warning",
-      "message": "`spec=spec` names no file, so an interactive run asks which file to use; 1 file matches",
-      "source": {
-        "file": "/work/doc.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "code": "parameters/ambiguous",
+      "type": "parameters",
+      "subtype": "ambiguous",
+      "severity": "warn",
+      "at": "[TIME]",
+      "origin": "caller",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/doc.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass the file's path, such as `spec=deep/spec.md`, to run without the choice",
-      "notes": [
-        "deep/spec.md"
-      ]
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "`spec=spec` names no file, so an interactive run asks which file to use; 1 file matches",
+        "suggestions": [
+          "deep/spec.md"
+        ],
+        "via": "caller",
+        "certain": false,
+        "hint": "pass the file's path, such as `spec=deep/spec.md`, to run without the choice",
+        "notes": [
+          "deep/spec.md"
+        ]
+      },
+      "title": "Ambiguous Parameter",
+      "message": "\\`spec=spec\\` names no file, so an interactive run asks which file to use; 1 file matches\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     }
   ],
   "summary": {

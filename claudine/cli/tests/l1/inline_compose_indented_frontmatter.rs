@@ -179,7 +179,8 @@ fn an_indented_baseline_is_refused_before_anything_runs() {
     assert_eq!(inline.text(), INDENTED, "the document changed");
     assert!(!inline.command_ran(), "the frontmatter command ran");
     assert!(!inline.guardrails_written(), "the guardrail file was written");
-    run.assert_mentions("inline baseline not editable");
+    run.assert_mentions("frontmatter/malformed");
+    assert!(!run.stderr.contains("internal/bug"), "{}", run.stderr);
     run.assert_mentions("notes.md");
     run.assert_mentions("indented by 2 spaces");
     run.assert_mentions("md clean --save <file>");

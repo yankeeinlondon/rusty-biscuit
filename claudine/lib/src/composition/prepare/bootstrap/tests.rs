@@ -284,7 +284,7 @@ fn a_malformed_lifecycle_fails_bootstrap_and_full_preparation_identically() {
     );
     let late_binding = source_at(
         dir.path(),
-        "---\nstart:\n  - shell: \"rm {{err.msg}}\"\n---\nbody\n",
+        "---\nstart:\n  - shell: \"rm {{err.message}}\"\n---\nbody\n",
     );
 
     for mode in [CompositionMode::ChainedDocument, CompositionMode::InlineFrontmatterPrompt] {
@@ -304,7 +304,7 @@ fn a_malformed_lifecycle_fails_bootstrap_and_full_preparation_identically() {
             match err {
                 CompositionError::LifecycleShellResolution { property, raw, .. } => {
                     assert_eq!(property, "start[0].shell.command");
-                    assert_eq!(raw, "rm {{err.msg}}");
+                    assert_eq!(raw, "rm {{err.message}}");
                 }
                 other => panic!("expected LifecycleShellResolution, got {other:?}"),
             }

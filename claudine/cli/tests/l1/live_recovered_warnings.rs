@@ -47,16 +47,21 @@ fn assert_warning_with_fix(name: &str, command: &str, document: &str, lines: &[&
     let (code, stderr, launches) = run(&fixture, &marker, command);
 
     assert_eq!((code, launches), expected, "{stderr}");
-    assert_eq!(stderr.matches("■ Warning (").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("■ Warning:").count(), 1, "{stderr}");
     for line in lines {
         assert!(stderr.contains(line), "missing {line:?}: {stderr}");
     }
-    assert!(!stderr.contains("I/O error"), "{stderr}");
+    assert!(!stderr.contains("system/file/not-readable"), "{stderr}");
+    if command == "inline-compose" {
+        assert!(stderr.contains("(output/unchanged)"), "the fake provider leaves the body unchanged: {stderr}");
+    } else {
+        assert!(!stderr.contains("■ Error:"), "{stderr}");
+    }
 
     fs::write(fixture.cwd().join(fix.0), fix.1).unwrap();
     let (code, stderr, launches) = run(&fixture, &marker, command);
     assert_eq!((code, launches), expected, "{stderr}");
-    assert!(!stderr.contains("■ Warning ("), "{stderr}");
+    assert!(!stderr.contains("■ Warning:"), "{stderr}");
 }
 
 #[test]
@@ -66,9 +71,11 @@ fn compose_shows_the_hint_of_a_tolerated_missing_target() {
         "compose",
         "---\nignore_invalid: true\n---\n# Doc\n\n::file ./clip.md\n",
         &[
-            "file not found in `::file`",
+            "(transclude/missing-file)",
+            "File not found: ./clip.md",
+            "::file ./clip.md",
             "doc.md:6:1",
-            "hint: create clip.md, or correct the `::file` reference",
+            "create clip.md, or correct the `::file` reference",
             "failure: no-match",
         ],
         ("clip.md", "Clip.\n"),
@@ -82,9 +89,11 @@ fn inline_compose_shows_the_hint_of_a_tolerated_section_target() {
         "inline-compose",
         "---\nignore_invalid: true\nprompt: Write it.\nprologue: ./clip.md\n---\n# Doc\n",
         &[
-            "file not found in prologue:",
+            "(transclude/missing-file)",
+            "File not found: ./clip.md",
+            "prologue: ./clip.md",
             "doc.md:4:11",
-            "hint: create clip.md, or correct the `prologue:` reference",
+            "create clip.md, or correct the `prologue:` reference",
             "failure: no-match",
         ],
         ("clip.md", "Clip.\n"),
@@ -97,7 +106,7 @@ fn compose_shows_the_hint_of_a_tolerated_unsupported_target() {
         "live-warning-unsupported",
         "compose",
         "---\nignore_invalid: true\n---\n# Doc\n\n::file ./notes.txt\n",
-        &["Unsupported file type for transclusion", "hint: include a Markdown file"],
+        &["(transclude/invalid-option)", "Unsupported file type for transclusion", "include a Markdown file"],
         ("doc.md", "---\nignore_invalid: true\n---\n# Doc\n\n::code ./notes.txt\n"),
     );
 }

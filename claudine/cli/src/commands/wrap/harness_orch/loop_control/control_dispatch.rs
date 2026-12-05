@@ -32,7 +32,7 @@ pub(super) enum TerminalControlAction {
 /// `finalize`). Which control is *valid* in which event is the parse-time
 /// pre-scan's job, so this function does not branch on the event; it derives
 /// `Retry` re-entry from the guard's `provider_launched()` state, not the
-/// signal.
+/// signal. The caller's actual signal is retained as failure display context.
 ///
 /// A retry replaces the active document's provider-attempt slice with a fresh
 /// one (new attempt number, no session), stages its evaluated `with:` overlay
@@ -48,6 +48,7 @@ pub(super) enum TerminalControlAction {
 /// coordinator's job, and it happens only if the hop is approved.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn dispatch_terminal_control(
+    signal: LifecycleSignal,
     outcome: &LifecycleEventOutcome,
     attempt: u32,
     iteration: &mut DocumentIteration,
@@ -106,12 +107,10 @@ pub(super) fn dispatch_terminal_control(
         LifecycleTransitionDecision::TerminalFailure {
             error: LifecycleTransitionError::ExplicitControl,
         } => match control {
-            StackControl::Error { reason } => TerminalControlAction::Abort(eyre!(
-                "{}",
-                reason
-                    .as_deref()
-                    .unwrap_or("lifecycle stack marked the run as failed")
-            )),
+            StackControl::Error { reason } => {
+                let info = LifecycleErrorInfo::from_action_failure("error", reason.clone().unwrap_or_else(|| "lifecycle stack marked the run as failed".into()));
+                TerminalControlAction::Abort(CompositionError::from_lifecycle_error(signal, &info).into())
+            },
             _ => TerminalControlAction::Fallthrough,
         },
         LifecycleTransitionDecision::Reenter(ControlDispatch::Retry {
@@ -324,6 +323,7 @@ pub(super) fn run_finalize_with_recovery(
         );
     }
     dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &finalize_outcome,
         attempt,
         iteration,
@@ -424,6 +424,7 @@ pub(super) fn drive_terminal_recovery(
     // (retry/resume/requeue/proxy). Dispatch it before finalizing so a
     // re-entry skips finalize for this iteration.
     match dispatch_terminal_control(
+        if event.downgrade_err.is_some() { LifecycleSignal::Failure } else { signal },
         &event.outcome,
         attempt,
         iteration,
@@ -500,6 +501,7 @@ pub(super) fn drive_terminal_recovery(
         TerminalControlAction::Fallthrough => match event.downgrade_err {
             Some(downgrade) => Err(
                 crate::commands::wrap::harness_orch::UnrecoveredLifecycleDowngrade {
+                    error: CompositionError::from_lifecycle_error(signal, &downgrade),
                     message: downgrade.msg,
                 }
                 .into(),

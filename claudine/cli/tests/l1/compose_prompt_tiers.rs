@@ -353,21 +353,17 @@ fn magic_miss_lists_ordered_search_roots_instead_of_joined_candidates() {
         .unwrap();
     assert_eq!(output.status.code(), Some(2));
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
-    assert_eq!(report["diagnostics"][0]["code"], "dm.reference.missing_document", "{report:#}");
-    assert_eq!(report["diagnostics"][0]["failure"], "no-match", "{report:#}");
+    assert_eq!(report["diagnostics"][0]["code"], "parameters/missing-file", "{report:#}");
+    assert_eq!(report["diagnostics"][0]["detail"]["failure"], "no-match", "{report:#}");
 
-    assert!(
-        stderr.contains("`prompts/missing.md` was not found under any directory an `@` reference searches:"),
-        "{stderr}"
-    );
-    // The message names the authored reference and the note names its payload;
-    // the searched roots never join another copy onto their paths.
-    assert_eq!(stderr.matches("prompts/missing.md").count(), 2, "{stderr}");
+    let search_explanation = "`prompts/missing.md` was not found under any directory an `@` reference searches:";
+    assert_eq!(stderr.matches(search_explanation).count(), 1, "{stderr}");
     for label in ["Tried:", "magic:", "repository:", "home:", "Cannot resolve"] {
         assert!(!stderr.contains(label), "`{label}` leaked into the `@` miss: {stderr}");
     }
 
     let roots = rendered_search_roots(&stderr, &fixture);
+    assert!(roots.iter().all(|(path, _)| !path.contains("prompts/missing.md")), "{roots:?}");
     let first_user = roots
         .iter()
         .position(|(path, _)| !path.starts_with("home/config/sh"))
@@ -444,13 +440,13 @@ fn absolute_and_bare_misses_keep_their_existing_reports() {
     let (fixture, launch) = stage("prompt-tiers-other-miss", true);
     let absolute = fixture.home().join("missing.md");
     let stderr = compose_failure(&fixture, &launch, absolute.to_str().unwrap());
-    assert!(stderr.contains("■ Error (composition.invalid_file_reference)"), "{stderr}");
+    assert!(stderr.contains("■ Error:") && stderr.contains("(parameters/missing-file)"), "{stderr}");
     assert!(stderr.contains("tried: absolute: `"), "{stderr}");
     assert!(!stderr.contains("an `@` reference searches"), "{stderr}");
 
     // A bare miss still reaches the non-interactive autocomplete gate.
     let stderr = compose_failure(&fixture, &launch, "missing.md");
-    assert!(stderr.contains("autocomplete not available"), "{stderr}");
+    assert!(stderr.contains("(command/invalid-value)") && stderr.contains("autocomplete requires an interactive terminal"), "{stderr}");
     assert!(!stderr.contains("an `@` reference searches"), "{stderr}");
 }
 

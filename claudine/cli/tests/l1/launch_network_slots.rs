@@ -1,8 +1,8 @@
 //! A real run resolves a `$schema` slot that reads a URL under the captured
-//! `permissions.network`, as the dry run judges it (F3, L1): `allow` fetches
-//! and launches, `deny` is the typed `dm.schema.slot_network_denied` refusal
+//! `permissions.network`, as the dry run judges it (F2, L1): `allow` fetches
+//! and launches, `deny` is the typed `schema/not-approved/rejected` refusal
 //! with no request and no launch, and `ask` with no terminal to ask on is
-//! `dm.schema.slot_approval_required`, again with no request and no launch.
+//! `schema/not-approved/non-interactive`, again with no request and no launch.
 //! A refusal is `composition.schema_slot_failed` carrying the slot's own
 //! code, and every refusal Claudine surfaces names a remedy Claudine
 //! supports, never `md`'s `--allow host=HOST`. The pre-launch check and the
@@ -85,14 +85,14 @@ fn assert_launched(server: &Responder, run: &Run) {
     assert!(!run.stderr.contains("unresolved slot"), "{}", run.stderr);
 }
 
-fn assert_refused(server: &Responder, run: &Run, code: &str) {
+fn assert_refused(server: &Responder, run: &Run, code: &str, native_code: &str) {
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert_eq!(run.launches, 0, "{}", run.stderr);
     assert_eq!(server.requests(), 0, "{}", run.stderr);
     assert!(run.stderr.contains(code), "names `{code}`: {}", run.stderr);
     let diagnostic = run.diagnostic.as_ref().expect("a rendered diagnostic");
     assert_eq!(diagnostic["code"], "composition.schema_slot_failed", "{diagnostic:#}");
-    assert_eq!(diagnostic["detail"]["slot_code"], code, "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["slot_code"], native_code, "{diagnostic:#}");
     assert!(!run.stderr.contains("unresolved slot"), "{}", run.stderr);
     assert!(!run.stderr.contains(MD_REMEDY), "a Claudine remedy, not `md`'s: {}", run.stderr);
 }
@@ -106,13 +106,13 @@ fn compose_slot_allow_fetches_and_launches() {
 #[test]
 fn compose_slot_deny_is_the_typed_refusal() {
     let (server, run) = compose_slot("deny");
-    assert_refused(&server, &run, "dm.schema.slot_network_denied");
+    assert_refused(&server, &run, "schema/not-approved/rejected", "dm.schema.slot_network_denied");
 }
 
 #[test]
 fn compose_slot_ask_without_a_terminal_needs_approval() {
     let (server, run) = compose_slot("ask");
-    assert_refused(&server, &run, "dm.schema.slot_approval_required");
+    assert_refused(&server, &run, "schema/not-approved/non-interactive", "dm.schema.slot_approval_required");
 }
 
 /// A positional setter is owned before the template resolves: a slot schema

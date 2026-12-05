@@ -266,7 +266,7 @@ add text to the Markdown body, `prologue:`, or `epilogue:`.
 
 A real run and a dry run show the same entry when they know the same document
 problem. For example, an unclosed expression is
-`■ Error (dm.expression.parse_failure)` with its message, authored location,
+`■ Error (expression/malformed)` with its message, authored location,
 and hint. A known authored source line follows the location, with a caret only
 for a proven column. A setter or task input never borrows an excerpt from the
 document value it replaced. A warning can let a real run launch the provider
@@ -277,7 +277,7 @@ the original typed failure. Continue to match the registered typed code:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.model_required'"
+  - when: "err.code == 'agent/missing'"
     then:
       - info: "Choose a model before retrying this task."
 ```

@@ -152,7 +152,7 @@ fn a_nested_body_stays_empty_with_an_authored_inline_value() {
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.no_executable", "{report:#}");
+    assert_eq!(errors[0]["code"], "sequence/missing", "{report:#}");
     assert_trail(errors[0], &["outer", "inner"]);
     assert_live_refusal(&fixture, "empty");
 }
@@ -166,9 +166,9 @@ fn a_nested_body_reports_its_own_missing_reference() {
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "dm.reference.missing_transclusion");
-    assert_eq!(errors[0]["source"]["line"], 5);
-    assert_eq!(errors[0]["reference"], "./missing-body.md");
+    assert_eq!(errors[0]["code"], "transclude/missing-file");
+    assert_eq!(errors[0]["location"]["line"], 5);
+    assert_eq!(errors[0]["detail"]["reference"], "./missing-body.md");
     assert_trail(errors[0], &["outer", "inner"]);
     assert_live_refusal(&fixture, "missing-body.md");
 }
@@ -353,7 +353,7 @@ fn missing_topic(fixture: &CliProcessFixture, trail: &[&str], live_message: &str
     let report = report(fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.missing_properties", "{report:#}");
+    assert_eq!(errors[0]["code"], "parameters/missing", "{report:#}");
     assert!(errors[0]["message"].as_str().unwrap().contains("topic"), "{report:#}");
     assert_trail(errors[0], trail);
     assert_live_refusal(fixture, live_message);
@@ -362,13 +362,13 @@ fn missing_topic(fixture: &CliProcessFixture, trail: &[&str], live_message: &str
 #[test]
 fn selected_nested_body_requires_ordinary_inputs() {
     let fixture = input_fixture("required-selected", SELECTED, ROWS, "string(required)");
-    missing_topic(&fixture, &["outer", "inner"], "■ Error (dm.schema.missing_required)");
+    missing_topic(&fixture, &["outer", "inner"], "parameters/missing");
 }
 
 #[test]
 fn selected_nested_body_requires_eager_inputs() {
     let fixture = input_fixture("eager-selected", SELECTED, ROWS, "string(required;eager)");
-    missing_topic(&fixture, &["outer", "inner"], "■ Error (dm.schema.missing_required)");
+    missing_topic(&fixture, &["outer", "inner"], "parameters/missing");
 }
 
 #[test]
@@ -415,7 +415,7 @@ fn collision(name: &str, rows: &str) {
     assert_trail(errors[0], &["box"]);
     let message = errors[0]["message"].as_str().unwrap();
     assert!(message.contains("write back") && message.contains("left") && message.contains("right"), "{report:#}");
-    assert_eq!(errors[0]["hint"], COLLISION_HINT, "{report:#}");
+    assert_eq!(errors[0]["detail"]["hint"], COLLISION_HINT, "{report:#}");
     assert_live_refusal(&fixture, "write back");
 }
 
@@ -485,7 +485,7 @@ fn failed_explicit_legs_do_not_claim_implicit_body_write_back() {
     let errors = errors(&report);
     assert_eq!(errors.len(), 2, "{report:#}");
     for (error, leg) in errors.into_iter().zip(["left", "right"]) {
-        assert_eq!(error["code"], "dm.reference.missing_document", "{report:#}");
+        assert_eq!(error["code"], "sequence/missing-file", "{report:#}");
         assert_trail(error, &["box", leg, "lookup"]);
     }
     assert_live_refusal(&fixture, "missing.md");
@@ -499,8 +499,8 @@ const SECOND_PARALLEL: &str = "  - name: second
 ";
 const REGISTER: &str = "  - {name: register, prompt: ./child.md}\n";
 const CAUSE: &str = "finalize:
-  - append_line: [cause.log, '{{ err.code }} {{ err.category }} {{ err.disposition }} {{ err.origin }}']
-  - append_line: [cause.log, '{{ err.msg }}']
+  - append_line: [cause.log, '{{ err.code }} {{ err.type }} {{ err.disposition }} {{ err.origin }}']
+  - append_line: [cause.log, '{{ err.message }}']
 ";
 
 fn competing_writers(
@@ -521,7 +521,7 @@ fn competing_writers(
 }
 
 fn assert_primary(fixture: &CliProcessFixture, primary: &str) -> Output {
-    assert_primary_code(fixture, "composition.failed", primary)
+    assert_primary_code(fixture, "sequence/conflict", primary)
 }
 
 fn assert_primary_code(fixture: &CliProcessFixture, code: &str, primary: &str) -> Output {
@@ -530,10 +530,11 @@ fn assert_primary_code(fixture: &CliProcessFixture, code: &str, primary: &str) -
     let cause = fs::read_to_string(fixture.cwd().join("cause.log"))
         .unwrap_or_else(|error| panic!("missing finalize cause ({error}): {output:?}"));
     let lines: Vec<_> = cause.lines().collect();
-    assert_eq!(lines.len(), 2, "{cause}");
-    let category = code.rsplit_once('.').map_or(code, |(category, _)| category);
+    assert!(lines.len() >= 2, "the finished event message follows its metadata: {cause}");
+    let category = code.split_once('/').map_or(code, |(category, _)| category);
     assert_eq!(lines[0], format!("{code} {category} correctable author"), "{cause}");
-    assert!(lines[1].contains(primary), "expected {primary} in {cause}");
+    let message = lines[1..].join("\n").replace("\\`", "`").replace("\\<", "<");
+    assert!(message.contains(primary), "expected {primary} in {cause}");
     assert_no_launch(fixture, 1);
     output
 }
@@ -544,11 +545,11 @@ fn assert_collisions(fixture: &CliProcessFixture, expected: &[(&[&str], &str, &s
     assert_eq!(errors.len(), expected.len(), "{report:#}");
     for (row, &(trail, file, first, second)) in errors.into_iter().zip(expected) {
         assert_trail(row, trail);
-        let message = row["message"].as_str().unwrap();
+        let message = row["detail"]["reason"].as_str().unwrap();
         for part in ["write back", file, first, second] {
             assert!(message.contains(part), "expected {part} in {message}");
         }
-        assert_eq!(row["hint"], COLLISION_HINT, "{row:#}");
+        assert_eq!(row["detail"]["hint"], COLLISION_HINT, "{row:#}");
     }
 }
 
@@ -601,12 +602,12 @@ fn retired_serial_group_guidance_identifies_nested_sequence() {
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
     let removed = errors[0];
-    assert_eq!(removed["code"], "composition.lifecycle_invalid", "{removed:#}");
-    assert_eq!(removed["source"]["line"], 6, "{removed:#}");
+    assert_eq!(removed["code"], "lifecycle/removed", "{removed:#}");
+    assert_eq!(removed["location"]["line"], 6, "{removed:#}");
     assert_trail(removed, &["second"]);
-    let hint = removed["hint"].as_str().unwrap();
+    let hint = removed["detail"]["hint"].as_str().unwrap();
     assert!(hint.contains("use a nested sequence for ordered work"), "{removed:#}");
-    assert_primary_code(&fixture, "composition.lifecycle_invalid", "removed `execution` grammar");
+    assert_primary_code(&fixture, "lifecycle/removed", "removed `execution` grammar");
 }
 
 #[test]
@@ -712,14 +713,14 @@ fn indent(lines: &str, spaces: usize) -> String {
 
 fn discovery_refusal(name: &str, rows: &str) {
     let fixture = competing_writers(name, rows, true, &[]);
-    assert_primary(&fixture, "prompt file `./absent.md` could not be resolved");
+    assert_primary_code(&fixture, "sequence/missing-file", "prompt file `./absent.md` could not be resolved");
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 2, "{report:#}");
     assert_trail(errors[0], &["box"]);
     assert!(errors[0]["message"].as_str().unwrap().contains("child.md"), "{report:#}");
     assert_trail(errors[1], &["missing"]);
-    assert_eq!(errors[1]["code"], "dm.reference.missing_document", "{report:#}");
+    assert_eq!(errors[1]["code"], "sequence/missing-file", "{report:#}");
 }
 
 const MISSING: &str = "  - {name: missing, prompt: ./absent.md}\n";
@@ -737,9 +738,9 @@ fn later_discovery_refusal_beats_a_deferred_collision() {
 const BROKEN_GROUP: &str = "  - {name: broken, group: {tasks: []}}\n";
 const BROKEN_GROUP_CAUSE: &str = "is invalid: `tasks` must declare at least one task";
 
-fn graph_refusal(name: &str, rows: &str, primary: &str, trails: &[&[&str]]) {
+fn graph_refusal(name: &str, rows: &str, code: &str, primary: &str, trails: &[&[&str]]) {
     let fixture = competing_writers(name, rows, true, &[]);
-    assert_primary(&fixture, primary);
+    assert_primary_code(&fixture, code, primary);
     assert_graph_rows(&fixture, trails);
 }
 
@@ -749,7 +750,7 @@ fn assert_graph_rows(fixture: &CliProcessFixture, trails: &[&[&str]]) {
     assert_eq!(errors.len(), trails.len(), "{report:#}");
     for (row, trail) in errors.into_iter().zip(trails) {
         assert_trail(row, trail);
-        let message = row["message"].as_str().unwrap();
+        let message = row["detail"]["reason"].as_str().unwrap();
         if *trail == ["broken"] {
             assert!(message.contains(BROKEN_GROUP_CAUSE), "{message}");
         } else {
@@ -761,19 +762,19 @@ fn assert_graph_rows(fixture: &CliProcessFixture, trails: &[&[&str]]) {
 #[test]
 fn earlier_deferred_collision_beats_a_later_graph_refusal() {
     graph_refusal("collision-before-graph", &format!("{PARALLEL}{BROKEN_GROUP}{REGISTER}"),
-        "child.md", &[&["box"], &["broken"]]);
+        "sequence/conflict", "child.md", &[&["box"], &["broken"]]);
 }
 
 #[test]
 fn earlier_graph_refusal_beats_a_later_proven_collision() {
     graph_refusal("graph-before-collision", &format!("{BROKEN_GROUP}{PARALLEL}{REGISTER}"),
-        BROKEN_GROUP_CAUSE, &[&["broken"], &["box"]]);
+        "sequence/invalid-type", BROKEN_GROUP_CAUSE, &[&["broken"], &["box"]]);
 }
 
 #[test]
 fn earlier_unregistered_candidate_leaves_the_graph_refusal_primary() {
     graph_refusal("unregistered-before-graph", &format!("{PARALLEL}{BROKEN_GROUP}"),
-        BROKEN_GROUP_CAUSE, &[&["broken"]]);
+        "sequence/invalid-type", BROKEN_GROUP_CAUSE, &[&["broken"]]);
 }
 
 #[test]
@@ -866,7 +867,7 @@ fn assert_registration_report(fixture: &CliProcessFixture, refusal: &str, has_fi
 fn a_rejected_group_cannot_register_the_earlier_write_back() {
     let registering = "  - {name: registering, group: {max_parallel: 0, tasks: [{name: writer, prompt: ./child.md}]}}\n";
     let fixture = competing_writers("rejected-group-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_primary(&fixture, "max_parallel");
+    assert_primary_code(&fixture, "sequence/invalid-type", "max_parallel");
     assert_registration_report(&fixture, "max_parallel", false);
 }
 
@@ -875,11 +876,11 @@ fn a_group_with_a_failed_start_cannot_register_the_earlier_write_back() {
     let registering = "  - name: registering
     group:
       start:
-        - shell: 'echo {{ err.msg }}'
+        - shell: 'echo {{ err.message }}'
       tasks: [{name: writer, prompt: ./child.md}]
 ";
     let fixture = competing_writers("group-start-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_primary(&fixture, "err");
+    assert_primary_code(&fixture, "expression/not-allowed", "err");
     assert_registration_report(&fixture, "err", false);
 }
 
@@ -889,19 +890,6 @@ const REGISTER_GROUP: &str = "  - name: registering
       tasks: [{name: writer, prompt: ./child.md}]
 ";
 
-fn registration_admission(
-    name: &str,
-    rows: &str,
-    files: &[(&str, String)],
-    refusal: &str,
-    refusal_trail: &[&str],
-    primary: &str,
-    has_first: bool,
-) {
-    registration_admission_coded(name, rows, files, "composition.failed", refusal, refusal_trail, primary, has_first);
-}
-
-/// [`registration_admission`] whose primary failure carries `code`.
 #[allow(clippy::too_many_arguments)]
 fn registration_admission_coded(
     name: &str,
@@ -924,7 +912,7 @@ fn registration_admission_coded(
         if let Some(file) = refusal_trail.last().filter(|label| label.ends_with(".yaml")) {
             let leaf = row["trail"].as_array().unwrap().last().unwrap();
             assert!(leaf["property"].as_str().is_some_and(|path| path.ends_with(refusal)), "{row:#}");
-            let source = leaf["source"]["file"].as_str().map(std::path::Path::new)
+            let source = leaf["file"].as_str().map(std::path::Path::new)
                 .and_then(|path| path.file_name()).and_then(|name| name.to_str());
             assert_eq!(source, Some(*file), "{row:#}");
         }
@@ -932,10 +920,10 @@ fn registration_admission_coded(
 }
 
 macro_rules! registration_admission_cases {
-    ($($name:ident: $rows:expr, $files:expr => $refusal:expr, $trail:expr, $primary:expr, $has_first:expr;)*) => {$(
+    ($($name:ident: $rows:expr, $files:expr => $code:literal, $refusal:expr, $trail:expr, $primary:expr, $has_first:expr;)*) => {$(
         #[test]
         fn $name() {
-            registration_admission(stringify!($name), &$rows, &$files, $refusal, $trail, $primary, $has_first);
+            registration_admission_coded(stringify!($name), &$rows, &$files, $code, $refusal, $trail, $primary, $has_first);
         }
     )*};
 }
@@ -943,73 +931,73 @@ macro_rules! registration_admission_cases {
 registration_admission_cases! {
     valid_group_registers_earlier_candidate:
         format!("{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("0", "1")), []
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     empty_null_group_capacity_is_unlimited:
         format!("{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("0", "")), []
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     reserved_group_variable_does_not_register:
         format!("{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("max_parallel: 0", "variables: {legs: x}")), []
-        => "variables.legs", &["registering"], "variables.legs", false;
+        => "sequence/invalid-type", "variables.legs", &["registering"], "variables.legs", false;
     graph_refusal_before_groups_stays_primary:
         format!("{REGISTER_GROUP}{PARALLEL}{SECOND_PARALLEL}"), []
-        => "max_parallel", &["registering"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["registering"], "max_parallel", false;
     later_rejected_registration_leaves_second_group_primary:
         format!("{PARALLEL}{SECOND_PARALLEL}{REGISTER_GROUP}"), []
-        => "max_parallel", &["registering"], "second.md", false;
+        => "sequence/conflict", "max_parallel", &["registering"], "second.md", false;
     independent_registration_after_rejected_group_restores_first_collision:
         format!("{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}{REGISTER}"), []
-        => "max_parallel", &["registering"], "child.md", true;
+        => "sequence/conflict", "max_parallel", &["registering"], "child.md", true;
     unrelated_registration_leaves_second_group_primary:
         format!("{PARALLEL}{SECOND_PARALLEL}{}", REGISTER.replace("./child.md", "./second.md")), []
-        => "", &[], "second.md", false;
+        => "sequence/conflict", "", &[], "second.md", false;
     referenced_registering_group_respects_capacity:
         format!("{PARALLEL}  - {{name: registering, group: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", "kind: group\nname: writer\nmax_parallel: 0\ntasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "max_parallel", &["registering", "register.yaml"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["registering", "register.yaml"], "max_parallel", false;
     admitted_referenced_group_registers:
         format!("{PARALLEL}  - {{name: registering, group: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", "kind: group\nname: writer\nmax_parallel: 1\ntasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     rejected_selected_catalog_group_does_not_register:
         format!("{PARALLEL}  - {{name: registering, group: writer@./groups.yaml}}\n{SECOND_PARALLEL}"),
         [("groups.yaml", "kind: group-catalog\ngroups:\n  - name: other\n    tasks: [{name: writer, prompt: ./child.md}]\n  - name: writer\n    max_parallel: 0\n    tasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "max_parallel", &["registering", "groups.yaml"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["registering", "groups.yaml"], "max_parallel", false;
     admitted_selected_catalog_group_registers:
         format!("{PARALLEL}  - {{name: registering, group: writer@./groups.yaml}}\n{SECOND_PARALLEL}"),
         [("groups.yaml", "kind: group-catalog\ngroups:\n  - name: writer\n    max_parallel: 1\n    tasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     rejected_standalone_task_group_does_not_register:
         format!("{PARALLEL}  - {{name: enclosing, task: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", "kind: task\ngroup:\n  max_parallel: 0\n  tasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "max_parallel", &["enclosing", "register.yaml"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["enclosing", "register.yaml"], "max_parallel", false;
     rejected_group_of_referenced_sequence_does_not_register:
         format!("{PARALLEL}  - {{name: enclosing, sequence: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", format!("kind: sequence\nsequence:\n{REGISTER_GROUP}"))]
-        => "max_parallel", &["enclosing", "registering"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["enclosing", "registering"], "max_parallel", false;
     rejected_group_of_inline_sequence_does_not_register:
         format!("{PARALLEL}  - name: enclosing\n    sequence:\n{}{SECOND_PARALLEL}", indent(REGISTER_GROUP, 4)), []
-        => "max_parallel", &["enclosing", "registering"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["enclosing", "registering"], "max_parallel", false;
     rejected_group_of_group_leg_does_not_register:
         format!("{PARALLEL}  - name: enclosing\n    group:\n      tasks:\n{}{SECOND_PARALLEL}", indent(REGISTER_GROUP, 6)), []
-        => "max_parallel", &["enclosing", "registering"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["enclosing", "registering"], "max_parallel", false;
     rejected_group_from_selected_rows_does_not_register:
         String::new(),
         [("seq.yaml", workflow(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"))),
          ("steps.yaml", format!("rows:\n{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}"))]
-        => "max_parallel", &["registering"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["registering"], "max_parallel", false;
     rejected_group_from_whole_root_reference_does_not_register:
         String::new(),
         [("seq.yaml", workflow(&format!("sequence: './steps.yaml'\n{CAUSE}"))),
          ("steps.yaml", format!("kind: sequence\nsequence:\n{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}"))]
-        => "max_parallel", &["registering"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["registering"], "max_parallel", false;
     rejected_group_from_expression_rows_does_not_register:
         String::new(),
         [("seq.yaml", workflow(&format!("rows:\n{PARALLEL}{REGISTER_GROUP}{SECOND_PARALLEL}sequence: '{{{{ rows }}}}'\n{CAUSE}")))]
-        => "max_parallel", &["registering"], "max_parallel", false;
+        => "sequence/invalid-type", "max_parallel", &["registering"], "max_parallel", false;
     valid_group_from_expression_rows_registers:
         String::new(),
         [("seq.yaml", workflow(&format!("rows:\n{PARALLEL}{}{SECOND_PARALLEL}sequence: '{{{{ rows }}}}'\n{CAUSE}", REGISTER_GROUP.replace("0", "1"))))]
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
 }
 
 macro_rules! rejected_leg_names {
@@ -1018,7 +1006,7 @@ macro_rules! rejected_leg_names {
         fn $name() {
             let group = format!("  - name: registering\n    group:\n      tasks:\n        - {{{}prompt: ./child.md}}\n", $field);
             let fixture = competing_writers(stringify!($name), &format!("{PARALLEL}{group}{SECOND_PARALLEL}"), true, &[]);
-            assert_primary(&fixture, "non-empty string");
+            assert_primary_code(&fixture, "sequence/invalid-type", "non-empty string");
             assert_registration_report(&fixture, "non-empty string", false);
         }
     )*};
@@ -1035,37 +1023,37 @@ rejected_leg_names! {
 registration_admission_cases! {
     rejected_duplicate_leg_cannot_register:
         format!("{PARALLEL}  - name: registering\n    group:\n      tasks:\n        - {{name: same, prompt: ./second.md}}\n        - {{name: same, prompt: ./child.md}}\n{SECOND_PARALLEL}"), []
-        => "duplicate leg name", &["registering", "same"], "duplicate leg name", false;
+        => "sequence/invalid-type", "duplicate leg name", &["registering", "same"], "duplicate leg name", false;
     admitted_first_leg_can_register_beside_a_duplicate:
         format!("{PARALLEL}  - name: registering\n    group:\n      tasks:\n        - {{name: same, prompt: ./child.md}}\n        - {{name: same, prompt: ./second.md}}\n{SECOND_PARALLEL}"), []
-        => "duplicate leg name", &["registering", "same"], "child.md", true;
+        => "sequence/conflict", "duplicate leg name", &["registering", "same"], "child.md", true;
     distinct_leg_names_register_both_prompts:
         format!("{PARALLEL}  - name: registering\n    group:\n      tasks:\n        - {{name: first, prompt: ./second.md}}\n        - {{name: same, prompt: ./child.md}}\n{SECOND_PARALLEL}"), []
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     inline_sequence_without_its_schema_cannot_register:
         format!("{PARALLEL}  - name: registering\n    $schema: ./missing.yaml\n    sequence: [{{name: writer, prompt: ./child.md}}]\n{SECOND_PARALLEL}"), []
-        => "missing.yaml", &["registering"], "missing.yaml", false;
+        => "schema/missing-file", "missing.yaml", &["registering"], "missing.yaml", false;
     inline_sequence_with_a_malformed_schema_cannot_register:
         format!("{PARALLEL}  - name: registering\n    $schema: ./broken.yaml\n    sequence: [{{name: writer, prompt: ./child.md}}]\n{SECOND_PARALLEL}"),
         [("broken.yaml", "required-key: 'string(invalid('".into())]
-        => "schema", &["registering"], "schema", false;
+        => "schema/malformed", "schema", &["registering"], "schema", false;
     inline_sequence_state_admits_valid_registration_beside_a_refused_row:
         format!("{PARALLEL}  - name: registering\n    $state: {{needed: 'string(required)'}}\n    sequence:\n      - {{name: writer, prompt: ./child.md, needed: yes}}\n      - {{name: sibling, prompt: ./second.md}}\n{SECOND_PARALLEL}"), []
-        => "needed", &["registering", "sibling"], "child.md", true;
+        => "sequence/conflict", "needed", &["registering", "sibling"], "child.md", true;
     inline_sequence_schema_and_state_admit_valid_registration:
         format!("{PARALLEL}  - name: registering\n    $schema: {{tag: 'string'}}\n    $state: {{needed: 'string(required)'}}\n    sequence: [{{name: writer, prompt: ./child.md, needed: yes}}]\n{SECOND_PARALLEL}"), []
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
 }
 
 /// An inline container's `$state` is the shared list renderer's: an
-/// unloadable declaration and a row it refuses carry `dm.list.*` codes.
+/// unloadable declaration and its refused row retain typed classifications.
 #[test]
 fn inline_sequence_without_its_state_cannot_register() {
     registration_admission_coded(
         "inline_sequence_without_its_state_cannot_register",
         &format!("{PARALLEL}  - name: registering\n    $state: ./missing.yaml\n    sequence: [{{name: writer, prompt: ./child.md}}]\n{SECOND_PARALLEL}"),
         &[],
-        "dm.list.invalid_declaration",
+        "schema/missing-file",
         "missing.yaml", &["registering"], "missing.yaml", false,
     );
 }
@@ -1076,7 +1064,7 @@ fn inline_sequence_state_rejects_only_the_invalid_rows_registration() {
         "inline_sequence_state_rejects_only_the_invalid_rows_registration",
         &format!("{PARALLEL}  - name: registering\n    $state: {{needed: 'string(required)'}}\n    sequence:\n      - {{name: writer, prompt: ./child.md}}\n      - {{name: sibling, prompt: ./second.md, needed: yes}}\n{SECOND_PARALLEL}"),
         &[],
-        "dm.list.state",
+        "list/invalid-value",
         "needed", &["registering", "writer"], "needed", false,
     );
 }
@@ -1105,9 +1093,9 @@ fn removed_external_group_grammar_does_not_register() {
     let rows = format!("{PARALLEL}  - {{name: registering, group: ./register.yaml}}\n{SECOND_PARALLEL}");
     let file = "kind: group\nname: writer\nexecution: parallel\ntasks: [{name: writer, prompt: ./child.md}]\n";
     let fixture = competing_writers("removed-group-grammar-collision", &rows, true, &[("register.yaml", file.into())]);
-    assert_primary_code(&fixture, "composition.lifecycle_invalid", "removed `execution` grammar");
+    assert_primary_code(&fixture, "lifecycle/removed", "removed `execution` grammar");
     let report = assert_registration_report(&fixture, "execution", false);
-    let removed = errors(&report).into_iter().find(|row| row["code"] == "dm.schema.removed_key").unwrap();
+    let removed = errors(&report).into_iter().find(|row| row["code"] == "parameters/removed").unwrap();
     assert_trail(removed, &["registering"]);
 }
 
@@ -1115,27 +1103,27 @@ registration_admission_cases! {
     admitted_standalone_task_group_registers:
         format!("{PARALLEL}  - {{name: enclosing, task: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", "kind: task\ngroup:\n  max_parallel: 1\n  tasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     admitted_group_of_referenced_sequence_registers:
         format!("{PARALLEL}  - {{name: enclosing, sequence: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", format!("kind: sequence\nsequence:\n{}", REGISTER_GROUP.replace("0", "1")))]
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     admitted_group_of_inline_sequence_registers:
         format!("{PARALLEL}  - name: enclosing\n    sequence:\n{}{SECOND_PARALLEL}", indent(&REGISTER_GROUP.replace("0", "1"), 4)), []
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     admitted_group_of_group_leg_registers:
         format!("{PARALLEL}  - name: enclosing\n    group:\n      tasks:\n{}{SECOND_PARALLEL}", indent(&REGISTER_GROUP.replace("0", "1"), 6)), []
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     admitted_group_from_selected_rows_registers:
         String::new(),
         [("seq.yaml", workflow(&format!("sequence: './steps.yaml -> rows'\n{CAUSE}"))),
          ("steps.yaml", format!("rows:\n{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("0", "1")))]
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
     admitted_group_from_whole_root_reference_registers:
         String::new(),
         [("seq.yaml", workflow(&format!("sequence: './steps.yaml'\n{CAUSE}"))),
          ("steps.yaml", format!("kind: sequence\nsequence:\n{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("0", "1")))]
-        => "", &[], "child.md", true;
+        => "sequence/conflict", "", &[], "child.md", true;
 }
 
 #[test]
@@ -1147,8 +1135,8 @@ fn inline_sequences_with_invalid_lifecycle_shapes_cannot_register() {
     assert_registration_report(&fixture, "start", false);
 }
 
-const STEP_DATA: &str = "composition.selection_key_as_data";
-const UNRESOLVED_PROVIDER: &str = "composition.provider_unresolved";
+const STEP_DATA: &str = "parameters/invalid-value";
+const UNRESOLVED_PROVIDER: &str = "agent/missing";
 
 fn findings_with_code<'a>(envelope: &'a Value, code: &str) -> Vec<&'a Value> {
     envelope["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == code).collect()
@@ -1160,8 +1148,8 @@ fn selection_data_sites(report: &Value) -> Vec<(&str, &str, u64, u64)> {
         (
             frame["label"].as_str().unwrap(),
             frame["property"].as_str().unwrap(),
-            row["source"]["line"].as_u64().unwrap_or(0),
-            row["source"]["column"].as_u64().unwrap_or(0),
+            row["location"]["line"].as_u64().unwrap_or(0),
+            row["location"]["column"].as_u64().unwrap_or(0),
         )
     }).collect()
 }
@@ -1208,7 +1196,7 @@ fn selection_data_locates_the_referenced_formal_yaml_template() {
     let value = report(&fixture, 1);
     assert!(errors(&value).is_empty(), "{value:#}");
     assert_eq!(selection_data_sites(&value), [("effect", "template.model", 4, 3)]);
-    assert!(findings_with_code(&value, STEP_DATA)[0]["source"]["file"].as_str().unwrap().ends_with("child.yaml"), "{value:#}");
+    assert!(findings_with_code(&value, STEP_DATA)[0]["location"]["file"].as_str().unwrap().ends_with("child.yaml"), "{value:#}");
 }
 
 const PROMPT_SELECTION_TEMPLATE: &str = "template:\n  prompt: ./prompt.md\n  agent: goose\nsequence:\n  - name: supplied\n";
@@ -1249,7 +1237,7 @@ fn selection_data_on_a_prompt_uses_its_own_mapping_and_preserves_a_quoted_model(
         fs::write(fixture.cwd().join("seq.yaml"), source(&format!("    agent: {agent}\n    model: 'vendor: custom'\n"))).unwrap();
         let value = report(&fixture, 1);
         assert!(errors(&value).is_empty(), "{value:#}");
-        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["hint"].as_str().unwrap()).collect();
+        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["detail"]["hint"].as_str().unwrap()).collect();
         assert_eq!(hints, [
             "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
             "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`",
@@ -1266,14 +1254,14 @@ fn selection_data_on_body_points_to_its_document() {
     for agent in ["goose", "'goose'"] {
         fs::write(fixture.cwd().join("seq.md"), root(&format!("    agent: {agent}\n    model: 'custom'\n"))).unwrap();
         let value = report(&fixture, 2);
-        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["hint"].as_str().unwrap()).collect();
+        let hints: Vec<_> = findings_with_code(&value, STEP_DATA).into_iter().map(|row| row["detail"]["hint"].as_str().unwrap()).collect();
         assert_eq!(hints, [
             "to choose the provider, set `agent:` in the frontmatter of the document this step composes",
             "to choose the model, set `model:` in the frontmatter of the document this step composes",
         ]);
         let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
         assert_eq!(unresolved.len(), 1, "{value:#}");
-        assert!(unresolved[0]["hint"].as_str().unwrap().contains("`agent: <provider>` to seq.md"), "{unresolved:?}");
+        assert!(unresolved[0]["detail"]["hint"].as_str().unwrap().contains("`agent: <provider>` to seq.md"), "{unresolved:?}");
     }
     fs::write(fixture.cwd().join("seq.md"), doc("agent: goose\nmodel: 'custom'\nsequence: [{name: body}]\n", BODY)).unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
@@ -1293,7 +1281,7 @@ fn selection_data_on_an_effect_can_be_removed_when_unused() {
         for (offset, key) in ["agent", "model"].into_iter().enumerate() {
             let row = rows[index * 2 + offset];
             assert_trail(row, &[label]);
-            assert_eq!(row["hint"], format!("remove `{key}:` if the sequence does not read `seq.{key}`"));
+            assert_eq!(row["detail"]["hint"], format!("remove `{key}:` if the sequence does not read `seq.{key}`"));
         }
     }
     fs::write(fixture.cwd().join("seq.yaml"), source("")).unwrap();
@@ -1337,7 +1325,7 @@ fn selection_data_on_containers_points_to_the_child_prompt() {
         for (offset, (noun, key)) in [("provider", "agent"), ("model", "model")].into_iter().enumerate() {
             let row = rows[index * 2 + offset];
             assert_trail(row, &[label]);
-            assert_eq!(row["hint"], format!("to choose the {noun}, put `{key}:` in the `with:` of the child prompt task that needs it"));
+            assert_eq!(row["detail"]["hint"], format!("to choose the {noun}, put `{key}:` in the `with:` of the child prompt task that needs it"));
         }
     }
     let overlay = ", with: {agent: goose, model: custom}";
@@ -1365,13 +1353,13 @@ fn a_referenced_prompt_uses_the_terminal_task_file_in_all_reports() {
     let rows = findings_with_code(&value, STEP_DATA);
     assert_eq!(rows.len(), 2, "{value:#}");
     assert_trail(rows[0], &["ask"]);
-    assert_eq!(rows[0]["source"]["line"], 5);
-    assert_eq!(rows[0]["source"]["column"], 5);
-    assert_eq!(rows[0]["hint"], format!("to choose the provider, set `agent:` in {location}"));
-    assert_eq!(rows[1]["hint"], format!("to choose the model, set `model:` in {location}"));
+    assert_eq!(rows[0]["location"]["line"], 5);
+    assert_eq!(rows[0]["location"]["column"], 5);
+    assert_eq!(rows[0]["detail"]["hint"], format!("to choose the provider, set `agent:` in {location}"));
+    assert_eq!(rows[1]["detail"]["hint"], format!("to choose the model, set `model:` in {location}"));
     let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(unresolved.len(), 1, "{value:#}");
-    assert_eq!(unresolved[0]["hint"], format!("move `agent:` and its value into {location}, or run with `--provider goose`"));
+    assert_eq!(unresolved[0]["detail"]["hint"], format!("move `agent:` and its value into {location}, or run with `--provider goose`"));
     let human = dry(&fixture, &[], 2);
     let human = String::from_utf8_lossy(&human.stderr).split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(human.contains(location), "{human}");
@@ -1423,7 +1411,7 @@ fn an_unreadable_task_reference_offers_no_prompt_mapping() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, STEP_DATA);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
+    assert_eq!(rows[0]["detail"]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
     assert_eq!(errors(&value).len(), 1, "{value:#}");
 }
 
@@ -1437,7 +1425,7 @@ fn a_prompt_file_accepts_the_suggested_provider_flag_or_its_own_mapping() {
     let value = report(&fixture, 2);
     let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(unresolved.len(), 1, "{value:#}");
-    assert!(unresolved[0]["hint"].as_str().unwrap().ends_with("`--provider goose`"), "{value:#}");
+    assert!(unresolved[0]["detail"]["hint"].as_str().unwrap().ends_with("`--provider goose`"), "{value:#}");
     let explicit = dry(&fixture, &["--json", "--provider", "goose"], 1);
     let explicit: Value = serde_json::from_slice(&explicit.stdout).unwrap();
     assert!(errors(&explicit).is_empty(), "{explicit:#}");
@@ -1456,8 +1444,8 @@ fn a_referenced_effect_has_no_prompt_mapping() {
     let value = report(&fixture, 1);
     let rows = findings_with_code(&value, STEP_DATA);
     assert_eq!(rows.len(), 2, "{value:#}");
-    assert_eq!(rows[0]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
-    assert_eq!(rows[1]["hint"], "remove `model:` if the sequence does not read `seq.model`");
+    assert_eq!(rows[0]["detail"]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
+    assert_eq!(rows[1]["detail"]["hint"], "remove `model:` if the sequence does not read `seq.model`");
     fs::write(fixture.cwd().join("seq.yaml"), "sequence: [{name: ask, task: ./review.yaml}]\n").unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
@@ -1472,12 +1460,12 @@ fn a_provider_repair_does_not_recommend_moving_an_invalid_value() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
+    assert_eq!(rows[0]["detail"]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
     fs::write(fixture.cwd().join("seq.yaml"), source("goose")).unwrap();
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["hint"], "move `agent:` and its value into the task's `with:`, or run with `--provider goose`");
+    assert_eq!(rows[0]["detail"]["hint"], "move `agent:` and its value into the task's `with:`, or run with `--provider goose`");
 }
 
 #[test]
@@ -1490,7 +1478,7 @@ fn an_ambiguous_task_provider_list_must_be_resolved_at_its_source() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["hint"], "set with.agent to one installed provider");
+    assert_eq!(rows[0]["detail"]["hint"], "set with.agent to one installed provider");
     let output = dry(&fixture, &["--json", "--provider", "goose"], 2);
     let with_fallback: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(findings_with_code(&with_fallback, UNRESOLVED_PROVIDER).len(), 1);
@@ -1506,10 +1494,10 @@ fn a_referenced_with_value_is_located_at_its_own_file() {
         ("prompt.md", "Hi.\n".into()),
     ]);
     let value = report(&fixture, 2);
-    let rows = findings_with_code(&value, "composition.lifecycle_invalid");
+    let rows = findings_with_code(&value, "parameters/invalid-value");
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert!(rows[0]["source"]["file"].as_str().unwrap().ends_with("review.yaml"), "{value:#}");
-    assert_eq!(rows[0]["source"]["line"], 4);
+    assert!(rows[0]["location"]["file"].as_str().unwrap().ends_with("review.yaml"), "{value:#}");
+    assert_eq!(rows[0]["location"]["line"], 4);
     assert_trail(rows[0], &["ask"]);
     fs::write(fixture.cwd().join("review.yaml"), "kind: task\nprompt: ./prompt.md\nwith: {timeout: 30s}\n").unwrap();
     assert!(errors(&report(&fixture, 0)).is_empty());
@@ -1527,9 +1515,9 @@ macro_rules! selection_data_file_cases {
             let rows = findings_with_code(&value, STEP_DATA);
             assert_eq!(rows.len(), 1, "{value:#}");
             let row = rows[0];
-            assert_eq!(row["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
-            assert!(row["source"]["file"].as_str().unwrap().ends_with($file), "{row:#}");
-            assert_eq!(row["source"]["line"], $line, "{row:#}");
+            assert_eq!(row["detail"]["hint"], "remove `agent:` if the sequence does not read `seq.agent`");
+            assert!(row["location"]["file"].as_str().unwrap().ends_with($file), "{row:#}");
+            assert_eq!(row["location"]["line"], $line, "{row:#}");
             assert_trail(row, &["outer", "row"]);
         }
     )*};
@@ -1551,7 +1539,7 @@ fn a_step_provider_hint_only_names_a_runnable_provider() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
+    assert_eq!(rows[0]["detail"]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
     let output = dry(&fixture, &["--json", "--provider", "goose"], 1);
     let fixed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(errors(&fixed).is_empty(), "{fixed:#}");

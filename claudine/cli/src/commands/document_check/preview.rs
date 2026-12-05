@@ -239,9 +239,9 @@ impl Check {
         };
         self.push_row(
             task.subject,
-            Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
+            classified(Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
                 .with_source(source)
-                .with_trail(task.trail.clone()),
+                .with_trail(task.trail.clone()), "body/empty", serde_json::json!({})),
         );
     }
 

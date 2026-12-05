@@ -9,13 +9,18 @@ task draft (sequence[0])
   ┃ this task has no executable, so it composes the body of review.md
 
 task test (sequence[1])
-  ■ Error (composition.markdown_row_action)
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ The sequence uses an option or target form its executable does not support.
+  ┃
   ┃ Markdown sequence declares a `shell` action on row 2 (test)
   ┃
-  ┃ review.md:6:5
+  ┃ Remove the option or use a supported executable and target form.
   ┃
-  ┃ hint: Move the action to a YAML sequence task and use a prompt task to call
-  ┃ this Markdown document.
+  ┃ Move the action to a YAML sequence task and use a prompt task to call this
+  ┃ Markdown document.
+  ┃
+  ┃ review.md:6:5
 
   ℹ not checked: command (the task could not be read)
 

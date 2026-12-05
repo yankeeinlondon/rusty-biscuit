@@ -195,6 +195,7 @@ exit 0
         .args(["qwen", "--approval-mode", "yolo", "--", "-p", "hi"])
         .assert()
         .code(1)
+        .stderr(contains("command/invalid-value"))
         .stderr(contains("do not pass"))
         .stderr(contains("--approval-mode yolo"))
         .stderr(contains("--yolo"));

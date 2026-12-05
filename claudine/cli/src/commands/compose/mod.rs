@@ -25,7 +25,7 @@ use claudine::composition::{
 };
 use claudine::provider::Provider;
 use claudine::system_prompt::SystemPromptArgs;
-use color_eyre::eyre::{Result, WrapErr};
+use color_eyre::eyre::Result;
 
 use crate::provider_values::provider_value_parser;
 
@@ -40,7 +40,7 @@ mod setters;
 
 #[cfg(test)]
 pub(crate) use setters::merge_set_overrides;
-pub(crate) use setters::{has_setters_beyond_selection_flags, json_type_name, parse_composition_positionals, project_caller_flags};
+pub(crate) use setters::{CallerSetterError, has_setters_beyond_selection_flags, json_type_name, parse_composition_positionals, project_caller_flags};
 pub(crate) use loop_run::{TriggerWarningDrain, emit_compose_warnings, emit_trigger_warnings};
 
 /// The invocation document's declaration, before optional schema cleanup or
@@ -333,6 +333,24 @@ impl From<OnRateLimitArg> for claudine::composition::OnRateLimit {
     }
 }
 
+/// A caller's duration has no authored file position, unlike harness frontmatter.
+#[derive(Debug, thiserror::Error)]
+#[error("invalid {option} value: {source}")]
+pub(crate) struct DurationFlagError {
+    pub(crate) option: &'static str,
+    pub(crate) value: String,
+    #[source]
+    source: claudine::harness::HarnessError,
+}
+
+pub(crate) fn parse_duration_flag(raw: &str, option: &'static str, allow_zero: bool) -> std::result::Result<std::time::Duration, DurationFlagError> {
+    let synthetic = format!("<{option}>");
+    let path = std::path::Path::new(&synthetic);
+    let parsed = if allow_zero { claudine::harness::parse_timeout_allow_zero(raw, path) }
+        else { claudine::harness::parse_timeout(raw, path) };
+    parsed.map_err(|source| DurationFlagError { option, value: raw.to_string(), source })
+}
+
 impl SharedComposeArgs {
     pub(crate) fn excluded(&self) -> BTreeSet<Provider> {
         self.exclude.iter().copied().collect()
@@ -352,9 +370,7 @@ impl SharedComposeArgs {
     pub(crate) fn step_timeout_secs(&self) -> Result<Option<u64>> {
         match self.step_timeout.as_deref() {
             Some(raw) => {
-                let duration =
-                    claudine::harness::parse_timeout(raw, std::path::Path::new("<--step-timeout>"))
-                        .wrap_err("invalid --step-timeout value")?;
+                let duration = parse_duration_flag(raw, "--step-timeout", false)?;
                 Ok(Some(duration.as_secs()))
             }
             None => Ok(None),
@@ -371,11 +387,7 @@ impl SharedComposeArgs {
     pub(crate) fn stall_timeout_secs(&self) -> Result<Option<u64>> {
         match self.stall_timeout.as_deref() {
             Some(raw) => {
-                let duration = claudine::harness::parse_timeout_allow_zero(
-                    raw,
-                    std::path::Path::new("<--stall-timeout>"),
-                )
-                .wrap_err("invalid --stall-timeout value")?;
+                let duration = parse_duration_flag(raw, "--stall-timeout", true)?;
                 Ok(Some(duration.as_secs()))
             }
             None => Ok(None),
@@ -386,20 +398,13 @@ impl SharedComposeArgs {
     /// `--stall-timeout` whose value the duration grammar rejects, in the
     /// order `compose`, `inline-compose`, and `sequence` check them before
     /// they start. The dry run reports it.
-    pub(crate) fn invalid_duration_flag(&self) -> Option<claudine::harness::HarnessError> {
-        let flag = |raw: Option<&str>, flag: &str, allow_zero: bool| {
-            let raw = raw?;
-            let path = std::path::Path::new(flag);
-            let parsed = if allow_zero {
-                claudine::harness::parse_timeout_allow_zero(raw, path)
-            } else {
-                claudine::harness::parse_timeout(raw, path)
-            };
-            parsed.err()
+    pub(crate) fn invalid_duration_flag(&self) -> Option<DurationFlagError> {
+        let flag = |raw: Option<&str>, option: &'static str, allow_zero: bool| {
+            parse_duration_flag(raw?, option, allow_zero).err()
         };
-        flag(self.timeout.as_deref(), "<--timeout>", false)
-            .or_else(|| flag(self.step_timeout.as_deref(), "<--step-timeout>", false))
-            .or_else(|| flag(self.stall_timeout.as_deref(), "<--stall-timeout>", true))
+        flag(self.timeout.as_deref(), "--timeout", false)
+            .or_else(|| flag(self.step_timeout.as_deref(), "--step-timeout", false))
+            .or_else(|| flag(self.stall_timeout.as_deref(), "--stall-timeout", true))
     }
 
     /// Resolve the session interactivity from CLI flags and frontmatter.

@@ -298,10 +298,8 @@ fn set_is_visible_to_a_later_event_and_writes_no_file() {
 }
 
 /// A `set` targeting a reserved root key fails the run before the provider
-/// launches. The refusal's typed message is asserted at the unit level
-/// (`executor::tests::runtime_set`); the setup-phase surface here is the
-/// existing generic `lifecycle start failed`, shared with every other
-/// setup-stack side-effect failure.
+/// launches. The classified entry retains the typed reserved-key refusal
+/// alongside the failed lifecycle outcome.
 #[test]
 fn set_targeting_a_reserved_key_fails_the_run_before_launch() {
     let fixture = CliProcessFixture::named("composition-outputs");
@@ -330,9 +328,11 @@ fn set_targeting_a_reserved_key_fails_the_run_before_launch() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("lifecycle start failed"),
+        stderr.contains("(lifecycle/failed)") && stderr.contains("`seq` is reserved and cannot be written by `set`"),
         "the setup stack must fail the run; stderr:\n{stderr}"
     );
+    assert_eq!(stderr.matches("(lifecycle/failed)").count(), 1, "{stderr}");
+    assert!(stderr.contains("lifecycle start failed"), "the failed phase remains visible: {stderr}");
     assert!(!witness.exists(), "no provider may launch after a refused `set`");
 }
 

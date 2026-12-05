@@ -261,7 +261,7 @@ fn a_proxy_to_a_provider_that_types_the_tail_differently_fails_before_its_spawn(
     assert_eq!(launches[0][0], "codex");
     let flat = flat(&stderr);
     assert!(flat.contains("`-c` takes no further value for Claude"), "{stderr}");
-    assert!(!flat.contains("likely caused by the forwarded arguments"), "not a native exit: {stderr}");
+    assert!(!flat.contains("The provider rejected forwarded arguments"), "not a native exit: {stderr}");
 }
 
 // ── Secrets (criteria 9, 28) ──
@@ -315,7 +315,7 @@ fn secrets_reach_the_child_and_no_display_surface() {
     let output = fixture.command().args(with(&[])).output().unwrap();
     let rejected = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(2), "stderr:\n{rejected}");
-    assert_eq!(count(&rejected, "likely caused by the forwarded arguments"), 1, "{rejected}");
+    assert_eq!(count(&rejected, "The provider rejected forwarded arguments"), 1, "{rejected}");
     assert!(rejected.contains("unexpected argument '****' found"), "masked, not dropped: {rejected}");
     // The dry-run check: its report (stderr) and its preview (stdout).
     let output = fixture.command().args(with(&["--dry-run"])).output().unwrap();
@@ -508,7 +508,7 @@ fn count(haystack: &str, needle: &str) -> usize {
     flat(haystack).matches(needle).count()
 }
 
-const CORRELATED: &str = "likely caused by the forwarded arguments";
+const CORRELATED: &str = "The provider rejected forwarded arguments";
 
 #[test]
 fn a_captured_stderr_rejection_is_reported_once_with_its_excerpt() {
@@ -520,7 +520,7 @@ fn a_captured_stderr_rejection_is_reported_once_with_its_excerpt() {
 
     assert_eq!(code, 2, "the provider's exit code is preserved:\n{stderr}");
     assert_eq!(count(&stderr, CORRELATED), 1, "{stderr}");
-    assert_eq!(count(&stderr, "Goose rejected its arguments"), 1, "{stderr}");
+    assert_eq!(count(&stderr, "Provider: Goose; exit code: 2"), 1, "{stderr}");
     assert_eq!(count(&stderr, "forwarded arguments: --bogus."), 1, "{stderr}");
     assert!(!stderr.contains("recogni"), "{stderr}");
     assert_eq!(
@@ -566,7 +566,7 @@ fn a_streamed_stderr_rejection_is_correlated_without_repeating_it() {
     assert_eq!(code, 2, "stderr:\n{stderr}");
     assert_eq!(count(&stderr, CORRELATED), 1, "{stderr}");
     assert_eq!(count(&stderr, "Its own message is shown above."), 1, "{stderr}");
-    let report = &stderr[stderr.find("Agent Error").expect("a report")..];
+    let report = &stderr[stderr.find("■ Error:").expect("a report")..];
     assert!(!report.contains("unexpected argument"), "the report repeats the line:\n{report}");
 }
 

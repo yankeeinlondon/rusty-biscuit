@@ -529,7 +529,7 @@ fn help_opens_no_composition_file() {
         let (code, stdout, stderr) = run_for_help(&fixture, &[subcommand, "missing.md", "--", "--help"]);
         assert_eq!(code, 1, "{subcommand} missing.md -- --help: {stderr}");
         assert!(!stdout.contains(ROOT_HELP), "help after `--` is the provider's: {stdout}");
-        assert!(stderr.contains("CompositionError"), "{stderr}");
+        assert!(stderr.contains("command/invalid-value") && stderr.contains("autocomplete requires an interactive terminal") && stderr.contains("failure: no-match"), "{stderr}");
     }
     assert!(launches(&launch_dir).is_empty(), "a help request launched a provider");
 }

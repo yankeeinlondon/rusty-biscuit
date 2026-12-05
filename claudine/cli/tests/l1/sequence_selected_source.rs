@@ -138,7 +138,7 @@ fn selected_declaration_is_read_before_initialize() {
     let output = run(&fixture, "root.yaml");
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let diagnostic = stderr(&output);
-    assert!(diagnostic.contains("failed its `$schema` check"), "{diagnostic}");
+    assert!(diagnostic.contains("parameters/invalid-value") && diagnostic.contains("greater than the maximum of 0"), "{diagnostic}");
     assert!(diagnostic.contains("items[1]") && diagnostic.contains("tasks.yaml"), "{diagnostic}");
     assert!(!fixture.cwd().join("initialized.trace").exists());
     assert!(!fixture.cwd().join("ran.trace").exists());

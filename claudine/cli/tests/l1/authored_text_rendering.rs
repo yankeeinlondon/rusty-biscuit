@@ -78,8 +78,9 @@ fn diagnostic_quotes_an_underscored_root_exactly() {
         .unwrap();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("`_loop_countx` at ") && stderr.contains("is an undeclared document property"),
-        "the advisory quotes the root verbatim: {stderr}"
+        stderr.contains("Undefined Variable: _loop_countx (interpolate/undefined-untyped)")
+            && stderr.contains("count is {{ _loop_countx }}"),
+        "the entry and authored excerpt retain the root verbatim: {stderr}"
     );
 }
 

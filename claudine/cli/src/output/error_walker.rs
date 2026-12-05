@@ -1,29 +1,9 @@
-//! Top-level cause-chain walker that renders the report for any error
-//! produced by the CLI's subcommands.
-//!
-//! A document failure of `compose`, `inline-compose`, or `sequence` is shown
-//! as log entries ([`emit_document_failure`]): the report records Claudine's
-//! shared mapping
-//! ([`failure_diagnostics`](claudine::composition::report_diagnostics::failure_diagnostics))
-//! gives for it, drawn by Darkmatter's
-//! [`DiagnosticEntry`](darkmatter::findings::DiagnosticEntry), the same
-//! entries a dry run shows. Every other failure keeps its [`BlockError`]
-//! report.
-//!
-//! The walker resolves the **effective diagnostic** through Claudine's shared
-//! [`select_effective_diagnostic`], which is also what builds
-//! [`LifecycleErrorInfo`] and the machine-facing snapshot — so a route cannot
-//! classify one cause while rendering another. Selection composes Claudine's
-//! diagnostic registry with Darkmatter's `as_block_error`. Document entries
-//! use the shared report mapping independently: a specific Darkmatter cause
-//! can speak for a report while the lifecycle keeps its Claudine code.
-//!
-//! If nothing in the chain is renderable, the caller falls back to
-//! `color_eyre`'s default `Debug` output.
+//! CLI delivery of classified occurrences, with the original typed error chain
+//! retained for snapshots and exit policy. Document reports keep their existing
+//! streams and grouping; every classified entry uses the shared LogEntry renderer.
 
 use biscuit_terminal::components::renderable::TerminalRenderable as _;
 use biscuit_terminal::discovery::detection::ColorDepth;
-use biscuit_terminal::errors::BlockError;
 use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::escape_codes::strip_escape_codes;
 use claudine::composition::CompositionError;
@@ -34,22 +14,6 @@ use color_eyre::eyre::Report;
 use darkmatter::findings::{Diagnostic, DiagnosticEntry};
 use std::error::Error as StdError;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-
-/// Whether this process runs a document command (`compose`,
-/// `inline-compose`, `sequence`), whose document failures are log entries.
-/// The shared wrapper engine also runs standalone providers, which keep
-/// their blocks; one process runs one command, so the command decides it.
-static DOCUMENT_RUN: AtomicBool = AtomicBool::new(false);
-
-/// Marks this process as running a document command.
-pub(crate) fn set_document_run() {
-    DOCUMENT_RUN.store(true, Ordering::Relaxed);
-}
-
-fn is_document_run() -> bool {
-    DOCUMENT_RUN.load(Ordering::Relaxed)
-}
 
 /// The context a document command's error carries once its report is on
 /// stderr: the outer renderer writes nothing more for it. The original error
@@ -67,23 +31,36 @@ impl std::fmt::Display for DocumentDiagnosticEmitted {
 /// `records` as log entries for `term`, one blank line apart, with paths
 /// under the launch directory shown relative to it.
 pub(crate) fn document_entries_text(records: &[Diagnostic], term: &Terminal) -> String {
-    let launch_dir = crate::request::snapshot().request_dir().to_path_buf();
+    let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
     let text = records
         .iter()
-        .map(|record| DiagnosticEntry::new(record, Some(&launch_dir)).render(term))
+        .map(|record| match record.event.occurrence() {
+            Some(occurrence) => darkmatter::user_events::presentation::LogEntry::new(occurrence, launch_dir.as_deref())
+                .with_timestamps(true).render(term),
+            None => DiagnosticEntry::new(record, launch_dir.as_deref()).render(term),
+        })
         .collect::<Vec<_>>()
         .join("\n\n");
     if matches!(term.color_depth, ColorDepth::None) { strip_escape_codes(&text) } else { text }
+}
+
+/// Deliver an occurrence already retained by lifecycle handlers.
+pub(crate) fn emit_user_event(occurrence: &darkmatter::user_events::catalog::EventOccurrence, term: &Terminal) {
+    if !occurrence.claim_terminal_delivery() { return; }
+    let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
+    let entry = darkmatter::user_events::presentation::LogEntry::new(occurrence, launch_dir.as_deref()).with_timestamps(true);
+    crate::log::message("");
+    crate::log::message(&entry.render(term));
+    crate::log::message("");
 }
 
 /// Writes `records` to stderr as log entries, through the terminal gate so
 /// they keep their place among the run's other output. Nothing is written
 /// for no records.
 pub(crate) fn emit_document_entries(records: &[Diagnostic]) {
-    if records.is_empty() {
-        return;
-    }
-    let text = document_entries_text(records, &crate::log::stderr_terminal());
+    let records: Vec<_> = records.iter().filter(|record| record.event.occurrence().is_none_or(|event| event.claim_terminal_delivery())).cloned().collect();
+    if records.is_empty() { return; }
+    let text = document_entries_text(&records, &crate::log::stderr_terminal());
     crate::log::message(&text);
     crate::log::message("");
 }
@@ -103,9 +80,10 @@ pub(crate) fn emit_document_failure(report: Report) -> Report {
     let root: &(dyn StdError + 'static) = report.as_ref();
     let term = crate::log::stderr_terminal();
     if let Some(CompositionError::CheckFailed { report: findings, cause }) = find_check_failed(root) {
-        let launch_dir = crate::request::snapshot().request_dir().to_path_buf();
+        let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
         let stopped = cause.to_string();
-        let rendered = crate::commands::document_check::render_preflight_report(findings, Some(&stopped), &term, Some(&launch_dir));
+        for record in findings.diagnostics() { if let Some(event) = record.event.occurrence() { event.claim_terminal_delivery(); } }
+        let rendered = crate::commands::document_check::render_preflight_report(findings, Some(&stopped), &term, launch_dir.as_deref());
         crate::log::message("");
         crate::log::message(rendered.trim_end_matches('\n'));
         crate::log::message("");
@@ -138,41 +116,8 @@ pub(crate) fn document_failure_entries(error: &(dyn StdError + 'static)) -> Opti
 /// record mapping and data output never list directories; terminal delivery
 /// lists the missing reference's siblings once, without opening source text.
 fn terminal_failure_records(error: &(dyn StdError + 'static), context: &ReportContext<'_>) -> Vec<Diagnostic> {
-    use darkmatter::markdown::compose::expression::{ExpressionError, FileRefFailure};
-    use darkmatter::markdown::compose::expression::file_suggestions::{DEFAULT_MAX_SUGGESTIONS, suggest_sibling_files};
     let mut records = failure_diagnostics(error, context);
-    let mut current = Some(error);
-    while let Some(cause) = current {
-        let expression = match cause.downcast_ref::<darkmatter::markdown::MarkdownError>() {
-            Some(darkmatter::markdown::MarkdownError::Interpolation { cause, .. }) => Some(cause.as_ref()),
-            _ => cause.downcast_ref::<ExpressionError>(),
-        };
-        if let Some(diagnostic) = expression.and_then(ExpressionError::file_reference_diagnostic) {
-            if matches!(diagnostic.kind, FileRefFailure::NotFound) {
-                // Only the captured authoring directory is needed to rank
-                // local siblings; missing home or environment anchors cannot
-                // produce a candidate and never trigger new discovery.
-                let captured = biscuit_file::FileResolutionContext::from_snapshot(
-                    diagnostic.cwd.clone(), None, std::collections::HashMap::new(),
-                );
-                if let Ok(reference) = biscuit_file::FileReference::new(&diagnostic.reference)
-                    && let Ok(plan) = reference.candidate_plan(&captured)
-                    && let Some(expected) = plan.first()
-                {
-                    let suggestions = suggest_sibling_files(expected.path(), DEFAULT_MAX_SUGGESTIONS);
-                    if !suggestions.is_empty() {
-                        for record in &mut records {
-                            if record.reference_details.as_ref().and_then(|details| details.reference.as_deref()) == Some(diagnostic.reference.as_str()) {
-                                record.display.notes.push(format!("did you mean: {}", suggestions.join(", ")));
-                            }
-                        }
-                    }
-                }
-            }
-            break;
-        }
-        current = cause.source();
-    }
+    darkmatter::markdown::compose::report_diagnostics::add_terminal_file_suggestions(&mut records, error);
     records
 }
 
@@ -201,6 +146,81 @@ pub(crate) fn document_diagnostic_emitted(report: &Report) -> bool {
     report.downcast_ref::<DocumentDiagnosticEmitted>().is_some()
 }
 
+/// Select a typed CLI refusal before falling through to library-owned failures.
+pub(crate) fn selected_occurrence(root: &(dyn StdError + 'static)) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
+    use darkmatter::user_events::EventOrigin;
+    let mut current = Some(root);
+    while let Some(error) = current {
+        if error.is::<claudine::diagnostics::user_events::CapturedOccurrence>() {
+            // The typed source has already been captured. Use the shared walker
+            // to apply diagnostic priority without projecting that source again.
+            break;
+        }
+        let captured = if let Some(error) = error.downcast_ref::<crate::argv::PartitionError>() {
+            use crate::argv::PartitionError::*;
+            let (code, mut detail, shown) = match error {
+                RemovedSequenceFailFast => ("parameters/removed", serde_json::json!({"property":"--fail-fast", "via":"caller"}), error.clone()),
+                SwitchBeforeFile { subcommand, switch } => {
+                    let option = switch.split('=').next().unwrap_or(switch);
+                    ("command/invalid-value", serde_json::json!({"command":subcommand, "option":option}),
+                        SwitchBeforeFile { subcommand:subcommand.clone(), switch:option.to_string() })
+                }
+                SeparatorBeforeFile { subcommand } => ("command/invalid-value", serde_json::json!({"command":subcommand}), error.clone()),
+                NonUtf8Argument { position } => ("command/invalid-value", serde_json::json!({"position":position}), error.clone()),
+            };
+            detail["reason"] = claudine::secrets::mask_secrets(&shown.to_string()).into_owned().into();
+            Some((code, detail))
+        } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::flags::RetiredCompositionFlag>() {
+            Some(("parameters/removed", serde_json::json!({"reason":error.to_string(), "option":error.flag, "property":error.flag, "via":"caller"})))
+        } else if let Some(error) = error.downcast_ref::<crate::commands::mcp::RepoScopeRequired>() {
+            Some(("command/invalid-value", serde_json::json!({"reason":error.to_string(), "command":error.command, "option":error.option})))
+        } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::flags::WrapperArgumentError>() {
+            return Some(error.occurrence());
+        } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::wrapper_stages::TimeoutModeRefusal>() {
+            use crate::commands::wrap::wrapper_stages::TimeoutModeRefusal;
+            let (TimeoutModeRefusal::Interactive { option } | TimeoutModeRefusal::NonInteractiveRequired { option }) = error;
+            Some(("command/invalid-value", serde_json::json!({"reason":error.to_string(), "option":option})))
+        } else if let Some(error) = error.downcast_ref::<crate::commands::compose::DurationFlagError>() {
+            Some(("command/invalid-value", serde_json::json!({"reason":claudine::secrets::mask_secrets(&error.to_string()).into_owned(), "option":error.option, "value":claudine::secrets::mask_secrets(&error.value).into_owned()})))
+        } else if let Some(error) = error.downcast_ref::<crate::commands::compose::CallerSetterError>() {
+            Some(error.event_detail())
+        } else if let Some(error) = error.downcast_ref::<claudine::composition::ownership::OwnershipError>() {
+            use claudine::composition::ownership::OwnershipError;
+            let mut detail = serde_json::json!({"reason":claudine::secrets::mask_secrets(&error.to_string()).into_owned()});
+            match error {
+                OwnershipError::ReservedArgv => detail["property"] = "argv".into(),
+                OwnershipError::Ambiguous(value) => detail["option"] = value.switch.clone().into(),
+                OwnershipError::ContestedSetter { switch, key } => {
+                    detail["option"] = switch.clone().into();
+                    detail["property"] = key.clone().into();
+                }
+                OwnershipError::Mismatch(_) => {}
+            }
+            Some(("command/invalid-value", detail))
+        } else { error.downcast_ref::<crate::argv::MissingWrapperOptionValue>().map(|error|
+            ("parameters/missing", serde_json::json!({"reason":error.to_string(), "option":error.option, "property":error.option, "via":"caller"}))) };
+        if let Some((code, detail)) = captured {
+            return Some(capture_cli_error(code, detail, EventOrigin::Caller));
+        }
+        current = error.source();
+    }
+    claudine::diagnostics::user_events::selected(root)
+}
+
+pub(crate) fn capture_cli_error(
+    code: &str,
+    detail: serde_json::Value,
+    origin: darkmatter::user_events::EventOrigin,
+) -> darkmatter::user_events::catalog::EventOccurrence {
+    use darkmatter::user_events::{EventDisposition, EventFacts, EventSeverity, catalog::EventOccurrence};
+
+    let mut facts = EventFacts::new(code.parse().expect("registered CLI failure"), detail, EventSeverity::Error, chrono::Utc::now())
+        .expect("typed CLI failure facts");
+    facts.origin = Some(origin);
+    facts.disposition = Some(EventDisposition::Correctable);
+    EventOccurrence::new(facts).expect("CLI failure has action metadata")
+}
+
 /// Try to render `report` as a [`BlockError`] report.
 ///
 /// Returns the rendered string for the diagnostic
@@ -213,16 +233,21 @@ pub(crate) fn try_render_block_report(report: &Report, term: &Terminal) -> Optio
     // A sequence stopped at preflight shows the passive check's report, once,
     // in place of its cause's block; the cause still speaks for `err.*`.
     if let Some(CompositionError::CheckFailed { report, cause }) = find_check_failed(root) {
-        let launch_dir = crate::request::snapshot().request_dir().to_path_buf();
+        let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
         let stopped = cause.to_string();
         return Some(crate::commands::document_check::render_preflight_report(
             report,
             Some(&stopped),
             term,
-            Some(&launch_dir),
+            launch_dir.as_deref(),
         ));
     }
 
+    if let Some(occurrence) = selected_occurrence(root) {
+        let launch_dir = crate::request::captured_snapshot().map(|snapshot| snapshot.request_dir().to_path_buf());
+        return Some(darkmatter::user_events::presentation::LogEntry::new(&occurrence, launch_dir.as_deref())
+            .with_timestamps(true).render(term));
+    }
     let selected = select_effective_diagnostic(root)?;
     let mut out = selected.block_error().report_block_error(term);
 
@@ -258,16 +283,13 @@ pub(crate) fn emit_lifecycle_evaluation_error_early(
     error.already_emitted()
 }
 
-/// A lifecycle evaluation error on stderr: a document run's log entry, or
-/// a standalone provider run's block.
+/// A lifecycle evaluation error on stderr, using the shared classified entry.
 fn emit_evaluation_error(error: &CompositionError, term: &Terminal, document: Option<&Path>) {
+    let records = terminal_failure_records(error, &ReportContext::for_document(document));
+    let records: Vec<_> = records.into_iter().filter(|record| record.event.occurrence().is_none_or(|event| event.claim_terminal_delivery())).collect();
+    if records.is_empty() { return; }
     crate::log::message("");
-    if is_document_run() {
-        let records = terminal_failure_records(error, &ReportContext::for_document(document));
-        emit_document_entries(&records);
-        return;
-    }
-    let rendered = error.report_block_error(term);
+    let rendered = document_entries_text(&records, term);
     crate::log::message(&rendered);
     crate::log::message("");
 }
@@ -288,7 +310,7 @@ pub(crate) fn emit_lifecycle_evaluation_error_block(
     error: CompositionError,
     term: &Terminal,
 ) -> CompositionError {
-    if matches!(error, CompositionError::LifecycleEvaluationError { .. }) {
+    if matches!(error.presented(), CompositionError::LifecycleEvaluationError { .. }) {
         emit_evaluation_error(&error, term, None);
         return error.already_emitted();
     }
@@ -311,7 +333,7 @@ pub(crate) fn evaluation_error_already_emitted(report: &Report) -> bool {
 }
 
 /// The first [`CompositionError::CheckFailed`] in the cause chain.
-fn find_check_failed<'a>(root: &'a (dyn StdError + 'static)) -> Option<&'a CompositionError> {
+pub(crate) fn find_check_failed<'a>(root: &'a (dyn StdError + 'static)) -> Option<&'a CompositionError> {
     let mut current = Some(root);
     while let Some(err) = current {
         if let Some(found @ CompositionError::CheckFailed { .. }) = err.downcast_ref::<CompositionError>() {

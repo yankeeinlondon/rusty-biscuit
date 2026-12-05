@@ -22,9 +22,9 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const REFERENCE: &str = "dm.reference.missing_transclusion";
-const EVALUATION: &str = "dm.expression.evaluation_failure";
-const MISSING_INPUT: &str = "composition.missing_properties";
+const REFERENCE: &str = "transclude/missing-file";
+const EVALUATION: &str = "expression/arguments/invalid-value";
+const MISSING_INPUT: &str = "parameters/missing";
 const NOT_CHECKED: &str = "dm.check.not_checked";
 
 /// The reproduction body: an intro, a broken `::file`, and a failing
@@ -106,7 +106,7 @@ fn inline_compose_reports_the_reference_beside_a_failed_preview() {
     // The input check reads `prompt:` as a frontmatter value and the preview
     // composes it as the body: one failure, kept where it is written.
     assert_eq!(codes, [EVALUATION, REFERENCE]);
-    assert_eq!(rows[0]["source"]["line"], 4, "{rows:?}");
+    assert_eq!(rows[0]["location"]["line"], 4, "{rows:?}");
 
     fs::write(fixture.cwd().join("missing.md"), "Included.\n").unwrap();
     let (code, codes) = check(&fixture, &["inline-compose", "notes.md"]);
@@ -206,8 +206,8 @@ fn a_directive_target_reading_a_command_value_is_the_discovery_refusal() {
     assert_eq!(code, Some(2), "{rows:?}");
     let errors: Vec<&Value> = rows.iter().filter(|row| row["severity"] == "error").collect();
     assert_eq!(errors.len(), 1, "{rows:?}");
-    assert_eq!(errors[0]["code"], "dm.shell.failure", "{rows:?}");
-    assert!(errors[0]["message"].as_str().unwrap().starts_with("dynamic command shape"), "{rows:?}");
+    assert_eq!(errors[0]["code"], "shell/malformed", "{rows:?}");
+    assert!(errors[0]["detail"]["reason"].as_str().unwrap().starts_with("dynamic command shape"), "{rows:?}");
     let real = fixture.command().args(["compose", "doc.md"]).output().unwrap();
     assert_eq!(real.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&real.stderr).contains("dynamic command shape"));
@@ -299,7 +299,7 @@ fn an_empty_body_beside_an_unread_prologue_is_not_proven_empty() {
     fs::write(fixture.cwd().join("task.md"), task("")).unwrap();
     let (code, codes) = check(&fixture, &["sequence", "seq.yaml"]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert!(codes.iter().any(|held| held == "dm.compose.empty_body"), "{codes:?}");
+    assert!(codes.iter().any(|held| held == "body/empty"), "{codes:?}");
 }
 
 /// Phase 1c's probe of a root body step composes it before any task, with
@@ -323,7 +323,7 @@ fn a_root_body_probe_beside_an_unread_prologue_is_not_proven_empty() {
     fs::write(fixture.cwd().join("seq.md"), seq("")).unwrap();
     let (code, codes) = check(&fixture, &["sequence", "seq.md"]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert!(codes.iter().any(|held| held == "dm.compose.empty_body"), "{codes:?}");
+    assert!(codes.iter().any(|held| held == "body/empty"), "{codes:?}");
 }
 
 /// A child's own `ignore_invalid: true` tolerates its broken inclusion as
@@ -339,7 +339,7 @@ fn a_childs_own_ignore_invalid_tolerates_its_inclusion() {
 
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
     assert_eq!(code, Some(1), "{rows:?}");
-    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warning")]));
+    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warn")]));
 
     fs::write(fixture.cwd().join("child.md"), child("")).unwrap();
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
@@ -369,5 +369,5 @@ fn a_child_decides_its_own_ignore_invalid_under_a_tolerant_parent() {
     fs::write(fixture.cwd().join("child.md"), child("ignore_invalid: true\n")).unwrap();
     let (code, rows) = check_rows(&fixture, &["compose", "doc.md"]);
     assert_eq!(code, Some(1), "{rows:?}");
-    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warning")]));
+    assert_eq!(summary(&rows), pairs(&[(REFERENCE, "warn")]));
 }

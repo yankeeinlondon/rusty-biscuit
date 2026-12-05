@@ -1,31 +1,42 @@
 ---
 source: claudine/cli/tests/l1/error_renderer_corpus.rs
+assertion_line: 317
 expression: report
 ---
 real entries:
-■ Warning (composition.optional_dropped)
+■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
+  [TIME]
+┃ "abc" is not of type "number"
+┃
+┃ Correct the indicated input or its declaration; check which source supplied
+┃ the value.
+┃
 ┃ dropped optional schema property `count` (from frontmatter, at pre-
 ┃ validation): "abc" is not of type "number"
+┃ give `count` a value its schema accepts, or remove it
 ┃
 ┃ doc.md:5:8
 ┃ 5 │ count: abc
 ┃   │        ^
-┃
-┃ hint: give `count` a value its schema accepts, or remove it
 
 dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Warning (composition.optional_dropped)
+  ■ Warning: Wrong Type for Parameter: count (parameters/invalid-type)
+    [TIME]
+  ┃ "abc" is not of type "number"
+  ┃
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
+  ┃
   ┃ dropped optional schema property `count` (from frontmatter, at pre-
   ┃ validation): "abc" is not of type "number"
+  ┃ give `count` a value its schema accepts, or remove it
   ┃
   ┃ doc.md:5:8
   ┃ 5 │ count: abc
   ┃   │        ^
-  ┃
-  ┃ hint: give `count` a value its schema accepts, or remove it
 
 doc.md uses Goose model default (provider default)
 
@@ -42,20 +53,30 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.optional_dropped",
-      "severity": "warning",
-      "message": "dropped optional schema property `count` (from frontmatter, at pre-validation): \"abc\" is not of type \"number\"",
-      "source": {
+      "code": "parameters/invalid-type",
+      "type": "parameters",
+      "subtype": "invalid-type",
+      "severity": "warn",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/cwd/doc.md",
         "line": 5,
-        "column": 8,
-        "inserted": false
+        "column": 8
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "give `count` a value its schema accepts, or remove it"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "\"abc\" is not of type \"number\"",
+        "property": "count",
+        "consequence": "dropped",
+        "via": "frontmatter",
+        "certain": true,
+        "hint": "give `count` a value its schema accepts, or remove it"
+      },
+      "title": "Wrong Type for Parameter: count",
+      "message": "\"abc\" is not of type \"number\"\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     }
   ],
   "summary": {

@@ -286,9 +286,9 @@ listing and reads its `null` placeholder. The checker types it `null` too, so
 **A misspelled member stops the run with its own code.** A dotted read of a
 member `current` does not have, such as `current.claudine_pidd`, fails
 instead of rendering empty. Its `err.code` is
-`composition.unknown_current_member`, with the full path in
-`err.detail.path` (`--dry-run` reports such a read in a body or frontmatter
-as `dm.expression.unknown_current_member`, the code the editor shows as you
+`expression/unknown`, with the full path in
+`err.detail.name` and `err.detail.what: member` (`--dry-run` reports such a read in a body or frontmatter
+as `expression/unknown`, the code the editor shows as you
 type). The code and path are the same wherever the read is: a task's
 `when:`, `with:`, `timeout:`, or a group's `variables`; a lifecycle guard
 or action; a `prep` call's `with:` or the document it runs (its body, a
@@ -299,9 +299,9 @@ raised by a task's `when:` guard:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.unknown_current_member'"
+  - when: "err.code == 'expression/unknown'"
     then:
-      - append_line: [run.log, "misspelled {{ err.detail.path }}"]
+      - append_line: [run.log, "misspelled {{ err.detail.name }}"]
 sequence:
   - name: report
     when: "current.claudine_pidd > 0"
@@ -319,9 +319,9 @@ start:
     then:
       - info: "wrapper is running"
 failure:
-  - when: "err.code == 'composition.unknown_current_member'"
+  - when: "err.code == 'expression/unknown'"
     then:
-      - append_line: [run.log, "misspelled {{ err.detail.path }}"]
+      - append_line: [run.log, "misspelled {{ err.detail.name }}"]
 ---
 ```
 

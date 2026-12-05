@@ -1,17 +1,20 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (composition.missing_properties)
+  ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
   ┃ `topic` (string) is required and has no value; a non-interactive run fails
   ┃ here
   ┃
-  ┃ doc.md
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
   ┃
-  ┃ hint: pass `topic=<value>` after the file, or give it a default
+  ┃ pass `topic=<value>` after the file, or give it a default
+  ┃
+  ┃ doc.md
 
 doc.md uses Claude model default (provider default)
 

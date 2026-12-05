@@ -214,7 +214,7 @@ Body.
 
         assert!(!outcome.success, "{reason}: {}", outcome.stderr);
         assert!(outcome.names("argv-recorder {{ word }}"), "{reason}: {}", outcome.stderr);
-        assert!(outcome.stderr.contains("refused before it ran"), "{reason}: {}", outcome.stderr);
+        assert!(outcome.stderr.contains(if reason == "missing" { "parameters/missing" } else { "parameters/invalid-type" }), "{reason}: {}", outcome.stderr);
         assert!(!outcome.stderr.contains("Q7"), "{reason}: the value is never shown: {}", outcome.stderr);
         assert!(document.runs().is_empty(), "{reason}: nothing may run");
 }
@@ -279,7 +279,7 @@ fn the_builtin_blacklist_judges_the_filled_command_after_approval() {
     builtin.whitelist("template git {{ string }}\n");
     let outcome = builtin.run(&[]);
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.names("git {{ sub }}") && outcome.stderr.contains("refused before it ran"), "{}", outcome.stderr);
+    assert!(outcome.names("git {{ sub }}") && outcome.stderr.contains("shell/not-approved/rejected"), "{}", outcome.stderr);
 }
 
 #[test]
@@ -290,7 +290,7 @@ fn an_exclusion_judges_the_filled_command_after_approval() {
     user.whitelist("template argv-recorder {{ string }}\n!exact argv-recorder forbidden\n");
     let outcome = user.run(&[]);
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.names("argv-recorder {{ word }}") && outcome.stderr.contains("refused before it ran"), "{}", outcome.stderr);
+    assert!(outcome.names("argv-recorder {{ word }}") && outcome.stderr.contains("shell/not-approved/non-interactive"), "{}", outcome.stderr);
     assert!(user.runs().is_empty(), "an excluded fill never starts");
 }
 
@@ -319,7 +319,7 @@ fn an_interpreter_target_is_refused_before_it_starts() {
     let outcome = document.run(&[]);
 
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.stderr.contains("refused before it ran"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("shell/malformed"), "{}", outcome.stderr);
     assert!(!marker.exists(), "the interpreter target never ran");
 }
 
@@ -398,7 +398,7 @@ fn a_persisted_broad_shape_keeps_the_current_owner_constraints() {
     document.whitelist(BROAD_SHAPE_WHITELIST);
     let second = document.run(&[]);
     assert!(!second.success, "{}", second.stderr);
-    assert!(second.stderr.contains("refused before it ran"), "{}", second.stderr);
+    assert!(second.stderr.contains("parameters/invalid-type"), "{}", second.stderr);
     assert!(document.runs().is_empty(), "the changed constraint blocks the spawn");
     // Claudine's first-run setup moved the inline block into its own file
     // and pointed `~/.darkmatter.yaml` at it.

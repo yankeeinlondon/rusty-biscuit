@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,20 +8,43 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.inline_interactive_unsupported",
+      "code": "agent/unsupported",
+      "type": "agent",
+      "subtype": "unsupported",
       "severity": "error",
-      "message": "inline-compose in interactive mode (from frontmatter) is not supported for OpenCode; the provider cannot capture the final assistant message",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
         "line": 4,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "run it non-interactively (`--no-interactive`, or `interactive: false`), or choose another provider"
+      "trail": [],
+      "related": [
+        {
+          "file": "/work/doc.md",
+          "line": 4,
+          "column": 1,
+          "note": "interactive: from `interactive`"
+        }
+      ],
+      "detail": {
+        "reason": "inline-compose in interactive mode (from frontmatter) is not supported for OpenCode; the provider cannot capture the final assistant message",
+        "provider": "OpenCode",
+        "source": "frontmatter",
+        "file": "/work/doc.md",
+        "interactive_origin": {
+          "file": "/work/doc.md",
+          "key": "interactive",
+          "line": 4,
+          "column": 1
+        },
+        "certain": true,
+        "hint": "run it non-interactively (`--no-interactive`, or `interactive: false`), or choose another provider"
+      },
+      "title": "Agent Does Not Support This Request",
+      "message": "The selected provider cannot honor this operation or setting.\n\ninline-compose in interactive mode (from frontmatter) is not supported for OpenCode; the provider cannot capture the final assistant message\n\nChoose a compatible setting or provider."
     }
   ],
   "summary": {

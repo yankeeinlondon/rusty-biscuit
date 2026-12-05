@@ -129,20 +129,15 @@ impl Check {
         for pending in unresolved_supplied_files(&root, &records, source.file_resolution_context()) {
             let subject = self.root_subject();
             let code = claudine::diagnostics::as_diagnostic(&pending.error).map_or(INTERNAL_BUG, |known| known.code());
-            let property = match &pending.error {
-                CompositionError::UnresolvedFileReference { property, .. } => property.clone(),
-                _ => continue,
-            };
-            self.sink.push(
-                subject,
-                Diagnostic::actionable(
-                    code,
-                    Severity::Error,
-                    pending.error.to_string(),
-                    format!("pass `{property}=` the file's path; a sequence does not ask which file to use"),
-                )
-                .with_source(DiagnosticSource::file_only(Some(root.resolved_path.clone()))),
-            );
+            let CompositionError::UnresolvedFileReference { property, problem, .. } = &pending.error else { continue };
+            let mut row = Diagnostic::actionable(
+                code,
+                Severity::Error,
+                pending.error.to_string(),
+                format!("pass `{property}=` the file's path; a sequence does not ask which file to use"),
+            ).with_source(DiagnosticSource::file_only(Some(root.resolved_path.clone())));
+            darkmatter::user_events::document_schema::validation_problem(&mut row, problem, true);
+            self.sink.push(subject, row);
         }
     }
 
@@ -181,5 +176,7 @@ fn pending_choice(message: String, candidates: &[String], hint: &str) -> Diagnos
     if candidates.len() > LISTED {
         row = row.with_note(format!("… and {} more", candidates.len() - LISTED));
     }
+    let detail = serde_json::json!({"reason":row.message, "suggestions":candidates, "via":"caller"});
+    darkmatter::user_events::document::attach(&mut row, "parameters/ambiguous", detail, false);
     row
 }

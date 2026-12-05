@@ -34,9 +34,9 @@ fn errors_default_exits_zero_and_lists_representative_codes() {
 
     // Representative codes from across the registry.
     for code in [
-        "cap.plan_limit",
-        "composition.invalid_file_reference",
-        "io.read_failed",
+        "agent/plan-capped",
+        "parameters/missing-file",
+        "system/file/not-readable",
     ] {
         assert!(
             stdout.contains(code),
@@ -45,7 +45,7 @@ fn errors_default_exits_zero_and_lists_representative_codes() {
     }
 
     // Column headers mirror the documented contract.
-    for header in ["Code", "Disposition", "Origin", "Detail"] {
+    for header in ["Code", "Severity", "Detail"] {
         assert!(
             stdout.contains(header),
             "errors report should have `{header}` column; got:\n{stdout}"
@@ -54,8 +54,8 @@ fn errors_default_exits_zero_and_lists_representative_codes() {
 
     // At least one detail field name is surfaced (the `err.detail.*` keys).
     assert!(
-        stdout.contains("reset_at"),
-        "errors report should show the `reset_at` detail field; got:\n{stdout}"
+        stdout.contains("provider"),
+        "errors report should show the `provider` detail field; got:\n{stdout}"
     );
     assert!(
         stdout.contains("reference"),
@@ -77,7 +77,7 @@ fn errors_default_lists_every_code_contiguously() {
         .success();
 
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
-    for code in claudine::diagnostics::CODES.iter().map(|spec| spec.code) {
+    for code in darkmatter::lifecycle::host_profile::builtin_error_codes("claudine").keys() {
         assert!(
             stdout.contains(code),
             "errors report must list `{code}` as a contiguous string; got:\n{stdout}"
@@ -96,7 +96,7 @@ fn errors_default_groups_by_category() {
 
     let stdout = String::from_utf8_lossy(&assert.get_output().stdout);
     // Category headings render as standalone lines (not just code prefixes).
-    for category in ["cap", "composition", "io", "internal"] {
+    for category in ["agent", "parameters", "system", "internal"] {
         assert!(
             stdout
                 .lines()
@@ -123,17 +123,17 @@ fn errors_json_emits_valid_array_with_known_code() {
 
     let plan_limit = array
         .iter()
-        .find(|entry| entry["code"] == "cap.plan_limit")
-        .expect("errors --json must contain cap.plan_limit");
-    assert_eq!(plan_limit["category"], "cap");
-    assert_eq!(plan_limit["disposition"], "throttled");
+        .find(|entry| entry["code"] == "agent/plan-capped")
+        .expect("errors --json must contain agent/plan-capped");
+    assert_eq!(plan_limit["type"], "agent");
+    assert_eq!(plan_limit["subtype"], "plan-capped");
     assert!(
         plan_limit["detail"]
             .as_array()
             .unwrap()
             .iter()
-            .any(|f| f == "reset_at"),
-        "cap.plan_limit detail must carry reset_at; got: {plan_limit}"
+            .any(|f| f == "provider"),
+        "agent/plan-capped detail must carry provider; got: {plan_limit}"
     );
 }
 
@@ -150,7 +150,7 @@ fn errors_json_covers_every_registered_code() {
     let count = parsed.as_array().unwrap().len();
     assert_eq!(
         count,
-        claudine::diagnostics::CODES.len(),
+        darkmatter::lifecycle::host_profile::builtin_error_codes("claudine").len(),
         "errors --json must surface every code in the registry"
     );
 }

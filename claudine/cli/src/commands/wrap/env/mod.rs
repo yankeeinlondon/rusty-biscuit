@@ -99,15 +99,15 @@ pub(crate) fn detect_wrap_startup_or_fallback(
     deferred_warnings: &mut Vec<String>,
 ) -> Result<WrapStartupDetection> {
     let startup = detect_wrap_startup(cwd, capture_git_status)?;
-    if let Some(captured) = startup.invocation.launch_repository().diagnostic().cloned() {
+    if let Some(captured) = startup.invocation.launch_repository().captured_diagnostic() {
         if repo_requested {
-            return Err(claudine::diagnostics::RestoredDiagnostic::new(captured)
+            return Err(captured.clone()
                 .with_context("--repo requires startup repo detection")
                 .into());
         }
         deferred_warnings.push(format!(
             "startup detection failed; continuing without repo/package context: {}",
-            captured.message
+            captured.snapshot().message
         ));
     }
     Ok(startup)

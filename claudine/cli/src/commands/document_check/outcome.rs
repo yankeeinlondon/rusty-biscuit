@@ -51,7 +51,7 @@ impl Outcome {
             None => "Dry run (no commands run)".to_string(),
         };
         let mut out = format!("{title}\n\n");
-        let body = self.report.render_human(&term, &layout);
+        let body = self.report.render_human_with_timestamps(&term, &layout, true);
         if !body.is_empty() {
             out.push_str(&body);
             out.push_str("\n\n");

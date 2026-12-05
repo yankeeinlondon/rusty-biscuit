@@ -6,9 +6,14 @@ expression: "normalize(&stderr, &fixture)"
 Sequence preflight found 1 error and 0 warnings; no task ran
 
 task build (sequence[1])
-  ■ Error (dm.reference.missing_document)
+  ■ Error: Sequence Target Is Missing (sequence/missing-file)    [TIME]
+  ┃ A sequence target document could not be found.
+  ┃
   ┃ the prompt file does not exist
   ┃
+  ┃ Check the written target and make sure the referenced file exists.
+  ┃
+  ┃ create missing-step.md before a real run, or correct the `prompt:` reference
   ┃ prompt: ./missing-step.md
   ┃ resolved to missing-step.md (relative to seq.yaml)
   ┃ failure: no-match
@@ -16,8 +21,5 @@ task build (sequence[1])
   ┃ seq.yaml:6:13
   ┃ 6 │     prompt: ./missing-step.md
   ┃   │             ^
-  ┃
-  ┃ hint: create missing-step.md before a real run, or correct the `prompt:`
-  ┃ reference
 
 The run stopped at: prompt file `./missing-step.md` could not be resolved: file not found

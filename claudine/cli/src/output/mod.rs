@@ -1,18 +1,15 @@
-pub(crate) mod api_errors;
 pub(crate) mod assistant;
 pub(crate) mod error_report;
 pub(crate) mod error_walker;
 pub(crate) mod native_exit;
 pub(crate) mod switches;
 
-pub(crate) use api_errors::try_format_api_error;
 pub(crate) use assistant::{emit_final_message, emit_framed_final_message, write_final_message};
 pub(crate) use switches::{style_cli_switches, truncate_args};
 
 use biscuit_terminal::components::list::UnorderedList;
 use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::{RenderableTerminalContent, TerminalRenderable};
-use biscuit_terminal::components::status::{Status, StatusState, StatusTheme};
 use biscuit_terminal::discovery::eval::strip_ansi_codes;
 use biscuit_terminal::terminal::Terminal;
 use biscuit_terminal::utils::block_constraint::visible_width;
@@ -594,18 +591,10 @@ pub(crate) fn format_session_start(
     .render(&crate::log::terminal())
 }
 
-/// Format a terminal-error `Status` line announcing that the user aborted
-/// the wrapped session with Ctrl+C.
-///
-/// Rendered with the circular failure theme so the icon matches Claudine's
-/// other terminal-error surfaces. Intended for stderr in the wrap command's
-/// `ProcessTermination::Interrupted` short-circuit.
-#[allow(deprecated)]
-pub(crate) fn format_user_interrupt_status() -> String {
-    Status::new("User terminated non-interactive session with CTRL+C")
-        .state(StatusState::Failure)
-        .theme(StatusTheme::Circular)
-        .render(&crate::log::terminal())
+/// Render the interruption occurrence shared with cancelled cleanup.
+pub(crate) fn format_user_interrupt_status(occurrence: &darkmatter::user_events::catalog::EventOccurrence) -> String {
+    darkmatter::user_events::presentation::LogEntry::new(occurrence, None).with_timestamps(true)
+        .render(&crate::log::stderr_terminal())
 }
 
 /// Process-scoped flag set by the loop's `SIGINT` handler when the user
@@ -863,7 +852,10 @@ mod tests {
 
         #[test]
         fn format_user_interrupt_status_renders_failure_icon_and_message() {
-            let rendered = format_user_interrupt_status();
+            let event = claudine::diagnostics::user_events::from_runtime_kind("interrupted", serde_json::json!({
+                "reason":"User terminated non-interactive session with CTRL+C",
+            }), chrono::Utc::now()).unwrap();
+            let rendered = format_user_interrupt_status(&event);
             let plain = strip_escape_codes(&rendered);
             assert!(
                 plain.contains("User terminated non-interactive session with CTRL+C"),
@@ -873,10 +865,7 @@ mod tests {
                 !plain.contains('\u{2192}') && !plain.contains('\u{2190}'),
                 "interrupt status must not reuse tool-call arrows: {plain:?}"
             );
-            assert!(
-                !plain.trim().is_empty(),
-                "rendered status line must not be empty"
-            );
+            assert!(plain.contains("session/interrupted") && plain.contains("■ Error:"), "{plain}");
         }
     }
 }

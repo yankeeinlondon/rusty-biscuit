@@ -664,10 +664,10 @@ fn a_referenced_formal_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
+    assert_eq!(errors[0]["code"], "list/invalid-value", "{report:#}");
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
-            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
+        errors[0]["detail"]["explanation"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
+            && errors[0]["detail"]["property"] == "/sequence/0/rank",
         "the violation must name the row and the failing property: {report:#}"
     );
 }
@@ -735,10 +735,10 @@ fn a_directly_invoked_documents_state_declaration_validates_the_step_state() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "dm.list.state", "{report:#}");
+    assert_eq!(errors[0]["code"], "list/invalid-value", "{report:#}");
     assert!(
-        errors[0]["message"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
-            && errors[0]["message"].as_str().unwrap().contains("at `/sequence/0/rank`"),
+        errors[0]["detail"]["explanation"].as_str().unwrap().contains("row 1 does not satisfy `$state`: \"not-a-number\" is not of type \"number\"")
+            && errors[0]["detail"]["property"] == "/sequence/0/rank",
         "the direct mode must report the same step-state violation the referenced mode does: {report:#}"
     );
 }
@@ -834,8 +834,9 @@ fn an_actionless_markdown_sequence_is_refused_at_its_declaration() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.markdown_sequence_without_action", "{report:#}");
-    assert_eq!(errors[0]["source"]["line"], 2, "{report:#}");
+    assert_eq!(errors[0]["code"], "sequence/missing", "{report:#}");
+    assert_eq!(errors[0]["detail"]["reason"], "Markdown sequence declares no prompt source", "{report:#}");
+    assert_eq!(errors[0]["location"]["line"], 2, "{report:#}");
 }
 
 #[test]
@@ -847,7 +848,7 @@ fn a_yaml_step_without_an_executable_is_refused() {
     assert_eq!(code, 2, "{report:#}");
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.no_executable", "{report:#}");
+    assert_eq!(errors[0]["code"], "sequence/missing", "{report:#}");
 }
 
 // ============================================================================
@@ -1085,10 +1086,10 @@ mod document_inputs {
 
         let (code, report) = check(&workspace, &root, &[]);
         assert_eq!(code, 2, "{report:#}");
-        let missing: Vec<_> = errors(&report).into_iter().filter(|error| error["code"] == "composition.missing_properties").collect();
+        let missing: Vec<_> = errors(&report).into_iter().filter(|error| error["code"] == "parameters/missing").collect();
         assert_eq!(missing.len(), 1, "{report:#}");
-        assert!(missing[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
-        assert!(missing[0]["source"]["file"].as_str().unwrap().ends_with("child.yaml"), "the owning document is named: {report:#}");
+        assert!(missing[0]["detail"]["reason"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
+        assert!(missing[0]["location"]["file"].as_str().unwrap().ends_with("child.yaml"), "the owning document is named: {report:#}");
         assert_eq!(missing[0]["trail"][0]["property"], "sequence[0]", "the referencing task is named: {report:#}");
     }
 
@@ -1120,8 +1121,8 @@ mod document_inputs {
         assert_eq!(code, 2, "{report:#}");
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
-        assert_eq!(errors[0]["code"], "composition.missing_properties", "{report:#}");
-        assert!(errors[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
+        assert_eq!(errors[0]["code"], "parameters/missing", "{report:#}");
+        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
         run(&workspace, &["sequence", "--dry-run", file, "reviewer=ada"], true);
     }
 
@@ -1135,9 +1136,9 @@ mod document_inputs {
         assert_eq!(code, 2, "{report:#}");
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
-        assert_eq!(errors[0]["code"], "composition.missing_properties", "{report:#}");
-        assert!(errors[0]["message"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
-        assert!(errors[0]["source"]["file"].as_str().unwrap().ends_with("empty.yaml"), "{report:#}");
+        assert_eq!(errors[0]["code"], "parameters/missing", "{report:#}");
+        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`reviewer`"), "{report:#}");
+        assert!(errors[0]["location"]["file"].as_str().unwrap().ends_with("empty.yaml"), "{report:#}");
     }
 
     /// The report comes before the root starts: no event action or task runs.
@@ -1186,12 +1187,12 @@ mod document_inputs {
 
         let (_, report) = check(&workspace, &root, &[]);
         assert!(
-            !report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| diagnostic["code"] == "composition.missing_properties"),
+            !report["diagnostics"].as_array().unwrap().iter().any(|diagnostic| diagnostic["code"] == "parameters/missing"),
             "{report:#}"
         );
 
         let stderr = run(&workspace, &["sequence", "--yolo", file], false);
-        assert!(stderr.contains("failed its `$schema` check at `reviewer`"), "{stderr}");
+        assert!(stderr.contains("\"reviewer\" is a required property"), "{stderr}");
         assert!(!stderr.contains("missing properties"), "{stderr}");
         assert!(!workspace.cwd().join("events.log").exists(), "the refused container never started: {stderr}");
     }
@@ -1425,9 +1426,9 @@ mod frozen_complete_reproduction {
         let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
-        assert_eq!(errors[0]["code"], "composition.missing_properties", "not a step-state verdict: {report:#}");
-        assert!(errors[0]["message"].as_str().unwrap().contains("`spec` (file — the specification to complete)"), "{report:#}");
-        assert!(errors[0]["source"]["file"].as_str().unwrap().ends_with("complete.yaml"), "{report:#}");
+        assert_eq!(errors[0]["code"], "parameters/missing", "not a step-state verdict: {report:#}");
+        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`spec` (file — the specification to complete)"), "{report:#}");
+        assert!(errors[0]["location"]["file"].as_str().unwrap().ends_with("complete.yaml"), "{report:#}");
         assert_eq!(repro.launches(), 0, "{report:#}");
     }
 

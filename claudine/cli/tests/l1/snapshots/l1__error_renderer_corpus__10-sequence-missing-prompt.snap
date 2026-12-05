@@ -6,9 +6,14 @@ dry report:
 Dry run of seq.yaml (no commands run)
 
 task build (sequence[1])
-  ■ Error (dm.reference.missing_document)
+  ■ Error: Sequence Target Is Missing (sequence/missing-file)    [TIME]
+  ┃ A sequence target document could not be found.
+  ┃
   ┃ the prompt file does not exist
   ┃
+  ┃ Check the written target and make sure the referenced file exists.
+  ┃
+  ┃ create missing-step.md before a real run, or correct the `prompt:` reference
   ┃ prompt: ./missing-step.md
   ┃ resolved to missing-step.md (relative to seq.yaml)
   ┃ failure: no-match
@@ -16,9 +21,6 @@ task build (sequence[1])
   ┃ seq.yaml:6:13
   ┃ 6 │     prompt: ./missing-step.md
   ┃   │             ^
-  ┃
-  ┃ hint: create missing-step.md before a real run, or correct the `prompt:`
-  ┃ reference
 
   ℹ not checked: provider, inputs (the prompt file could not be read)
 
@@ -37,35 +39,44 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.reference.missing_document",
+      "code": "sequence/missing-file",
+      "type": "sequence",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "the prompt file does not exist",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/cwd/seq.yaml",
         "line": 6,
-        "column": 13,
-        "inserted": false
+        "column": 13
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "prompt:",
-      "reference": "./missing-step.md",
-      "failure": "no-match",
-      "included_via": [],
-      "base": "[ROOT]/cwd/seq.yaml",
-      "resolved": "[ROOT]/cwd/missing-step.md",
-      "hint": "create missing-step.md before a real run, or correct the `prompt:` reference",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "build",
           "property": "sequence[1].prompt"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "the prompt file does not exist",
+        "reference": "./missing-step.md",
+        "property": "prompt:",
+        "failure": "no-match",
+        "certain": false,
+        "hint": "create missing-step.md before a real run, or correct the `prompt:` reference",
+        "reference_details": {
+          "reason": "file not found",
+          "construct": "prompt:",
+          "reference": "./missing-step.md",
+          "failure": "no-match",
+          "base": "[ROOT]/cwd",
+          "resolved": "[ROOT]/cwd/missing-step.md"
+        }
+      },
+      "title": "Sequence Target Is Missing",
+      "message": "A sequence target document could not be found.\n\nthe prompt file does not exist\n\nCheck the written target and make sure the referenced file exists."
     },
     {
       "code": "dm.check.not_checked",

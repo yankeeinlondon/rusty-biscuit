@@ -79,6 +79,11 @@ matching keys from `--set` wherever either is written (`--set` is accepted
 once per command). For `sequence`, reserved per-step overlay keys still win
 over both `--set` and shorthand setters.
 
+Use a JSON5 object with `--set`, such as `--set '{count: 3}'`. Both execution
+and dry runs report malformed text as `command/malformed` and a non-object
+value such as `--set '[]'` as `command/invalid-type`. A positional setter
+without a key, such as `=value`, reports `command/invalid-value`.
+
 ### Provider Argument Forwarding
 
 Any CLI switch Claudine does not own is forwarded to the underlying agent,
@@ -175,7 +180,7 @@ Give `-c` a separate provider value, or put intentional provider arguments after
 The message names the switch, the parameter, and the provider, but never the
 setter's value. Every refusal of this kind, at the first launch or at a later
 `retry`, `proxy`, or `resume` launch, has the code
-`composition.provider_tail_mismatch`, with `err.detail.provider`,
+`agent/unsupported`, with `err.detail.provider`,
 `err.detail.switch`, and `err.detail.reason` (`missing_value`,
 `extra_value`, `too_few_values`, or `attached_only`). `--dry-run` reports it
 as an error entry under the task, because the real run stops there before any
@@ -477,10 +482,10 @@ Steps:
      they started, and the agent can close the form or quote the whole value.
      The whole frontmatter is then parsed again. A duplicate key, bad nesting,
      a missing closing `---`, or anything else outside that repair fails with
-     `CompositionError::InlineAgentFrontmatterRejected` (code
-     `document.invalid_frontmatter`), which names the line and says whether the
-     agent wrote it. Nothing is written, and the rollback below restores the
-     baseline.
+     `output/invalid-value`. A failure handler can read `err.location.file`
+     and any proven `err.location.line`. When the comparison proves that the
+     agent wrote the line, `err.detail.source` is `agent`. The rollback below
+     restores the baseline.
    - The three closure-owned nodes (`prompt`, `hash`, `last_updated`) are
      restored textually from the pre-run snapshot with Darkmatter's
      `restore_properties_text`. One warning is printed per property the agent
@@ -543,7 +548,7 @@ itself, stamps the result with the closure's hash options, and throws the
 result away. Nothing is written.
 
 When the rehearsal fails, the run is refused with
-`CompositionError::InlineBaselineUnstampable` (code `composition.failed`),
+`CompositionError::InlineBaselineUnstampable` (code the typed cause classification),
 rendered under the header *inline baseline not editable* with the document's
 path and Darkmatter's reason. The refusal comes before composition, so:
 
@@ -638,7 +643,7 @@ uncatchable process kill cannot promise rollback and is the documented limit.
 Restoration is silent when it works; the run never claims it put the document
 back. When it fails, the initiating diagnostic still decides the terminal signal,
 the `err.*`, and the exit code, and a typed
-`CompositionError::InlineRollbackFailed` (code `io.write_failed`) renders beside
+`CompositionError::InlineRollbackFailed` (code `system/file/not-writable`) renders beside
 it naming the path and the I/O detail.
 
 Body-change evidence is operation-level for the same reason. Once an attempt
@@ -682,8 +687,8 @@ initialize → launch validation → start → provider → inline closure → v
   in schema declaration order, so both ends of a run look alike. A property that
   is present and valid prints as satisfied, so the author sees the whole schema
   and not only the failures.
-- A failed verdict carries `composition.body_unchanged` (with
-  `err.detail.reason` = `empty` / `unchanged`) or `composition.completion_schema`
+- A failed verdict carries `output/empty`, `output/unchanged` (with
+  `err.detail.reason` = `empty` / `unchanged`) or `output/invalid-value`
   (with `err.detail.properties[]` carrying `property`, `message`, and `kind`),
   fires `failure` **before** `success` can run, and enters ordinary recovery:
   `retry`, `resume`, and `proxy` recover it exactly as they recover a provider
@@ -924,7 +929,7 @@ grouped `not checked` lines, and summary. For example, an unclosed expression
 in a prompt produces:
 
 ```text
-■ Error (dm.expression.parse_failure)
+■ Error (expression/malformed)
 ┃ interpolation of `upper(name` failed: parse error: Expected ')', found
 ┃ '<EOF>' at position 10
 ┃
@@ -951,7 +956,7 @@ the wider frontmatter appendix on document-command failures; legacy library
 
 The report code is separate from the typed failure a lifecycle handler
 receives. For example, a wrapped expression failure can show
-`dm.expression.parse_failure` while `err.code` keeps its existing Claudine
+`expression/malformed` while `err.code` keeps its existing Claudine
 code. Match the typed code in `when:`, never the terminal message. See
 [Error architecture](error-architecture.md#findings-one-record-for-a-report)
 for the mapping and an example selector.
@@ -973,7 +978,7 @@ A failure the document tolerates, such as a missing `::file` target under
 resolution evidence, and remedy. The real run can continue and launch the
 provider; a dry run retains its warning verdict and starts nothing.
 
-A schema trigger skipped as invalid is one `dm.schema.invalid_trigger`
+A schema trigger skipped as invalid is one the typed cause classification
 warning entry per trigger, once per invocation even though loops, retries,
 and repeated schema checks discover it again. It is also suppressed by
 `--silent`. See [When a trigger is invalid](schemas.md#when-a-trigger-is-invalid).
@@ -1051,22 +1056,23 @@ in `~/.config/opencode/opencode.jsonc`. A malformed candidate produces
 `config.provider_default_unreadable` once per source while lookup continues.
 When the lookup and the other sources yield no model, including a native
 option such as `-- --model=opencode/model`, the run reports
-`composition.model_required`.
+`agent/missing`.
 
-Its block (`OpenCode needs a model`) keeps those methods and, when the
-document's `agent` chose the provider, names that key at its line and
-column; its last line is the fix the dry run's row gives too:
+The entry lists ways to supply a model. If the prompt selected the
+provider with `agent`, its authored location identifies that key:
 
 ```text
-⤫ CompositionError: OpenCode needs a model
+■ Error: Agent Selection Is Missing (agent/missing)
 ┃ …
-┃ provider: from `agent` at plan.md:2:1
-┃
+┃ OpenCode needs a model in a non-interactive run, and none was found
+┃ …
 ┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
 ┃ frontmatter
+┃
+┃ plan.md:2:1: provider: from `agent`
 ```
 
-The refusal's code is `composition.model_required`, with the provider's
+The refusal's code is `agent/missing`, with the provider's
 display name in `err.detail.provider`. A sequence task that meets it fails
 with the same code, so a `failure` handler can react to it; see
 [Sequences — a task that cannot launch](flow-control/sequences.md#a-task-that-cannot-launch).
@@ -1079,7 +1085,7 @@ provider and model flags supply `fm.agent` and `fm.model` as caller
 values. A Markdown sequence uses the same rule. A data sequence puts
 the flags in its root `default-values`. Combining a selection flag
 and a setter for the same key (including a null setter) reports
-`usage.invalid_argument` and exits 2.
+`command/invalid-value` and exits 2.
 
 ### Provider auto-approval with `yolo`
 
@@ -1130,8 +1136,8 @@ same refusal as an error:
 
 | Code | When | Example |
 | --- | --- | --- |
-| `composition.inline_interactive_unsupported` | an inline composition (`inline-compose`, or a sequence task whose document has a `prompt:`) runs interactively on a provider that cannot capture the final assistant message the new body is written from (every provider but Codex today) | `inline-compose` of a document with `agent: goose` and `interactive: true` |
-| `composition.interactive_timeout_conflict` | the session is interactive and a wall-clock or step-silence timeout was asked for, by `--timeout`/`--step-timeout`, by the frontmatter's `timeout`/`step_timeout`, or by `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`; the built-in step-silence default never conflicts | `interactive: true` with `timeout: 5m` |
+| `agent/unsupported` | an inline composition (`inline-compose`, or a sequence task whose document has a `prompt:`) runs interactively on a provider that cannot capture the final assistant message the new body is written from (every provider but Codex today) | `inline-compose` of a document with `agent: goose` and `interactive: true` |
+| `session/conflict` | the session is interactive and a wall-clock or step-silence timeout was asked for, by `--timeout`/`--step-timeout`, by the frontmatter's `timeout`/`step_timeout`, or by `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`; the built-in step-silence default never conflicts | `interactive: true` with `timeout: 5m` |
 
 The message names where the interactive mode came from (`from frontmatter`
 for the document, a setter, or `with:`; `from --interactive` for the flag),
@@ -1140,26 +1146,25 @@ supplied each setting it names: the document's key at its line and column,
 the caller (the flag, an `interactive=` setter, a timeout's environment
 variable), the sequence that runs the task (its `with:`), a lifecycle `set`
 earlier in the run, or the `proxy` or `retry` action whose `with:` reached
-the document. Its last line is the one fix the
-dry run's row gives too:
+the document. A dry run shows the same setting origins and remedy:
 
 ```text
-⤫ CompositionError: interactive session given a timeout
-┃
+■ Error: Conflicting Session Settings (session/conflict)
+┃ …
 ┃ interactive mode (from frontmatter) cannot be used with --timeout
-┃
-┃ interactive: from `interactive` at plan.md:3:1
-┃ timeout: from `timeout` at plan.md:4:1
-┃
+┃ …
 ┃ drop the timeout, or run it non-interactively (`--no-interactive`, or
 ┃ `interactive: false`)
+┃
+┃ plan.md:3:1: interactive: from `interactive`
+┃ plan.md:4:1: timeout: from `timeout`
 ```
 
 A sequence's `failure` handler tells the two refusals apart by code:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.interactive_timeout_conflict'"
+  - when: "err.code == 'session/conflict'"
     then:
       - say: "the review step cannot run interactively with a timeout"
 ```
@@ -1195,7 +1200,7 @@ or a sequence task's `with.prompt`. The report labels excluded block lines
 relative to the inline prompt. For `compose`, edit the Markdown body.
 When both `prompt:` and `sequence:` have non-null values, the document runs
 with `claudine sequence`. An inline-compose dry run reports this as
-`composition.inline_sequence_mismatch` and points to `sequence:`.
+`command/invalid-value` and points to `sequence:`.
 
 The report keeps a row for each failed inclusion. For example, two
 `::file ./child.md` directives produce two rows for a missing reference in
@@ -1293,10 +1298,10 @@ refused at its field (see
 Every other setting Claudine reads from the prepared document is judged the
 same way, by the schema check the run makes before it starts the provider:
 `mode: true`, or `choice: true` with `mode: "{{ choice }}"`, is
-`composition.schema_validation` at `mode`, as are `exit_expressions: 5`, a
+`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` at `mode`, as are `exit_expressions: 5`, a
 `description` list, and a lifecycle action's argument of the wrong type
 (`length: [true]`); an `exit_expressions` rule the runaway guards cannot use
-is `config.invalid` (see
+is `config/invalid-value` (see
 [Timeouts → Configuration surface](timeouts.md#configuration-surface)).
 A failed prompt preview still reports launch settings the early schema can
 judge. For example, `mode: true` beside a body containing `{{ 3 / 0 }}` produces
@@ -1314,7 +1319,7 @@ and its finding lists each source it read, in order:
 
 ```text
 release.md
-  ■ Error (composition.provider_unresolved)
+  ■ Error (agent/missing)
   ┃ no provider for this document; a non-interactive run fails here
   ┃
   ┃ 1. release.md agent  not set
@@ -1335,7 +1340,7 @@ Before it composes, a real run walks the document to approve its
 commands, and the dry run makes the same walk. That walk refuses a
 command or inclusion whose shape depends on a value it cannot evaluate as
 composition will, whatever the value is: here `topic` holds a shell
-probe, so `::file ./{{ topic }}.md` is an error entry (`dm.shell.failure`,
+probe, so `::file ./{{ topic }}.md` is an error entry (`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`,
 "dynamic command shape") in the dry run and stops the real run with exit
 `1`. A literal `topic`, or one supplied with `--set`, is not refused.
 
@@ -1387,9 +1392,9 @@ each kind of task.
 - **stdout**: each composed preview, the prompt the provider would receive.
 - `--json` (only with `--dry-run`) prints one JSON report (`file`,
   `outcome`, `diagnostics`, `summary`) on stdout instead, and nothing on
-  stderr. Each diagnostic carries its `code`, `severity`, `message`, and
-  `source` location, so a script can tell findings apart without reading
-  message text.
+  stderr. Classified diagnostics carry `code`, `severity`, and `message`. `location`
+  includes any proven authored position. Scripts can select findings by
+  `code` and read their typed `detail`.
 - The exit status is `2` for errors, `1` for warnings alone, and `0` for a clean or informational report. Each failure appears in the report as a finding.
 - A refused command line, such as `--json` without `--dry-run`, also exits
   `2`, with its usage message on stderr and no report or JSON.
@@ -1423,8 +1428,8 @@ A template schema (one whose `{{ … }}` slots read files or URLs) resolves
 through the same schema-slot session the document was composed with, so the
 verdict judges the snapshot composition already approved: a read the
 captured `permissions` (or the network permission) allow resolves without
-asking, one they do not is `dm.schema.slot_approval_required`, and a URL
-read under `network: deny` is `dm.schema.slot_network_denied`, exactly as
+asking, one they do not is `schema/not-approved/non-interactive`, and a URL
+read under `network: deny` is `schema/not-approved/rejected`, exactly as
 `md compose` decides it.
 
 ```yaml
@@ -1493,7 +1498,7 @@ The rules:
   contributes nothing to the effective schema; the valid triggers still
   apply. Claudine records it before the authored `$schema` resolves, so every
   preliminary check and the launch carry it, and prints one
-  `dm.schema.invalid_trigger` warning entry per trigger per invocation,
+  the typed cause classification warning entry per trigger per invocation,
   before an unrelated error if the launch then fails.
   It is never a composition error. A `$schema` naming a trigger file still
   fails (see
@@ -1647,9 +1652,10 @@ live entry shows no excerpt of the document's line.
 
 ```text
 $ claudine compose review.md count=abc --dry-run --json
-"code": "dm.schema.type_mismatch",
-"message": "\"abc\" is not of type \"number\" (the value came from the command-line setter `count=abc`)",
-"source": { "file": "/work/review.md", "line": null, "column": null, "inserted": false }
+"code": "parameters/invalid-type",
+"origin": "caller",
+"location": { "file": "/work/review.md" },
+"detail": { "via": "setter", "property": "/count" }
 ```
 
 The supplier is the one that won the key: after
@@ -1675,7 +1681,7 @@ The drop-and-retry for invalid optionals is automatic, and each drop prints a
 warning entry naming the value and why it failed:
 
 ```text
-■ Warning (composition.optional_dropped)
+■ Warning (parameters/invalid-type)
 ┃ dropped optional schema property `topic` (from frontmatter, at pre-validation): "missing" is not one of "a"
 ┃
 ┃ hint: give `topic` a value its schema accepts, or remove it
@@ -1699,7 +1705,7 @@ route that composes the document:
 | a sequence `prompt:` task's document, and a body step of a nested or referenced sequence | refused: the task fails before it launches |
 
 A `--dry-run` grades the value the way its route does: a value the run would
-drop is a `composition.optional_dropped` warning entry with the same message
+drop is a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` warning entry with the same message
 (exit 1 when no error is present). A value the run would refuse appears as
 the schema's error entry.
 
@@ -1720,7 +1726,7 @@ $schema:
 
 ```text
 doc.md
-  ■ Warning (composition.optional_dropped)
+  ■ Warning (parameters/invalid-type)
   ┃ dropped optional schema property `topic` (from frontmatter, at
   ┃ composition): "missing" is not one of "a"
   ┃
@@ -1728,7 +1734,7 @@ doc.md
   ┃
   ┃ hint: give `topic` a value its schema accepts, or remove it
 
-  ■ Error (dm.schema.type_mismatch)
+  ■ Error (parameters/invalid-type)
   ┃ "many" is not of type "number"
   ┃
   ┃ property: count
@@ -2253,7 +2259,7 @@ failure:
     - retry:
         max_attempts: 2
         with:
-            reason: "{{ err.msg }}"
+            reason: "{{ err.message }}"
 ```
 
 **Launch identity is rebuilt at the fresh-read boundary, not snapshotted at adoption.** Every retry/resume re-materializes the active document from disk and recomputes the whole launch bundle against *that* read — provider, the profile and binary it selects, the resume protocol that profile supports, model, interactivity, the permission mode `--yolo` actually achieves for that pair, the structured-output shape it implies, the MCP tag set lexed from the refreshed body, the provider argv, and the environment overlay (`harness_orch/loop_control/target_launch.rs::rebuild_launch_identity`, called at every fresh-read boundary). An attempt therefore launches with the identity the document it is about to run resolves to now, not with an adoption-time snapshot.

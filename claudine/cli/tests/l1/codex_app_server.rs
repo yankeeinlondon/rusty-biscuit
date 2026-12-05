@@ -160,7 +160,9 @@ fn an_unreadable_request_fails_the_run_as_input_required() {
     let rig = Rig::new("codex-app-server-unreadable-request");
     let output = rig.run_trusted("unreadable-request");
     assert!(!output.status.success(), "{}", describe(&output));
-    assert!(flat(&output.stderr).contains("could not read"), "{}", describe(&output));
+    let stderr = flat(&output.stderr);
+    assert!(stderr.contains("(session/incomplete)"), "{}", describe(&output));
+    assert!(stderr.contains("could not read"), "{}", describe(&output));
     assert!(!rig.methods(1).iter().any(|method| method == "answer"), "no answer is invented");
 }
 
@@ -211,6 +213,7 @@ const UNAVAILABLE_NOTICE: &str = "cannot send automatic steering to this session
 
 /// Where the repetition stop is reported, at the default limit's exact count.
 fn repetition_stop(stderr: &str) -> Option<usize> {
+    stderr.find("(session/runaway/repeating)")?;
     stderr.find("runaway repetition detected (cycle length 1, 30 repeats)")
 }
 

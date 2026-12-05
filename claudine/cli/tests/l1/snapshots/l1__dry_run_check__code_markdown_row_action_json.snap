@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -25,35 +26,39 @@ expression: envelope
       ]
     },
     {
-      "code": "composition.markdown_row_action",
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
       "severity": "error",
-      "message": "Markdown sequence declares a `shell` action on row 2 (test)",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/review.md",
         "line": 6,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "detail": {
-        "document": "/work/review.md",
-        "source": "/work/review.md",
-        "property": "shell",
-        "row": 2,
-        "name": "test"
-      },
-      "hint": "Move the action to a YAML sequence task and use a prompt task to call this Markdown document.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "test",
           "property": "sequence[1].shell"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "Markdown sequence declares a `shell` action on row 2 (test)",
+        "property": "shell",
+        "file": "/work/review.md",
+        "document": "/work/review.md",
+        "source": "/work/review.md",
+        "row": 2,
+        "name": "test",
+        "certain": true,
+        "hint": "Move the action to a YAML sequence task and use a prompt task to call this Markdown document."
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "The sequence uses an option or target form its executable does not support.\n\nMarkdown sequence declares a \\`shell\\` action on row 2 (test)\n\nRemove the option or use a supported executable and target form."
     },
     {
       "code": "dm.check.not_checked",

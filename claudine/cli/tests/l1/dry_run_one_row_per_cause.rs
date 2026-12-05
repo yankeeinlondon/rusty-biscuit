@@ -15,10 +15,9 @@
 //!   frontmatter value, though its generated body is composed apart from the
 //!   file;
 //! - a `$schema` slot that reads a bare document key is the slot's own typed
-//!   row, at the slot, and never also the launch check's
-//!   `composition.schema_slot_failed`;
-//! - a `$schema` that cannot be loaded or parsed is the launch check's class,
-//!   at the `$schema` value, and never also Darkmatter's `dm.schema.prepare`;
+//!   row, at the slot, reused by the launch check;
+//! - a `$schema` that cannot be loaded or parsed reports `schema/missing-file`
+//!   or `schema/malformed` once, at the `$schema` value;
 //! - a sequence's own failed verdict is not met again by a body step that
 //!   composes that document.
 
@@ -28,13 +27,13 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const REFERENCE: &str = "dm.reference.missing_transclusion";
+const REFERENCE: &str = "transclude/missing-file";
 const REPEATED_MAP: &str = "items: [clip, clip-long, clip]\n$schema:\n  items: string[]\n";
 const MAP_BODY: &str = "::map items \"i => i\"\n::file ./{{ i }}.md\n::end-map\n";
-const FORBIDDEN_BINDING: &str = "dm.schema.slot_forbidden_binding";
-const SCHEMA_LOAD: &str = "composition.schema_load";
-const SCHEMA_PARSE: &str = "composition.schema_parse";
-const SCHEMA_VALIDATION: &str = "composition.schema_validation";
+const FORBIDDEN_BINDING: &str = "expression/not-allowed";
+const SCHEMA_LOAD: &str = "schema/missing-file";
+const SCHEMA_PARSE: &str = "schema/malformed";
+const SCHEMA_VALIDATION: &str = "parameters/invalid-value";
 const NO_EXECUTABLE: &str = "composition.no_executable";
 const NOT_CHECKED: &str = "dm.check.not_checked";
 const LAUNCH_UNCHECKED: &str = "not checked: launch controls (the launch schema could not be prepared)";
@@ -42,7 +41,7 @@ const TIMEOUTS_UNCHECKED: &str = "not checked: timeouts (the launch schema could
 const INLINE_UNCHECKED: &str = "not checked: interactive inline composition (the launch schema could not establish the effective value)";
 const INTERACTIVE_TIMEOUT_UNCHECKED: &str = "not checked: interactive timeout (the launch schema could not establish the effective value)";
 
-/// One expected row: its code, a phrase its message names, where it is
+/// One expected row: its code, its reference construct or reason phrase, where it is
 /// (`file`, line, column), and the property of the task it is under.
 struct Row {
     code: &'static str,
@@ -191,25 +190,29 @@ fn check_repeated_inclusions(shape: &str, tolerates: bool) {
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         (output.status.code(), report)
     };
-    let code = if matches!(shape, "unsupported" | "expression") { "dm.transclusion.failure" } else { REFERENCE };
+    let code = match shape {
+        "unsupported" => "transclude/invalid-option",
+        "expression" => "expression/arguments/invalid-value",
+        _ => REFERENCE,
+    };
     let (exit, report) = check();
     assert_eq!(exit, Some(if tolerates { 1 } else { 2 }), "{report:#?}");
     let rows = report["diagnostics"].as_array().unwrap();
     let cases: Vec<_> = rows.iter().filter(|row| row["code"] == code).collect();
     assert_eq!(cases.len(), names.len(), "{report:#?}");
     for (row, name) in cases.into_iter().zip(names) {
-        assert_eq!(row["severity"], if tolerates { "warning" } else { "error" }, "{row:#?}");
+        assert_eq!(row["severity"], if tolerates { "warn" } else { "error" }, "{row:#?}");
         // A tolerated miss is the failure's own record at warning grade:
         // the reference row's wording and evidence, its fix included.
         if tolerates && code != REFERENCE {
             assert!(row["message"].as_str().unwrap().contains(name), "{row:#?}");
         } else {
-            assert_eq!(row["reference"], *name, "{row:#?}");
+            assert_eq!(row["detail"]["reference"], *name, "{row:#?}");
         }
-        let file = row["source"]["file"].as_str().unwrap();
+        let file = row["location"]["file"].as_str().unwrap();
         assert!(file.ends_with(if matches!(shape, "map" | "expression") { "doc.md" } else { "child.md" }), "{row:#?}");
         if matches!(shape, "children" | "unsupported") {
-            assert_eq!(row["trail"][0]["kind"], "included", "{row:#?}");
+            assert_eq!(row["trail"][0]["frame"], "included", "{row:#?}");
         }
     }
     fs::write(fixture.cwd().join("clip.md"), "Clip.\n").unwrap();
@@ -229,13 +232,14 @@ fn root_body_positions_and_live_preflight_keep_the_same_reference_occurrences() 
     let dry = fixture.command().args(["sequence", "seq.md", "--dry-run", "--json"]).output().unwrap();
     let report: Value = serde_json::from_slice(&dry.stdout).unwrap();
     let targets: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
-        .filter(|row| row["code"] == REFERENCE).map(|row| row["reference"].as_str().unwrap()).collect();
+        .filter(|row| row["code"] == REFERENCE).map(|row| row["detail"]["reference"].as_str().unwrap()).collect();
     assert_eq!(dry.status.code(), Some(2), "{report:#?}");
     assert_eq!(targets, ["./clip.md", "./clip-long.md", "./clip.md"], "{report:#?}");
     let live = fixture.command().args(["sequence", "seq.md"]).output().unwrap();
     assert_eq!(live.status.code(), Some(1), "{live:?}");
     let stderr = String::from_utf8_lossy(&live.stderr);
-    assert_eq!(stderr.matches("file not found in").count(), 3, "{stderr}");
+    assert_eq!(stderr.matches("(transclude/missing-file)").count(), 3, "{stderr}");
+    assert!(stderr.contains("::file") && stderr.contains("./clip.md") && stderr.contains("./clip-long.md"), "{stderr}");
 }
 
 /// Asserts that `actual` is exactly `expected`, row for row.
@@ -246,16 +250,24 @@ fn assert_rows(actual: &[Value], expected: &[Row]) {
         if expected.code == NOT_CHECKED {
             assert_eq!(actual["severity"], "info", "{actual:#?}");
         }
-        let message = actual["message"].as_str().unwrap();
-        assert!(message.contains(expected.noun), "`{}` names `{}`: {actual:#?}", expected.code, expected.noun);
+        let message = match expected.code {
+            NOT_CHECKED | NO_EXECUTABLE => actual["message"].as_str().unwrap(),
+            _ => actual["detail"]["reason"].as_str().expect("the classified problem retains its typed reason"),
+        };
+        if expected.code == REFERENCE {
+            assert_eq!(actual["detail"]["property"], expected.noun, "{actual:#?}");
+            assert_eq!(message, "file not found", "{actual:#?}");
+        } else {
+            assert!(message.contains(expected.noun), "`{}` names `{}`: {actual:#?}", expected.code, expected.noun);
+        }
         match expected.at {
             Some((file, line, column)) => {
-                let source = &actual["source"];
+                let source = &actual["location"];
                 let named = source["file"].as_str().unwrap().replace('\\', "/");
                 assert!(named.ends_with(&format!("/{file}")), "at {file}: {actual:#?}");
                 assert_eq!((source["line"].as_u64(), source["column"].as_u64()), (Some(line), Some(column)), "{actual:#?}");
             }
-            None => assert!(actual["source"]["line"].is_null(), "{actual:#?}"),
+            None => assert!(actual["location"]["line"].is_null(), "{actual:#?}"),
         }
         let property = actual["trail"].as_array().and_then(|frames| frames.last()).map(|frame| frame["property"].clone());
         assert_eq!(property, expected.task.map(Value::from), "{actual:#?}");
@@ -282,37 +294,37 @@ macro_rules! one_row_per_cause {
 one_row_per_cause! {
     // R2-F3.1: standalone inline compose, each section alone, then both.
     inline_prologue_is_one_row_at_its_value: single("notes.md", INLINE_PROLOGUE), ["inline-compose", "notes.md"] => 2,
-        [row(REFERENCE, "in prologue:", Some(("notes.md", 4, 11)), None)];
+        [row(REFERENCE, "prologue:", Some(("notes.md", 4, 11)), None)];
     inline_epilogue_item_is_one_row_at_its_value: with_ok(single("notes.md", INLINE_EPILOGUE)), ["inline-compose", "notes.md"] => 2,
-        [row(REFERENCE, "in epilogue:", Some(("notes.md", 6, 5)), None)];
+        [row(REFERENCE, "epilogue:", Some(("notes.md", 6, 5)), None)];
     inline_sections_are_one_row_each: with_ok(single("notes.md", INLINE_BOTH)), ["inline-compose", "notes.md"] => 2, [
-        row(REFERENCE, "in prologue:", Some(("notes.md", 4, 11)), None),
-        row(REFERENCE, "in epilogue:", Some(("notes.md", 7, 5)), None),
+        row(REFERENCE, "prologue:", Some(("notes.md", 4, 11)), None),
+        row(REFERENCE, "epilogue:", Some(("notes.md", 7, 5)), None),
     ];
     inline_sections_created_check_clean: created(single("notes.md", INLINE_BOTH)), ["inline-compose", "notes.md"] => 0, [];
 
     // R2-F3.2: a sequence's inline prompt file, once per task occurrence.
     inline_prompt_task_sections_are_one_row_per_occurrence: with_ok(tasks(&["notes.md", "notes.md"], "notes.md", INLINE_BOTH)),
         ["sequence", "seq.yaml"] => 2, [
-        row(REFERENCE, "in prologue:", Some(("notes.md", 4, 11)), Some("sequence[0]")),
-        row(REFERENCE, "in epilogue:", Some(("notes.md", 7, 5)), Some("sequence[0]")),
-        row(REFERENCE, "in prologue:", Some(("notes.md", 4, 11)), Some("sequence[1]")),
-        row(REFERENCE, "in epilogue:", Some(("notes.md", 7, 5)), Some("sequence[1]")),
+        row(REFERENCE, "prologue:", Some(("notes.md", 4, 11)), Some("sequence[0]")),
+        row(REFERENCE, "epilogue:", Some(("notes.md", 7, 5)), Some("sequence[0]")),
+        row(REFERENCE, "prologue:", Some(("notes.md", 4, 11)), Some("sequence[1]")),
+        row(REFERENCE, "epilogue:", Some(("notes.md", 7, 5)), Some("sequence[1]")),
     ];
     inline_prompt_task_sections_created_check_clean: created(tasks(&["notes.md", "notes.md"], "notes.md", INLINE_BOTH)),
         ["sequence", "seq.yaml"] => 0, [];
 
     // R2-F3.3: the chained controls keep their one located row.
     direct_prologue_is_one_row_at_its_value: single("doc.md", DIRECT_PROLOGUE), ["compose", "doc.md"] => 2,
-        [row(REFERENCE, "in prologue:", Some(("doc.md", 4, 11)), None)];
+        [row(REFERENCE, "prologue:", Some(("doc.md", 4, 11)), None)];
     direct_prologue_created_checks_clean: created(single("doc.md", DIRECT_PROLOGUE)), ["compose", "doc.md"] => 0, [];
     chained_prompt_task_prologue_is_one_row: tasks(&["doc.md"], "doc.md", DIRECT_PROLOGUE), ["sequence", "seq.yaml"] => 2,
-        [row(REFERENCE, "in prologue:", Some(("doc.md", 4, 11)), Some("sequence[0]"))];
+        [row(REFERENCE, "prologue:", Some(("doc.md", 4, 11)), Some("sequence[0]"))];
     chained_prompt_task_prologue_created_checks_clean: created(tasks(&["doc.md"], "doc.md", DIRECT_PROLOGUE)),
         ["sequence", "seq.yaml"] => 0, [];
     body_step_prologue_is_one_row: single("seq.md", BODY_PROLOGUE), ["sequence", "seq.md"] => 2, [
         row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]")),
-        row(REFERENCE, "in prologue:", Some(("seq.md", 3, 11)), Some("sequence[0]")),
+        row(REFERENCE, "prologue:", Some(("seq.md", 3, 11)), Some("sequence[0]")),
     ];
     body_step_prologue_created_checks_clean: created(single("seq.md", BODY_PROLOGUE)), ["sequence", "seq.md"] => 0,
         [row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]"))];

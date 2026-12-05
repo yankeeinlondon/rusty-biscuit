@@ -91,7 +91,7 @@ fn level1_pty_mismatch_draws_an_entry_without_an_unproven_yaml_excerpt() {
     );
 
     let plain = strip_ansi(&transcript).replace('\r', "");
-    assert_eq!(plain.matches("■ Error (composition.inline_sequence_mismatch)").count(), 1, "{transcript:?}");
+    assert_eq!(plain.matches("(command/invalid-value)").count(), 1, "{transcript:?}");
     assert!(plain.contains("doc.md"), "the proven document: {transcript:?}");
     assert!(plain.contains("both `prompt` and `sequence`"), "{transcript:?}");
     assert!(plain.contains("claudine sequence"), "{transcript:?}");

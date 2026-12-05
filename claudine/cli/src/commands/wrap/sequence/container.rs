@@ -181,6 +181,7 @@ impl<'a> RootRun<'a> {
                     };
                     // A refused recovery is a failure: the error is recorded,
                     // and a `finalize` the run already owes still runs.
+                    let typed = typed.capture_user_event();
                     let info = LifecycleErrorInfo::from_composition_error(&typed);
                     self.runner.set_error(info.clone());
                     self.runner.execute_event(LifecycleSignal::Finalize, &stack.with_signal(LifecycleSignal::Finalize));
@@ -191,7 +192,9 @@ impl<'a> RootRun<'a> {
                 decision => {
                     if matches!(decision, ContainerEventDecision::Finished { .. }) && self.runner.is_cancelled() {
                         for error in self.runner.secondary_errors() {
-                            self.stack.emitter.emit_warn(error.msg.as_str(), self.stack.term);
+                            if let Some(event) = error.event.occurrence() {
+                                self.stack.emitter.emit_user_event(LifecycleSignal::Cancelled, &event.with_severity(darkmatter::user_events::EventSeverity::Warn), self.stack.term);
+                            } else { self.stack.emitter.emit_warn(error.msg.as_str(), self.stack.term); }
                         }
                     } else if matches!(decision, ContainerEventDecision::Finished { failed: true }) {
                         self.report_recorded(&[reported.as_ref()]);

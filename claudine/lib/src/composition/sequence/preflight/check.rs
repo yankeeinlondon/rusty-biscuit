@@ -89,7 +89,7 @@ pub const LAUNCH_TIME_SEQ_MEMBERS: &[&str] = &["seq.outputs", "seq.run_id"];
 struct DefectiveWith {
     slot: usize,
     key: String,
-    message: String,
+    cause: crate::composition::lifecycle_context::LifecycleCause,
     scope: super::providers::DependencyScope,
 }
 
@@ -755,22 +755,22 @@ impl Loader<'_> {
 
     /// In check mode, records the open task's `with:` entries that failed
     /// with an expression defect ([`fails_whatever_it_reads`]), each with its
-    /// message. Once the whole graph is known, one whose value reads nothing
+    /// typed cause. Once the whole graph is known, one whose value reads nothing
     /// the run writes or captures at the task's turn is reported as the
     /// failure the task's turn raises.
-    pub(super) fn note_defective_with(&mut self, with: &Map<String, Value>, defective: Vec<(String, String)>) {
+    pub(super) fn note_defective_with(&mut self, with: &Map<String, Value>, defective: Vec<(String, crate::composition::lifecycle_context::LifecycleCause)>) {
         let Some(check) = self.check.as_ref() else { return };
         let Some(&slot) = check.open.last() else { return };
         let defective: Vec<DefectiveWith> = defective
             .into_iter()
-            .filter_map(|(key, message)| {
+            .filter_map(|(key, cause)| {
                 let value = with.get(&key)?;
                 let scope = super::providers::with_value_scope(&key, value, &self.step_authored, &self.step_frontmatter, None);
                 // `env` and `ctx` are captured again at the task's turn.
                 let captured = DeferredShellRoots::new(["env", "ctx"]);
                 derived_deferred_keys(std::iter::once((&key, value)), &captured, &HashSet::new())
                     .is_empty()
-                    .then_some(DefectiveWith { slot, key, message, scope })
+                    .then_some(DefectiveWith { slot, key, cause, scope })
             })
             .collect();
         self.check.as_mut().expect("checked above").defective_with.extend(defective);
@@ -1359,8 +1359,8 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
             property: task.site.property.clone(),
             path: format!("with.{}", defect.key),
             target: task.reference.as_ref().map_or_else(|| task.site.name.clone(), |reference| reference.path.display().to_string()),
-            message: defect.message,
-            cause: None,
+            message: defect.cause.to_string(),
+            cause: Some(defect.cause),
         };
         task.failures.push(CheckFailure { error, finding: None, pending: None });
     }

@@ -250,6 +250,7 @@ impl Check {
                     for line in trace.lines() {
                         finding = finding.with_note(line);
                     }
+                    error.attach_user_event(&mut finding);
                     self.sink.push(task.subject, finding);
                 }
                 Selected::None
@@ -337,6 +338,8 @@ impl Check {
         for line in trace.lines() {
             finding = finding.with_note(line);
         }
+        let detail = serde_json::json!({"provider":provider.as_slug(), "reason":finding.message});
+        darkmatter::user_events::document::attach(&mut finding, "agent/not-installed", detail, false);
         self.sink.push(task.subject, finding);
         Selected::None
     }
@@ -362,7 +365,7 @@ impl Check {
             _ => None,
         });
         let prompt_name = file_name(&task.prompt.resolved_path);
-        let (code, message, hint) = match (state, &decisive) {
+        let (code, event_code, message, hint) = match (state, &decisive) {
             (AgentResolutionState::SingleInvalid { hint: name }, Some((source, _))) => {
                 let hint = match Provider::fuzzy_match_cli_name(name) {
                     Some(near) => format!("did you mean `{near}`?"),
@@ -375,23 +378,23 @@ impl Check {
                             .join(", ")
                     ),
                 };
-                (PROVIDER_UNKNOWN, format!("`{name}` ({source}) is not a known provider; {consequence}"), hint)
+                (PROVIDER_UNKNOWN, "agent/unknown", format!("`{name}` ({source}) is not a known provider; {consequence}"), hint)
             }
             (AgentResolutionState::SingleNotInstalled { provider }, Some((source, _))) => {
                 let binary = provider_info(*provider).binary;
                 (
-                    PROVIDER_NOT_INSTALLED,
+                    PROVIDER_NOT_INSTALLED, "agent/not-installed",
                     format!("the {provider} provider ({source}) is not installed: `{binary}` is not on PATH; {consequence}"),
                     format!("install {provider}, or choose another provider"),
                 )
             }
             (AgentResolutionState::ZeroInstalledList { .. }, Some((source, _))) => (
-                PROVIDER_NOT_INSTALLED,
+                PROVIDER_NOT_INSTALLED, "agent/not-installed",
                 format!("no provider listed in {source} is installed; {consequence}"),
                 "install one of the listed providers, or choose another provider".to_string(),
             ),
             (AgentResolutionState::ListMultipleInstalled { .. }, Some((source, _))) => (
-                PROVIDER_UNRESOLVED,
+                PROVIDER_UNRESOLVED, "agent/missing",
                 format!("more than one provider listed in {source} is installed; {consequence}"),
                 format!("set {source} to one installed provider"),
             ),
@@ -414,7 +417,7 @@ impl Check {
                     }
                     None => format!("add `agent: <provider>` to {prompt_name}, or run with `--provider <provider>`"),
                 };
-                (PROVIDER_UNRESOLVED, format!("no provider for this {noun}; {consequence}"), hint)
+                (PROVIDER_UNRESOLVED, "agent/missing", format!("no provider for this {noun}; {consequence}"), hint)
             }
         };
         let mut finding = Diagnostic::actionable(code, severity, message, hint).with_trail(task.trail.clone());
@@ -424,6 +427,8 @@ impl Check {
         for line in trace.lines() {
             finding = finding.with_note(line);
         }
+        let detail = serde_json::json!({"reason":finding.message, "consequence":consequence});
+        darkmatter::user_events::document::attach(&mut finding, event_code, detail, false);
         self.sink.push(task.subject, finding);
     }
 
@@ -607,6 +612,7 @@ impl Check {
         if let Some(claudine::composition::SettingOrigin::Document { file, line, column, .. }) = origin {
             finding = finding.with_source(DiagnosticSource::at(Some(file.clone()), *line, *column));
         }
+        refusal.attach_user_event(&mut finding);
         self.sink.push(task.subject, finding);
     }
 
@@ -710,7 +716,8 @@ impl Check {
         } else {
             self.locate_in(&task.prompt.resolved_path, key, None, true)
         };
-        let row = Diagnostic::projected(code, Severity::Error, message, verdict.remedy()).with_source(source);
+        let mut row = Diagnostic::projected(code, Severity::Error, message, verdict.remedy()).with_source(source);
+        verdict.attach_user_event(&mut row);
         let row = if task.trail.is_empty() { row } else { row.with_trail(task.trail.clone()) };
         self.push_row(task.subject, row);
         self.hint_refused.insert((task.subject, key));

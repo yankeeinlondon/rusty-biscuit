@@ -106,7 +106,7 @@ fn an_unowned_handoff_is_refused_with_a_typed_diagnostic() {
         property,
         target: named_target,
         command,
-    } = typed
+    } = typed.presented()
     else {
         panic!("expected LifecycleProxyWithoutOwningCoordinator, got {typed:?}");
     };
@@ -190,7 +190,7 @@ fn the_refusal_projects_its_typed_identity_into_err() {
     assert_eq!(info.variant, "LifecycleProxyWithoutOwningCoordinator");
     assert!(
         info.msg.contains("no owning coordinator"),
-        "err.msg carries the refusal, got {}",
+        "err.message carries the refusal, got {}",
         info.msg,
     );
 }

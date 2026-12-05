@@ -174,7 +174,7 @@ where
             CompositionError::LifecycleInitializeFailed {
                 source_path: prompt_path.to_path_buf(),
                 reason: setup_error.msg.clone(),
-            },
+            }.capture_user_event_from(setup_error.event.clone()),
         ));
     }
 

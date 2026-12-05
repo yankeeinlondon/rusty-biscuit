@@ -96,11 +96,11 @@ pub(super) fn run_step_task(
             return StepOutcome::Failed {
                 message: error.to_string(),
                 snapshot: DiagnosticSnapshot::select(&error).map(Box::new),
+                event: claudine::diagnostics::user_events::selected(&error).map(Into::into).unwrap_or_default(),
                 agent_perf: None,
                 compose_perf,
                 tasks: Vec::new(),
                 secondary: Vec::new(),
-                launch_block: None,
                 document_entries: None,
             };
         }
@@ -126,11 +126,11 @@ pub(super) fn run_step_task(
             return StepOutcome::Failed {
                 message: error.to_string(),
                 snapshot: DiagnosticSnapshot::select(&error).map(Box::new),
+                event: claudine::diagnostics::user_events::selected(&error).map(Into::into).unwrap_or_default(),
                 agent_perf: None,
                 compose_perf,
                 tasks: Vec::new(),
                 secondary: Vec::new(),
-                launch_block: None,
                 document_entries: None,
             };
         }
@@ -232,14 +232,8 @@ pub(super) fn run_step_task(
             tasks,
         },
         TaskStatus::Failed => {
-            let block = outcome.error.as_ref().and_then(|d| prompt_runner.failure_block(&d.info.msg));
-            let (launch_block, document_entries) = match block {
-                Some(FailureBlock::LaunchRefusal(block)) => (Some(block), None),
-                Some(FailureBlock::DocumentEntries(entries)) => (None, Some(entries)),
-                None => (None, None),
-            };
+            let document_entries = outcome.error.as_ref().and_then(|d| prompt_runner.failure_block(&d.info.msg));
             StepOutcome::Failed {
-            launch_block,
             message: outcome
                 .error
                 .as_ref()
@@ -250,6 +244,7 @@ pub(super) fn run_step_task(
                 .error
                 .as_ref()
                 .and_then(|d| d.info.snapshot.clone()),
+            event: outcome.error.as_ref().map(|d| d.info.event.clone()).unwrap_or_default(),
             agent_perf,
             compose_perf,
             tasks,
@@ -545,19 +540,10 @@ struct WrapperPromptRunner<'a> {
     deferred_selections: std::sync::Mutex<std::collections::HashMap<
         composition::sequence::preflight::TaskIdentity, super::providers::TaskSelection,
     >>,
-    /// The block of each launch refusal or document failure a prompt run of
+    /// The entries of each document failure a prompt run of
     /// this step raised, keyed by the message of the task failure that
     /// carries it, for the step status line (see [`Self::failure_block`]).
-    failure_blocks: std::sync::Mutex<Vec<(String, FailureBlock)>>,
-}
-
-/// What a step shows of a prompt run's failure besides its status line.
-#[derive(Debug, Clone)]
-enum FailureBlock {
-    /// A launch refusal's block, shown under the status line's message.
-    LaunchRefusal(String),
-    /// A document failure's log entries, shown in place of the message.
-    DocumentEntries(String),
+    failure_blocks: std::sync::Mutex<Vec<(String, String)>>,
 }
 
 /// What a prompt run reports back out of band, for the step's perf report.
@@ -641,8 +627,7 @@ impl<'a> WrapperPromptRunner<'a> {
     }
 
     /// The task failure for a prompt run whose wrapper failed with `error`,
-    /// recording the block of a launch refusal in its chain, or else its
-    /// document failure's entries.
+    /// retaining the captured occurrence and any collected document entries.
     fn launch_failure(&self, request: &PromptTaskRequest, error: &color_eyre::Report) -> CompositionError {
         let failure = CompositionError::SequenceTaskPromptLaunch {
             event: claudine::diagnostics::user_events::selected(error.as_ref()).map(Into::into).unwrap_or_default(),
@@ -655,20 +640,9 @@ impl<'a> WrapperPromptRunner<'a> {
             snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
             site: Box::new(claudine::composition::SequenceSite::file(&request.path).in_task(request.reference.clone())),
         };
-        // A root step's task is named by its step, as the dry run names it.
-        let step_name = self.run.plan.steps.iter().enumerate()
-            .find(|(index, _)| claudine::composition::sequence::preflight::TaskIdentity::root(*index) == request.task_identity)
-            .map(|(_, step)| step.name.as_str());
-        let task = claudine::composition::LaunchTask {
-            name: step_name.unwrap_or(&request.task_name),
-            trail: &request.task_identity.authored_trail(),
-            prompt: &request.path,
-        };
-        let block = super::iterate::launch_refusal_block(error, task)
-            .map(FailureBlock::LaunchRefusal)
-            .or_else(|| crate::output::error_walker::document_failure_entries(error.as_ref()).map(FailureBlock::DocumentEntries));
+        let block = crate::output::error_walker::document_failure_entries(error.as_ref());
         if let Some(block) = block {
-            // Keyed as the task's diagnostic reads it: `err.msg`'s one line.
+            // Keyed as the task's diagnostic reads it: `err.message`'s one line.
             let message = <claudine::composition::lifecycle::context::LifecycleErrorInfo as claudine::composition::LifecycleErrorInfoExt>::from_composition_error(&failure).msg;
             self.failure_blocks.lock().expect("failure blocks poisoned").push((message, block));
         }
@@ -677,17 +651,18 @@ impl<'a> WrapperPromptRunner<'a> {
 
     /// `error`, recording its entries when it is a document failure.
     fn document_failure(&self, error: CompositionError) -> CompositionError {
+        let error = error.capture_user_event();
         if let Some(entries) = crate::output::error_walker::document_failure_entries(&error) {
             let message = <claudine::composition::lifecycle::context::LifecycleErrorInfo as claudine::composition::LifecycleErrorInfoExt>::from_composition_error(&error).msg;
-            self.failure_blocks.lock().expect("failure blocks poisoned").push((message, FailureBlock::DocumentEntries(entries)));
+            self.failure_blocks.lock().expect("failure blocks poisoned").push((message, entries));
         }
         error
     }
 
     /// The block behind the task failure whose message is `message`, the
     /// most recent one when a retry raised it again; `None` when that
-    /// failure was neither a launch refusal nor a document failure.
-    fn failure_block(&self, message: &str) -> Option<FailureBlock> {
+    /// failure had no collected document entries.
+    fn failure_block(&self, message: &str) -> Option<String> {
         let blocks = self.failure_blocks.lock().expect("failure blocks poisoned");
         blocks.iter().rev().find(|(raised, _)| raised == message).map(|(_, block)| block.clone())
     }

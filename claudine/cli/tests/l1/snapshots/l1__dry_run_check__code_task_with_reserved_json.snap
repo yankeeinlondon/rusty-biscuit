@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,33 +8,36 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.task_with_reserved",
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
       "severity": "error",
-      "message": "`with.seq.index` in review targets a reserved key; generated step fields and `seq`, `group`, and `loop` are executor-owned, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned here",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 6,
-        "column": 28,
-        "inserted": false
+        "column": 28
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "detail": {
-        "source_path": "/work/seq.yaml",
-        "property": "sequence[0].with.seq.index",
-        "key": "seq.index"
-      },
-      "hint": "Rename `with.seq.index`; that key is the executor's.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "review",
           "property": "sequence[0].with.seq.index"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "`with.seq.index` in review targets a reserved key; generated step fields and `seq`, `group`, and `loop` are executor-owned, and the sequence declarations `$state`, `template`, and `default-values` cannot be assigned here",
+        "key": "seq.index",
+        "property": "sequence[0].with.seq.index",
+        "file": "/work/seq.yaml",
+        "certain": true,
+        "hint": "Rename `with.seq.index`; that key is the executor's."
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "The sequence uses an option or target form its executable does not support.\n\n\\`with.seq.index\\` in review targets a reserved key; generated step fields and \\`seq\\`, \\`group\\`, and \\`loop\\` are executor-owned, and the sequence declarations \\`$state\\`, \\`template\\`, and \\`default-values\\` cannot be assigned here\n\nRemove the option or use a supported executable and target form."
     },
     {
       "code": "dm.check.not_checked",

@@ -109,6 +109,12 @@ reason = "renders through the generic composition-failed block; not a sequence e
 
 [[allow]]
 guard = "catch_all"
+variant = "LifecycleActionFailed"
+tag = "outside-scope"
+reason = "retains a lifecycle action's typed occurrence rather than declaring a sequence error; classified public rendering selects that occurrence, while the native renderer may use the generic fallback"
+
+[[allow]]
+guard = "catch_all"
 variant = "LifecycleBreakWithoutLoop"
 tag = "outside-scope"
 reason = "renders through the generic composition-failed block; not a sequence error, so outside this standard"

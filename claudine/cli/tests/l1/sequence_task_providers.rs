@@ -338,7 +338,7 @@ fn a_dry_run_judges_each_tasks_predicted_provider() {
         .map(|diagnostic| (diagnostic["code"].as_str().unwrap().to_string(), diagnostic["trail"].to_string()))
         .collect();
     assert_eq!(errors.len(), 1, "{envelope:#}");
-    assert_eq!(errors[0].0, "composition.provider_not_installed", "{envelope:#}");
+    assert_eq!(errors[0].0, "agent/not-installed", "{envelope:#}");
     assert!(errors[0].1.contains("own"), "{envelope:#}");
 }
 
@@ -392,8 +392,9 @@ fn an_invalid_with_selection_expression_fails_before_any_task_launches() {
         let run = run(&fixture, &record, &[]);
         assert_eq!(run.code, Some(1), "{key}; stderr:\n{}", run.stderr);
         assert!(run.launches.is_empty(), "{key}: a task launched: {:?}", run.launches);
-        assert!(run.stderr.contains("cannot select a provider from"), "{key}; stderr:\n{}", run.stderr);
-        assert!(run.stderr.contains(&format!("tasks[1].with.{key}")), "{key}; stderr:\n{}", run.stderr);
+        assert!(run.stderr.contains("expression/unknown"), "{key}; stderr:\n{}", run.stderr);
+        assert!(run.stderr.contains("task second (sequence[1])") && run.stderr.contains("seq.yaml:9:14"), "{key}; stderr:\n{}", run.stderr);
+        assert!(run.stderr.contains(&format!("{key}: '{{{{ no_such_function() }}}}'")), "{key}; stderr:\n{}", run.stderr);
         assert!(run.stderr.contains("seq.yaml"), "{key}; stderr:\n{}", run.stderr);
         assert!(run.stderr.contains("no_such_function"), "{key}; stderr:\n{}", run.stderr);
     }
@@ -819,7 +820,7 @@ fn a_circular_agent_with_no_override_fails_before_any_launch() {
 #[test]
 fn a_provider_flag_does_not_excuse_a_failed_or_empty_agent() {
     for (name, agent, cause) in [
-        ("failed", "'{{ no_such_function() }}'", "cannot select a provider from `agent` because it could not be evaluated"),
+        ("failed", "'{{ no_such_function() }}'", "Unknown function: no_such_function"),
         ("empty", "[]", "an `agent` list needs at least one entry"),
     ] {
         let (fixture, record) = stage(

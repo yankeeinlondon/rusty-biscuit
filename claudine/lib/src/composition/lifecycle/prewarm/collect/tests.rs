@@ -102,7 +102,7 @@ fn both_branches_are_walked_at_every_depth_without_evaluating_guards() {
                 ],
                 "else": [{ "say": "else phrase" }],
             }],
-            "failure": [{ "when": "err.category == 'cap'", "say": "guarded bundle" }],
+            "failure": [{ "when": "err.type == 'agent'", "say": "guarded bundle" }],
         }),
         Path::new("test.md"),
     )

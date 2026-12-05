@@ -109,7 +109,7 @@ fn checked_body(
         Err(error) => return Err(Observed::Unexpected(format!("{}: no JSON report ({error}): {human}", json.status))),
     };
     let first = &report["diagnostics"][0];
-    match first["failure"].as_str() {
+    match first["detail"]["reference_details"]["failure"].as_str() {
         Some(name) => Err(failure_class(name)
             .map_or_else(|| Observed::Unexpected(format!("unknown failure class {name:?}: {first}")), Observed::Failure)),
         None => Err(Observed::Unexpected(format!("{} without a failure class: {first}\n{human}", output.status))),

@@ -99,7 +99,7 @@ async fn every_early_phrase_of_three_prompts_is_queued_before_any_step_runs() {
             &json!({
                 "title": title,
                 "success": [{ "say": "{{ title }} is done" }],
-                "failure": [{ "say": "{{ title }} failed: {{ err.msg }}" }],
+                "failure": [{ "say": "{{ title }} failed: {{ err.message }}" }],
             }),
             "Do the work.\n",
         );

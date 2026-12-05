@@ -363,7 +363,7 @@ fn invalid_optional_setter_is_dropped_and_retried() {
 }
 
 /// Phase 7 (acceptance criteria 10 + the reproduction fixture): a prompt
-/// with a user `$schema` *and* a lifecycle `failure.message: "{{err.msg}}"`
+/// with a user `$schema` *and* a lifecycle `failure.message: "{{err.message}}"`
 /// validates its ordinary schema inputs exactly as today (DM1b: deferred
 /// lifecycle keys are excluded from user schema value validation) and still
 /// reaches lifecycle parsing with the late-binding span deferred raw.
@@ -372,11 +372,11 @@ fn schema_validates_while_lifecycle_err_span_is_deferred() {
     let dir = TempDir::new().unwrap();
     // Mirrors `prompts/implement-plan.md`: required numeric schema inputs
     // alongside a `failure` block whose message references the late-binding
-    // `err` global. The `{{err.msg}}` span must not be validated against the
+    // `err` global. The `{{err.message}}` span must not be validated against the
     // user schema, must not fail composition, and must survive raw.
     let source = make_source(
         &dir,
-        "---\n$schema:\n  phase: 'number(required)'\n  total_phases: 'number(required)'\nphase: 1\ntotal_phases: 3\nfailure:\n  message: \"❌️ phase {{phase}} failed: {{err.msg}}\"\n---\nbody\n",
+        "---\n$schema:\n  phase: 'number(required)'\n  total_phases: 'number(required)'\nphase: 1\ntotal_phases: 3\nfailure:\n  message: \"❌️ phase {{phase}} failed: {{err.message}}\"\n---\nbody\n",
     );
 
     let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
@@ -401,7 +401,7 @@ fn schema_validates_while_lifecycle_err_span_is_deferred() {
     assert_eq!(
         message.text,
         darkmatter::markdown::compose::expression::Expr::StringLiteral(
-            "❌️ phase {{phase}} failed: {{err.msg}}".to_string()
+            "❌️ phase {{phase}} failed: {{err.message}}".to_string()
         ),
         "lifecycle parsing sees the raw late-binding span after schema validation"
     );
@@ -2894,3 +2894,24 @@ mod launch_control {
     }
 }
 
+
+#[test]
+fn eager_file_refusal_retains_the_validator_problem_in_public_reporting() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  review: 'file(eager; required; match(**/*review*.md))'\n  plan: file\n  iteration: number\nreview: missing-review.md\nplan: plan-1.md\niteration: 1\n---\nImplement {{plan}} from {{review}}.\n");
+    let context = crate::test_support::context_for(&source.resolved_path);
+    let review = dir.path().join("missing-review.md");
+    fs::write(&review, "Review.\n").unwrap();
+    assert!(prepare_direct_with_schema(&source, PrepareOptions::new(context.clone())).is_ok());
+    fs::remove_file(&review).unwrap();
+    let error = prepare_direct_with_schema(&source, PrepareOptions::new(context)).unwrap_err();
+    let CompositionError::SchemaValidation { violations, .. } = error.presented() else {
+        panic!("expected the typed schema verdict: {error:?}");
+    };
+    assert!(!violations.is_empty(), "the validator problems were lost: {error:?}");
+    assert!(violations.iter().any(|problem| problem.file_reference.is_some()), "the typed file refusal was lost: {error:?}");
+    let records = crate::composition::report_diagnostics::failure_diagnostics(&error, &crate::composition::report_diagnostics::ReportContext::default());
+    let event = records[0].user_event().expect("the typed problem is classified");
+    assert_eq!(event.facts().classification.as_str(), "parameters/missing-file", "{error:?}; {records:?}");
+    assert_eq!(event.facts().detail()["property"], "/review");
+}

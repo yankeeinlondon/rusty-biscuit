@@ -1,19 +1,24 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Warning (composition.optional_dropped)
+  ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+    [TIME]
+  ┃ "python" is not one of "rust" or "go"
+  ┃
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
+  ┃
   ┃ dropped optional schema property `topic` (from frontmatter, at pre-
   ┃ validation): "python" is not one of "rust" or "go"
+  ┃ give `topic` a value its schema accepts, or remove it
   ┃
   ┃ doc.md:5:8
   ┃ 5 │ topic: python
   ┃   │        ^
-  ┃
-  ┃ hint: give `topic` a value its schema accepts, or remove it
 
 doc.md uses Claude model default (provider default)
 

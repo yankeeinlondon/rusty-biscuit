@@ -97,7 +97,7 @@ fn assert_known_only_at_launch(envelope: &Value, key: &str) {
     let rows = rows(envelope);
     for (code, message) in &rows {
         assert!(
-            !code.starts_with("composition.provider_") && code != "composition.model_required",
+            !code.starts_with("agent/"),
             "no provider or model verdict before launch: {code} {message}\n{rows:#?}"
         );
     }
@@ -140,7 +140,7 @@ fn a_frontmatter_agent_reading_a_written_key_is_unchecked() {
 fn a_frontmatter_agent_beside_an_unrelated_write_is_refused_in_both_runs() {
     let fixture = staged("launch-hint-frontmatter-control", &frontmatter_agent_files("other"), &[]);
     let (code, envelope) = dry_run(&fixture);
-    assert!(codes(&envelope).contains(&"composition.provider_unknown".to_string()), "{envelope:#}");
+    assert!(codes(&envelope).contains(&"agent/unknown".to_string()), "{envelope:#}");
     assert_eq!(code, Some(2));
     let (code, stderr) = real_run(&fixture);
     assert_ne!(code, Some(0), "{stderr}");
@@ -184,7 +184,7 @@ fn the_real_run_of_the_chain_launches_the_written_provider() {
 fn a_with_agent_chain_beside_an_unrelated_write_is_refused_in_both_runs() {
     let fixture = staged("launch-hint-chain-control", &chained_with_files("other"), &[]);
     let (code, envelope) = dry_run(&fixture);
-    assert!(codes(&envelope).contains(&"composition.provider_not_installed".to_string()), "{envelope:#}");
+    assert!(codes(&envelope).contains(&"agent/not-installed".to_string()), "{envelope:#}");
     assert_eq!(code, Some(2));
     let (code, stderr) = real_run(&fixture);
     assert_ne!(code, Some(0), "{stderr}");
@@ -211,7 +211,7 @@ fn a_late_model_under_a_settled_provider_leaves_only_the_model_unchecked() {
     let fixture = staged("launch-hint-late-model", &late_model_files("pick: null\nmodel: \"{{ pick }}\"\n"), &["opencode"]);
     let (code, envelope) = dry_run(&fixture);
     let rows = rows(&envelope);
-    assert!(!codes(&envelope).iter().any(|code| code.starts_with("composition.")), "{rows:#?}");
+    assert!(!codes(&envelope).iter().any(|code| code.starts_with("agent/")), "{rows:#?}");
     let reason = "known only at launch: the task's `model` reads a value a lifecycle `set` may write before it runs";
     assert!(
         rows.iter().any(|(code, message)| code == "dm.check.not_checked"
@@ -224,7 +224,7 @@ fn a_late_model_under_a_settled_provider_leaves_only_the_model_unchecked() {
 
     let control = staged("launch-hint-late-model-control", &late_model_files(""), &["opencode"]);
     let (code, envelope) = dry_run(&control);
-    assert!(codes(&envelope).contains(&"composition.model_required".to_string()), "{envelope:#}");
+    assert!(codes(&envelope).contains(&"agent/missing".to_string()), "{envelope:#}");
     assert_eq!(code, Some(2));
 }
 

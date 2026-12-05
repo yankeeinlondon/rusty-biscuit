@@ -182,11 +182,8 @@ fn fleet_lifecycle_config_parses() {
         .collect();
     assert_eq!(reports, ["warn", "message"]);
     let timeout_guard = guard(&failure[2]).expect("the timeout branch is guarded");
-    assert!(
-        timeout_guard.contains("err.category") && timeout_guard.contains("timeout"),
-        "{timeout_guard}"
-    );
-    assert_eq!(guard(&failure[3]).as_deref(), Some("err.is_transient"));
+    assert_eq!(timeout_guard, r#"and(err.type == "session", err.subtype == "timed-out")"#);
+    assert_eq!(guard(&failure[3]).as_deref(), Some(r#"err.disposition == "transient""#));
 
     let timeout_branch = body(&failure[2]);
     let timeout_control = timeout_branch.last().expect("timeout control");

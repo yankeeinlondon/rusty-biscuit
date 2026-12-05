@@ -5,11 +5,16 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task run (sequence[0])
-  ■ Warning (composition.agent_unverifiable_target)
+  ■ Warning: Agent Selection Is Missing (agent/missing)          [TIME]
+  ┃ An agent or required model has not been selected.
+  ┃
   ┃ The target is resolved at execution time and no upstream value supplies an
   ┃ agent.
   ┃
-  ┃ hint: Supply an agent in the caller or target document.
+  ┃ Select an available agent and any model it requires before running the
+  ┃ document.
+  ┃
+  ┃ Supply an agent in the caller or target document.
 
   ℹ not checked: task (reads `{{ seq.outputs[0] }}`, which is not known until
     the document runs)

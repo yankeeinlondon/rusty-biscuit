@@ -1,31 +1,40 @@
 ---
 source: claudine/cli/tests/l1/error_renderer_corpus.rs
+assertion_line: 317
 expression: report
 ---
 real entries:
-■ Error (dm.expression.parse_failure)
-┃ interpolation of `upper(name` failed: parse error: Expected ')', found
-┃ '<EOF>' at position 10
+■ Error: Malformed Expression (expression/malformed)             [TIME]
+┃ Expression: `upper(name`
+┃
+┃ parse error: Expected ')', found '<EOF>' at position 10
+┃
+┃ Correct the expression at the indicated position using the available values
+┃ and functions.
+┃
+┃ review the expression and the values it references
 ┃
 ┃ doc.md:5:7
 ┃ 5 │ Hello {{ upper(name }}.
 ┃   │       ^
-┃
-┃ hint: review the expression and the values it references
 
 dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (dm.expression.parse_failure)
-  ┃ interpolation of `upper(name` failed: parse error: Expected ')', found
-  ┃ '<EOF>' at position 10
+  ■ Error: Malformed Expression (expression/malformed)           [TIME]
+  ┃ Expression: `upper(name`
+  ┃
+  ┃ parse error: Expected ')', found '<EOF>' at position 10
+  ┃
+  ┃ Correct the expression at the indicated position using the available values
+  ┃ and functions.
+  ┃
+  ┃ review the expression and the values it references
   ┃
   ┃ doc.md:5:7
   ┃ 5 │ Hello {{ upper(name }}.
   ┃   │       ^
-  ┃
-  ┃ hint: review the expression and the values it references
 
 doc.md uses Goose model default (provider default)
 
@@ -41,23 +50,29 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.expression.parse_failure",
+      "code": "expression/malformed",
+      "type": "expression",
+      "subtype": "malformed",
       "severity": "error",
-      "message": "interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/cwd/doc.md",
         "line": 5,
-        "column": 7,
-        "inserted": false
+        "column": 7
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 39,
-        "end": 55
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "parse error: Expected ')', found '<EOF>' at position 10",
+        "expression": "upper(name",
+        "via": "body",
+        "certain": true,
+        "hint": "review the expression and the values it references"
       },
-      "iteration_path": [],
-      "hint": "review the expression and the values it references"
+      "title": "Malformed Expression",
+      "message": "Expression: \\`upper(name\\`\n\nparse error: Expected ')', found '\\<EOF>' at position 10\n\nCorrect the expression at the indicated position using the available values and functions."
     }
   ],
   "summary": {

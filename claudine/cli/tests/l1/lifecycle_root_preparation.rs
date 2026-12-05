@@ -87,7 +87,7 @@ fn malformed_frontmatter_runs_none_of_its_stacks() {
         write(&fixture.cwd().join("doc.md"), &format!("---\n{STACKS}title: [unclosed\n---\nBody.\n"));
         "doc.md".into()
     });
-    assert!(stderr.contains("■ Error (dm.frontmatter.yaml_parse)"), "{stderr}");
+    assert!(stderr.contains("■ Error: Malformed Frontmatter (frontmatter/malformed)"), "{stderr}");
 }
 
 #[test]
@@ -96,5 +96,5 @@ fn a_malformed_stack_keeps_the_well_formed_cleanup_stacks_beside_it_from_running
         write(&fixture.cwd().join("doc.md"), &format!("---\n{STACKS}start: \"not a list\"\n---\nBody.\n"));
         "doc.md".into()
     });
-    assert!(stderr.contains("■ Error (composition.lifecycle_invalid)") && stderr.contains("`start`"), "{stderr}");
+    assert!(stderr.contains("■ Error: Invalid Lifecycle Value Type (lifecycle/invalid-type)") && stderr.contains("`start`"), "{stderr}");
 }

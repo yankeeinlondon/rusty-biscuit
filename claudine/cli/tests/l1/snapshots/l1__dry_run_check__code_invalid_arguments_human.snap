@@ -5,10 +5,13 @@ expression: human.stderr
 Dry run (no commands run)
 
 command line
-  ■ Error (composition.invalid_arguments)
+  ■ Error: Invalid Command Argument (command/invalid-value)      [TIME]
+  ┃ A command argument does not satisfy its accepted values.
+  ┃
   ┃ no file reference was given
   ┃
-  ┃ hint: name the document to check, such as `claudine sequence plan.md --dry-
-  ┃ run`
+  ┃ Correct the argument and run the command again.
+  ┃
+  ┃ name the document to check, such as `claudine sequence plan.md --dry-run`
 
 Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 0 tasks.

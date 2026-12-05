@@ -99,7 +99,7 @@ fn rows(route: Route, tolerates: bool, (frontmatter, body): (&str, &str), fixed:
     let stdout = String::from_utf8_lossy(&output.stdout);
     let report: Value = serde_json::from_str(&stdout).unwrap_or_else(|_| panic!("not JSON:\n{stdout}"));
     let count = report["diagnostics"].as_array().unwrap().iter()
-        .filter(|row| row["code"].as_str().is_some_and(|code| code.starts_with("dm.reference.")))
+        .filter(|row| row["code"] == "transclude/missing-file")
         .count();
     let status = if count == 0 { 0 } else if tolerates { 1 } else { 2 };
     assert_eq!(output.status.code(), Some(status), "{report:#}");

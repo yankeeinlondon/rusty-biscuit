@@ -120,17 +120,8 @@ impl SourceLocations {
         }).clone()
     }
 
-    fn locate(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> Option<Located> {
-        let format = SourceFormat::for_path(file);
-        if format != SourceFormat::Yaml {
-            let pointer = pointer(path);
-            // Fallback findings historically point at the JSON value even
-            // when they name a key. Schema key findings use the key token.
-            let offset = self.json(file, format)?.value_offset(&pointer)?;
-            return self.located(file, offset);
-        }
-
-        let lexical = self.lexical.get_or_init(|| {
+    fn lexical_yaml(&self) -> &LexicalYaml {
+        self.lexical.get_or_init(|| {
             let span = if self.markdown {
                 biscuit_file::frontmatter::extract_frontmatter_block(&self.text).ok().flatten()
                     .map_or(0..0, |block| block.yaml_span)
@@ -143,7 +134,20 @@ impl SourceLocations {
                 index: YamlLocations::new(Arc::from(yaml)),
                 parsed: OnceCell::new(),
             }
-        });
+        })
+    }
+
+    fn locate(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> Option<Located> {
+        let format = SourceFormat::for_path(file);
+        if format != SourceFormat::Yaml {
+            let pointer = pointer(path);
+            // Fallback findings historically point at the JSON value even
+            // when they name a key. Schema key findings use the key token.
+            let offset = self.json(file, format)?.value_offset(&pointer)?;
+            return self.located(file, offset);
+        }
+
+        let lexical = self.lexical_yaml();
         let offset = if value {
             lexical.index.value_offset(path).or_else(|| lexical.first_child_key(&self.text[lexical.span.clone()], self.yaml.as_deref(), path))
         } else {
@@ -172,11 +176,15 @@ struct Located {
 }
 
 impl LexicalYaml {
+    fn yaml<'a>(&'a self, text: &str, observed: Option<&'a serde_yaml_ng::Value>) -> Option<&'a serde_yaml_ng::Value> {
+        observed.or_else(|| self.parsed.get_or_init(|| serde_yaml_ng::from_str(text).ok()).as_ref())
+    }
+
     fn first_child_key(
         &self, yaml: &str, observed: Option<&serde_yaml_ng::Value>, path: &[YamlPathSegment],
     ) -> Option<usize> {
         use serde_yaml_ng::Value as Yaml;
-        let mut node = observed.or_else(|| self.parsed.get_or_init(|| serde_yaml_ng::from_str(yaml).ok()).as_ref())?;
+        let mut node = self.yaml(yaml, observed)?;
         for segment in path {
             node = match (segment, node) {
                 (YamlPathSegment::Key(key), Yaml::Mapping(map)) => map.get(key.as_str())?,
@@ -243,6 +251,52 @@ impl Check {
         let file_path = Some(file.to_path_buf());
         let located = self.with_locations(file, |source| source.locate(file, path, value)).flatten();
         match located.map(|located| self.proved(file, located)) {
+            Some((line, column)) => DiagnosticSource::at(file_path, line, column),
+            None => DiagnosticSource::file_only(file_path),
+        }
+    }
+
+    /// Locate a decoded validator pointer without treating dots or brackets
+    /// in mapping keys as separators. An index is numeric only in a sequence.
+    pub(super) fn locate_schema_pointer(
+        &self, file: &Path, segments: &[String], key: Option<&str>, value: bool,
+    ) -> DiagnosticSource {
+        use serde_yaml_ng::Value as Yaml;
+
+        let source = self.with_locations(file, |source| {
+            if segments.is_empty() && key.is_none() {
+                return None;
+            }
+            let segments = segments.iter().map(String::as_str).chain(key);
+            let path = if SourceFormat::for_path(file) == SourceFormat::Yaml {
+                let lexical = source.lexical_yaml();
+                let mut node = lexical.yaml(&source.text[lexical.span.clone()], source.yaml.as_deref())?;
+                let mut path = Vec::new();
+                for segment in segments {
+                    while let Yaml::Tagged(tagged) = node {
+                        node = &tagged.value;
+                    }
+                    match node {
+                        Yaml::Mapping(map) => {
+                            path.push(YamlPathSegment::Key(segment.to_owned()));
+                            node = map.get(segment)?;
+                        }
+                        Yaml::Sequence(items) => {
+                            let index: usize = segment.parse().ok()?;
+                            path.push(YamlPathSegment::Index(index));
+                            node = items.get(index)?;
+                        }
+                        _ => return None,
+                    }
+                }
+                path
+            } else {
+                segments.map(|segment| YamlPathSegment::Key(segment.to_owned())).collect()
+            };
+            source.locate(file, &path, value).or_else(|| source.locate(file, &path, !value))
+        }).flatten();
+        let file_path = Some(file.to_path_buf());
+        match source.map(|source| self.proved(file, source)) {
             Some((line, column)) => DiagnosticSource::at(file_path, line, column),
             None => DiagnosticSource::file_only(file_path),
         }

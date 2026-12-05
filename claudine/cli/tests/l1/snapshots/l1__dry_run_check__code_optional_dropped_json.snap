@@ -7,20 +7,30 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.optional_dropped",
-      "severity": "warning",
-      "message": "dropped optional schema property `topic` (from frontmatter, at pre-validation): \"python\" is not one of \"rust\" or \"go\"",
-      "source": {
+      "code": "parameters/invalid-value",
+      "type": "parameters",
+      "subtype": "invalid-value",
+      "severity": "warn",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
         "line": 5,
-        "column": 8,
-        "inserted": false
+        "column": 8
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "give `topic` a value its schema accepts, or remove it"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "\"python\" is not one of \"rust\" or \"go\"",
+        "property": "topic",
+        "consequence": "dropped",
+        "via": "frontmatter",
+        "certain": true,
+        "hint": "give `topic` a value its schema accepts, or remove it"
+      },
+      "title": "Invalid Value for Parameter: topic",
+      "message": "\"python\" is not one of \"rust\" or \"go\"\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     }
   ],
   "summary": {

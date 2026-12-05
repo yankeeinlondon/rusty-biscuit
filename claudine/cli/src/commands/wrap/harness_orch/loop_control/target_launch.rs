@@ -533,7 +533,7 @@ fn select_rebuilt_provider(
     source_path: Option<&Path>,
 ) -> Result<Provider, crate::commands::wrap::launch_plan::LaunchPlanError> {
     provider_from_hints(intent, &document.selection_hints, source_path).map_err(|error| {
-        crate::commands::wrap::launch_plan::LaunchPlanError::ProviderUnavailable(Box::new(error))
+        crate::commands::wrap::launch_plan::LaunchPlanError::ProviderUnavailable(Box::new(error.capture_user_event()))
     })
 }
 

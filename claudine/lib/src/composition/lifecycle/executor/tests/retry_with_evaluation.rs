@@ -104,8 +104,8 @@ fn an_omitted_or_empty_retry_overlay_is_empty_and_the_other_parameters_are_uncha
 #[test]
 fn the_err_global_feeds_a_failure_retry_overlay() {
     let err = LifecycleErrorInfo::from_action_failure("shell", "boom");
-    let outcome = run_failure(retry_stack(json!({ "reason": "{{ err.msg }}" })), json!({}), Some(&err));
-    assert_eq!(retry_overlay(&outcome).get("reason"), Some(&json!("boom")));
+    let outcome = run_failure(retry_stack(json!({ "reason": "{{ err.message }}" })), json!({}), Some(&err));
+    assert_eq!(retry_overlay(&outcome).get("reason"), Some(&err.to_value()["message"]));
 }
 
 #[test]

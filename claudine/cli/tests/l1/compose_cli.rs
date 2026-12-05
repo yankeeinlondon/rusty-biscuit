@@ -174,8 +174,8 @@ fn compose_dry_run_malformed_whole_value_spec_path_aborts_without_leaking() {
         .output()
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "dm.expression.parse_failure", "{envelope}");
-    assert_eq!(envelope["diagnostics"][0]["source"]["line"], 3, "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "expression/malformed", "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["location"]["line"], 3, "{envelope}");
     assert!(
         !count_path.exists(),
         "no provider session should have been launched; stub recorded a call"

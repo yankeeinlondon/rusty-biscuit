@@ -4,6 +4,12 @@
 
 <img src="../assets/claudine-512.png" style="position:absolute; top:0; right: 100; width: 100" />
 
+Classified problems share slash-separated codes, prepared messages and typed
+detail across machine reports, lifecycle handlers and human entries. See
+[the user-event contract](darkmatter/docs/errors/user-events.md) for report
+migration, templates and exact or family conditions. Claudine includes local
+occurrence time in user-entry headers.
+
 ## About
 
 Claudine's primary focus is helping you to move between different Agentic CLI's with as much consistency as possible but over time we've added some features on top that benefit all Agentic CLIs.
@@ -127,7 +133,8 @@ Composed prompts and dry-run bodies export plain Markdown, including generated
 file listings. See [Composition](docs/topics/composition.md#direct-composition).
 
 Document errors and warnings use the same coded entries in real runs and dry
-runs, with an authored source line when available. See
+runs, with structured details for lifecycle handlers and an authored source line
+when available. See
 [Document diagnostics](docs/topics/composition.md#document-diagnostics-and-source-excerpts).
 
 Prompt context uses the launch repository even for prompts stored elsewhere:

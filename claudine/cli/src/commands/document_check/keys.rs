@@ -445,6 +445,8 @@ fn verdicts(
         };
         let owner = problem.instance_path.segments();
         let (prefix, depth, row) = selection.map_or(("", 0, None), |(_, property, depth, row)| (property, depth, Some(row)));
+        let mut finding = Diagnostic::projected(problem.code.diagnostic_code(), severity, problem.message.clone(), problem.hint.clone()).with_source(source);
+        darkmatter::user_events::document_schema::validation_problem(&mut finding, &problem, false);
         Some(KeyVerdict {
             file: file.to_path_buf(),
             owner: owner.to_vec(),
@@ -454,7 +456,7 @@ fn verdicts(
             offending_keys: problem.offending_properties,
             refusal: severity == Severity::Error,
             code: problem.code,
-            row: Diagnostic::projected(problem.code.diagnostic_code(), severity, problem.message, problem.hint).with_source(source),
+            row: finding,
         })
     }).collect()
 }

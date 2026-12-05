@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,20 +8,42 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.model_required",
+      "code": "agent/missing",
+      "type": "agent",
+      "subtype": "missing",
       "severity": "error",
-      "message": "OpenCode needs a model in a non-interactive run, and none was found",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
         "line": 2,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's frontmatter"
+      "trail": [],
+      "related": [
+        {
+          "file": "/work/doc.md",
+          "line": 2,
+          "column": 1,
+          "note": "provider: from `agent`"
+        }
+      ],
+      "detail": {
+        "reason": "OpenCode needs a model in a non-interactive run, and none was found",
+        "provider": "OpenCode",
+        "file": "/work/doc.md",
+        "provider_origin": {
+          "file": "/work/doc.md",
+          "key": "agent",
+          "line": 2,
+          "column": 1
+        },
+        "certain": true,
+        "hint": "pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's frontmatter"
+      },
+      "title": "Agent Selection Is Missing",
+      "message": "An agent or required model has not been selected.\n\nOpenCode needs a model in a non-interactive run, and none was found\n\nSelect an available agent and any model it requires before running the document."
     }
   ],
   "summary": {

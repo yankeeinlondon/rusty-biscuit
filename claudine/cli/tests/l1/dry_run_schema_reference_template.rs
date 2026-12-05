@@ -1,8 +1,8 @@
 //! A `$schema` reference is read as the path it spells: `{{ … }}` slots are
 //! resolved inside a schema's constraints, never in the reference that names
 //! the schema file. `$schema: "./{{ kind }}.yaml"` therefore names a file
-//! called `{{ kind }}.yaml`, which a real run fails to load
-//! (`composition.schema_load`, exit 1, nothing launched) whether `kind` is a
+//! called `{{ kind }}.yaml`, which is refused as a malformed reference
+//! (`schema/malformed-path`, exit 1, nothing launched) whether `kind` is a
 //! literal or absent, for `compose` and a sequence `prompt:` task alike, and
 //! the dry run reports that same refusal (exit 2). The controls spell the
 //! file literally: a value the schema admits passes both runs, a value it
@@ -99,7 +99,8 @@ fn assert_paired(name: &str, which: &str, front: &str, refusal: Option<&str>) {
         Some(code) => {
             assert_eq!(output.status.code(), Some(1), "{stderr}");
             assert_eq!(launches(&fixture), 0, "{stderr}");
-            if code == "composition.schema_load" {
+            assert!(stderr.contains(&format!("({code})")), "{stderr}");
+            if code == "schema/malformed-path" {
                 assert!(crate::common::report_words(&stderr).contains("could not resolve $schema reference `./{{ kind }}.yaml`"), "{stderr}");
             }
         }
@@ -117,12 +118,12 @@ const LITERAL_VIOLATING: &str = "topic: b\n$schema: ./note.yaml\n";
 
 #[test]
 fn a_compose_schema_reference_reading_a_known_value_names_no_schema_in_either_run() {
-    assert_paired("schema-ref-compose-known", "compose", TEMPLATED_KNOWN, Some("composition.schema_load"));
+    assert_paired("schema-ref-compose-known", "compose", TEMPLATED_KNOWN, Some("schema/malformed-path"));
 }
 
 #[test]
 fn a_compose_schema_reference_reading_an_absent_value_names_no_schema_in_either_run() {
-    assert_paired("schema-ref-compose-absent", "compose", TEMPLATED_ABSENT, Some("composition.schema_load"));
+    assert_paired("schema-ref-compose-absent", "compose", TEMPLATED_ABSENT, Some("schema/malformed-path"));
 }
 
 #[test]
@@ -132,12 +133,12 @@ fn a_compose_literal_schema_reference_admits_a_valid_value() {
 
 #[test]
 fn a_compose_literal_schema_reference_refuses_a_violating_value() {
-    assert_paired("schema-ref-compose-violating", "compose", LITERAL_VIOLATING, Some("dm.schema.constraint"));
+    assert_paired("schema-ref-compose-violating", "compose", LITERAL_VIOLATING, Some("parameters/invalid-value"));
 }
 
 #[test]
 fn a_prompt_task_schema_reference_reading_a_known_value_names_no_schema_in_either_run() {
-    assert_paired("schema-ref-task-known", "sequence", TEMPLATED_KNOWN, Some("composition.schema_load"));
+    assert_paired("schema-ref-task-known", "sequence", TEMPLATED_KNOWN, Some("schema/malformed-path"));
 }
 
 #[test]
@@ -147,5 +148,5 @@ fn a_prompt_task_literal_schema_reference_admits_a_valid_value() {
 
 #[test]
 fn a_prompt_task_literal_schema_reference_refuses_a_violating_value() {
-    assert_paired("schema-ref-task-violating", "sequence", LITERAL_VIOLATING, Some("dm.schema.constraint"));
+    assert_paired("schema-ref-task-violating", "sequence", LITERAL_VIOLATING, Some("parameters/invalid-value"));
 }

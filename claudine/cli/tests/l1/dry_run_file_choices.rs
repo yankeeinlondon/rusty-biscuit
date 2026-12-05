@@ -6,7 +6,7 @@
 //! user's prompts folder) and the supplied eager-file chooser
 //! (`spec=spec` against `file(required; eager; match(deep/*.md))`). The dry
 //! run runs each route's read-only search and reports
-//! `composition.file_choice_pending` (a warning) where the route would ask
+//! `parameters/ambiguous` (a warning) where the route would ask
 //! and found files, and the route's own refusal (an error) where it would
 //! not ask: redirected streams, `--silent` for the input chooser, an
 //! anchored reference, no candidate, and every sequence input, which a
@@ -105,7 +105,7 @@ fn fixture(name: &str) -> CliProcessFixture {
 }
 
 fn pending() -> (String, String) {
-    ("composition.file_choice_pending".into(), "warning".into())
+    ("parameters/ambiguous".into(), "warn".into())
 }
 
 /// R1-F13.1: a bare name each mode's picker would offer a file for is a
@@ -117,9 +117,11 @@ fn a_bare_compose_root_with_a_candidate_is_a_pending_choice() {
     let json = run(&fixture, TERMINAL, &["compose", "spec.md", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
-    assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/spec.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["~/.claudine/prompts/spec.md"]));
     let human = run(&fixture, TERMINAL, &["compose", "spec.md", "--dry-run"]);
-    assert!(human.stderr.contains("■ Warning (composition.file_choice_pending)\n  ┃ `spec.md` names no file, so an interactive run asks which file to use"), "{}", human.stderr);
+    let words = crate::common::report_words(&human.stderr);
+    assert!(words.contains("Warning:") && words.contains("parameters/ambiguous"), "{}", human.stderr);
+    assert!(words.contains("`spec.md` names no file, so an interactive run asks which file to use"), "{}", human.stderr);
     assert!(human.stdout.is_empty(), "nothing is previewed or asked:\n{}", human.stdout);
 }
 
@@ -129,7 +131,7 @@ fn a_bare_inline_compose_root_with_a_candidate_is_a_pending_choice() {
     let json = run(&fixture, TERMINAL, &["inline-compose", "brief.md", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
-    assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/brief.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["~/.claudine/prompts/brief.md"]));
 }
 
 #[test]
@@ -138,7 +140,7 @@ fn a_bare_sequence_root_with_a_candidate_is_a_pending_choice() {
     let json = run(&fixture, TERMINAL, &["sequence", "flow.md", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending(), ("dm.check.not_checked".into(), "info".into())]);
-    assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["~/.claudine/prompts/flow.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["~/.claudine/prompts/flow.md"]));
     let unchecked = json.row("dm.check.not_checked");
     assert_eq!(unchecked["message"], "not checked: tasks (the sequence document could not be loaded)");
     assert!(unchecked["related"].is_null(), "a pending choice has no authored source: {unchecked:#}");
@@ -151,8 +153,8 @@ fn a_bare_sequence_root_with_a_candidate_is_a_pending_choice() {
 fn a_bare_root_on_a_redirected_run_is_the_pickers_refusal() {
     let fixture = fixture("dry-run-choice-redirected");
     let redirected = run(&fixture, REDIRECTED, &["compose", "spec.md", "--dry-run", "--json"]);
-    assert_eq!(redirected.rows(), [("dm.reference.missing_document".into(), "error".into())]);
-    let notes = redirected.row("dm.reference.missing_document")["notes"].to_string();
+    assert_eq!(redirected.rows(), [("parameters/missing-file".into(), "error".into())]);
+    let notes = redirected.row("parameters/missing-file")["detail"]["notes"].to_string();
     assert!(notes.contains("autocomplete requires an interactive terminal"), "{notes}");
     let silent = run(&fixture, TERMINAL, &["compose", "spec.md", "--silent", "--dry-run", "--json"]);
     assert_eq!(silent.rows(), [pending()]);
@@ -177,11 +179,11 @@ fn exact_root_and_input_references_check_clean() {
 fn anchored_misses_and_bare_names_without_a_candidate_stay_errors() {
     let fixture = fixture("dry-run-choice-misses");
     let anchored = run(&fixture, TERMINAL, &["compose", "./spec.md", "--dry-run", "--json"]);
-    assert_eq!(anchored.rows(), [("dm.reference.missing_document".into(), "error".into())]);
-    assert!(anchored.row("dm.reference.missing_document")["notes"].as_array().is_none_or(Vec::is_empty));
+    assert_eq!(anchored.rows(), [("parameters/missing-file".into(), "error".into())]);
+    assert!(anchored.row("parameters/missing-file")["detail"]["notes"].as_array().is_none_or(Vec::is_empty));
     let unmatched = run(&fixture, TERMINAL, &["compose", "nomatch.md", "--dry-run", "--json"]);
-    assert_eq!(unmatched.rows(), [("dm.reference.missing_document".into(), "error".into())]);
-    let notes = unmatched.row("dm.reference.missing_document")["notes"].to_string();
+    assert_eq!(unmatched.rows(), [("parameters/missing-file".into(), "error".into())]);
+    let notes = unmatched.row("parameters/missing-file")["detail"]["notes"].to_string();
     assert!(notes.contains("no files matched autocomplete query `nomatch.md`"), "{notes}");
 }
 
@@ -193,7 +195,7 @@ fn a_supplied_eager_partial_is_a_pending_choice_on_compose() {
     let json = run(&fixture, TERMINAL, &["compose", "eager.md", "spec=spec", "--dry-run", "--json"]);
     assert_eq!(json.code, Some(1), "{}", json.stderr);
     assert_eq!(json.rows(), [pending()]);
-    assert_eq!(json.row("composition.file_choice_pending")["notes"], serde_json::json!(["deep/spec.md"]));
+    assert_eq!(json.row("parameters/ambiguous")["detail"]["notes"], serde_json::json!(["deep/spec.md"]));
     let human = run(&fixture, TERMINAL, &["compose", "eager.md", "spec=spec", "--dry-run"]);
     assert_eq!(human.stdout.trim(), "Review {{ spec }} [missing input].", "{}", human.stderr);
 }
@@ -211,7 +213,7 @@ fn a_supplied_eager_partial_is_a_pending_choice_on_inline_compose() {
 #[test]
 fn a_supplied_eager_partial_the_run_cannot_ask_about_is_its_refusal() {
     let fixture = fixture("dry-run-choice-eager-refused");
-    let refusal = [("dm.schema.invalid_file_reference".to_string(), "error".to_string())];
+    let refusal = [("parameters/missing-file".to_string(), "error".to_string())];
     let redirected = run(&fixture, REDIRECTED, &["compose", "eager.md", "spec=spec", "--dry-run", "--json"]);
     assert_eq!(redirected.rows(), refusal);
     let silent = run(&fixture, TERMINAL, &["compose", "eager.md", "spec=spec", "--silent", "--dry-run", "--json"]);
@@ -234,7 +236,7 @@ fn a_sequence_roots_supplied_partial_is_its_refusal_on_a_terminal() {
     // Phase 1c composes the root only past that verdict (R7-F1.2).
     assert_eq!(
         partial.rows(),
-        [("composition.schema_validation".into(), "error".into()), ("dm.check.not_checked".into(), "info".into())]
+        [("parameters/missing-file".into(), "error".into()), ("dm.check.not_checked".into(), "info".into())]
     );
     assert!(partial.stdout.contains("not checked: composition (seq.yaml failed its own checks)"), "{}", partial.stdout);
     let exact = run(&fixture, TERMINAL, &["sequence", "seq.yaml", "spec=deep/spec.md", "--dry-run", "--json"]);
@@ -252,7 +254,7 @@ fn a_sequence_task_input_partial_is_its_refusal_on_a_terminal() {
     fs::write(fixture.cwd().join("partial.yaml"), task("spec")).unwrap();
     fs::write(fixture.cwd().join("exact.yaml"), task("deep/spec.md")).unwrap();
     let partial = run(&fixture, TERMINAL, &["sequence", "partial.yaml", "--dry-run", "--json"]);
-    assert_eq!(partial.rows(), [("dm.schema.invalid_file_reference".into(), "error".into())]);
+    assert_eq!(partial.rows(), [("parameters/missing-file".into(), "error".into())]);
     let exact = run(&fixture, TERMINAL, &["sequence", "exact.yaml", "--dry-run", "--json"]);
     assert_eq!(exact.code, Some(0), "{}", exact.stdout);
 }

@@ -17,17 +17,14 @@
 //! for the existing library APIs (`eagerly_resolve_target`, `PrepareOptions`,
 //! `build_picker_plan_with_hints`, etc.) to run without rediscovery.
 
-use claudine::diagnostics::DiagnosticSnapshotExt;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 
 use claudine::composition::{
     InstalledProviderSnapshot, LaunchWorkspaceContext, build_installed_snapshot,
     detect_installed_providers,
 };
-use claudine::diagnostics::DiagnosticSnapshot;
-use claudine::error::ClaudineError;
+use claudine::diagnostics::RestoredDiagnostic;
 use claudine::events::EnvironmentContext;
 use claudine::invocation_context::{InvocationContext, SourceContext};
 use claudine::provider::Provider;
@@ -60,14 +57,8 @@ pub(crate) struct CompositionPrepContext {
     pub env_context: EnvironmentContext,
     /// Launch-CWD workspace projection reused by headers and child setup.
     pub launch_workspace: LaunchWorkspaceContext,
-    /// Diagnostic snapshot of the retained launch observation failure.
-    ///
-    /// The typed `sniff::SniffError` is retained through
-    /// `ClaudineError::LaunchContextDetection` and projected once into a
-    /// [`DiagnosticSnapshot`] (the §D9 recovery-record boundary) so the
-    /// `Clone` record can carry the facets without holding a non-`Clone`
-    /// `ClaudineError`.
-    pub launch_detection_error: Option<DiagnosticSnapshot>,
+    /// Captured native failure and public occurrence from the launch observation.
+    pub launch_detection_error: Option<RestoredDiagnostic>,
 }
 
 impl CompositionPrepContext {
@@ -89,7 +80,7 @@ impl CompositionPrepContext {
         let launch_workspace = invocation.launch_workspace_context(source_repo_root.as_deref());
         let launch_detection_error = invocation
             .launch_repository()
-            .diagnostic()
+            .captured_diagnostic()
             .cloned();
 
         let selection_config = {
@@ -154,6 +145,10 @@ impl CompositionPrepContext {
 #[cfg(test)]
 mod tests {
     use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use claudine::diagnostics::DiagnosticSnapshot;
+    use claudine::error::ClaudineError;
 
     use super::*;
 
@@ -186,17 +181,14 @@ mod tests {
         CompositionPrepContext::from_invocation(invocation, source_context, excluded)
     }
 
-    /// Site C: the captured launch-detection failure is now a
-    /// `DiagnosticSnapshot` projected from the typed `sniff::SniffError`
-    /// (retained through `ClaudineError::LaunchContextDetection`), so the
-    /// `Clone` prep/request record carries the facets and message rather than a
-    /// flattened `String`. The snapshot must clone and round-trip through serde.
+    /// In-process clones share the public event and preserve the native wire format.
     #[test]
     fn launch_detection_failure_projects_a_clonable_serializable_snapshot() {
         let sniff_error = sniff::SniffError::NotARepository(PathBuf::from("/no/such/repo"));
-        let snapshot = DiagnosticSnapshot::from_diagnostic(&ClaudineError::LaunchContextDetection(
+        let capture = RestoredDiagnostic::capture(&ClaudineError::LaunchContextDetection(
             Arc::new(sniff_error),
         ));
+        let snapshot = capture.snapshot();
 
         // The typed facets survive: `LaunchContextDetection` classifies as
         // `internal.bug`, and its message retains the sniff error text.
@@ -207,16 +199,16 @@ mod tests {
             snapshot.message
         );
 
-        // The record field is `Option<DiagnosticSnapshot>`; the `.clone()` sites
-        // in `compose/prep.rs` and `sequence/iterate.rs` rely on this.
-        let stored: Option<DiagnosticSnapshot> = Some(snapshot.clone());
-        assert_eq!(stored.clone(), Some(snapshot.clone()));
+        let shared = capture.clone();
+        let event = shared.occurrence().unwrap().finished();
+        assert_eq!(event.facts().classification.as_str(), "system/file/not-readable");
+        assert!(Arc::ptr_eq(&event, &capture.occurrence().unwrap().finished()));
 
         // Serialize round-trip (the §D9 snapshot boundary).
-        let json = serde_json::to_string(&snapshot).expect("snapshot serializes");
+        let json = serde_json::to_string(snapshot).expect("snapshot serializes");
         let restored: DiagnosticSnapshot =
             serde_json::from_str(&json).expect("snapshot round-trips");
-        assert_eq!(restored, snapshot);
+        assert_eq!(&restored, snapshot);
     }
 
     /// W0 regression: building `CompositionPrepContext` must populate

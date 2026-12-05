@@ -5,16 +5,21 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ■ Error (composition.task_option_invalid)
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ The sequence uses an option or target form its executable does not support.
+  ┃
   ┃ `timeout` is not accepted on a `compose:` task: this executable does not
   ┃ read it; move it to a task whose executable does
+  ┃
+  ┃ Remove the option or use a supported executable and target form.
+  ┃
+  ┃ Remove `timeout`; a `compose:` task takes `name`, `with`, `default-values`,
+  ┃ `operation`, `flow`, `when`.
   ┃
   ┃ seq.yaml:6:14
   ┃ 6 │     timeout: 5s
   ┃   │              ^
-  ┃
-  ┃ hint: Remove `timeout`; a `compose:` task takes `name`, `with`, `default-
-  ┃ values`, `operation`, `flow`, `when`.
 
   ℹ not checked: provider, inputs (the task could not be read)
 

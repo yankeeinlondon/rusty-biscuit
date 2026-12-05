@@ -34,7 +34,7 @@ impl Route {
         let review = if corrected { "review: true\n" } else { "review: false\n" };
         let (root, fields, body) = match self {
             Self::Prompt => (
-                "sequence: [{name: review-task, prompt: ./prompt.md}]\nfailure:\n  - append_line: [task-error.log, '{{ err.code }} {{ err.msg }}']\nblocked:\n  - append_line: [blocked.log, 'blocked']\n",
+                "sequence: [{name: review-task, prompt: ./prompt.md}]\nfailure:\n  - append_line: [task-error.log, '{{ err.code }} {{ err.message }}']\nblocked:\n  - append_line: [blocked.log, 'blocked']\n",
                 "",
                 if corrected { BODY } else { "" },
             ),
@@ -147,7 +147,7 @@ fn live_task_reports_the_body_cause(
     }
     if matches!(route, Route::Prompt) {
         let lifecycle = fs::read_to_string(fixture.cwd().join("task-error.log")).unwrap();
-        assert!(lifecycle.starts_with("composition.failed ") && lifecycle.contains(hint), "{lifecycle}");
+        assert!(lifecycle.starts_with("body/empty ") && lifecycle.contains(cause), "{lifecycle}");
         assert!(!fixture.cwd().join("blocked.log").exists());
     }
 }
@@ -183,10 +183,10 @@ fn the_dry_report_keeps_the_task_occurrence(
         .filter(|row| row["severity"] == "error").collect();
     assert_eq!(errors.len(), 1, "{report:#}");
     let row = errors[0];
-    assert_eq!(row["code"], "dm.compose.empty_body", "{row}");
-    assert!(row["message"].as_str().unwrap().contains(&format!("`review` (line {line})")), "{row}");
-    assert!(row["hint"].as_str().unwrap().contains(BLOCK_HINT), "{row}");
-    assert!(row["source"]["file"].as_str().unwrap().ends_with(file), "{row}");
+    assert_eq!(row["code"], "body/empty", "{row}");
+    assert!(row["detail"]["reason"].as_str().unwrap().contains(&format!("`review` (line {line})")), "{row}");
+    assert!(row["detail"]["hint"].as_str().unwrap().contains(BLOCK_HINT), "{row}");
+    assert!(row["location"]["file"].as_str().unwrap().ends_with(file), "{row}");
     let trail: Vec<_> = row["trail"].as_array().unwrap().iter()
         .map(|frame| frame["label"].as_str().unwrap()).collect();
     assert_eq!(trail, occurrence, "{row}");
@@ -290,7 +290,7 @@ impl MixedRoute {
             }
             Self::Group => {
                 write(&fixture, CHILD, &document(&fields, &outside_body));
-                write(&fixture, "group.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: serial-step\n    group:\n      max_parallel: 1\n      tasks: [{name: failed-leg, prompt: ./prompt.md}]\nfailure:\n  - append_line: [task-error.log, '{{ err.code }} {{ err.msg }}']\n");
+                write(&fixture, "group.yaml", "kind: sequence\nagent: goose\nsequence:\n  - name: serial-step\n    group:\n      max_parallel: 1\n      tasks: [{name: failed-leg, prompt: ./prompt.md}]\nfailure:\n  - append_line: [task-error.log, '{{ err.code }} {{ err.message }}']\n");
                 ["sequence", "group.yaml"]
             }
             Self::Invocation => {
@@ -320,7 +320,7 @@ fn a_mixed_empty_body_is_generic_in_the_live_failure(#[case] route: MixedRoute) 
             assert!(report.contains("step 1/1 failed") && report.contains("failed-leg"), "{report}");
             assert!(!report.contains("Sequence preflight found"), "{report}");
             let lifecycle = fs::read_to_string(fixture.cwd().join("task-error.log")).unwrap();
-            assert!(lifecycle.starts_with("composition.failed ") && lifecycle.contains(RENDERED_HINT), "{lifecycle}");
+            assert!(lifecycle.starts_with("body/empty ") && lifecycle.contains("rendered to nothing"), "{lifecycle}");
         }
         MixedRoute::Invocation => assert!(report.contains("The run stopped at:"), "{report}"),
         MixedRoute::Compose => {}
@@ -339,11 +339,11 @@ fn a_mixed_empty_body_is_generic_in_the_dry_finding(#[case] route: MixedRoute) {
     let rows: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
         .filter(|row| row["severity"] == "error").collect();
     let [row] = rows.as_slice() else { panic!("{report:#}") };
-    assert_eq!(row["code"], "dm.compose.empty_body", "{row}");
-    assert!(row["message"].as_str().unwrap().ends_with("rendered to nothing"), "{row}");
-    assert_eq!(row["hint"], RENDERED_HINT, "{row}");
-    assert!(row["source"]["file"].as_str().unwrap().ends_with(CHILD), "{row}");
-    assert!(row["source"]["line"].is_null() && row["source"]["column"].is_null(), "{row}");
+    assert_eq!(row["code"], "body/empty", "{row}");
+    assert!(row["detail"]["reason"].as_str().unwrap().ends_with("rendered to nothing"), "{row}");
+    assert_eq!(row["detail"]["hint"], RENDERED_HINT, "{row}");
+    assert!(row["location"]["file"].as_str().unwrap().ends_with(CHILD), "{row}");
+    assert!(row["location"]["line"].is_null() && row["location"]["column"].is_null(), "{row}");
     if matches!(route, MixedRoute::Group) {
         let trail: Vec<_> = row["trail"].as_array().unwrap().iter()
             .map(|frame| frame["label"].as_str().unwrap()).collect();
@@ -385,7 +385,7 @@ fn an_empty_section_offers_an_edit_that_supplies_text(
         if task {
             assert!(report.contains("step 1/1 failed") && report.contains("review-task"), "{report}");
             let lifecycle = fs::read_to_string(fixture.cwd().join("task-error.log")).unwrap();
-            assert!(lifecycle.starts_with("composition.failed ") && lifecycle.contains(RENDERED_HINT), "{lifecycle}");
+            assert!(lifecycle.starts_with("body/empty ") && lifecycle.contains("rendered to nothing"), "{lifecycle}");
         }
     } else {
         let dry = run(&fixture, &[args[0], args[1], "--dry-run", "--json"]);
@@ -394,11 +394,11 @@ fn an_empty_section_offers_an_edit_that_supplies_text(
         let rows: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
             .filter(|row| row["severity"] == "error").collect();
         let [row] = rows.as_slice() else { panic!("{report:#}") };
-        assert_eq!(row["code"], "dm.compose.empty_body", "{row}");
-        assert!(row["message"].as_str().unwrap().ends_with("rendered to nothing"), "{row}");
-        assert_eq!(row["hint"], RENDERED_HINT, "{row}");
-        assert!(row["source"]["file"].as_str().unwrap().ends_with(CHILD), "{row}");
-        assert!(row["source"]["line"].is_null() && row["source"]["column"].is_null(), "{row}");
+        assert_eq!(row["code"], "body/empty", "{row}");
+        assert!(row["detail"]["reason"].as_str().unwrap().ends_with("rendered to nothing"), "{row}");
+        assert_eq!(row["detail"]["hint"], RENDERED_HINT, "{row}");
+        assert!(row["location"]["file"].as_str().unwrap().ends_with(CHILD), "{row}");
+        assert!(row["location"]["line"].is_null() && row["location"]["column"].is_null(), "{row}");
     }
     assert!(!fixture.cwd().join("launches").exists());
 }
@@ -428,9 +428,9 @@ fn a_blank_included_body_is_independent_of_the_false_block(#[case] fields: &str,
     let rows: Vec<_> = report["diagnostics"].as_array().unwrap().iter()
         .filter(|row| row["severity"] == "error").collect();
     let [row] = rows.as_slice() else { panic!("{report:#}") };
-    assert_eq!(row["code"], "dm.compose.empty_body", "{row}");
-    assert!(row["message"].as_str().unwrap().ends_with("rendered to nothing"), "{row}");
-    assert_eq!(row["hint"], RENDERED_HINT, "{row}");
-    assert!(row["source"]["line"].is_null(), "{row}");
+    assert_eq!(row["code"], "body/empty", "{row}");
+    assert!(row["detail"]["reason"].as_str().unwrap().ends_with("rendered to nothing"), "{row}");
+    assert_eq!(row["detail"]["hint"], RENDERED_HINT, "{row}");
+    assert!(row["location"]["line"].is_null(), "{row}");
     assert!(!fixture.cwd().join("launches").exists());
 }

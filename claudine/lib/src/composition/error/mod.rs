@@ -1856,6 +1856,18 @@ pub enum CompositionError {
         cause: Option<super::lifecycle_context::LifecycleCause>,
     },
 
+    /// An executor's action failure crossing an error-return boundary.
+    #[error("{message}")]
+    LifecycleActionFailed {
+        /// Original action reason retained for the error chain.
+        message: String,
+        /// The classified occurrence and snapshot already exposed to handlers.
+        info: Box<super::lifecycle_context::LifecycleErrorInfo>,
+        /// Original typed cause, when the executor retained one.
+        #[source]
+        cause: Option<super::lifecycle_context::LifecycleCause>,
+    },
+
     // -- Sequence errors -------------------------------------------------------
     /// A sequence definition is not well formed.
     #[error("invalid sequence definition: {message}")]
@@ -3424,6 +3436,8 @@ pub enum CompositionError {
         /// matched reference …`), preserved so the non-interactive / zero-match
         /// fall-through shows the same actionable text as before.
         reason: String,
+        /// Original typed verdict retained when interactive completion is unavailable.
+        problem: Box<simplified_schema::ValidationProblem>,
     },
 
     /// A loop iteration completed but reported a provider rate limit, and
@@ -3507,6 +3521,16 @@ pub enum CompositionError {
         cause: darkmatter::findings::EmptyBodyCause,
     },
 
+    /// A failure captured once before report and lifecycle delivery.
+    #[error("{inner}")]
+    Captured {
+        /// The original typed failure and its unchanged source chain.
+        #[source]
+        inner: Box<CompositionError>,
+        /// Ordered report records sharing the selected occurrence.
+        records: Vec<darkmatter::findings::Diagnostic>,
+    },
+
     /// A frontmatter-rooted error carrying a captured source excerpt for
     /// rendering.
     ///
@@ -3543,8 +3567,8 @@ pub enum CompositionError {
     /// A real sequence run stopped at preflight with `cause`, and the passive
     /// check found `report`'s problems at the same point.
     ///
-    /// Every lifecycle and persisted field (`err.code`, `err.category`,
-    /// `err.disposition`, `err.origin`, `err.detail`, `err.msg`, severity,
+    /// Every lifecycle and persisted field (`err.code`, `err.type`,
+    /// `err.disposition`, `err.origin`, `err.detail`, `err.message`, severity,
     /// and the one-level `err.cause`) is the cause's, so a `when:` clause
     /// matches exactly what it matched before the report existed. The
     /// wrapper adds no code of its own and no entry to the stored cause
@@ -4217,6 +4241,60 @@ impl CompositionError {
 }
 
 impl CompositionError {
+    /// Preserve the executor's occurrence and the caller-proven phase on return.
+    /// Phase scope is display evidence; native error text and public facts stay intact.
+    pub fn from_lifecycle_error(signal: super::LifecycleSignal, info: &super::lifecycle_context::LifecycleErrorInfo) -> Self {
+        let mut info = info.clone();
+        let scope = format!("lifecycle {} failed", signal.property_name());
+        let notes = if let Some(occurrence) = info.event.occurrence() {
+            let mut evidence = occurrence.evidence().clone();
+            if !evidence.notes.contains(&scope) { evidence.notes.push(scope); }
+            let notes = evidence.notes.clone();
+            info.event = occurrence.clone().with_evidence(evidence).into();
+            notes
+        } else { vec![scope] };
+        let event = info.event.clone();
+        let mut error = Self::LifecycleActionFailed { message: info.msg.clone(), cause: info.cause.clone(), info: Box::new(info) }
+            .capture_user_event_from(event);
+        if let Self::Captured { records, .. } = &mut error {
+            for record in records {
+                for note in &notes {
+                    if !record.display.notes.contains(note) && !record.notes.contains(note) { record.display.notes.push(note.clone()); }
+                }
+                darkmatter::user_events::document::refresh(record);
+            }
+        }
+        error
+    }
+
+    /// Retain one typed projection before sending this failure to several readers.
+    pub fn capture_user_event(self) -> Self {
+        if self.captured_records().is_some() || matches!(self, Self::CheckFailed { .. }) { return self; }
+        let records = crate::composition::report_diagnostics::failure_diagnostics(&self, &crate::composition::report_diagnostics::ReportContext::default());
+        Self::Captured { inner: Box::new(self), records }
+    }
+
+    /// Retain an executor's original occurrence while placing its report evidence.
+    pub fn capture_user_event_from(self, event: darkmatter::user_events::catalog::EventAttachment) -> Self {
+        let captured = self.capture_user_event();
+        let Self::Captured { inner, mut records } = captured else { return captured };
+        if event.occurrence().is_some() && let Some(record) = records.first_mut() {
+            record.event = event;
+            darkmatter::user_events::document::refresh(record);
+        }
+        Self::Captured { inner, records }
+    }
+
+    /// Ordered records retained through report-only wrappers.
+    pub fn captured_records(&self) -> Option<&[darkmatter::findings::Diagnostic]> {
+        match self {
+            Self::Captured { records, .. } => Some(records),
+            Self::WithFrontmatter { inner, .. } | Self::LifecycleEvaluationAlreadyEmitted { inner } => inner.captured_records(),
+            Self::CheckFailed { cause, .. } => cause.captured_records(),
+            _ => None,
+        }
+    }
+
     /// The error a display wrapper presents: through
     /// [`Self::WithFrontmatter`], [`Self::LifecycleEvaluationAlreadyEmitted`],
     /// and [`Self::CheckFailed`], which change how an error is shown but not
@@ -4224,7 +4302,7 @@ impl CompositionError {
     #[must_use]
     pub fn presented(&self) -> &Self {
         match self {
-            Self::WithFrontmatter { inner, .. }
+            Self::Captured { inner, .. } | Self::WithFrontmatter { inner, .. }
             | Self::LifecycleEvaluationAlreadyEmitted { inner }
             | Self::CheckFailed { cause: inner, .. } => inner.presented(),
             other => other,
@@ -4398,7 +4476,7 @@ impl CompositionError {
             | Self::SequenceTaskProviderSelection { site, .. }
             | Self::SequenceInteractiveRejected { site, .. }
             | Self::SequenceUnknownTaskField { site, .. } => Some(site),
-            Self::WithFrontmatter { inner, .. } | Self::CheckFailed { cause: inner, .. } => inner.sequence_site_mut(),
+            Self::Captured { inner, .. } | Self::WithFrontmatter { inner, .. } | Self::CheckFailed { cause: inner, .. } => inner.sequence_site_mut(),
             _ => None,
         }
     }
@@ -4634,7 +4712,7 @@ impl CompositionError {
             property: info.property.clone(),
             reason: info.reason.clone(),
             cause: info.cause.clone(),
-        }
+        }.capture_user_event_from(info.event.clone())
     }
 
     /// The typed lifecycle or sequence-task-value evaluation failure this
@@ -4648,7 +4726,7 @@ impl CompositionError {
             Self::LifecycleEvaluationError { cause, .. }
             | Self::LifecycleWithEvaluationFailed { cause, .. } => cause.as_ref(),
             Self::SequenceTaskValueResolution { cause, .. } => Some(cause),
-            Self::WithFrontmatter { inner, .. }
+            Self::Captured { inner, .. } | Self::WithFrontmatter { inner, .. }
             | Self::LifecycleEvaluationAlreadyEmitted { inner }
             | Self::CheckFailed { cause: inner, .. } => inner.lifecycle_cause(),
             _ => None,
@@ -4662,7 +4740,7 @@ impl CompositionError {
     pub fn check_failed(cause: Self, report: darkmatter::findings::FindingReport) -> Self {
         match cause {
             already @ Self::CheckFailed { .. } => already,
-            cause => Self::CheckFailed { report: Box::new(report), cause: Box::new(cause) },
+            cause => Self::CheckFailed { report: Box::new(report), cause: Box::new(cause.capture_user_event()) },
         }
     }
 
@@ -4678,7 +4756,8 @@ impl CompositionError {
     /// otherwise.
     pub fn checked_cause(&self) -> &Self {
         match self {
-            Self::CheckFailed { cause, .. } => cause,
+            Self::Captured { inner, .. } => inner.checked_cause(),
+            Self::CheckFailed { cause, .. } => cause.checked_cause(),
             other => other,
         }
     }
@@ -4704,7 +4783,11 @@ impl CompositionError {
     /// Whether this error was already styled-emitted at its catch point, so the
     /// outer renderer must not re-render it.
     pub fn is_already_emitted(&self) -> bool {
-        matches!(self, CompositionError::LifecycleEvaluationAlreadyEmitted { .. })
+        match self {
+            Self::LifecycleEvaluationAlreadyEmitted { .. } => true,
+            Self::Captured { inner, .. } => inner.is_already_emitted(),
+            _ => false,
+        }
     }
 
     /// Attach a captured frontmatter excerpt to a frontmatter-rooted error.
@@ -4781,7 +4864,11 @@ impl CompositionError {
             }
             FrontmatterHighlight::SchemaProperties(properties) => {
                 let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
-                FrontmatterExcerpt::capture_schema_properties(source_text, &properties, stderr_is_tty)
+                if let Self::SchemaValidation { violations, .. } = self.presented() {
+                    FrontmatterExcerpt::capture_validation_properties(source_text, &properties, violations, supplied, stderr_is_tty)
+                } else {
+                    FrontmatterExcerpt::capture_schema_properties(source_text, &properties, stderr_is_tty)
+                }
             }
             FrontmatterHighlight::SchemaSpan {
                 property,
@@ -4804,6 +4891,7 @@ impl CompositionError {
     /// The captured frontmatter excerpt, when this is a wrapped error.
     pub fn frontmatter_excerpt(&self) -> Option<&FrontmatterExcerpt> {
         match self {
+            CompositionError::Captured { inner, .. } => inner.frontmatter_excerpt(),
             CompositionError::WithFrontmatter { excerpt, .. } => Some(excerpt),
             CompositionError::CheckFailed { cause, .. } => cause.frontmatter_excerpt(),
             _ => None,
@@ -4813,6 +4901,7 @@ impl CompositionError {
     /// How a frontmatter-rooted error should be excerpted.
     fn frontmatter_block_spec(&self) -> Option<FrontmatterHighlight> {
         match self {
+            Self::Captured { inner, .. } => inner.frontmatter_block_spec(),
             CompositionError::FrontmatterParse(md_err) => match md_err {
                 MarkdownError::FrontmatterFenceMismatch { line, .. } => {
                     Some(FrontmatterHighlight::Line(*line))

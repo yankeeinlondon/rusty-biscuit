@@ -217,7 +217,7 @@ fn a_foreign_sequence_cannot_write_beside_itself_from_initialize() {
 
     assert!(!status.success(), "the refused container write fails the run; output was:\n{output}");
     let prose = prose(&output);
-    assert!(prose.contains("sequencefailed:refusingtowriteoutsidethemutationroot"), "output was:\n{output}");
+    assert!(prose.contains("sequencefailed:") && prose.contains("refusingtowriteoutsidethemutationroot"), "output was:\n{output}");
     assert!(prose.contains("events.log"), "names the target; output was:\n{output}");
     assert!(prose.contains("(root:"), "names the root; output was:\n{output}");
     assert!(!staged.library.join("prompts/events.log").exists(), "nothing beside the sequence");

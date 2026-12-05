@@ -3,6 +3,7 @@
 //! Split out of the `wrap_commands.rs` god file; shared fixtures live in
 //! `common::wrap`.
 
+#[cfg(unix)]
 use predicates::str::contains;
 use std::fs;
 use crate::common;
@@ -15,14 +16,16 @@ fn assert_retired_wrapper_flag(flag: &str, replacement: &str) {
     fixture.seed_user_config();
     write_dry_run_provider_stub(fixture.bin_dir(), "claude");
 
-    fixture
+    let assertion = fixture
         .command()
         .args(["claude", flag, "file.md"])
         .assert()
         .failure()
-        .stdout(predicates::str::is_empty())
-        .stderr(contains(format!("{flag} has been retired")))
-        .stderr(contains(replacement));
+        .stdout(predicates::str::is_empty());
+    let stderr = common::report_words(&String::from_utf8_lossy(&assertion.get_output().stderr));
+    assert!(stderr.contains("parameters/removed"), "{stderr}");
+    assert!(stderr.contains(&format!("{flag} has been retired")), "{stderr}");
+    assert!(stderr.split_whitespace().collect::<String>().contains(&replacement.split_whitespace().collect::<String>()), "{stderr}");
 }
 
 #[test]
@@ -143,15 +146,13 @@ fn compose_missing_explicit_system_prompt_fails_visibly() {
         ])
         .assert()
         .code(1)
-        // The path is named, but a `StatusBlock` word-wraps it at the terminal
+        // The path is named, but the entry word-wraps it at the terminal
         // width, so match the file name's tail rather than the whole path — the
         // assertion is "the operator is told which file", not "the path is on
         // one line".
         .stderr(contains("system prompt file not found"))
         .stderr(contains("system-prompt.md"))
-        // `ClaudineError` reaches the walker through the diagnostic registry,
-        // so this renders a coded block rather than the generic `Error:` line.
-        .stderr(contains("io.read_failed"));
+        .stderr(contains("parameters/missing-file"));
 }
 
 #[cfg(unix)]
@@ -352,7 +353,7 @@ fn compose_initialize_when_evaluation_error_exits_non_zero() {
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("■ Error (dm.expression.unknown_function)") && stderr.contains("initialize"),
+        stderr.contains("(expression/unknown)") && stderr.contains("initialize"),
         "stderr must name the lifecycle evaluation error and the event; stderr was:\n{stderr}"
     );
     // Distinguishes a crashed guard from a clean `false` — the user must not
@@ -409,7 +410,7 @@ fn compose_initialize_error_with_failure_raise_surfaces_failure_evaluation_error
     );
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("■ Error (dm.expression.unknown_function)"),
+        stderr.contains("(expression/unknown)"),
         "stderr must mention the lifecycle evaluation error; stderr was:\n{stderr}"
     );
     assert!(
@@ -476,7 +477,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
 
     // The styled evaluation-error block names the event and the surface.
-    let eval_offset = stderr.find("■ Error (dm.expression.unknown_function)").unwrap_or_else(|| {
+    let eval_offset = stderr.find("(expression/unknown)").unwrap_or_else(|| {
         panic!("stderr must carry the lifecycle evaluation error; stderr was:\n{stderr}")
     });
     let marker_offset = stderr.find("FINALIZE_MARKER_ZZZ").unwrap_or_else(|| {
@@ -493,7 +494,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
 
     // Exactly one styled emission — the early emit suppresses the outer
     // renderer's duplicate.
-    let header_count = stderr.matches("■ Error (dm.expression.unknown_function)").count();
+    let header_count = stderr.matches("(expression/unknown)").count();
     assert_eq!(
         header_count, 1,
         "the lifecycle evaluation error must be emitted exactly once; got {header_count}; \
@@ -502,7 +503,7 @@ fn compose_success_when_evaluation_error_surfaces_before_finalize_marker() {
 }
 
 /// Error surface (compose): a missing source file under `--dry-run` is a
-/// finding on **stderr** (`dm.reference.missing_document` in the JSON
+/// finding on **stderr** (`parameters/missing-file` in the JSON
 /// report), exits 2, and leaves stdout clean. The check never falls back to
 /// the interactive autocomplete a real run offers on a TTY.
 #[cfg(unix)]
@@ -537,7 +538,7 @@ fn compose_dry_run_missing_file_errors_to_stderr_with_clean_stdout() {
         .output()
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "dm.reference.missing_document", "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "parameters/missing-file", "{envelope}");
 }
 
 /// The nested-span regression fixtures are byte-identical copies of

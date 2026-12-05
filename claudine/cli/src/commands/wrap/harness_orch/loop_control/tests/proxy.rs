@@ -39,6 +39,7 @@ fn dispatch_proxy_requests_a_handoff_without_touching_active_document() {
         location: claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(1).field("proxy")),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &outcome,
         3,
         active.iteration_mut(),
@@ -123,6 +124,7 @@ fn dispatch_proxy_to_missing_target_still_only_requests() {
         location: claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(0).field("proxy")),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &outcome,
         3,
         active.iteration_mut(),

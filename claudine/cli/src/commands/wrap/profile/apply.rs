@@ -13,10 +13,19 @@ use claudine::provider::{
     EntrypointMode, OutputFormatSelector, Provider, YoloSupport, provider_info,
 };
 use claudine::system_prompt::{PreparedSystemPrompt, SystemPromptMode};
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::Result;
 
 use super::super::system_prompt::SystemPromptApplication;
 use super::{YoloOutcome, has_any_flag, has_flag};
+
+pub(super) fn reject_interactive_prompt_flags(provider: Provider, args: &[String]) -> Result<()> {
+    if let Some(option) = ["-i", "--prompt-interactive"].into_iter().find(|option| has_flag(args, option)) {
+        return Err(super::super::flags::WrapperArgumentError::InteractivePromptConflict {
+            provider, option,
+        }.into_captured_report());
+    }
+    Ok(())
+}
 
 /// Catalog-driven default for [`WrapperProfile::apply_yolo`](super::WrapperProfile::apply_yolo).
 pub(super) fn apply_yolo(
@@ -69,21 +78,17 @@ pub(super) fn apply_yolo(
 pub(super) fn reject_direct_yolo(provider: Provider, args: &[String]) -> Result<()> {
     match provider_info(provider).yolo {
         YoloSupport::DirectFlag { native_flag } if has_flag(args, native_flag) => {
-            bail!(
-                "do not pass <blue>{native_flag}</blue> directly to claudine {provider}; \
-                 use Claudine's <blue>--yolo</blue> or <blue>-y</blue> switches instead. \
-                 Claudine uses this CLI convention for all agents it provides a wrapper to."
-            );
+            return Err(super::super::flags::WrapperArgumentError::DirectYolo {
+                provider, argument: native_flag.to_string(),
+            }.into());
         }
         YoloSupport::DirectFlagWithAlias {
             native_flag,
             aliases,
         } if has_any_flag(args, native_flag, aliases) => {
-            bail!(
-                "do not pass <blue>{native_flag}</blue> directly to claudine {provider}; \
-                 use Claudine's <blue>--yolo</blue> or <blue>-y</blue> switches instead. \
-                 Claudine uses this CLI convention for all agents it provides a wrapper to."
-            );
+            return Err(super::super::flags::WrapperArgumentError::DirectYolo {
+                provider, argument: native_flag.to_string(),
+            }.into());
         }
         _ => {}
     }

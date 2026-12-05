@@ -4,7 +4,7 @@
 //! `claudine` binary end-to-end against seeded prompts that declare a
 //! `$schema` and asserts:
 //!
-//! - Non-interactive runs surface a `MissingProperties`-style report on
+//! - Non-interactive runs surface classified missing-parameter entries on
 //!   stderr (declaration-order names plus the prompt path) when required
 //!   values are absent.
 //! - The provider stub is never invoked when validation fails.
@@ -29,6 +29,17 @@ use common::completion::{
 use common::CliProcessFixture;
 #[cfg(unix)]
 use common::{strip_ansi, write_executable};
+
+#[cfg(unix)]
+fn has_user_entry(text: &str, severity: &str, code: &str) -> bool {
+    let prefix = format!("{severity}: ");
+    let code = format!("({code})");
+    text.split("■ ").any(|entry| {
+        entry.starts_with(&prefix)
+            && entry.lines().take_while(|line| !line.trim_start().starts_with('┃'))
+                .collect::<String>().contains(&code)
+    })
+}
 
 // ============================================================================
 // Non-interactive MissingProperties surface
@@ -157,13 +168,13 @@ Plan for {{topic}}.
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
-    // Missing-input findings preserve the Claudine code across both routes.
+    // Missing-input findings share the classified parameter record across both routes.
     assert!(
-        plain.contains("■ Error ("),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.contains("composition.missing_properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected a missing-properties report; stderr:\n{plain}"
     );
     assert!(
@@ -203,7 +214,7 @@ finalize:
         (
             "staged",
             "initialize:\n    - {append_line: [\"events.log\", \"initialize\"]}\n",
-            vec!["initialize", "blocked composition.missing_properties plan=[]", "finalize"],
+            vec!["initialize", "blocked parameters/missing plan=[]", "finalize"],
         ),
     ] {
         let fixture = CliProcessFixture::named("compose-schema-cli");
@@ -226,7 +237,7 @@ finalize:
             .failure();
 
         let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
-        assert!(plain.contains("composition.missing_properties"), "{case}: {plain}");
+        assert!(has_user_entry(&plain, "Error", "parameters/missing"), "{case}: {plain}");
         assert!(!plain.contains("undefined variable") && !plain.contains("unknown root"), "{case}: {plain}");
         assert!(!count_path.exists(), "{case}: no provider session may launch");
         let log = fs::read_to_string(fixture.cwd().join("events.log")).unwrap_or_default();
@@ -280,7 +291,7 @@ fn compose_conditional_required_property_fails_before_launch_when_interaction_is
     let assert = run(&[]).failure();
     let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(
-        plain.contains("composition.missing_properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "a null-resolving required property is a missing-property gap, not a type \
          failure; stderr:\n{plain}"
     );
@@ -337,11 +348,11 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("■ Error ("),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        plain.contains("composition.missing_properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected a missing-properties report; stderr:\n{plain}"
     );
     assert!(
@@ -426,11 +437,11 @@ Plan for {{count}}.
     let plain = strip_ansi(&stderr);
     // The report names the schema failure that stopped the run.
     assert!(
-        plain.contains("■ Error ("),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface (not raw MarkdownError); stderr:\n{plain}"
     );
     assert!(
-        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
+        has_user_entry(&plain, "Error", "parameters/invalid-type"),
         "expected a schema validation error; stderr:\n{plain}"
     );
     assert!(
@@ -480,7 +491,7 @@ fn compose_schema_grammar_error_reports_invalid_schema_without_launching_provide
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("■ Error (composition.schema_parse)"),
+        has_user_entry(&plain, "Error", "schema/malformed"),
         "expected the `invalid schema` (SchemaParse) header; stderr:\n{plain}"
     );
     assert!(
@@ -675,11 +686,11 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("■ Error ("),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface for loop docs; stderr:\n{plain}"
     );
     assert!(
-        plain.contains("composition.missing_properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected typed MissingProperties report inside loop; stderr:\n{plain}"
     );
     assert!(
@@ -797,11 +808,11 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("■ Error ("),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface; stderr:\n{plain}"
     );
     assert!(
-        plain.contains("composition.missing_properties"),
+        has_user_entry(&plain, "Error", "parameters/missing"),
         "expected MissingProperties report; stderr:\n{plain}"
     );
     assert!(
@@ -905,7 +916,7 @@ Plan for tier {{tier}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
+        has_user_entry(&plain, "Error", "parameters/invalid-value"),
         "expected post-shell SchemaValidation error; stderr:\n{plain}"
     );
     assert!(
@@ -954,7 +965,7 @@ ignored body
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
+        has_user_entry(&plain, "Error", "parameters/invalid-value"),
         "expected post-shell SchemaValidation for inline-compose; stderr:\n{plain}"
     );
     assert!(
@@ -970,10 +981,8 @@ ignored body
 #[cfg(unix)]
 #[test]
 fn compose_invalid_optional_in_file_emits_visible_warning() {
-    // Regression test for the medium finding in `review-6.md`. Optional
-    // values that fail validation are silently elided by claudine, with
-    // only a `tracing::warn!` event that is off by default. The CLI must
-    // surface a user-visible stderr warning naming the dropped property.
+    // Invalid optional values are omitted while composition continues; the
+    // warning must still name the rejected property and the removal consequence.
     let fixture = CliProcessFixture::named("compose-schema-cli");
 
     let md_file = fixture.cwd().join("plan.md");
@@ -1004,7 +1013,7 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("■ Warning (composition.optional_dropped)"),
+        has_user_entry(&plain, "Warning", "parameters/invalid-type"),
         "expected user-visible `warning:` line on stderr; stderr:\n{plain}"
     );
     assert!(
@@ -1056,13 +1065,14 @@ Plan for {{topic}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("■ Warning (composition.optional_dropped)"),
+        has_user_entry(&plain, "Warning", "parameters/invalid-type"),
         "expected user-visible `warning:` line on stderr; stderr:\n{plain}"
     );
     assert!(
         plain.contains("count"),
         "expected dropped property name `count` in warning; stderr:\n{plain}"
     );
+    assert!(plain.to_lowercase().contains("dropped"), "the caller value was removed: {plain}");
 }
 
 // ============================================================================
@@ -1159,17 +1169,18 @@ Implement {{plan}} from {{review}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("■ Error ("),
+        plain.contains("■ Error: "),
         "expected typed CompositionError surface; stderr:\n{plain}"
     );
     assert!(
-        (plain.contains("■ Error (dm.schema.") || plain.contains("■ Error (composition.schema_validation)")),
+        has_user_entry(&plain, "Error", "parameters/missing-file"),
         "missing eager `review` must surface a schema validation error; stderr:\n{plain}"
     );
     assert!(
         plain.contains("review"),
         "expected the offending `review` property; stderr:\n{plain}"
     );
+    assert!(plain.contains("missing-review.md"), "the missing eager input must be identified: {plain}");
     assert!(
         !count_path.exists(),
         "no provider session should have been launched on a missing eager input"
@@ -2225,7 +2236,7 @@ mod compose_late_caller_file_verdict_names_the_launch_directory {
             launch_dir.display()
         ).split_whitespace().collect();
         assert!(
-            plain.contains("dm.schema.invalid_file_reference") && body.contains(&expected),
+            has_user_entry(&plain, "Error", "parameters/missing-file") && body.contains(&expected),
             "the verdict should name the launch directory; stderr:\n{plain}"
         );
         assert!(
@@ -2297,9 +2308,13 @@ mod compose_unresolved_caller_file_fails_before_initialize_when_non_interactive 
         assert!(!output.status.success(), "{label}: stderr:\n{plain}");
         let body: String = plain.replace('┃', "").split_whitespace().collect();
         let expected: String = format!(
-            "/spec: no existing file matched reference `no-such-spec` while resolving from `{}`",
+            "no existing file matched reference `no-such-spec` while resolving from `{}`",
             biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().display()
         ).split_whitespace().collect();
+        assert!(has_user_entry(&plain, "Error", "parameters/missing-file"), "{label}: {plain}");
+        assert!(!body.contains("/spec/spec"), "{label}: the parameter path must not repeat: {plain}");
+        assert!(body.contains("MissingFileforParameter:/spec(parameters/missing-file)"), "{label}: the exact parameter path: {plain}");
+        assert!(body.contains("property:/spec"), "{label}: the original property evidence: {plain}");
         assert!(
             body.contains(&expected),
             "{label}: expected the caller-origin failure; stderr:\n{plain}"

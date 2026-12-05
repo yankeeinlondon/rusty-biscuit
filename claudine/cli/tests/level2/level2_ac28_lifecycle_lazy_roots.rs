@@ -403,7 +403,7 @@ fn level2_ac28_lazy_roots_refresh_between_lifecycle_events() {
 /// and `failure` handlers. The positive run is load-bearing because an
 /// unresolvable lazy root is a *crashed* expression rather than a quiet null:
 /// the control run — the same shipped prompt with `current.time` rewritten to a
-/// key no catalog holds — halts with a lifecycle evaluation error. Reaching
+/// key no catalog holds — halts with an `expression/unknown` error. Reaching
 /// `success` therefore means the lazy root resolved.
 #[test]
 fn level2_ac28_shipped_prompt_that_references_a_lazy_root_composes() {
@@ -441,7 +441,7 @@ fn assert_planning_prompt_lazy_root(known_root: bool) {
     };
     let setters = "spec=features/f1/spec.md plan=features/f1/plan.md";
     let settled = |pane: &str| {
-        pane.contains("has been created") || pane.contains("lifecycle evaluation error")
+        pane.contains("has been created") || pane.contains("(expression/unknown)")
     };
 
     let pane = compose_in_tmux(&fixture, &fixture.repo, &document, setters, settled);
@@ -453,7 +453,7 @@ fn assert_planning_prompt_lazy_root(known_root: bool) {
         );
     } else {
         assert!(
-            pane.contains("lifecycle evaluation error"),
+            pane.contains("(expression/unknown)"),
             "an unresolvable lazy root in the same shipped prompt must halt the run; pane:\n{pane}"
         );
     }
@@ -479,7 +479,7 @@ fn assert_planning_prompt_lazy_root(known_root: bool) {
 /// happens between `initialize` and the `stdout` read — which is also what
 /// proves the stack evaluates each action when it runs rather than when the
 /// event fires. The control run rewrites the lazy key to one the `current`
-/// root does not hold and must halt with a lifecycle evaluation error.
+/// root does not hold and must halt with an `expression/unknown` error.
 #[test]
 fn level2_ac28_shipped_format_prompt_counts_files_dirtied_by_its_own_shell_step() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
@@ -533,7 +533,7 @@ fn level2_ac28_shipped_format_prompt_counts_files_dirtied_by_its_own_shell_step(
     );
 
     let settled = |pane: &str| {
-        pane.contains("have been committed") || pane.contains("lifecycle evaluation error")
+        pane.contains("have been committed") || pane.contains("(expression/unknown)")
     };
     // The pane wraps long prose lines, so assertions run over a
     // whitespace-collapsed copy.
@@ -562,7 +562,7 @@ fn level2_ac28_shipped_format_prompt_counts_files_dirtied_by_its_own_shell_step(
 
     let control_pane = compose_in_tmux(&fixture, &fixture.repo, &control, "", settled);
     assert!(
-        control_pane.contains("lifecycle evaluation error"),
+        control_pane.contains("(expression/unknown)"),
         "the control proves the assertion above distinguishes: a lazy key the \
          `current` root does not hold, in the same `stdout` action, must halt \
          the run; pane:\n{control_pane}"

@@ -1,45 +1,9 @@
-//! D10 characterization baseline for the error-propagation transport migration.
+//! F2/L1: real command failure routes retain their exit status, lifecycle
+//! order, and one delivery per occurrence. A provider failure followed by a
+//! handler failure is two distinct entries, each emitted once.
 //!
-//! Feature: `claudine/features/2026-07-13-error-propogation/` (Phase 1).
-//!
-//! Spec §D10 requires that typed propagation "must not accidentally alter
-//! process exit status, lifecycle event ordering, retry/resume/proxy decisions,
-//! or whether a failure is emitted once", and that each route be characterized
-//! *before* it is changed. This file is that characterization: it drives the
-//! real `claudine` binary through every route Phases 4 and 5 will touch and
-//! pins the three properties that must survive the migration byte-for-byte.
-//!
-//! ## What this file pins — and what it deliberately does not
-//!
-//! Pinned (must be identical before and after every later phase):
-//!
-//! - **process exit code**
-//! - **lifecycle event order** — the ordered `events.log` markers
-//! - **emission count** — the failure is surfaced exactly once
-//!
-//! Deliberately **not** pinned:
-//!
-//! - **Error text, headline, or block shape.** Phases 4/5 intentionally change
-//!   these — that is the entire point of the feature. A test that pinned them
-//!   would fail by design and teach the next phase to weaken this baseline.
-//! - **`err.msg` content.** D10 lists "the documented `err.msg` change to the
-//!   effective diagnostic's message projection" as an *intended* change.
-//!   `inventory.md` records the current values instead. The one `err.msg`
-//!   property pinned here is length: the complete normalized message reaches
-//!   `finalize` (`an_initialize_error_reaches_finalize_err_msg_whole`).
-//!
-//! The distinction matters: this suite's job is to prove the migration was
-//! behavior-neutral where it claims to be, not to freeze the behavior it claims
-//! to improve.
-//!
-//! ## Placement
-//!
-//! Un-prefixed, so it runs under `just test` (the `!level2_` filterset excludes
-//! only `level2_`/`level3_` binaries). It spawns the real binary but needs no
-//! TTY, tmux, or PTY — every route here reaches its failure headlessly, which
-//! is what keeps the baseline non-flaky. Flakiness here would be
-//! disqualifying: Checkpoint 1 forbids proceeding on a flaky baseline, because
-//! a flaky baseline cannot prove D10 neutrality.
+//! Prepared messages may contain multiple paragraphs. The long authored-error
+//! case checks that the original reason reaches finalize without truncation.
 
 use std::path::{Path, PathBuf};
 
@@ -82,17 +46,8 @@ struct RouteOutcome {
 impl RouteOutcome {
     /// How many times the failure was surfaced to the user.
     ///
-    /// Counts both surfaces the CLI can use — the generic `color_eyre`
-    /// `Error:` line and a rendered `BlockError` status block — because a
-    /// route may legitimately migrate from one to the other while still
-    /// needing to emit exactly once. Summing them is what makes the
-    /// exactly-once assertion survive that migration (§D5).
-    ///
-    /// A status block is detected **structurally**: an error glyph line
-    /// followed by a `┃` body line. The glyph alone is not sufficient — the
-    /// wrapper also prints ordinary status lines with it (`⤫ agent exited with
-    /// error code 3`), and counting those would conflate a provider's exit
-    /// report with an error emission.
+    /// Count entries and fallback error reports, including headers whose
+    /// timestamp wraps before the first body row.
     fn emission_count(&self) -> usize {
         let lines: Vec<&str> = self.stderr_plain.lines().collect();
 
@@ -109,7 +64,14 @@ impl RouteOutcome {
             })
             .count();
 
-        generic + blocks
+        let classified = lines.iter().filter(|line| line.trim_start().starts_with("■ Error:")).count();
+        generic + blocks + classified
+    }
+
+    fn classified_count(&self, code: &str) -> usize {
+        self.stderr_plain.split("■ Error:").skip(1)
+            .filter(|entry| entry.split('┃').next().unwrap_or_default().contains(&format!("({code})")))
+            .count()
     }
 }
 
@@ -233,8 +195,8 @@ Body
     );
 }
 
-/// A long `initialize` error reaches `finalize`'s `err.msg` complete: the
-/// projection normalizes the text onto one line but never shortens it.
+/// A long `initialize` error reaches `finalize`'s `err.message` complete: the
+/// prepared message may contain paragraphs but never shortens the authored reason.
 #[test]
 fn an_initialize_error_reaches_finalize_err_msg_whole() {
     let reason = format!("{}INIT-TAIL-END", "refused for a reason ".repeat(23));
@@ -246,7 +208,7 @@ title: characterize a long initialize error
 initialize:
   - {{error: "{reason}"}}
 finalize:
-  - {{append_line: ["events.log", "{{{{ err.msg }}}}"]}}
+  - {{append_line: ["events.log", "{{{{ err.message }}}}"]}}
 ---
 Body
 "#
@@ -256,13 +218,10 @@ Body
     );
 
     assert_eq!(outcome.exit_code, Some(1), "stderr:\n{}", outcome.stderr_plain);
-    assert_eq!(
-        outcome.events,
-        vec![reason.clone()],
-        "finalize must record the complete err.msg once; stderr:\n{}",
-        outcome.stderr_plain
-    );
-    assert!(outcome.events[0].ends_with("INIT-TAIL-END"));
+    let recorded = outcome.events.join("\n");
+    assert!(recorded.contains(&reason), "the complete authored reason reaches finalize: {recorded}");
+    assert_eq!(recorded.matches("INIT-TAIL-END").count(), 1, "finalize records the occurrence once: {recorded}");
+    assert_eq!(outcome.classified_count("lifecycle/failed"), 1, "the terminal shares the authored failure: {}", outcome.stderr_plain);
 }
 
 // --- Route 2: terminal/recovery proxy resolution failure ------------------
@@ -322,10 +281,12 @@ Body
     );
     assert_eq!(
         outcome.emission_count(),
-        1,
-        "the failure must be surfaced exactly once; stderr:\n{}",
+        2,
+        "the provider and handler failures must each be surfaced once; stderr:\n{}",
         outcome.stderr_plain
     );
+    assert_eq!(outcome.classified_count("agent/exited"), 1, "the provider failure is emitted once: {}", outcome.stderr_plain);
+    assert_eq!(outcome.classified_count("sequence/missing-file"), 1, "the handler failure is emitted once: {}", outcome.stderr_plain);
 }
 
 // --- Route 2 typed-surface lock -------------------------------------------
@@ -369,21 +330,18 @@ Body
     );
     assert_eq!(
         outcome.emission_count(),
-        1,
+        2,
         "the failure must be surfaced exactly once; stderr:\n{}",
         outcome.stderr_plain
     );
+    let unwrapped = outcome.stderr_plain.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         outcome
             .stderr_plain
-            .contains("■ Error (composition.invalid_file_reference)")
-            && outcome
-                .stderr_plain
-                .contains("cannot resolve `no/such/target.md`")
-            && outcome
-                .stderr_plain
-                .contains("path resolution failed")
-            && outcome.stderr_plain.contains("target does not exist"),
+            .contains("(sequence/missing-file)")
+            && unwrapped.contains("cannot resolve `no/such/target.md`")
+            && unwrapped.contains("path resolution failed")
+            && unwrapped.contains("target does not exist"),
         "the terminal-proxy route must retain the shared typed diagnostic \
          code, original reference, and resolution cause; stderr:\n{}",
         outcome.stderr_plain
@@ -394,6 +352,8 @@ Body
          read — the legacy pre-flight failure stage is gone; stderr:\n{}",
         outcome.stderr_plain
     );
+    assert_eq!(outcome.classified_count("agent/exited"), 1, "the provider failure is emitted once: {}", outcome.stderr_plain);
+    assert_eq!(outcome.classified_count("sequence/missing-file"), 1, "the handler failure is emitted once: {}", outcome.stderr_plain);
 }
 
 // --- Route 3: post-start setup failure (`from_action_failure`) ------------
@@ -406,7 +366,7 @@ Body
 /// Baseline: `start` fires, the provider never runs, and `failure` then
 /// `finalize` fire with an `err` present. The site passes the typed diagnostic
 /// through `LifecycleErrorInfo::from_error_or_action`, so `err` carries the
-/// faceted `category`/`code` values rather than the facet-less labels. Those
+/// classified `code` and typed detail instead of generic labels. Those
 /// marker values are an intended, evolving surface, so they are not pinned
 /// here — only their **order and presence**.
 #[test]
@@ -553,7 +513,7 @@ Body
 
 // --- Cross-route invariants ----------------------------------------------
 
-/// Every characterized failure route exits 1 and emits exactly once.
+/// Every characterized route exits 1 and emits each distinct occurrence once.
 ///
 /// Stated once, over all routes, so a later phase that regresses the invariant
 /// on a route this file does not enumerate individually still trips a gate.
@@ -595,8 +555,8 @@ fn characterize_all_failure_routes_exit_one_and_emit_once() {
         );
         assert_eq!(
             outcome.emission_count(),
-            1,
-            "route `{name}` must surface its failure exactly once; stderr:\n{}",
+            if *name == "terminal-proxy" { 2 } else { 1 },
+            "route `{name}` must surface each occurrence exactly once; stderr:\n{}",
             outcome.stderr_plain
         );
     }

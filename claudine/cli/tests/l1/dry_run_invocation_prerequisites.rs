@@ -60,17 +60,19 @@ fn code(row: &Value) -> &str {
     row["code"].as_str().unwrap_or_default()
 }
 
-/// The configuration rows: Darkmatter's `dm.config.*` and Claudine's
-/// `config.*`.
+/// The configuration rows: Darkmatter and Claudine use the shared `config/` classifications.
 fn config_rows(envelope: &Value) -> Vec<Value> {
-    rows(envelope).into_iter().filter(|row| code(row).starts_with("dm.config.") || code(row).starts_with("config.")).collect()
+    rows(envelope).into_iter().filter(|row| code(row).starts_with("config/")).collect()
 }
 
 /// `(file name, line, column)` of a row's source.
 fn located(row: &Value) -> (String, Option<u64>, Option<u64>) {
-    let source = &row["source"];
+    source_location(&row["location"])
+}
+
+fn source_location(source: &Value) -> (String, Option<u64>, Option<u64>) {
     let file = source["file"].as_str().unwrap_or_default();
-    let name = file.rsplit('/').next().unwrap_or_default().to_string();
+    let name = file.rsplit(['/', '\\']).next().unwrap_or_default().to_string();
     (name, source["line"].as_u64(), source["column"].as_u64())
 }
 
@@ -106,8 +108,8 @@ fn network_cell(command: &str, file: &str, darkmatter: impl AsRef<str>, valid: b
         assert_eq!((exit, config_rows(&envelope).len()), (Some(0), 0), "{envelope:#}");
     } else {
         let row = one_config_row(exit, &envelope, ".darkmatter.yaml", 2, 12);
-        assert_eq!(code(&row), "dm.config.invalid", "{row:#}");
-        assert!(row["hint"].is_string(), "{row:#}");
+        assert_eq!(code(&row), "config/invalid-value", "{row:#}");
+        assert!(row["detail"]["hint"].is_string(), "{row:#}");
     }
 }
 
@@ -145,14 +147,14 @@ fn an_invalid_network_setting_is_one_row_in_the_human_report_too() {
     assert_eq!(output.status.code(), Some(2), "{stderr}");
     assert_eq!(stderr.matches("/permissions/network").count(), 1, "{stderr}");
     assert!(stderr.contains("Dry run found 1 error and 0 warnings"), "{stderr}");
-    assert!(!stderr.contains("Error:"), "never the standard error report: {stderr}");
+    assert_eq!(stderr.matches("(config/invalid-value)").count(), 1, "{stderr}");
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "Hello.");
 }
 
 // ---- R2-F4.3 / R2-F4.4: a configuration that does not load ----
 
 /// Malformed YAML, a duplicate key, and a second document: one located
-/// `dm.config.invalid` under the root for the invocation. In a sequence the
+/// `config/malformed` under the root for the invocation. In a sequence the
 /// named body task, the prompt task, and the root's composition at the
 /// prompt task's position (Phase 1c) each have one `not checked` row
 /// blocked by it, never their own copy.
@@ -160,7 +162,7 @@ fn load_failure_cell(command: &str, file: &str, darkmatter: &str, line: u64, col
     let fixture = fixture(darkmatter);
     let (exit, envelope) = dry_run(&fixture, command, file);
     let row = one_config_row(exit, &envelope, ".darkmatter.yaml", line, column);
-    assert_eq!(code(&row), "dm.config.invalid", "{row:#}");
+    assert_eq!(code(&row), "config/malformed", "{row:#}");
     if command == "sequence" {
         let blocked: Vec<_> = rows(&envelope)
             .into_iter()
@@ -169,7 +171,7 @@ fn load_failure_cell(command: &str, file: &str, darkmatter: &str, line: u64, col
         assert_eq!(blocked.len(), 3, "{envelope:#}");
         for blocked in &blocked {
             assert_eq!(code(blocked), "dm.check.not_checked", "{blocked:#}");
-            assert_eq!(located(&blocked["related"][0]), (".darkmatter.yaml".to_string(), Some(line), Some(column)));
+            assert_eq!(source_location(&blocked["related"][0]["source"]), (".darkmatter.yaml".to_string(), Some(line), Some(column)));
         }
     }
 }
@@ -200,32 +202,32 @@ load_failure_cells! {
 /// holds the broken block: Claudine's load reports it once, located, under
 /// the root (never a "command line" subject), and the Darkmatter verdict that
 /// follows from the same block is not a second row.
-fn claudine_reference_cell(command: &str, file: &str, claudine: &str, line: u64, column: u64) {
+fn claudine_reference_cell(command: &str, file: &str, claudine: &str, line: u64, column: u64, expected_code: &str) {
     let fixture = fixture("permissions: ~/.claudine/config.yaml\n");
     fs::create_dir_all(fixture.home().join(".claudine")).unwrap();
     fs::write(fixture.home().join(".claudine/config.yaml"), claudine).unwrap();
     let (exit, envelope) = dry_run(&fixture, command, file);
     let row = one_config_row(exit, &envelope, "config.yaml", line, column);
-    assert_eq!(code(&row), "config.invalid", "{row:#}");
+    assert_eq!(code(&row), expected_code, "{row:#}");
     let output = fixture.command().args([command, file, "--dry-run"]).output().unwrap();
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!stderr.contains("command line"), "the root names the document: {stderr}");
 }
 
 macro_rules! claudine_reference_cells {
-    ($($name:ident: $claudine:expr, $line:expr, $column:expr;)*) => {
+    ($($name:ident: $claudine:expr, $line:expr, $column:expr, $expected_code:literal;)*) => {
         mod compose_claudine_reference {
-            $(#[test] fn $name() { super::claudine_reference_cell("compose", "p.md", $claudine, $line, $column); })*
+            $(#[test] fn $name() { super::claudine_reference_cell("compose", "p.md", $claudine, $line, $column, $expected_code); })*
         }
         mod sequence_claudine_reference {
-            $(#[test] fn $name() { super::claudine_reference_cell("sequence", "s.yaml", $claudine, $line, $column); })*
+            $(#[test] fn $name() { super::claudine_reference_cell("sequence", "s.yaml", $claudine, $line, $column, $expected_code); })*
         }
     };
 }
 
 claudine_reference_cells! {
-    invalid_token: "permissions:\n  network: aswk\n", 2, 12;
-    duplicate_key: "permissions:\n  network: allow\n  network: deny\n", 3, 3;
+    invalid_token: "permissions:\n  network: aswk\n", 2, 12, "config/invalid-value";
+    duplicate_key: "permissions:\n  network: allow\n  network: deny\n", 3, 3, "config/malformed";
 }
 
 // ---- R2-F4.5: a remote read under an invalid setting ----
@@ -241,10 +243,10 @@ fn a_remote_read_under_an_invalid_setting_is_refused_and_relates_to_the_configur
     let (exit, envelope) = dry_run(&fixture, "compose", "r.md");
     one_config_row(exit, &envelope, ".darkmatter.yaml", 2, 12);
     assert_eq!(server.requests(), 0, "{envelope:#}");
-    let refusal: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "dm.transclusion.failure").collect();
+    let refusal: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "transclude/not-readable").collect();
     assert_eq!(refusal.len(), 1, "{envelope:#}");
     assert_eq!(located(&refusal[0]), ("r.md".to_string(), Some(6), Some(1)));
-    assert_eq!(located(&refusal[0]["related"][0]), (".darkmatter.yaml".to_string(), Some(2), Some(12)), "{envelope:#}");
+    assert_eq!(source_location(&refusal[0]["related"][0]), (".darkmatter.yaml".to_string(), Some(2), Some(12)), "{envelope:#}");
 }
 
 // ---- R2-F4.7: skipped schema triggers ----
@@ -258,7 +260,7 @@ fn a_skipped_schema_trigger_is_one_warning_for_the_invocation() {
     fs::write(fixture.home().join("schemas/memory.yaml"), "kind: schema-trigger\ntitle: Memory Trigger\nmatch:\n").unwrap();
     for (command, file) in [("compose", "p.md"), ("sequence", "s.yaml")] {
         let (exit, envelope) = dry_run(&fixture, command, file);
-        let triggers: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "dm.schema.invalid_trigger").collect();
+        let triggers: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "schema/malformed").collect();
         assert_eq!((exit, triggers.len()), (Some(1), 1), "{command}: {envelope:#}");
         assert_eq!(located(&triggers[0]).0, "memory.yaml");
         assert!(under_root(&triggers[0]), "{command}: {envelope:#}");
@@ -333,5 +335,8 @@ fn an_unreadable_launch_directory_is_the_dry_runs_one_finding() {
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
     let found = rows(&envelope);
     assert_eq!(found.len(), 1, "{envelope:#}");
-    assert_eq!(code(&found[0]), "io.read_failed", "{envelope:#}");
+    assert_eq!(code(&found[0]), "system/file/not-readable", "{envelope:#}");
+    assert_eq!(found[0]["origin"], "environment", "{envelope:#}");
+    assert_eq!(found[0]["detail"]["operation"], "capture launch directory", "{envelope:#}");
+    assert!(found[0].get("location").is_none(), "{envelope:#}");
 }

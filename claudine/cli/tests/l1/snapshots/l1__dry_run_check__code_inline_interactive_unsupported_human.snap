@@ -1,18 +1,25 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (composition.inline_interactive_unsupported)
+  ■ Error: Agent Does Not Support This Request (agent/unsupported)
+    [TIME]
+  ┃ The selected provider cannot honor this operation or setting.
+  ┃
   ┃ inline-compose in interactive mode (from frontmatter) is not supported for
   ┃ OpenCode; the provider cannot capture the final assistant message
   ┃
+  ┃ Choose a compatible setting or provider.
+  ┃
+  ┃ run it non-interactively (`--no-interactive`, or `interactive: false`), or
+  ┃ choose another provider
+  ┃
   ┃ doc.md:4:1
   ┃
-  ┃ hint: run it non-interactively (`--no-interactive`, or `interactive:
-  ┃ false`), or choose another provider
+  ┃ doc.md:4:1: interactive: from `interactive`
 
 doc.md uses OpenCode model opencode/big-pickle (Tier 4, frontmatter)
 

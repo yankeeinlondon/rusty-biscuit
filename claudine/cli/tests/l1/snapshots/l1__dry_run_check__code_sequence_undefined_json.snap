@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,20 +8,28 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.sequence_undefined",
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
       "severity": "error",
-      "message": "the file does not define a `sequence` property, so it is not a sequence document",
-      "source": {
-        "file": "/work/prompt.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/prompt.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "Add a `sequence:` list of tasks, or run the document with `claudine compose`."
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "the file does not define a `sequence` property, so it is not a sequence document",
+        "property": "sequence",
+        "file": "/work/prompt.md",
+        "key": "sequence",
+        "certain": true,
+        "hint": "Add a `sequence:` list of tasks, or run the document with `claudine compose`."
+      },
+      "title": "Required Sequence Value Is Missing",
+      "message": "A required sequence declaration, name, or executable is missing.\n\nthe file does not define a \\`sequence\\` property, so it is not a sequence document\n\nSupply the indicated key before running the sequence."
     },
     {
       "code": "dm.check.not_checked",

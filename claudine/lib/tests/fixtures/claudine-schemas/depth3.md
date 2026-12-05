@@ -1,10 +1,10 @@
 ---
 failure:
-    - when: "err.code == 'cap.rate_limit'"
+    - when: "(err.code == 'agent/rate-limited')"
       then:
           - retry: 3
       else:
-          - when: "err.category == 'cap'"
+          - when: "err.type == 'cap'"
             then:
                 - when: "ctx.has_codex"
                   then:
@@ -12,6 +12,6 @@ failure:
                   else:
                       - warn: "no codex"
             else:
-                - warn: "unrecoverable: {{ err.msg }}"
+                - warn: "unrecoverable: {{ err.message }}"
 ---
 # depth 3

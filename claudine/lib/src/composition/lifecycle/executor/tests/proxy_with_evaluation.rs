@@ -220,13 +220,13 @@ fn with_sees_a_preceding_set_frontmatter_in_the_same_stack() {
 fn err_global_is_readable_in_a_failure_with() {
     let err = LifecycleErrorInfo::from_action_failure("shell", "boom");
     let outcome = run_failure(
-        proxy_stack(json!({"reason": "{{ err.msg }}", "kind": "{{ err.variant }}"})),
+        proxy_stack(json!({"reason": "{{ err.message }}", "kind": "{{ err.code }}"})),
         json!({}),
         Some(&err),
     );
     let (_, overlay, _) = proxy_of(&outcome);
-    assert_eq!(overlay.get("reason"), Some(&json!("boom")));
-    assert_eq!(overlay.get("kind"), Some(&json!("shell")));
+    assert_eq!(overlay.get("reason"), Some(&err.to_value()["message"]));
+    assert_eq!(overlay.get("kind"), Some(&json!("lifecycle/failed")));
 }
 
 #[test]
@@ -236,9 +236,9 @@ fn out_of_scope_err_in_a_with_value_is_rejected_before_the_event_fires() {
     // message body, so Darkmatter's passive validation rejects it at prepare
     // time, not by failing mid-handoff.
     for (event, with) in [
-        ("initialize", json!({"reason": "{{ err.msg }}"})),
-        ("start", json!({"meta": {"reason": "{{ err.msg }}"}})),
-        ("success", json!({"list": ["ok", "{{ err.variant }}"]})),
+        ("initialize", json!({"reason": "{{ err.message }}"})),
+        ("start", json!({"meta": {"reason": "{{ err.message }}"}})),
+        ("success", json!({"list": ["ok", "{{ err.code }}"]})),
     ] {
         let fm = json!({event: [{"proxy": {"target": "@next.md", "with": with}}]});
         let config = parse_lifecycle_config(&fm, Path::new("router.md")).expect("config parses");
@@ -266,7 +266,7 @@ fn out_of_scope_err_in_a_with_value_is_rejected_before_the_event_fires() {
 fn err_in_a_with_value_is_allowed_on_an_error_carrying_event() {
     // The mirror of the scan above: `failure` carries `err`, so the same
     // authoring is legal there.
-    let fm = proxy_stack(json!({"reason": "{{ err.msg }}"}));
+    let fm = proxy_stack(json!({"reason": "{{ err.message }}"}));
     let config = parse_lifecycle_config(&fm, Path::new("router.md")).expect("config parses");
     assert!(validate_no_err_in_no_error_events(&fm, &config, Path::new("router.md")).is_ok());
 }

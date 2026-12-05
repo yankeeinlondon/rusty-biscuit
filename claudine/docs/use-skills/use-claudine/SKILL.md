@@ -85,7 +85,7 @@ target: src
 success:
   - say: "Review of {{ target }} finished"
 failure:
-  - notify: "Review failed: {{ err.msg }}"
+  - notify: "Review failed: {{ err.message }}"
 ---
 # Review {{ target }}
 

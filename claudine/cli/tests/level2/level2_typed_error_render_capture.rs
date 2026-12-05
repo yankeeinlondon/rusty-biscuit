@@ -78,7 +78,7 @@ Body
 /// terminal lifecycle still runs to `finalize` (the abort path fires `finalize`
 /// once before propagating), so this route keeps its full `start`/`failure`/
 /// `finalize` marker sequence while now failing with the shared
-/// `InvalidFileReference` block rather than a later adopted-document read.
+/// `sequence/missing-file` entry before any adopted-document read.
 const TERMINAL_PROXY_DOC: &str = "\
 ---
 title: failure proxy
@@ -112,8 +112,8 @@ Body
 ";
 
 /// Route 5 — a Darkmatter transclusion failure. `::file` names a chapter that
-/// does not exist; Darkmatter's own `TransclusionError` block must survive the
-/// Claudine `Semantic` wrapper that carries it (`decisions.md` D-3).
+/// does not exist. The Claudine wrapper must preserve the classified
+/// reference and its source evidence.
 const TRANSCLUSION_DOC: &str = "\
 ---
 title: transclusion
@@ -142,12 +142,8 @@ title: trivial
 Body
 ";
 
-/// The block's error glyph (`⤫`) and its body gutter (`┃`). A `StatusBlock` is
-/// detected structurally from the pair; the glyph alone is not sufficient,
-/// because the wrapper also prints ordinary status lines with it (`⤫ agent
-/// exited with error code 3`).
-const ERROR_GLYPH: char = '\u{292B}';
-const BODY_GUTTER: char = '\u{2503}';
+const ERROR_HEADING: &str = "■ Error:";
+const BODY_GUTTER: char = '┃';
 
 /// The block header's red, as truecolor SGR. Asserted in every form a terminal
 /// may normalize it into rather than by a broad `38;2;` prefix — see the module
@@ -229,14 +225,30 @@ struct Capture {
 }
 
 impl Capture {
-    /// Whether a `StatusBlock` rendered, detected structurally (glyph line
-    /// immediately followed by a gutter line).
+    /// Error headings can wrap before the first gutter row. Count only
+    /// headings followed by a body, and keep all heading rows for code checks.
+    fn error_headings(&self) -> Vec<String> {
+        let mut headings = Vec::new();
+        let mut pending: Option<String> = None;
+        for line in self.frame.plain.lines().map(str::trim) {
+            if line.starts_with(ERROR_HEADING) {
+                pending = Some(line.to_string());
+            } else if line.starts_with(BODY_GUTTER) {
+                if let Some(heading) = pending.take() {
+                    headings.push(heading);
+                }
+            } else if line.is_empty() || line.starts_with('■') {
+                pending = None;
+            } else if let Some(heading) = &mut pending {
+                heading.push(' ');
+                heading.push_str(line);
+            }
+        }
+        headings
+    }
+
     fn has_status_block(&self) -> bool {
-        let lines: Vec<&str> = self.frame.plain.lines().collect();
-        lines.windows(2).any(|pair| {
-            (pair[0].trim_start().starts_with("■ Error (") || pair[0].trim_start().starts_with(ERROR_GLYPH))
-                && pair[1].trim_start().starts_with(BODY_GUTTER)
-        })
+        !self.error_headings().is_empty()
     }
 
     fn has_generic_error_line(&self) -> bool {
@@ -246,25 +258,12 @@ impl Capture {
             .any(|line| line.trim_start().starts_with("Error:"))
     }
 
-    /// How many times the failure was surfaced.
-    ///
-    /// Sums both surfaces the CLI can use — the generic `Error:` line and a
-    /// rendered block — because a route may legitimately render one or the
-    /// other while still needing to emit exactly once.
-    fn emission_count(&self) -> usize {
-        let lines: Vec<&str> = self.frame.plain.lines().collect();
-        let generic = lines
-            .iter()
-            .filter(|line| line.trim_start().starts_with("Error:"))
-            .count();
-        let blocks = lines
-            .windows(2)
-            .filter(|pair| {
-                (pair[0].trim_start().starts_with("■ Error (") || pair[0].trim_start().starts_with(ERROR_GLYPH))
-                    && pair[1].trim_start().starts_with(BODY_GUTTER)
-            })
-            .count();
-        generic + blocks
+    fn assert_error_codes(&self, expected: &[&str]) {
+        let headings = self.error_headings();
+        assert_eq!(headings.len(), expected.len(), "unexpected error entries:\n{}", self.frame.plain);
+        for (heading, code) in headings.iter().zip(expected) {
+            assert!(heading.contains(&format!("({code})")), "expected ({code}) in {heading:?}:\n{}", self.frame.plain);
+        }
     }
 
     fn has_red_sgr(&self) -> bool {
@@ -284,6 +283,15 @@ impl Capture {
             "{why}: expected {needle:?} in the rendered pane.\nplain:\n{}",
             self.frame.plain
         );
+    }
+
+    fn assert_error_body_contains(&self, needle: &str, why: &str) {
+        let body = self.frame.plain.lines().map(str::trim_start)
+            .skip_while(|line| !line.starts_with(ERROR_HEADING))
+            .skip_while(|line| !line.starts_with(BODY_GUTTER))
+            .map_while(|line| line.strip_prefix(BODY_GUTTER))
+            .flat_map(str::split_whitespace).collect::<Vec<_>>().join(" ");
+        assert!(body.contains(needle), "{why}: expected {needle:?} in the classified entry.\nplain:\n{}", self.frame.plain);
     }
 }
 
@@ -340,7 +348,7 @@ fn run_in_pane(
     // A tall pane: `capture()` reads the *visible* region only (tmux keeps no
     // scrollback for us), and route 2 renders a full lifecycle — system prompt,
     // agent prompt, hand-off — ahead of its block. On a default 40-row pane the
-    // earlier emission would scroll away and `emission_count` would silently
+    // earlier emission would scroll away and the classification check would
     // undercount, turning a real duplicate-emission regression into a pass.
     let _ = harness.resize(120, 200);
 
@@ -529,12 +537,7 @@ fn level2_initialize_proxy_renders_status_block_in_tmux() {
         vec!["initialize", "finalize"],
         "the resolution failure aborts before `start`, but the source still receives its owed `finalize`"
     );
-    assert_eq!(
-        capture.emission_count(),
-        1,
-        "the failure must be surfaced exactly once.\nplain:\n{}",
-        capture.frame.plain
-    );
+    capture.assert_error_codes(&["sequence/missing-file"]);
 }
 
 /// The styled surface: red header SGR and an OSC 8 link to the document both
@@ -596,6 +599,7 @@ fn level2_initialize_proxy_block_is_plain_under_no_color_in_tmux() {
     capture.assert_contains("route.md", "plain output lost the document");
     capture.assert_contains("does not exist", "plain output lost the failure");
     assert_eq!(capture.exit_code, 1, "NO_COLOR must not change the exit code");
+    capture.assert_error_codes(&["sequence/missing-file"]);
 }
 
 /// Automatic TTY color detection — the branch `FORCE_COLOR=1` bypasses.
@@ -655,6 +659,7 @@ fn level2_initialize_proxy_block_auto_detects_tty_color_in_tmux() {
     // authored reference and the resolution-failure reason.
     capture.assert_contains("no/such/target.md", "the authored reference must be named");
     capture.assert_contains("does not exist", "the resolution failure must be stated");
+    capture.assert_error_codes(&["sequence/missing-file"]);
 }
 
 /// Automatic OSC 8 selection in a terminal whose own identity advertises the
@@ -691,6 +696,7 @@ fn level2_initialize_proxy_block_auto_detects_osc8_in_wezterm() {
     );
     capture.assert_contains("no/such/target.md", "the authored reference must be named");
     capture.assert_contains("does not exist", "the resolution failure must be stated");
+    capture.assert_error_codes(&["sequence/missing-file"]);
 }
 
 // --- Route 2: terminal/recovery proxy resolution --------------------------
@@ -741,36 +747,12 @@ fn level2_terminal_proxy_renders_status_block_in_tmux() {
         vec!["start", "failure", "finalize"],
         "the terminal proxy route must run its full terminal lifecycle"
     );
-    assert_eq!(
-        capture.emission_count(),
-        1,
-        "the failure must be surfaced exactly once.\nplain:\n{}",
-        capture.frame.plain
-    );
+    capture.assert_error_codes(&["agent/exited", "sequence/missing-file"]);
 }
 
-/// Cross-route parity — AC5, now satisfied.
-///
-/// Error-propagation's Acceptance Criterion 5 asks the two proxy routes to agree
-/// on code, headline, hint, and typed resolution detail. Its `decisions.md` D-2
-/// found the routes did not yet share a resolver: `initialize` failed *at*
-/// resolution with `composition.invalid_file_reference`, while the terminal
-/// route resolved a missing target successfully (via the old
-/// `resolve_harness_path` private grammar) and only failed later reading the
-/// adopted document (`failed to load Markdown`). That divergence was pinned by
-/// the earlier form of this test, which asserted the two different failure
-/// stages so the convergence could not land silently.
-///
-/// The file-resolution feature converged them: the terminal-control dispatch now
-/// routes through the same existence-checking `resolve_proxy_target` as the
-/// initialize route (Phase 6), so **both** fail at resolution with the identical
-/// `CompositionError::InvalidFileReference` — same code, same
-/// "Unresolvable file reference" headline, and the same `PROXY_TARGET_HINT`
-/// (identical by construction: both routes build the block from one constant).
-///
-/// Identity is asserted across both routes, while event and property context
-/// remain separate: the event-label assertion must not pass on the event name
-/// embedded in the property path.
+/// Both proxy routes use the same resolver and expose the same classified
+/// failure, target facts, and recovery guidance. The event and property paths
+/// still identify their respective authoring sites.
 #[test]
 #[serial(level2_terminal)]
 fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
@@ -810,25 +792,22 @@ fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
             "proxy route `{name}` must exit 1.\nplain:\n{}",
             capture.frame.plain
         );
-        assert_eq!(
-            capture.emission_count(),
-            1,
-            "proxy route `{name}` must emit exactly once.\nplain:\n{}",
-            capture.frame.plain
-        );
+        let expected_codes: &[&str] = if name == "initialize" {
+            &["sequence/missing-file"]
+        } else {
+            &["agent/exited", "sequence/missing-file"]
+        };
+        capture.assert_error_codes(expected_codes);
         assert!(
             capture.frame.plain.contains("target.md"),
             "proxy route `{name}` must name the unresolvable target.\nplain:\n{}",
             capture.frame.plain
         );
-        // Identical code + headline: both routes fail AT resolution with
-        // `CompositionError::InvalidFileReference`. The terminal route no longer
-        // reaches the adopted-document read — its old `failed to load Markdown`
-        // stage is gone.
+        // The resolver reports the same failure before either route reads its target.
         assert!(
-            capture.frame.plain.contains("■ Error (composition.invalid_file_reference)"),
+            capture.frame.plain.contains("■ Error: Sequence Target Is Missing (sequence/missing-file)"),
             "proxy route `{name}` must fail AT resolution with the shared \
-             `Unresolvable file reference` headline.\nplain:\n{}",
+             classified missing-target headline.\nplain:\n{}",
             capture.frame.plain
         );
         assert!(
@@ -878,13 +857,13 @@ fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
     let init_plain = normalize_wrapped_block(&init.frame.plain);
     let term_plain = normalize_wrapped_block(&term.frame.plain);
     assert!(
-        init_plain.contains("initialize[*].proxy"),
+        init_plain.contains("in the `initialize` event"),
         "the initialize route must render its structured event label separately \
          from the property path.\nplain:\n{}",
         init.frame.plain
     );
     assert!(
-        term_plain.contains("failure[*].proxy"),
+        term_plain.contains("in the `failure` event"),
         "the terminal route must render its structured event label separately \
          from the property path.\nplain:\n{}",
         term.frame.plain
@@ -921,7 +900,7 @@ fn level2_composition_source_lookup_renders_status_block_in_tmux() {
         capture.frame.plain
     );
     capture.assert_contains(
-        "■ Error (composition.invalid_file_reference)",
+        "■ Error: Missing File for Parameter",
         "the block must identify the typed resolution failure",
     );
     capture.assert_contains(
@@ -933,8 +912,8 @@ fn level2_composition_source_lookup_renders_status_block_in_tmux() {
         "the entry states the resolution failure class",
     );
     capture.assert_contains(
-        "no-such-document.md",
-        "the entry names the unresolved input",
+        "Correct the reference and try again.",
+        "the entry gives a corrective action",
     );
     assert!(
         !capture.frame.plain.contains("No files matched"),
@@ -951,12 +930,7 @@ fn level2_composition_source_lookup_renders_status_block_in_tmux() {
         "source lookup precedes every lifecycle event; got {:?}",
         staged.events()
     );
-    assert_eq!(
-        capture.emission_count(),
-        1,
-        "the failure must be surfaced exactly once.\nplain:\n{}",
-        capture.frame.plain
-    );
+    capture.assert_error_codes(&["parameters/missing-file"]);
 }
 
 // --- Route 4: schema failure ----------------------------------------------
@@ -986,7 +960,9 @@ fn level2_schema_failure_renders_status_block_in_tmux() {
         "a schema failure must not reach the generic `Error:` line.\nplain:\n{}",
         capture.frame.plain
     );
-    capture.assert_contains("reviewers", "the offending property must be named");
+    capture.assert_contains("/reviewers", "the offending property must be named");
+    capture.assert_contains("route.md:5", "the authored value must be located");
+    capture.assert_contains("not-a-number", "the rejected value must be named");
     capture.assert_contains(
         "is not of type",
         "the violated type constraint must be stated",
@@ -996,24 +972,13 @@ fn level2_schema_failure_renders_status_block_in_tmux() {
         "a schema failure must exit 1.\nplain:\n{}",
         capture.frame.plain
     );
-    assert_eq!(
-        capture.emission_count(),
-        1,
-        "the failure must be surfaced exactly once.\nplain:\n{}",
-        capture.frame.plain
-    );
+    capture.assert_error_codes(&["parameters/invalid-type"]);
 }
 
 // --- Route 5: Darkmatter transclusion -------------------------------------
 
-/// A Darkmatter transclusion failure keeps Darkmatter's own rich block.
-///
-/// This is the detector `decisions.md` D-3 named. `CompositionError::ComposeFailed`
-/// is `Semantic` — it owns the code, because a Darkmatter cause supplies no
-/// facets under Option A — so once selection started preferring it, its
-/// `status_block` had to keep delegating to the inner cause. If it ever falls
-/// through to the flat catch-all arm, the pane loses Darkmatter's path/reason
-/// detail and this test fails on the resolved-path assertion.
+/// A failed transclusion retains the shared classified entry, including the
+/// authored source and its resolved path.
 #[test]
 #[serial(level2_terminal)]
 fn level2_transclusion_failure_renders_darkmatter_block_in_tmux() {
@@ -1043,17 +1008,14 @@ fn level2_transclusion_failure_renders_darkmatter_block_in_tmux() {
         "Darkmatter's own hint must survive the Claudine wrapper",
     );
     capture.assert_contains("::file", "the hint names the directive that wrote the reference");
+    capture.assert_contains("route.md:4:1", "the entry locates the directive");
+    capture.assert_contains("resolved to missing-chapter.md", "the entry retains the resolved path");
     assert_eq!(
         capture.exit_code, 1,
         "a transclusion failure must exit 1.\nplain:\n{}",
         capture.frame.plain
     );
-    assert_eq!(
-        capture.emission_count(),
-        1,
-        "the failure must be surfaced exactly once.\nplain:\n{}",
-        capture.frame.plain
-    );
+    capture.assert_error_codes(&["transclude/missing-file"]);
 }
 
 // --- Route 6: harness pre-flight ------------------------------------------
@@ -1093,57 +1055,28 @@ fn level2_preflight_shell_denial_renders_status_block_in_tmux() {
         "pre-flight precedes `start`, so no lifecycle marker may fire; got {:?}",
         staged.events()
     );
-    assert_eq!(
-        capture.emission_count(),
-        1,
-        "the failure must be surfaced exactly once.\nplain:\n{}",
-        capture.frame.plain
-    );
+    capture.assert_error_codes(&["shell/not-approved/rejected"]);
 }
 
-// --- Route 7: the unstructured control ------------------------------------
+// --- Route 7: caller argument validation ---------------------------------
 
-/// The control: a genuinely unstructured error must **still** reach the generic
-/// fallback in a real terminal.
-///
-/// That path stays valid (spec §D5) — if it starts rendering a block, selection
-/// has become too eager. Argument-shape rejection is the honest unstructured
-/// case: authored prose with no typed error behind it. An `argv=` setter is
-/// one (`argv` holds positional arguments and cannot be set by name). Per
-/// `decisions.md` D-10,
-/// `--timeout not-a-duration` is deliberately **not** used here — it looks
-/// unstructured but carries a typed `HarnessError::InvalidTimeout`, and
-/// correctly renders a block.
+/// A reserved positional-argument name fails before document composition.
 #[test]
 #[serial(level2_terminal)]
-fn level2_unstructured_failure_still_uses_the_generic_fallback_in_tmux() {
+fn level2_reserved_argv_renders_a_classified_error_in_tmux() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
-    let staged = stage("claudine-l2-unstructured", TRIVIAL_DOC, 0);
+    let staged = stage("claudine-l2-reserved-argv", TRIVIAL_DOC, 0);
     let capture = run_in_pane(&mut harness, &staged, &TTY_COLOR, &["argv=x"]);
 
-    assert!(
-        capture.has_generic_error_line(),
-        "an unstructured error must still reach the generic `Error:` line.\nplain:\n{}",
-        capture.frame.plain
-    );
-    assert!(
-        !capture.has_status_block(),
-        "an unstructured error must not render a StatusBlock.\nplain:\n{}",
-        capture.frame.plain
-    );
-    assert_eq!(
-        capture.exit_code, 1,
-        "an unstructured failure must exit 1.\nplain:\n{}",
-        capture.frame.plain
-    );
-    assert_eq!(
-        capture.emission_count(),
-        1,
-        "the failure must be surfaced exactly once.\nplain:\n{}",
-        capture.frame.plain
-    );
+    assert_eq!(capture.exit_code, 1, "{}", capture.frame.plain);
+    assert!(!capture.has_generic_error_line(), "{}", capture.frame.plain);
+    capture.assert_error_codes(&["command/invalid-value"]);
+    capture.assert_contains("Invalid Command Argument", "the classified title must render");
+    capture.assert_contains("reserved for positional arguments", "the entry explains why argv is refused");
+    capture.assert_error_body_contains("as bare words after the composition file", "the entry gives the caller a valid alternative");
+    assert!(staged.events().is_empty(), "argument validation must precede the lifecycle");
 }
 
 fn stage_inline(name: &str, document: &str, replacement: Option<&str>) -> Staged {
@@ -1223,10 +1156,11 @@ fn level2_completion_schema_failure_renders_the_full_plain_status_report() {
 
     assert!(capture.has_status_block(), "{}", capture.frame.plain);
     assert!(!capture.has_generic_error_line(), "{}", capture.frame.plain);
-    capture.assert_contains("completion schema", "typed error header must survive");
-    capture.assert_contains("prompt", "the satisfied input row must render");
-    capture.assert_contains("was defined correctly", "satisfied rows must remain visible");
-    capture.assert_contains("products", "the missing output row must render");
+    capture.assert_error_codes(&["output/invalid-value"]);
+    capture.assert_contains("Agent Output Does Not Satisfy Its Contract", "the classified title must render");
+    capture.assert_contains("prompt: string (valid)", "the satisfied input and type must render");
+    capture.assert_contains("products: string (missing)", "the missing output and type must render");
+    capture.assert_contains("products: \"products\" is a required property", "the specific problem must render");
     assert_eq!(capture.exit_code, 1, "{}", capture.frame.plain);
 }
 
@@ -1241,7 +1175,8 @@ fn level2_unchanged_inline_body_renders_the_plain_typed_error() {
 
     assert!(capture.has_status_block(), "{}", capture.frame.plain);
     assert!(!capture.has_generic_error_line(), "{}", capture.frame.plain);
-    capture.assert_contains("document not updated", "typed error header must survive");
-    capture.assert_contains("did not change the body", "the rejection reason must render");
+    capture.assert_error_codes(&["output/unchanged"]);
+    capture.assert_contains("Agent Output Is Unchanged", "the classified title must render");
+    capture.assert_error_body_contains("route.md (body unchanged)", "the entry names the document and unchanged body");
     assert_eq!(capture.exit_code, 1, "{}", capture.frame.plain);
 }

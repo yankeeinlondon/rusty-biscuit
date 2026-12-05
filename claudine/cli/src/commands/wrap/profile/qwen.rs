@@ -1,6 +1,6 @@
 use claudine::provider::Provider;
 use claudine::system_prompt::{PreparedSystemPrompt, SystemPromptMode};
-use color_eyre::eyre::{Result, bail};
+use color_eyre::eyre::Result;
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile, has_flag, option_value, prompt_delivery_append_flags};
@@ -23,7 +23,9 @@ impl WrapperProfile for QwenWrapper {
         if let Some(value) = option_value(args, "--approval-mode")
             && !value.eq_ignore_ascii_case("yolo")
         {
-            bail!("--yolo conflicts with existing '--approval-mode {value}' for qwen");
+            return Err(super::super::flags::WrapperArgumentError::ApprovalModeConflict {
+                provider: self.provider(), value: value.to_string(),
+            }.into_captured_report());
         }
         if !has_flag(args, "--yolo") {
             args.push("--yolo".to_string());
@@ -38,20 +40,15 @@ impl WrapperProfile for QwenWrapper {
         if has_flag(args, "--approval-mode")
             && option_value(args, "--approval-mode").is_some_and(|v| v.eq_ignore_ascii_case("yolo"))
         {
-            bail!(
-                "do not pass <blue>--approval-mode yolo</blue> directly to claudine qwen; \
-                 use Claudine's <blue>--yolo</blue> or <blue>-y</blue> switches instead. \
-                 Claudine uses this CLI convention for all agents it provides a wrapper to."
-            );
+            return Err(super::super::flags::WrapperArgumentError::DirectYolo {
+                provider: self.provider(), argument: "--approval-mode yolo".into(),
+            }.into());
         }
         Ok(())
     }
 
     fn apply_non_interactive_flags(&self, args: &mut [String]) -> Result<()> {
-        if has_flag(args, "-i") || has_flag(args, "--prompt-interactive") {
-            bail!("--non-interactive conflicts with interactive prompt mode for qwen");
-        }
-        Ok(())
+        super::apply::reject_interactive_prompt_flags(self.provider(), args)
     }
 
     fn apply_system_prompt(

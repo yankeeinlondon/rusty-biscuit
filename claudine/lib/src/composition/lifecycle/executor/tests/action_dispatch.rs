@@ -647,7 +647,7 @@ fn deferred_effect_valid_resolved_name_dispatches() {
 /// A shell command that never starts projects the runner's typed error into the
 /// snapshot instead of the executor rebuilding the prose around it.
 ///
-/// The `err.msg` assertion is the §D10 contract, not a restatement of the
+/// The `err.message` assertion is the §D10 contract, not a restatement of the
 /// format string: this text feeds TTS and webhooks verbatim, and typing the
 /// transport must not reword it.
 #[test]
@@ -676,8 +676,8 @@ fn shell_spawn_failure_projects_the_typed_runner_error() {
     let info = outcome.action_error.expect("a spawn failure is a dispatch error");
 
     // The facet-less action-failure aliases are unmoved: `ShellRunError` is not
-    // a registered diagnostic, so selection finds nothing and `err.kind` /
-    // `err.variant` keep their action-failure spellings. Authored rules matching
+    // a registered diagnostic, so selection finds nothing and `err.type` /
+    // `err.code` keep their action-failure spellings. Authored rules matching
     // on them still match.
     assert_eq!(info.kind, "LifecycleAction");
     assert_eq!(info.variant, "shell");

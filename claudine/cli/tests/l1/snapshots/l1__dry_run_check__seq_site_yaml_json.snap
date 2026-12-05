@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 1600
 expression: envelope
 ---
 {
@@ -7,28 +8,34 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.failed",
+      "code": "frontmatter/malformed",
+      "type": "frontmatter",
+      "subtype": "malformed",
       "severity": "error",
-      "message": "task file `/work/bad.yaml` is not valid YAML: YAML parse error: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/bad.yaml",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "Fix the YAML syntax of `/work/bad.yaml`.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "t",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "task file `/work/bad.yaml` is not valid YAML: YAML parse error: did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 9",
+        "file": "/work/bad.yaml",
+        "certain": true,
+        "hint": "Fix the YAML syntax of `/work/bad.yaml`."
+      },
+      "title": "Malformed Frontmatter",
+      "message": "task file \\`/work/bad.yaml\\` is not valid YAML: YAML parse error: did not find expected ',' or '\\]' at line 3 column 1, while parsing a flow sequence at line 2 column 9\n\nCorrect the YAML frontmatter before retrying this operation."
     },
     {
       "code": "dm.check.not_checked",

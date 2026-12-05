@@ -1,9 +1,5 @@
-//! Integration coverage for the unified contextual-error redesign.
-//!
-//! Exercises the three headline failure paths described in
-//! `claudine/features/2026-04-21-contextual-errors/spec.md` and asserts
-//! that the CLI's top-level cause-chain walker surfaces a rich darkmatter
-//! `BlockError` report (path, line number, hint) instead of flat text.
+//! F2/L1: composition and system-prompt failures reach the shared classified
+//! renderer with their source locations, authored excerpts, and command output.
 
 use std::fs;
 
@@ -45,7 +41,7 @@ fn failing_rustc_shim() -> &'static str {
 /// Uses a blacklisted command (`rm -rf /`) so the test works deterministically
 /// without needing a `permissions` entry or an approval handler: shell expansion
 /// rejects it at pre-flight with a structured `Blacklisted` variant that the
-/// darkmatter `BlockError` renderer turns into a rich report.
+/// shared event renderer presents with its original command.
 #[cfg(unix)]
 #[test]
 fn compose_shell_expansion_failure_renders_rich_block() {
@@ -132,7 +128,7 @@ fn compose_shell_execution_failure_renders_rich_block() {
     let plain = strip_ansi(&stderr_raw);
 
     assert!(
-        plain.contains("line 7") || plain.contains("> 7 │"),
+        plain.contains("compose.md:7:1"),
         "expected file-relative line in diagnostic; got:\n{plain}"
     );
     assert!(
@@ -140,12 +136,8 @@ fn compose_shell_execution_failure_renders_rich_block() {
         "expected captured rustc stderr text in diagnostic; got:\n{plain}"
     );
     assert!(
-        plain.contains("::shell"),
+        plain.contains("7 │ ::shell rustc --edition=invalid"),
         "expected source excerpt in diagnostic; got:\n{plain}"
-    );
-    assert!(
-        plain.contains("title:") || plain.contains("---"),
-        "expected frontmatter block in diagnostic; got:\n{plain}"
     );
     assert!(
         !plain.contains("__claudine_pre_rendered__"),

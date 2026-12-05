@@ -6,14 +6,9 @@
 //! reference is authoring-fatal (real-errors ratified decision), so composition
 //! aborts before the provider launches and renders the cause-driven report.
 //!
-//! Asserts the user-visible report reaches the rendered terminal surface: the
-//! root-cause "invalid file path" headline (NOT the mechanism word
-//! "transform"/"interpolation"), the receiving `iteration` key, the focused
-//! excerpt surfacing the involved keys (`spec:` and `iteration:`) while
-//! excluding the unrelated `agent:` key, an OSC8 link to the prompt file plus
-//! the filename in plain text, the `$schema` structural parent when the document
-//! declares one, the "Did you mean?" suggestion when a near-miss sibling exists,
-//! and styling in `raw`.
+//! Checks the classified missing-file heading, receiving `iteration` key, and
+//! focused source line and caret. The capture also checks its OSC 8 location,
+//! styling, actual nearby file candidates, and that the provider never launches.
 //!
 //! This mirrors the Darkmatter `md compose` capture
 //! (`darkmatter/cli/tests/level2/level2_errors.rs`) so the same failure renders
@@ -246,8 +241,9 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
         )
         .expect("send claudine command");
 
-    let frame = wait_for_pane_marker(harness, "invalid file path", Duration::from_secs(15));
-    let _ = biscuit_test_harness::wait_for_prompt(harness);
+    wait_for_pane_marker(harness, "invalid file path", Duration::from_secs(15));
+    let frame = biscuit_test_harness::capture_settled(harness).expect("settled reference report");
+    assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
     frame
 }
 
@@ -260,11 +256,10 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
     let staged = stage("claudine-invalid-file-ref-l2");
     let frame = capture_command(&mut harness, &staged);
 
-    // Root-cause headline — the mechanism word "interpolation"/"transform" must
-    // NOT be the headline; the cause ("invalid file path") is.
+    // The title names the file-reference verdict. The body retains the failed path read.
     assert!(
         frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'. plain:\n{}",
+        "expected 'invalid file path' in the entry body. plain:\n{}",
         frame.plain
     );
 
@@ -276,7 +271,7 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
         frame.plain
     );
 
-    assert!(frame.plain.contains("■ Error (dm.expression.evaluation_failure)"), "{}", frame.plain);
+    assert!(frame.plain.contains("■ Error: Missing File for Transclusion: frontmatter (transclude/missing-file)"), "{}", frame.plain);
     assert!(frame.plain.contains("4 │ iteration:"), "the proven receiving line: {}", frame.plain);
     assert!(frame.plain.contains("│             ^"), "the proven expression column: {}", frame.plain);
     assert!(!frame.plain.contains("3 │ spec:"), "one authored line: {}", frame.plain);
@@ -332,24 +327,15 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion_in_tmux() {
     );
     let frame = capture_command(&mut harness, &staged);
 
-    // Same authoring-fatal headline as the no-sibling case — the suggestion is an
-    // addition to the report, not a replacement for the root cause.
+    // The suggestion accompanies the same root-cause verdict.
     assert!(
         frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'.\nplain:\n{}",
+        "expected 'invalid file path' in the entry body.\nplain:\n{}",
         frame.plain
     );
 
-    // The "Did you mean?" section header survives to the rendered pane.
     assert!(
-        frame.plain.contains("did you mean"),
-        "expected the 'Did you mean?' suggestions section.\nplain:\n{}",
-        frame.plain
-    );
-
-    // The real near-miss sibling is named as a candidate.
-    assert!(
-        frame.plain.contains(SIBLING_CANDIDATE_NAME),
+        frame.plain.contains(&format!("did you mean: {SIBLING_CANDIDATE_NAME}")),
         "expected the candidate filename {SIBLING_CANDIDATE_NAME:?} in the suggestions.\nplain:\n{}",
         frame.plain
     );
@@ -385,25 +371,15 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
     );
     let frame = capture_command(&mut harness, &staged);
 
-    // Same authoring-fatal headline — the suggestion is an addition to the
-    // report, not a replacement for the root cause.
+    // The suggestion accompanies the same root-cause verdict.
     assert!(
         frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'.\nplain:\n{}",
+        "expected 'invalid file path' in the entry body.\nplain:\n{}",
         frame.plain
     );
 
-    // The "Did you mean?" section header survives to the rendered pane.
     assert!(
-        frame.plain.contains("did you mean"),
-        "expected the 'Did you mean?' suggestions section.\nplain:\n{}",
-        frame.plain
-    );
-
-    // The relative path of the real sibling (sibling_dir/leaf) is named as a
-    // candidate.
-    assert!(
-        frame.plain.contains(STALE_DIRECTORY_SUGGESTION),
+        frame.plain.contains(&format!("did you mean: {STALE_DIRECTORY_SUGGESTION}")),
         "expected the candidate relative path {STALE_DIRECTORY_SUGGESTION:?} in the suggestions.\nplain:\n{}",
         frame.plain
     );
@@ -419,9 +395,8 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
 /// when the document also declares a schema: drives
 /// `claudine compose` against a fixture whose top-level `iteration` interpolation
 /// fails (file reference) AND whose `$schema:` block types `spec`/`iteration`.
-/// Frontmatter interpolation runs before schema validation, so the file-reference
-/// error wins; because the `$schema:` block is present, the focused excerpt unions
-/// the involved keys' `$schema`-nested paths and shows the `$schema:` parent.
+/// Frontmatter interpolation fails before schema validation. The excerpt names
+/// the receiving expression and its caret.
 #[test]
 #[serial(level2_terminal)]
 fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
@@ -440,7 +415,7 @@ fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
     // before schema validation in the compose pipeline).
     assert!(
         frame.plain.contains("invalid file path"),
-        "expected root-cause headline 'invalid file path'.\nplain:\n{}",
+        "expected 'invalid file path' in the entry body.\nplain:\n{}",
         frame.plain
     );
 

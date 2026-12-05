@@ -1,5 +1,5 @@
 //! A refused lifecycle action is reported to the author without a `failure`
-//! stack that prints `err.msg`, whichever host recorded it.
+//! stack that prints `err.message`, whichever host recorded it.
 //!
 //! A root sequence's own events fold a refusal into exit 1 and report it; a
 //! nested container's step reports every refusal its events recorded; a
@@ -11,6 +11,9 @@
 //! The provider is the compiled `claudine-fake-goose` and the editor the
 //! compiled `claudine-fake-editor` installed as `code`; a refused `edit`
 //! never reaches it.
+//!
+//! F3/L1: exercise the spawned CLI, lifecycle host, terminal reports, and
+//! filesystem refusal boundary with isolated compiled provider/editor peers.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -79,7 +82,7 @@ impl Refusals {
             .fixture
             .command()
             .args([command, "--goose", "--yolo", entry.to_str().unwrap()])
-            // Wide enough that a report naming temporary paths never wraps.
+            // Keep live progress lines wide; classified reports may still wrap.
             .env("COLUMNS", "4000")
             .env("EDITOR", &self.editor)
             .env_remove("VISUAL")
@@ -122,9 +125,9 @@ fn names_root(flat: &str, root: &str) -> bool {
     flat.contains(&format!("(root:{root})"))
 }
 
-/// `text` without whitespace, so a phrase split across lines still matches.
+/// Compare authored content without report framing or soft line wraps.
 fn prose(text: &str) -> String {
-    crate::common::without_excerpts(text).split_whitespace().collect()
+    crate::common::without_excerpts(text).replace('┃', "").split_whitespace().collect()
 }
 
 /// A path as a single-quoted YAML scalar, so Windows backslashes are not
@@ -159,6 +162,7 @@ macro_rules! a_root_event_refusal_is_reported {
             let (output, text) = staged.run("sequence", &entry);
 
             assert_eq!(output.status.code(), Some(1), "the refusal fails the sequence; output was:\n{text}");
+            assert!(text.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.contains("(system/file/not-allowed)")), "the refusal keeps its classified error; output was:\n{text}");
             assert!(prose(&text).contains("sequencefailed:"), "output was:\n{text}");
             staged.assert_refusal_reported(&text, &target);
         }
@@ -192,11 +196,14 @@ fn a_root_failure_refusal_is_reported_beside_the_child_refusal_that_led_to_it() 
     assert_eq!(output.status.code(), Some(1), "output was:\n{text}");
     let flat = prose(&text);
     assert_eq!(flat.matches("outsidethemutationroot").count(), 2, "each refusal once; output was:\n{text}");
+    assert_eq!(text.lines().filter(|line| line.trim_start().starts_with("■ Error: ") && line.contains("(system/file/not-allowed)")).count(), 2, "both classified refusals; output was:\n{text}");
     assert_eq!(flat.matches(&prose(&child.display().to_string())).count(), 1, "output was:\n{text}");
     assert_eq!(flat.matches(&prose(&cleanup.display().to_string())).count(), 1, "output was:\n{text}");
+    assert_eq!(flat.matches(&format!("(root:{})", prose(&staged.root().display().to_string()))).count(), 2, "both complete mutation roots; output was:\n{text}");
     assert!(flat.contains("step1/1failed:"), "the child's step reports its refusal; output was:\n{text}");
     assert!(flat.contains("sequencefailed:"), "the root reports its own; output was:\n{text}");
     assert!(!child.exists() && !cleanup.exists());
+    assert!(!staged.record.exists(), "neither refused action launches the editor");
 }
 
 /// A referenced group from a foreign library selects a relative target
@@ -223,6 +230,7 @@ fn a_foreign_referenced_group_initialize_refusal_is_reported_by_its_step() {
 
     assert_eq!(output.status.code(), Some(1), "output was:\n{text}");
     assert!(prose(&text).contains("step1/1failed:"), "output was:\n{text}");
+    assert!(text.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.contains("(system/file/not-allowed)")), "the step keeps the classified refusal; output was:\n{text}");
     staged.assert_refusal_reported(&text, &library.join("groups").join("e.md"));
     assert!(!library.join("groups/leg.md").exists(), "the leg never ran");
 }
@@ -249,9 +257,12 @@ fn a_nested_sequence_failure_refusal_is_reported_beside_its_initialize_refusal()
     assert_eq!(output.status.code(), Some(1), "output was:\n{text}");
     let flat = prose(&text);
     assert_eq!(flat.matches("step1/1failed:").count(), 2, "the step reports both; output was:\n{text}");
+    assert_eq!(text.lines().filter(|line| line.trim_start().starts_with("■ Error: ") && line.contains("(system/file/not-allowed)")).count(), 2, "both classified refusals; output was:\n{text}");
     assert_eq!(flat.matches(&prose(&first.display().to_string())).count(), 1, "output was:\n{text}");
     assert_eq!(flat.matches(&prose(&cleanup.display().to_string())).count(), 1, "output was:\n{text}");
+    assert_eq!(flat.matches(&format!("(root:{})", prose(&staged.root().display().to_string()))).count(), 2, "both complete mutation roots; output was:\n{text}");
     assert!(!first.exists() && !cleanup.exists());
+    assert!(!staged.record.exists(), "neither refused action launches the editor");
 }
 
 // --- document terminal events --------------------------------------------
@@ -270,6 +281,7 @@ macro_rules! a_document_terminal_refusal_warns {
             let (output, text) = staged.run("compose", &entry);
 
             assert_eq!(output.status.code(), Some(0), "a terminal-phase refusal leaves the outcome; output was:\n{text}");
+            assert!(text.lines().any(|line| line.trim_start().starts_with("■ Warning: ") && line.contains("(system/file/not-allowed)")), "the tolerated refusal warns; output was:\n{text}");
             assert!(prose(&text).contains(&format!("`{}`actionfailed:", $event)), "output was:\n{text}");
             staged.assert_refusal_reported(&text, &target);
         }
@@ -301,8 +313,12 @@ fn a_document_failure_refusal_warns_beside_the_start_refusal_that_failed_it() {
     assert_eq!(output.status.code(), Some(1), "output was:\n{text}");
     let flat = prose(&text);
     assert!(flat.contains("`failure`actionfailed:"), "output was:\n{text}");
+    assert!(text.lines().any(|line| line.trim_start().starts_with("■ Warning: ") && line.contains("(system/file/not-allowed)")), "the failure handler's refusal warns; output was:\n{text}");
     assert_eq!(flat.matches(&prose(&first.display().to_string())).count(), 1, "output was:\n{text}");
     assert_eq!(flat.matches(&prose(&cleanup.display().to_string())).count(), 1, "output was:\n{text}");
+    assert_eq!(flat.matches(&format!("(root:{})", prose(&staged.root().display().to_string()))).count(), 2, "both complete mutation roots; output was:\n{text}");
+    assert!(!first.exists() && !cleanup.exists());
+    assert!(!staged.record.exists(), "neither refused action launches the editor");
 }
 
 /// A `blocked` refusal is reported beside the error that selected `blocked`
@@ -320,7 +336,8 @@ fn a_document_blocked_refusal_warns_beside_the_error_that_selected_it() {
 
     assert_eq!(output.status.code(), Some(1), "output was:\n{text}");
     assert!(prose(&text).contains("`blocked`actionfailed:"), "output was:\n{text}");
-    assert!(text.contains("■ Error (composition.invalid_file_reference)"), "the selecting error is still the run's; output was:\n{text}");
+    assert!(text.lines().any(|line| line.trim_start().starts_with("■ Warning: ") && line.contains("(system/file/not-allowed)")), "the blocked handler's refusal warns; output was:\n{text}");
+    assert!(text.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.contains("(sequence/missing-file)")), "the selecting error is still the run's; output was:\n{text}");
     staged.assert_refusal_reported(&text, &target);
 }
 
@@ -395,6 +412,8 @@ fn check_gate(owner: Owner, gate: Gate) {
     match gate {
         Gate::EnsureOutside | Gate::EditOutside => {
             assert_eq!(output.status.code(), Some(0), "a gate refusal leaves the outcome; output was:\n{text}");
+            let code = if matches!(gate, Gate::EditOutside) { "(lifecycle/failed)" } else { "(system/file/not-allowed)" };
+            assert!(text.lines().any(|line| line.trim_start().starts_with("■ Warning: ") && line.contains(code)), "the gate refusal warns with its classified cause; output was:\n{text}");
             assert!(prose(&text).contains("`loop`actionfailed:"), "output was:\n{text}");
             staged.assert_refusal_reported(&text, &target);
         }
@@ -402,16 +421,20 @@ fn check_gate(owner: Owner, gate: Gate) {
             assert_eq!(output.status.code(), Some(0), "output was:\n{text}");
             assert!(target.exists(), "the in-root gate target is written; output was:\n{text}");
             assert!(!text.contains("action failed"), "output was:\n{text}");
+            assert!(!text.contains("(system/file/not-allowed)"), "an allowed write has no refusal event; output was:\n{text}");
         }
         Gate::EnsureOutsideTolerated => {
             assert_eq!(output.status.code(), Some(0), "output was:\n{text}");
             assert!(!prose(&text).contains("outsidethemutationroot"), "`no_error` reports nothing; output was:\n{text}");
+            assert!(!text.contains("(system/file/not-allowed)"), "`no_error` suppresses the refusal event; output was:\n{text}");
             assert!(!target.exists());
         }
         Gate::DivisionByZero => {
             assert_eq!(output.status.code(), Some(1), "an evaluation error fails the owner; output was:\n{text}");
-            assert!(text.to_lowercase().contains("evaluation"), "output was:\n{text}");
+            assert!(text.contains("(expression/arguments/invalid-value)") && prose(&text).contains("Divisionbyzero"), "output was:\n{text}");
+            assert!(prose(&text).contains("in`loop.gate[0].ensure_file`(loopevent)"), "the failing gate site; output was:\n{text}");
             assert!(!text.contains("action failed"), "an evaluation error is not an action failure; output was:\n{text}");
+            assert!(!text.contains("(lifecycle/failed)"), "the evaluation error keeps its specific code; output was:\n{text}");
         }
     }
 }
@@ -453,7 +476,7 @@ gate_cells! {
 /// A 50-character project name: the workspace, and so the mutation root, is
 /// the system temp directory plus this component, and the refused target sits
 /// in a 50-character directory beside the root, so every refusal is longer
-/// than 240 characters, where `err.msg` was once cut.
+/// than 240 characters, where `err.message` was once cut.
 const LONG_PROJECT: &str = "a-project-directory-with-a-fifty-character-name-xy";
 const LONG_OUTSIDE: &str = "an-outside-directory-with-a-fifty-character-name-x";
 

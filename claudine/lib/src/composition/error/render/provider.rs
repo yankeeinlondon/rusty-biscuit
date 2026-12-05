@@ -157,7 +157,9 @@ impl CompositionError {
         if let Some(hint) = self.sequence_hint() {
             return Some(hint);
         }
+        if let Some(hint) = self.launch_remedy() { return Some(hint); }
         match self.presented() {
+            Self::SequenceInteractiveRejected { .. } => Some(Self::SEQUENCE_INTERACTIVE_REMEDY.to_string()),
             Self::InlinePromptDirectiveFailed { remedy, .. } => Some(remedy.clone()),
             Self::RemovedGrammar { replacement, .. } => Some(replacement.clone()),
             presented => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(presented)

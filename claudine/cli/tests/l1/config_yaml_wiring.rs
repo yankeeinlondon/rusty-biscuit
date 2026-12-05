@@ -37,6 +37,7 @@ fn a_field_of_the_wrong_type_stops_before_any_launch() {
     assert!(!success);
     assert!(stderr.contains("config.yaml:2:"), "the file and line are reported: {stderr}");
     assert!(stderr.contains("/logging"), "{stderr}");
+    assert!(stderr.contains("(config/invalid-value)"), "{stderr}");
     assert!(launches.is_empty(), "nothing was launched: {launches:?}");
 }
 

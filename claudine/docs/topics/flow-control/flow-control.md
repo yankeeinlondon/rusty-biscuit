@@ -108,7 +108,7 @@ For instance:
 
 ```yaml
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Usage cap reached, handing off to Codex"   # runs first
       - proxy: "@prompts/feature-codex.md"                # then ends the event
@@ -121,7 +121,7 @@ failure:
 
 ```yaml
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Usage cap reached, handing off to Codex"   # runs first
       - proxy: "@prompts/feature-codex.md"                # then ends the event
@@ -141,7 +141,7 @@ Each directive can be written in a **short form**, `verb: value`, or a **long fo
 
 ```yaml
 failure:
-  - when: "err.is_transient"
+  - when: "err.disposition == 'transient'"
     then:
       # short form
       - retry: 2
@@ -247,7 +247,7 @@ The number is how many *additional* attempts are allowed. `retry` with no number
 
 ```yaml
 failure:
-  - when: "err.is_transient"
+  - when: "err.disposition == 'transient'"
     then:
       - retry:
           max_attempts: 3
@@ -262,7 +262,7 @@ failure:
   - retry:
       max_attempts: 3
       with:
-        reason: "{{ err.msg }}"
+        reason: "{{ err.message }}"
 ```
 
 A later `retry` without `with:`, and a `resume`, do not see these values. The [reference](flow-control-reference.md#retry-overlays) covers how they combine with a `proxy` overlay and what happens when one fails to evaluate.
@@ -276,7 +276,7 @@ Continues the **same** agent session by sending it a follow-up message. The agen
 prompt: "Refactor @src/engine.rs and make the test suite pass"
 timeout: 20m
 failure:
-  - when: "err.category == 'timeout'"
+  - when: "err.type == 'session' && err.subtype == 'timed-out'"
     resume: "You were stopped by a timeout. Continue where you left off and finish the task."
 ---
 ```
@@ -301,7 +301,7 @@ A common use is switching to another agent when one hits a usage limit:
 agent: claude
 prompt: "Implement the feature described in @spec.md"
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Claude usage cap reached, handing off to Codex"
       - proxy: "@prompts/feature-codex.md"
@@ -340,10 +340,10 @@ Suspends the **whole run** and schedules it to resume later. The primary use is 
 
 ```yaml
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Usage cap reached; resuming when the window resets"
-      - defer: "{{ err.retry_after || '1h' }}"
+      - defer: "{{ err.retry_at || '1h' }}"
 ```
 
 What "the whole run" means: `defer` acts on the root invocation, whatever primitive fired it. A `defer` raised by a document that is one step of a sequence, or one task of a group, suspends the sequence or group along with it. When the run resumes it picks up at the point where `defer` fired, so earlier steps are not repeated. Deferring only the current step would leave the rest of the sequence running against an agent that cannot answer, which is never what a rate limit calls for.
@@ -432,7 +432,7 @@ initialize:
 
 **Approval.** The target is approved as its own invocation when it runs, under the caller's approval flags (`--yolo`, policy). Listing `prep` targets in a sequence's front-loaded approval is **planned**.
 
-**Success and failure.** A target that exits `0` returns, including one whose `initialize` skipped and one whose own root loop ended by `break` with code `0`. Any other status — a failure, a non-zero root `break` code, an interrupt — fails the call. A failed call is an action failure of the caller's current event (`LifecyclePrepFailed`: "`prep` of `<target>` failed: <cause>"): it takes the event's ordinary error route, and `no_error: true` on the `prep` tolerates it like a failed `shell` action. When the target's failure has a code of its own, `err.code` and `err.detail` are that code's, so `when: "err.code == 'composition.model_required'"` catches a target that could not launch for want of a model; a failure with no code of its own (an `error:` the target raised, a non-zero `break` code) is `composition.failed`. In `failure` or `finalize` the event is not re-entered and the original error stays primary. Ctrl-C during a target cancels the whole run (exit `130`).
+**Success and failure.** A target that exits `0` returns, including one whose `initialize` skipped and one whose own root loop ended by `break` with code `0`. Any other status — a failure, a non-zero root `break` code, an interrupt — fails the call. A failed call is an action failure of the caller's current event (`LifecyclePrepFailed`: "`prep` of `<target>` failed: <cause>"): it takes the event's ordinary error route, and `no_error: true` on the `prep` tolerates it like a failed `shell` action. When the target's failure has a code of its own, `err.code` and `err.detail` are that code's, so `when: "err.code == 'agent/missing'"` catches a target that could not launch for want of a model; a failure with no code of its own (an `error:` the target raised, a non-zero `break` code) is the typed cause classification. In `failure` or `finalize` the event is not re-entered and the original error stays primary. Ctrl-C during a target cancels the whole run (exit `130`).
 
 **Cycles.** Calls and handoffs share one cycle domain and `proxy`'s hop limit of 16 over the active chain, so a target cannot `prep` or `proxy` a document with an active call (`LifecyclePrepCycle`: "would re-enter an active call or exceed the hop limit"). Returning releases the call, so calling the same helper again, or on every pass of a loop, is legal. Concurrent group legs keep separate chains.
 

@@ -7,16 +7,18 @@ expression: "normalize(&stderr, &fixture)"
 ℹ Preflight: shell commands approved for all 1 step(s) in the sequence
 ℹ [1/1] starting write
 ⤫ step 1/1 failed
-■ Error (dm.schema.missing_required)
+■ Error: Missing Parameter: /topic (parameters/missing)          [TIME]
 ┃ "topic" is a required property
 ┃
+┃ Correct the indicated input or its declaration; check which source supplied
+┃ the value.
+┃
 ┃ property: topic
+┃ correct the frontmatter so it satisfies the declared `$schema` (or baseline
+┃ schema)
 ┃
 ┃ write.md:2:1
 ┃ 2 │ agent: goose
 ┃   │ ^
-┃
-┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
-┃ baseline schema)
 
 ⤫ Sequence finished: 0 succeeded, 1 failed

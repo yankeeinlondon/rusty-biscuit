@@ -147,6 +147,11 @@ fn a_typed_missing_input_matches_the_dry_runs_record_for_the_same_facts() {
     let dry = missing_property_diagnostic(&property, Severity::Error, &document(), missing_input_hint("topic"));
     assert_eq!(live, [dry]);
     assert_eq!(live[0].message, "`topic` (string) is required and has no value; a non-interactive run fails here");
+    let event = serde_json::to_value(&live[0]).unwrap();
+    assert_eq!(event["code"], "parameters/missing");
+    assert_eq!(event["detail"]["expected_type"], "string");
+    assert!(event["message"].as_str().unwrap().contains("topic"));
+    assert!(event["message"].as_str().unwrap().contains("(string)"));
 }
 
 #[test]
@@ -239,6 +244,7 @@ fn a_dropped_value_is_located_only_when_the_document_wrote_it() {
     assert_eq!(record.source, Some(authored.clone()));
     assert_eq!(record.excerpt().map(DiagnosticExcerpt::text), Some("count: abc"));
     assert_eq!(record.hint.as_deref(), Some("give `count` a value its schema accepts, or remove it"));
+    assert!(record.display.notes.iter().any(|note| note.contains("dropped optional schema property `count`")));
 
     drop.source = DroppedOptionalSource::Override;
     let record = dropped_optional_diagnostic(&path, &drop, Some((authored, Some(excerpt))));
@@ -435,7 +441,14 @@ fn an_inline_sequence_mismatch_keeps_the_conflicting_properties_and_sections_gui
         "`inline-compose` cannot run a document configured as a sequence",
         "run the document with `claudine sequence <file>`",
     ).with_source(DiagnosticSource::file_only(Some(path)));
-    assert_eq!(serde_json::to_value(&records[0]).unwrap(), serde_json::to_value(published).unwrap());
+    assert_eq!(records[0].message, published.message);
+    assert_eq!(records[0].source, published.source);
+    assert_eq!(records[0].hint, published.hint);
+    let event = records[0].user_event().expect("the typed command refusal is classified");
+    assert_eq!(event.facts().classification.as_str(), "command/invalid-value");
+    assert_eq!(event.facts().detail()["reason"], published.message);
+    assert_eq!(event.facts().detail()["hint"], published.hint.unwrap());
+    assert_eq!(serde_json::to_value(&records[0]).unwrap(), serde_json::to_value(event.as_ref()).unwrap());
 }
 
 #[test]
@@ -458,4 +471,38 @@ fn a_childs_schema_failure_never_borrows_a_parent_documents_retained_line() {
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].source, Some(DiagnosticSource::file_only(Some(child))));
     assert!(records[0].excerpt().is_none(), "the parent authored different text: {:?}", records[0]);
+}
+
+
+#[test]
+fn completion_entries_keep_authored_types_and_each_untabled_problem() {
+    use crate::composition::completion::{CompletionProblem, CompletionProblemKind};
+    use crate::composition::schema::{PropertyState, PropertyStatus, SchemaStatusReport};
+    use biscuit_terminal::components::renderable::TerminalRenderable;
+    let workspace = tempfile::tempdir().unwrap();
+    let source_path = workspace.path().join("doc.md");
+    let error = CompositionError::CompletionSchemaFailed {
+        source_path: source_path.clone(),
+        problems: vec![CompletionProblem { property: "model".into(), message: "must be a string".into(), kind: CompletionProblemKind::Invalid }],
+        status: SchemaStatusReport {
+            source_path, required: Vec::new(),
+            optional: vec![PropertyStatus { name: "notes".into(), type_label: "string".into(), description: Some("the review notes".into()), state: PropertyState::Valid }],
+            has_invalid_optional: false, raw_json_schema: false,
+        },
+    };
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records.len(), 1);
+    let occurrence = records[0].event.occurrence().unwrap();
+    let text = darkmatter::user_events::presentation::LogEntry::new(occurrence, Some(workspace.path()))
+        .render(&biscuit_terminal::terminal::Terminal::new_optimistic(160));
+    let plain = biscuit_terminal::utils::escape_codes::strip_escape_codes(text);
+    assert!(plain.contains("notes: string"), "{plain}");
+    assert!(plain.contains("Problems:") && plain.contains("model: must be a string"), "{plain}");
+    let event = occurrence.finished();
+    assert_eq!(event.facts().classification.as_str(), "output/invalid-value");
+    assert_eq!(event.facts().detail()["problems"], serde_json::json!([
+        {"property": "model", "message": "must be a string", "kind": "invalid"},
+    ]));
+    assert!(event.facts().detail().get("context").is_none());
+    assert_eq!(event.facts().detail()["stage"], "completion");
 }

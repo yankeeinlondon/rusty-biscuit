@@ -130,22 +130,27 @@ fn evidence_is_bounded_to_the_last_lines() {
     assert!(!format!("{exit:?}").contains("line 49"));
 }
 
-// ── The one report builder ──
+fn view(report: &AgentErrorReport) -> serde_json::Value {
+    let value = serde_json::to_value(report.user_event().unwrap()).unwrap();
+    assert_ne!(value["message"], "The message for this event could not be prepared.", "{value:#}");
+    value
+}
+
+fn plain() -> Terminal {
+    Terminal::builder().width(300).color_depth(biscuit_terminal::discovery::detection::ColorDepth::None).build()
+}
 
 #[test]
 fn a_rejection_of_a_forwarded_switch_is_correlated_once() {
     let exit = stderr_exit(2, "error: unexpected argument '--badflag' found");
     let built = report(Provider::Codex, &exit, &tail(&["--badflag", "x"]));
     assert!(built.correlated);
-    let summary = &built.report.summary;
-    assert!(summary.contains("Codex rejected its arguments"), "{summary}");
-    assert!(summary.contains("likely caused by the forwarded arguments: --badflag."), "{summary}");
-    assert!(!summary.contains("recogni"), "{summary}");
-    assert_eq!(
-        built.report.detail.as_deref(),
-        Some("error: unexpected argument '--badflag' found")
-    );
-    assert_eq!(built.report.exit_code, 2);
+    let event = view(&built.report);
+    assert_eq!(event["code"], "parameters/invalid-value");
+    assert_eq!(event["detail"]["option"], "--badflag");
+    assert_eq!(event["detail"]["exit_code"], 2);
+    assert!(event["detail"]["reason"].as_str().unwrap().contains("forwarded arguments: --badflag"));
+    assert_eq!(built.report.text(&plain()).matches("unexpected argument").count(), 1);
 }
 
 #[test]
@@ -153,21 +158,16 @@ fn a_rejection_naming_an_injected_switch_stays_generic() {
     let exit = stderr_exit(2, "error: unexpected argument '--output-last-message' found");
     let built = report(Provider::Codex, &exit, &tail(&["-c", "x=y"]));
     assert!(!built.correlated);
-    assert!(built.report.summary.contains("did not recognize a flag"));
-    assert!(!built.report.summary.contains("likely caused"));
+    assert_eq!(view(&built.report)["detail"]["option"], "--output-last-message");
+    assert!(!built.report.text(&plain()).contains("forwarded arguments"));
 }
 
 #[test]
 fn an_unnamed_rejection_with_an_operand_only_explicit_tail_is_correlated() {
     let explicit = ProviderTail::new(Vec::new(), Some(vec!["stray".into()]));
-    let exit = stderr_exit(2, "error: unexpected argument found");
-    let built = report(Provider::Codex, &exit, &explicit);
+    let built = report(Provider::Codex, &stderr_exit(2, "error: unexpected argument found"), &explicit);
     assert!(built.correlated);
-    assert!(
-        built.report.summary.contains("an opaque argument tail (passed after --)"),
-        "{}",
-        built.report.summary
-    );
+    assert!(view(&built.report)["detail"]["reason"].as_str().unwrap().contains("an opaque argument tail (passed after --)"));
 }
 
 #[test]
@@ -192,255 +192,153 @@ fn no_other_cause_or_empty_tail_is_misattributed() {
         stderr_exit(1, "ambiguous: something odd happened"),
     ] {
         let built = report(Provider::Codex, &exit, &forwarded);
-        assert!(!built.correlated, "{exit:?}: {}", built.report.summary);
-        assert!(!built.report.summary.contains("likely caused"));
+        assert!(!built.correlated, "{exit:?}");
+        assert!(!built.report.text(&plain()).contains("forwarded arguments"));
     }
-    let built = report(Provider::Codex, &stderr_exit(2, rejection), &ProviderTail::default());
-    assert!(!built.correlated);
+    assert!(!report(Provider::Codex, &stderr_exit(2, rejection), &ProviderTail::default()).correlated);
 }
 
 #[test]
 fn excerpts_mask_tail_secrets_and_escape_the_terminal() {
     let forwarded = tail(&["--password", "hunter2222", "--api-key", "sk-proj-abcdef0123456789"]);
-    let exit = stderr_exit(
-        2,
-        "error: unexpected argument 'hunter2222' found \u{1b}[31m<red>sk-proj-abcdef0123456789</red>",
-    );
+    let exit = stderr_exit(2, "error: unexpected argument 'hunter2222' found \u{1b}[31m<red>sk-proj-abcdef0123456789</red>");
     let built = report(Provider::Codex, &exit, &forwarded);
     assert!(built.correlated);
-    let detail = built.report.detail.unwrap();
-    assert!(!detail.contains("hunter2222"), "{detail}");
-    assert!(!detail.contains("sk-proj-abcdef0123456789"), "{detail}");
-    assert!(!detail.contains('\u{1b}'), "{detail}");
-    assert!(!detail.contains("<red>"), "markup must be escaped: {detail}");
+    for detail in [view(&built.report).to_string(), built.report.text(&plain())] {
+        assert!(!detail.contains("hunter2222"), "{detail}");
+        assert!(!detail.contains("sk-proj-abcdef0123456789"), "{detail}");
+        assert!(!detail.contains('\u{1b}'), "{detail}");
+    }
 }
 
 #[test]
 fn a_line_the_user_already_saw_is_not_repeated() {
-    let exit = NativeExit::new(2, ProcessTermination::Completed)
-        .with_stderr("error: unexpected argument '--badflag' found", true);
-    let built = report(Provider::Codex, &exit, &tail(&["--badflag"]));
-    assert!(built.correlated);
-    assert_eq!(built.report.detail, None);
-    assert!(built.report.hint.unwrap().contains("shown above"));
-
-    // The composition path's failure headline already showed the line.
-    let headlined = stderr_exit(2, "error: unexpected argument '--badflag' found")
-        .with_shown_headline("error: unexpected argument '--badflag' found (attempt 2)");
-    let built = report(Provider::Codex, &headlined, &tail(&["--badflag"]));
-    assert!(built.correlated);
-    assert_eq!(built.report.detail, None);
-
-    let generic = report(Provider::Codex, &NativeExit::new(1, ProcessTermination::Completed)
-        .with_stderr("boom", true), &ProviderTail::default());
-    assert_eq!(generic.report.detail, None);
+    let line = "error: unexpected argument '--badflag' found";
+    for exit in [
+        NativeExit::new(2, ProcessTermination::Completed).with_stderr(line, true),
+        NativeExit::new(2, ProcessTermination::Completed).with_stdout(line, true),
+    ] {
+        let built = report(Provider::Codex, &exit, &tail(&["--badflag"]));
+        assert!(built.correlated);
+        assert_eq!(view(&built.report)["detail"]["native_line"], line);
+        assert!(view(&built.report)["detail"].get("context").is_none());
+        let rendered = built.report.text(&plain());
+        assert!(!rendered.contains("unexpected argument"), "{rendered}");
+        assert!(rendered.contains("shown above"), "{rendered}");
+    }
+    let generic = report(Provider::Codex, &NativeExit::new(1, ProcessTermination::Completed).with_stderr("boom", true), &ProviderTail::default());
+    assert!(!generic.report.text(&plain()).contains("boom"));
 }
 
 #[test]
 fn unclassified_exits_keep_the_generic_report() {
     let built = report(Provider::Claude, &stderr_exit(3, "\nfirst real line\nsecond"), &tail(&["-x"]));
     assert!(!built.correlated);
-    assert_eq!(built.report.category, AgentErrorCategory::AgentNative);
-    assert_eq!(built.report.summary, "Claude exited with error code 3");
-    assert_eq!(built.report.detail.as_deref(), Some("first real line"));
+    let event = view(&built.report);
+    assert_eq!(event["code"], "agent/exited");
+    assert_eq!(event["detail"]["exit_code"], 3);
+    assert_eq!(event["detail"]["reason"], "first real line");
 }
 
 #[test]
-fn categories_and_remediation_survive_for_each_cause() {
-    let none = ProviderTail::default();
-    let auth = report(Provider::Codex, &stderr_exit(1, "Error: authentication failed"), &none).report;
-    assert_eq!(auth.category, AgentErrorCategory::Configuration);
-    assert!(auth.hint.unwrap().contains("API keys"));
-
-    let api = report(Provider::Codex, &stderr_exit(1, "API Error: 500"), &none).report;
-    assert_eq!(api.category, AgentErrorCategory::ApiRemote);
-    assert_eq!(api.detail.as_deref(), Some("API Error: 500"));
-
-    let interrupted = report(Provider::OpenCode, &NativeExit::new(130, ProcessTermination::Completed), &none);
-    assert_eq!(interrupted.report.category, AgentErrorCategory::Interrupted);
-
-    let timed_out = report(Provider::OpenCode, &NativeExit::new(1, ProcessTermination::TimedOut), &none);
-    assert!(timed_out.report.summary.contains("timeout"));
+fn classifications_and_remediation_survive_for_each_cause() {
+    for (provider, exit, code, native_line, guidance) in [
+        (Provider::Codex, stderr_exit(1, "Error: authentication failed"), "agent/not-authorized",
+            Some("Error: authentication failed"),
+            "Check the provider credentials and account permissions. Sign in or correct the credentials before retrying."),
+        (Provider::OpenCode, stderr_exit(1, "Error: authentication failed"), "agent/not-authorized",
+            Some("Error: authentication failed"),
+            "Check the provider credentials and account permissions. Sign in or correct the credentials before retrying."),
+        (Provider::Codex, stderr_exit(1, "API Error: 500"), "system/network/failed", Some("API Error: 500"),
+            "Inspect the request failure before retrying"),
+        (Provider::OpenCode, stderr_exit(1, "API Error: 500"), "system/network/failed", Some("API Error: 500"),
+            "Inspect the request failure before retrying"),
+        (Provider::OpenCode, NativeExit::new(130, ProcessTermination::Completed), "session/interrupted", None,
+            "Review any partial result before resuming the work."),
+        (Provider::OpenCode, NativeExit::new(1, ProcessTermination::TimedOut), "session/timed-out/wall-clock", None,
+            "Check the provider activity and configured deadline before retrying."),
+    ] {
+        let built = report(provider, &exit, &ProviderTail::default());
+        let event = view(&built.report);
+        assert_eq!(event["code"], code, "{event:#}");
+        assert_eq!(event["severity"], "error", "{event:#}");
+        assert_eq!(event["detail"]["exit_code"], exit.exit_code, "{event:#}");
+        assert_eq!(event["detail"]["native_line"].as_str(), native_line, "{event:#}");
+        assert!(event["message"].as_str().unwrap().contains(guidance), "{event:#}");
+        let rendered = built.report.text(&plain());
+        assert!(rendered.contains(guidance), "{rendered}");
+        if let Some(line) = native_line {
+            assert!(rendered.contains(line), "{rendered}");
+        }
+        if exit.termination == ProcessTermination::TimedOut {
+            assert_eq!(event["title"], "Session Timed Out", "{event:#}");
+            assert!(rendered.contains("Session Timed Out"), "{rendered}");
+        }
+    }
 }
 
-// ── Model reports ──
-
 fn opencode_report(stderr: &str, model_source: Option<&ModelSource>) -> AgentErrorReport {
-    AgentErrorReport::for_native_exit(
-        Provider::OpenCode,
-        &stderr_exit(1, stderr),
-        &ProviderTail::default(),
-        model_source,
-    )
-    .report
+    AgentErrorReport::for_native_exit(Provider::OpenCode, &stderr_exit(1, stderr), &ProviderTail::default(), model_source).report
 }
 
 #[test]
 fn classify_provider_model_not_found_error() {
     let stderr = "Error: ProviderModelNotFoundError: model xyz not found\nsuggestions: [\"abc/one\", \"abc/two\"]";
-    let source = ModelSource::CliSwitch("xyz".to_string());
+    let source = ModelSource::CliSwitch("xyz".into());
     let report = opencode_report(stderr, Some(&source));
-    assert_eq!(report.category, AgentErrorCategory::AgentNative);
-    let event = serde_json::to_value(report.user_event().unwrap()).unwrap();
+    let event = view(&report);
     assert_eq!(event["code"], "parameters/invalid-value");
-    assert_ne!(event["message"], "The message for this event could not be prepared.");
-    assert!(report.summary.contains("Invalid model specified in the --model CLI switch"));
-    assert_eq!(report.suggestions, Some(vec!["abc/one".to_string(), "abc/two".to_string()]));
-    assert_eq!(report.location.as_deref(), Some("the --model CLI switch"));
+    assert_eq!(event["detail"]["suggestions"], serde_json::json!(["abc/one", "abc/two"]));
+    assert_eq!(event["detail"]["via"], "the --model CLI switch");
+    let rendered = report.text(&plain());
+    assert!(rendered.contains("Did you mean: abc/one, abc/two"), "{rendered}");
+    assert!(rendered.contains("Model source: the --model CLI switch."), "{rendered}");
 }
 
 #[test]
 fn classify_model_not_found_from_env_and_config_sources() {
-    let source = ModelSource::ProviderEnv {
-        var: "OPENCODE_MODEL",
-        model: "bad".to_string(),
-    };
-    let report = opencode_report("model not found: invalid model name", Some(&source));
-    assert!(report.summary.contains("the OPENCODE_MODEL environment variable"));
-
+    let source = ModelSource::ProviderEnv { var: "OPENCODE_MODEL", model: "bad".into() };
+    assert_eq!(view(&opencode_report("model not found: invalid model name", Some(&source)))["detail"]["via"], "the OPENCODE_MODEL environment variable");
     let source = ModelSource::ConfigDefault(ConfiguredModel {
-        model: "bad".to_string(),
-        source: claudine::provider::DefaultModelSource::File(std::path::PathBuf::from("/home/u/.config/opencode/opencode.jsonc")),
+        model: "bad".into(), source: claudine::provider::DefaultModelSource::File("/home/u/.config/opencode/opencode.jsonc".into()),
     });
-    let report = opencode_report("invalid model specified", Some(&source));
-    assert_eq!(
-        report.location.as_deref(),
-        Some("the config file /home/u/.config/opencode/opencode.jsonc")
-    );
+    assert_eq!(view(&opencode_report("invalid model specified", Some(&source)))["detail"]["via"], "the config file /home/u/.config/opencode/opencode.jsonc");
 }
 
 #[test]
 fn model_not_found_without_source_uses_default_location() {
-    let report = opencode_report("ProviderModelNotFoundError: nope\nsuggestions: [\"a\"]", None);
-    assert!(report.summary.contains("the command line"));
-    assert_eq!(report.suggestions.as_ref().unwrap()[0], "a");
-    let report = opencode_report("ProviderModelNotFoundError: model xyz not found", None);
-    assert!(report.suggestions.is_none());
-    assert_eq!(report.location, None);
+    let event = view(&opencode_report("ProviderModelNotFoundError: nope\nsuggestions: [\"a\"]", None));
+    assert_eq!(event["detail"]["via"], "the command line");
+    assert_eq!(event["detail"]["suggestions"], serde_json::json!(["a"]));
+    assert!(view(&opencode_report("ProviderModelNotFoundError: model xyz not found", None))["detail"].get("suggestions").is_none());
 }
 
 #[test]
 fn suggestions_parse_from_the_payload() {
-    assert_eq!(
-        parse_model_suggestions("x\nSuggestions: [\"provider/a\", \"provider/b\"]\nmore"),
-        Some(vec!["provider/a".to_string(), "provider/b".to_string()])
-    );
+    assert_eq!(parse_model_suggestions("x\nSuggestions: [\"provider/a\", \"provider/b\"]\nmore"), Some(vec!["provider/a".into(), "provider/b".into()]));
     assert_eq!(parse_model_suggestions("no suggestions here"), None);
     assert_eq!(parse_model_suggestions("suggestions: []"), None);
 }
 
-// ── Fixed reports ──
-
 #[test]
 fn no_model_provided_report_has_expected_content() {
     let report = AgentErrorReport::no_model_provided(Provider::OpenCode);
-    assert_eq!(serde_json::to_value(report.user_event().unwrap()).unwrap()["code"], "agent/missing");
-    assert_eq!(report.exit_code, 1);
-    assert_eq!(report.category, AgentErrorCategory::Configuration);
-    assert!(report.summary.contains("No model specified"));
-    assert!(report.summary.contains("<blue>~/.config/opencode/opencode.json</blue>"));
-    let body_list = report.body_list.as_ref().unwrap();
-    assert!(body_list.iter().any(|s| s.contains("OPENCODE_MODEL")));
-    assert!(body_list.iter().any(|s| s.contains("--model")));
-    assert!(report.footer.unwrap().contains("<yellow>opencode models</yellow>"));
-    assert_eq!(report.suggestion_style, SuggestionStyle::BareList);
+    let event = view(&report);
+    assert_eq!(event["code"], "agent/missing");
+    assert_eq!(event["detail"]["property"], "model");
+    let rendered = report.text(&plain());
+    for fact in ["OPENCODE_MODEL", "--model", "opencode models"] { assert!(rendered.contains(fact), "{rendered}"); }
 }
 
 #[test]
 fn invalid_model_report_has_suggestions_and_location() {
-    let report = AgentErrorReport::invalid_model(
-        Provider::OpenCode,
-        1,
-        "the --model CLI switch".to_string(),
-        vec!["suggestion/a".to_string(), "suggestion/b".to_string()],
-    );
-    let event = serde_json::to_value(report.user_event().unwrap()).unwrap();
+    let report = AgentErrorReport::invalid_model(Provider::OpenCode, 1, "the --model CLI switch".into(), vec!["suggestion/a".into(), "suggestion/b".into()]);
+    let event = view(&report);
     assert_eq!(event["code"], "parameters/invalid-value");
-    assert_ne!(event["message"], "The message for this event could not be prepared.");
-    assert!(report.summary.contains("Invalid model specified in the --model CLI switch"));
-    assert_eq!(report.suggestions.as_ref().unwrap().len(), 2);
-    assert_eq!(report.location.as_deref(), Some("the --model CLI switch"));
+    assert_eq!(event["detail"]["via"], "the --model CLI switch");
+    assert_eq!(event["detail"]["suggestions"].as_array().unwrap().len(), 2);
+    assert!(report.text(&plain()).contains("Did you mean: suggestion/a, suggestion/b"));
 }
-
-#[test]
-fn semantic_error_kind_maps_to_agent_error_category() {
-    for (kind, category) in [
-        (SemanticErrorKind::Configuration, AgentErrorCategory::Configuration),
-        (SemanticErrorKind::AgentNative, AgentErrorCategory::AgentNative),
-        (SemanticErrorKind::ApiRemote, AgentErrorCategory::ApiRemote),
-        (SemanticErrorKind::Interrupted, AgentErrorCategory::Interrupted),
-        (SemanticErrorKind::Unknown, AgentErrorCategory::AgentNative),
-    ] {
-        assert_eq!(AgentErrorCategory::from(kind), category);
-    }
-}
-
-// ── Display rows ──
-
-fn report_rows(report: &AgentErrorReport) -> Vec<String> {
-    let term = Terminal::builder()
-        .width(300)
-        .color_depth(biscuit_terminal::discovery::detection::ColorDepth::None)
-        .build();
-    biscuit_terminal::utils::escape_codes::strip_escape_codes(report.status_block(&term).render(&term))
-        .lines()
-        .map(|line| line.trim_start().trim_start_matches('┃').trim().to_string())
-        .filter(|row| !row.is_empty())
-        .collect()
-}
-
-#[test]
-fn every_report_part_starts_on_a_row_of_its_own() {
-    let report = AgentErrorReport {
-        event: Default::default(),
-        provider: Provider::OpenCode,
-        exit_code: 1,
-        category: AgentErrorCategory::AgentNative,
-        summary: "summary one\nsummary two".into(),
-        body_list: Some(vec!["item one".into(), "item two".into()]),
-        footer: Some("footer".into()),
-        detail: Some("detail".into()),
-        hint: Some("hint".into()),
-        suggestions: None,
-        suggestion_style: SuggestionStyle::BareList,
-        location: None,
-    };
-    let rows = report_rows(&report);
-    let start = rows
-        .iter()
-        .position(|row| row.starts_with("Agent Error (OpenCode, exit 1)"))
-        .unwrap_or_else(|| panic!("heading row: {rows:#?}"));
-    let expected = [
-        "summary one",
-        "summary two",
-        "- item one",
-        "- item two",
-        "footer",
-        "detail",
-        "hint",
-    ];
-    assert_eq!(rows[start + 1..start + 1 + expected.len()], expected, "{rows:#?}");
-}
-
-#[test]
-fn the_no_model_report_keeps_its_authored_rows() {
-    let report = AgentErrorReport::no_model_provided(Provider::OpenCode);
-    let rows = report_rows(&report);
-    for authored in report.summary.lines().chain(report.footer.as_deref().unwrap().lines()) {
-        let plain = authored
-            .replace("<yellow>", "")
-            .replace("</yellow>", "")
-            .replace("<blue>", "")
-            .replace("</blue>", "")
-            .replace("<dim>", "")
-            .replace("</dim>", "");
-        assert!(
-            rows.iter().any(|row| row == plain.trim()),
-            "authored row `{plain}` missing: {rows:#?}"
-        );
-    }
-}
-
 
 #[test]
 fn native_exit_event_keeps_typed_cause_and_legacy_report() {
@@ -453,8 +351,9 @@ fn native_exit_event_keeps_typed_cause_and_legacy_report() {
     assert_ne!(value["message"], "The message for this event could not be prepared.");
     assert_eq!(value["detail"]["provider"], "opencode");
     assert!(std::sync::Arc::ptr_eq(&event, &native.report.clone().user_event().unwrap()));
-    assert!(native.report.summary.contains("authentication"));
-    assert_eq!(native.report.category, AgentErrorCategory::Configuration);
+    let rendered = native.report.text(&plain());
+    assert!(rendered.contains("agent/not-authorized"));
+    assert!(rendered.contains("Provider: OpenCode; exit code: 1"), "{rendered}");
 }
 
 #[test]
@@ -464,7 +363,7 @@ fn unclassified_native_nonzero_exit_is_agent_exited() {
     let event = serde_json::to_value(native.report.user_event().unwrap()).unwrap();
     assert_eq!(event["code"], "agent/exited");
     assert_eq!(event["detail"]["exit_code"], 23);
-    assert!(native.report.summary.contains("23"));
+    assert!(native.report.text(&plain()).contains("23"));
 }
 
 #[test]
@@ -475,8 +374,9 @@ fn native_exit_event_redacts_forwarded_secret_values() {
     let report = report(Provider::Claude, &exit, &args).report;
     let event = serde_json::to_value(report.user_event().unwrap()).unwrap();
     assert_eq!(event["code"], "agent/not-authorized");
+    assert!(event["detail"]["native_line"].as_str().unwrap().starts_with("unauthorized: "));
     assert!(!event.to_string().contains(secret));
-    assert!(!report.detail.unwrap_or_default().contains(secret));
+    assert!(!report.text(&plain()).contains(secret));
 }
 
 #[test]
@@ -485,4 +385,37 @@ fn native_event_keeps_the_line_that_proved_its_cause() {
     let event = serde_json::to_value(report(Provider::Claude, &exit, &ProviderTail::default()).report.user_event().unwrap()).unwrap();
     assert_eq!(event["code"], "agent/not-authorized");
     assert_eq!(event["detail"]["reason"], "unauthorized: sign in again");
+    assert_eq!(event["detail"]["native_line"], "unauthorized: sign in again");
+}
+
+#[test]
+fn each_native_classification_validates_its_provider_line_and_exit_code() {
+    for (termination, exit_code, line, code) in [
+        (ProcessTermination::Completed, 1, "crash output", "agent/exited"),
+        (ProcessTermination::LaunchFailed, 127, "executable missing", "agent/not-installed"),
+        (ProcessTermination::Completed, 1, "unauthorized", "agent/not-authorized"),
+        (ProcessTermination::Completed, 1, "API Error: 529 overloaded", "system/network/failed"),
+        (ProcessTermination::TimedOut, 124, "provider stopped", "session/timed-out/wall-clock"),
+        (ProcessTermination::Interrupted, 130, "provider interrupted", "session/interrupted"),
+        (ProcessTermination::Completed, 2, "error: missing required argument <PROMPT>", "parameters/missing"),
+        (ProcessTermination::Completed, 2, "error: unknown flag: --zz", "parameters/invalid-value"),
+    ] {
+        let exit = NativeExit::new(exit_code, termination).with_stderr(line, false);
+        let event = view(&report(Provider::Claude, &exit, &ProviderTail::default()).report);
+        assert_eq!(event["code"], code, "{event}");
+        assert_eq!(event["detail"]["native_line"], line, "{event}");
+        assert_eq!(event["detail"]["exit_code"], exit_code, "{event}");
+        assert!(event["detail"].get("context").is_none(), "{event}");
+        assert_ne!(event["message"], "The message for this event could not be prepared.", "{event}");
+    }
+}
+
+#[test]
+fn a_rejected_equals_form_does_not_leak_the_forwarded_secret() {
+    let secret = "opaque-token-12345";
+    let forwarded = tail(&["--api-key", secret]);
+    let exit = stderr_exit(2, &format!("unknown flag '--api-key={secret}'"));
+    let report = report(Provider::Claude, &exit, &forwarded).report;
+    assert!(!view(&report).to_string().contains(secret));
+    assert!(!report.text(&plain()).contains(secret));
 }

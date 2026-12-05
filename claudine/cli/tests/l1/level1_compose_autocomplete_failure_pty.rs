@@ -115,7 +115,7 @@ fn level1_pty_compose_autocomplete_no_match_errors() {
 
     let plain = strip_ansi(&transcript).replace('\r', "");
     assert!(
-        plain.contains("No files matched autocomplete query"),
+        plain.contains("no files matched autocomplete query"),
         "expected no-match message; transcript:\n{plain}"
     );
     assert!(

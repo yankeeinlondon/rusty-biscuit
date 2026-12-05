@@ -382,8 +382,9 @@ fn unrepairable_agent_frontmatter_names_the_line_and_rolls_back() {
 
         assert_ne!(code, 0, "{label}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
-        assert!(flat.contains(&format!("(line {line})")), "{label}: names the line:\n{stderr}");
-        assert!(flat.contains("The agent wrote this line"), "{label}: names the agent:\n{stderr}");
+        assert!(flat.contains("(output/invalid-value)"), "{label}: {stderr}");
+        assert!(flat.contains(&format!("line {line}:")), "{label}: names the line:\n{stderr}");
+        assert!(flat.contains("(written by the agent during this run)"), "{label}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{label}: rolled back");
     }
 }
@@ -437,8 +438,9 @@ mod malformed_structured_agent_values_are_refused_not_saved_as_text {
 
         assert_ne!(code, 0, "{value}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
-        assert!(flat.contains("(line 4, `added`)"), "{value}: names the line:\n{stderr}");
-        assert!(flat.contains("The agent wrote this line"), "{value}: names the agent:\n{stderr}");
+        assert!(flat.contains("(output/invalid-value)"), "{value}: {stderr}");
+        assert!(flat.contains("line 4: `added`:"), "{value}: names the line:\n{stderr}");
+        assert!(flat.contains("(written by the agent during this run)"), "{value}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{value}: rolled back");
     }
 
@@ -726,7 +728,7 @@ fn lifecycle_shell_from_file_data_runs_approved_bytes() {
     counting_goose(&fixture, "", "ok");
     fs::write(
         fixture.cwd().join("data.md"),
-        "---\nv: '{{ err.msg }}'\n---\nData.\n",
+        "---\nv: '{{ err.message }}'\n---\nData.\n",
     )
     .unwrap();
     let md = fixture.cwd().join("doc.md");
@@ -744,7 +746,7 @@ fn lifecycle_shell_from_file_data_runs_approved_bytes() {
     assert_eq!(code, 0, "stderr:\n{stderr}");
     let out = fs::read_to_string(fixture.cwd().join("out.txt")).unwrap_or_default();
     assert_eq!(
-        out, "{{ err.msg }}",
+        out, "{{ err.message }}",
         "the command must receive the data verbatim; stderr:\n{stderr}"
     );
 }

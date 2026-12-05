@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,28 +8,38 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.operation_mismatch",
+      "code": "sequence/invalid-type",
+      "type": "sequence",
+      "subtype": "invalid-type",
       "severity": "error",
-      "message": "`compose:` cannot run `./notes.md`: it is an inline-compose document",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 4,
-        "column": 14,
-        "inserted": false
+        "column": 14
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "Run it with `inline-compose:`, or `prompt:` to dispatch by class.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "review",
           "property": "sequence[0].compose"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "`compose:` cannot run `./notes.md`: it is an inline-compose document",
+        "executable": "compose",
+        "target": "/work/notes.md",
+        "class": "inline-compose",
+        "property": "sequence[0].compose",
+        "file": "/work/seq.yaml",
+        "certain": true,
+        "hint": "Run it with `inline-compose:`, or `prompt:` to dispatch by class."
+      },
+      "title": "Invalid Sequence Value Type",
+      "message": "A sequence declaration or target has the wrong shape or kind.\n\n\\`compose:\\` cannot run \\`./notes.md\\`: it is an inline-compose document\n\nCorrect the sequence list, step, or referenced document kind."
     },
     {
       "code": "dm.check.not_checked",

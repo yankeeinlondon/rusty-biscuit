@@ -305,9 +305,9 @@ sequence:
 fn a_misspelled_current_member_in_a_guard_has_its_own_code() {
     let seq = r#"kind: sequence
 failure:
-  - when: "err.code == 'composition.unknown_current_member'"
+  - when: "(err.code == 'expression/unknown')"
     then:
-      - append_line: [trace.log, "{{ err.code }} {{ err.detail.path }}"]
+      - append_line: [trace.log, "{{ err.code }} {{ err.detail.name }}"]
 sequence:
   - name: guarded
     when: "current.claudine_pidd > 0"
@@ -317,11 +317,11 @@ sequence:
     assert!(!run.output.status.success(), "a raising guard fails the run; stderr:\n{}", run.stderr);
     assert_eq!(
         run.trace,
-        ["composition.unknown_current_member current.claudine_pidd"],
+        ["expression/unknown current.claudine_pidd"],
         "stderr:\n{}",
         run.stderr
     );
-    let stderr = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let stderr = run.stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         stderr.contains(
             "`current.claudine_pidd` is not a member of the reserved `current` root: `current` holds the `ctx` \

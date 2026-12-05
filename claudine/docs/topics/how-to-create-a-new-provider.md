@@ -179,7 +179,7 @@ One fn-pointer field bridges to the cross-provider linking layer:
 
 - `resource_support_fn`: Returns `&'static ProviderCapabilities`
 
-It is built via `LazyLock` in the provider module and is tested for agreement with the typed catalog. (The former `agent_capabilities_fn` bridge was deleted with the legacy `AgentCapabilities` tree at retirement — see `features/2026-07-02-provider-metadata/design/module-split.md`.)
+It is built via `LazyLock` in the provider module and is tested for agreement with the typed catalog.
 
 ---
 

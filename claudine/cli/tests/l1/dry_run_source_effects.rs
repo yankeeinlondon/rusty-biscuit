@@ -213,7 +213,7 @@ sequence:
       observed: "{{ has_alias('post-refusal-probe') }}"
   - {name: writer, prompt: ./child.md}
 finalize:
-  - append_line: [cause.log, '{{ err.msg }}']
+  - append_line: [cause.log, '{{ err.message }}']
 "#).unwrap();
     let result = case.fixture.command()
         .env("SHELL", case.marker.with_file_name("bash"))

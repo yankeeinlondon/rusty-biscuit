@@ -112,6 +112,7 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     });
     assert!(matches!(
         dispatch_terminal_control(
+            LifecycleSignal::Failure,
             &retry,
             1,
             active.iteration_mut(),
@@ -195,6 +196,7 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     });
     assert!(matches!(
         dispatch_terminal_control(
+            LifecycleSignal::Success,
             &resume,
             2,
             active.iteration_mut(),
@@ -299,6 +301,7 @@ fn dispatch_retry_from_failure_continues_and_resets_guard() {
         overlay: indexmap::IndexMap::new(),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &outcome,
         1,
         active.iteration_mut(),
@@ -351,6 +354,7 @@ fn dispatch_retry_from_finalize_continues_and_resets_guard() {
         overlay: indexmap::IndexMap::new(),
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -396,6 +400,7 @@ fn dispatch_resume_from_finalize_seeds_prompt_state() {
         max_attempts: 1,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -446,6 +451,7 @@ fn dispatch_retry_exhausts_after_budget() {
     });
     // attempt 2 has reached the ceiling → fall through (no continue).
     let action = dispatch_terminal_control(
+        LifecycleSignal::Blocked,
         &outcome,
         2,
         active.iteration_mut(),
@@ -484,6 +490,7 @@ fn dispatch_resume_with_session_seeds_prompt_state() {
         max_attempts: 1,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -529,6 +536,7 @@ fn dispatch_resume_without_session_aborts_typed() {
         max_attempts: 1,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Blocked,
         &outcome,
         1,
         active.iteration_mut(),
@@ -563,7 +571,7 @@ fn dispatch_resume_without_session_aborts_typed() {
 #[test]
 fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
     let fx = fixture(serde_json::json!({
-        "failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.msg }}"]}]}],
+        "failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.message }}"]}]}],
         "finalize": [{"when": "err", "then": [{"append_line": ["events.log", "finalize-ran"]}]}]
     }));
     let emitter = RecordingEmitter::default();
@@ -602,23 +610,18 @@ fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
         "a post-`start` refusal is a `failure`, never a pre-flight `blocked`"
     );
     assert!(guard.finalize_emitted(), "the owed `finalize` fired");
-    let log = std::fs::read_to_string(&fx.log_path).unwrap();
-    let lines: Vec<&str> = log.lines().collect();
-    assert_eq!(
-        lines.len(),
-        2,
-        "each stack runs exactly once; got {lines:?}"
-    );
+    let log = std::fs::read_to_string(&fx.log_path).unwrap().replace("\r\n", "\n");
+    let failure = log.strip_suffix("finalize-ran\n").unwrap_or_else(|| panic!("`finalize` follows the full failure message: {log}"));
+    assert_eq!(log.lines().filter(|line| *line == "finalize-ran").count(), 1, "`finalize` runs exactly once: {log}");
+    assert_eq!(failure.matches("cannot reuse the live session").count(), 1, "`failure` appends its full message exactly once: {log}");
     assert!(
-        lines[0].contains("cannot reuse the live session") && lines[0].contains("model"),
-        "`failure` observes the refusal itself as `err`, naming the changed facet; got {:?}",
-        lines[0]
+        failure.contains("model"),
+        "`failure` observes the refusal itself as `err`, naming the changed facet; got {failure:?}"
     );
-    assert_eq!(lines[1], "finalize-ran", "`finalize` saw `err` populated");
     assert!(
         report
             .downcast_ref::<CompositionError>()
-            .is_some_and(|e| matches!(e, CompositionError::LifecycleResumeIncompatible { .. })),
+            .is_some_and(|e| matches!(e.presented(), CompositionError::LifecycleResumeIncompatible { .. })),
         "the incompatibility stays the active error rather than being replaced"
     );
 }
@@ -677,7 +680,7 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
     let facets = key(&opened).incompatibilities(&key(&refreshed));
     assert_eq!(facets, vec!["provider overlay".to_string()]);
 
-    let fx = fixture(serde_json::json!({"failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.msg }}"]}]}]}));
+    let fx = fixture(serde_json::json!({"failure": [{"when": "err", "then": [{"append_line": ["events.log", "{{ err.message }}"]}]}]}));
     let emitter = RecordingEmitter::default();
     let ctx = LifecycleRuntimeContext {
         settings: &fx.settings,
@@ -715,7 +718,7 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
     assert!(
         report
             .downcast_ref::<CompositionError>()
-            .is_some_and(|e| matches!(e, CompositionError::LifecycleResumeIncompatible { .. })),
+            .is_some_and(|e| matches!(e.presented(), CompositionError::LifecycleResumeIncompatible { .. })),
     );
 }
 

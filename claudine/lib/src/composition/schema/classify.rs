@@ -265,6 +265,7 @@ pub(super) fn classify_unresolved_file_reference(
             alternatives: target.alternatives,
             is_array: target.is_array,
             reason: problem.message.clone(),
+            problem: Box::new(problem.clone()),
         });
     }
     None

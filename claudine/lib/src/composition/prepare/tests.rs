@@ -1108,14 +1108,14 @@ fn inline_composition_parses_interactive_hint() {
 
 #[test]
 fn lifecycle_err_span_survives_raw_in_effective_frontmatter() {
-    // C1: deferring the lifecycle keys leaves `{{err.msg}}` raw in
+    // C1: deferring the lifecycle keys leaves `{{err.message}}` raw in
     // `effective_frontmatter`, and `parse_lifecycle_config` reads it raw —
     // the span the original bug collapsed to empty now survives for
     // event-time interpolation.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
-        &[("failure", json!({"message": "❌️ {{err.msg}}"}))],
+        &[("failure", json!({"message": "❌️ {{err.message}}"}))],
         "Do the work.",
     );
 
@@ -1125,12 +1125,12 @@ fn lifecycle_err_span_survives_raw_in_effective_frontmatter() {
     let failure = fm.get("failure").unwrap();
     assert_eq!(
         failure.get("message").unwrap(),
-        &json!("❌️ {{err.msg}}"),
+        &json!("❌️ {{err.message}}"),
         "deferred lifecycle subtree retains its raw span"
     );
     assert_eq!(
         communication_text(&prepared.lifecycle, crate::composition::lifecycle::LifecycleSignal::Failure, "message").as_deref(),
-        Some("❌️ {{err.msg}}"),
+        Some("❌️ {{err.message}}"),
         "parse_lifecycle_config sees the raw span"
     );
 }
@@ -1177,7 +1177,7 @@ fn shell_command_early_binding_resolves_at_preflight() {
 
 #[test]
 fn shell_command_late_binding_reference_rejected_at_prepare() {
-    // `{"shell": "rm {{err.msg}}"}` references a late-binding global;
+    // `{"shell": "rm {{err.message}}"}` references a late-binding global;
     // shell is resolved at pre-flight (before any event fires), so it is
     // rejected with the property path.
     let dir = TempDir::new().unwrap();
@@ -1185,7 +1185,7 @@ fn shell_command_late_binding_reference_rejected_at_prepare() {
         &dir,
         &[(
             "failure",
-            json!([{ "shell": "rm {{err.msg}}" }]),
+            json!([{ "shell": "rm {{err.message}}" }]),
         )],
         "Do the work.",
     );
@@ -1199,7 +1199,7 @@ fn shell_command_late_binding_reference_rejected_at_prepare() {
             ..
         } => {
             assert_eq!(property, "failure[0].shell.command");
-            assert_eq!(raw, "rm {{err.msg}}");
+            assert_eq!(raw, "rm {{err.message}}");
             assert!(
                 message.contains("err"),
                 "message names the late-binding root: {message}"
@@ -1315,14 +1315,14 @@ fn lifecycle_shell_approval_refuses_group_in_any_branch_while_doc_group_reads_th
 
 #[test]
 fn shell_long_form_command_late_binding_rejected_at_prepare() {
-    // Long-form `command: "rm {{err.msg}}"` is rejected the same way as
+    // Long-form `command: "rm {{err.message}}"` is rejected the same way as
     // the positional `shell: ...` form.
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         &[(
             "failure",
-            json!([{ "shell": { "command": "rm {{err.msg}}" } }]),
+            json!([{ "shell": { "command": "rm {{err.message}}" } }]),
         )],
         "Do the work.",
     );
@@ -1331,7 +1331,7 @@ fn shell_long_form_command_late_binding_rejected_at_prepare() {
     match err {
         CompositionError::LifecycleShellResolution { property, raw, .. } => {
             assert_eq!(property, "failure[0].shell.command");
-            assert_eq!(raw, "rm {{err.msg}}");
+            assert_eq!(raw, "rm {{err.message}}");
         }
         other => panic!("expected LifecycleShellResolution, got: {other:?}"),
     }
@@ -1578,7 +1578,7 @@ fn sequence_lifecycle_byte_grammar_keeps_late_and_forbidden_reads() {
     use darkmatter::markdown::compose::shell_expansion::template::DeferredShellRoots;
     let dir = TempDir::new().unwrap();
     for command in ["{{ last(seq.outputs) }} probe", "tool {{ last(seq.outputs) }}; tool tail",
-        "{{ derived }} probe", "{{ tool }} {{ last(seq.outputs) }} {{ err.msg }}",
+        "{{ derived }} probe", "{{ tool }} {{ last(seq.outputs) }} {{ err.message }}",
         "{{ tool }} {{ current.branch }}"] {
         let source = make_source(&dir, &[("tool", json!("tool")),
             ("derived", json!("{{ last(seq.outputs) }}")),
@@ -1587,9 +1587,9 @@ fn sequence_lifecycle_byte_grammar_keeps_late_and_forbidden_reads() {
         options.deferred_shell_roots = DeferredShellRoots::new(["seq", "loop", "group"]);
         let error = validate_document_shell_late_values(&source, &options, CompositionMode::ChainedDocument).unwrap_err();
         let text = error.to_string();
-        if command.contains("err.msg") || command.contains("current.branch") {
+        if command.contains("err.message") || command.contains("current.branch") {
             assert!(!text.contains("invalid shell template grammar"), "forbidden reads retain their earlier typed diagnosis: {error}");
-            assert!(text.contains(if command.contains("err.msg") { "err" } else { "current" }), "{error}");
+            assert!(text.contains(if command.contains("err.message") { "err" } else { "current" }), "{error}");
         } else { assert!(text.contains("invalid shell template grammar"), "{error}"); }
     }
 }

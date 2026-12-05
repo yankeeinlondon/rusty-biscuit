@@ -5,7 +5,9 @@
 //! cannot be cloned, stored, or sent. Some of them are captured *early* and
 //! carried through a `Clone` record — `CompositionPrepContext` snapshots the
 //! launch-detection failure at prep time so `--repo` can fail hard on it much
-//! later. When that moment arrives the snapshot has to become an error again,
+//! later. In-process captures also carry the original public event. When
+//! the boundary acts on the failure, its readers share that occurrence.
+//! When only the native snapshot is available, it has to become an error again,
 //! and the tempting shortcut is to lift `snapshot.message` into an `eyre!`
 //! string. That is a *second* erasure: the code, category, disposition,
 //! origin, detail, and cause the projection preserved are thrown away at the
@@ -13,8 +15,8 @@
 //!
 //! [`RestoredDiagnostic`] is what a boundary returns instead. Its facets come
 //! from the snapshot, so the failure re-enters
-//! [`select_effective_diagnostic`](super::select_effective_diagnostic) and
-//! renders as a `StatusBlock` with the identity it was projected with.
+//! [`select_effective_diagnostic`](super::select_effective_diagnostic).
+//! With a retained occurrence it also renders through the shared log entry.
 //! Re-projecting one is a fixed point: `DiagnosticSnapshot::from_diagnostic`
 //! over a `RestoredDiagnostic` yields the snapshot it was built from.
 //!
@@ -39,6 +41,7 @@ use biscuit_terminal::components::status_block::StatusBlock;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::errors::{BlockError, ErrorHeader, StatusBlockExt};
 use biscuit_terminal::terminal::Terminal;
+use darkmatter::user_events::{catalog::EventOccurrence, presentation::LogEntry};
 use serde_json::Value;
 
 use super::{
@@ -63,9 +66,10 @@ const UNKNOWN_CODE_FALLBACK: &str = "internal.bug";
 /// Carries the snapshot verbatim; the facet accessors read the catalog row for
 /// its `code` rather than re-parsing the owned facet strings, which is the
 /// same derivation [`DiagnosticSnapshot::from_code`](super::DiagnosticSnapshotExt::from_code) uses.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct RestoredDiagnostic {
     snapshot: DiagnosticSnapshot,
+    occurrence: Option<EventOccurrence>,
     /// The snapshot's one-level cause, itself restored, so
     /// [`next_registered_cause`](super::next_registered_cause) can reach it and
     /// a re-projection carries the same `cause`.
@@ -80,26 +84,56 @@ pub struct RestoredDiagnostic {
 impl RestoredDiagnostic {
     /// Restore `snapshot`, and its one-level cause, to a live diagnostic.
     pub fn new(snapshot: DiagnosticSnapshot) -> Self {
+        let occurrence = super::user_events::from_snapshot(&snapshot);
+        Self::from_captured_snapshot(snapshot, occurrence)
+    }
+
+    /// Retain the verdict selected from a live error beside its native snapshot.
+    pub fn from_captured_snapshot(snapshot: DiagnosticSnapshot, occurrence: Option<EventOccurrence>) -> Self {
         let spec = resolve_spec(&snapshot.code);
         let cause = snapshot
             .cause
             .as_ref()
-            .map(|cause| Box::new(Self::new(snapshot_from_cause(cause))));
+            .map(|cause| Box::new(Self::from_captured_snapshot(snapshot_from_cause(cause), None)));
         Self {
             snapshot,
+            occurrence,
             cause,
             context: None,
             spec,
         }
     }
 
-    /// Prefix the restored message with the boundary's own framing.
-    ///
-    /// Use for the context the snapshot genuinely does not hold — "`--repo`
-    /// requires startup repo detection", not a restatement of what failed.
+    /// Capture a live diagnostic's native view and its selected public event.
+    pub fn capture(diagnostic: &(dyn Diagnostic + 'static)) -> Self {
+        use super::DiagnosticSnapshotExt;
+
+        Self::from_captured_snapshot(DiagnosticSnapshot::from_diagnostic(diagnostic), super::user_events::selected(diagnostic))
+    }
+
+    /// Carry the event selected at the capture boundary beside the native snapshot.
+    #[must_use]
+    pub fn with_occurrence(mut self, occurrence: EventOccurrence) -> Self {
+        self.occurrence = Some(occurrence);
+        self
+    }
+
+    /// The captured occurrence, or the verdict still established by a saved snapshot.
+    pub fn occurrence(&self) -> Option<&EventOccurrence> {
+        self.occurrence.as_ref()
+    }
+
+    /// Supply the boundary's reason for acting on this failure.
+    /// The public entry shows this context as evidence.
     #[must_use]
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
-        self.context = Some(context.into());
+        let context = context.into();
+        if let Some(occurrence) = self.occurrence.take() {
+            let mut evidence = occurrence.evidence().clone();
+            evidence.notes.push(context.clone());
+            self.occurrence = Some(occurrence.with_evidence(evidence));
+        }
+        self.context = Some(context);
         self
     }
 
@@ -164,6 +198,9 @@ impl BlockError for RestoredDiagnostic {
     }
 
     fn report_block_error(&self, term: &Terminal) -> String {
+        if let Some(occurrence) = self.occurrence() {
+            return LogEntry::new(occurrence, None).with_timestamps(true).render(term);
+        }
         let mut rendered = self.status_block(term).render(term);
         if let Some(excerpt) = &self.snapshot.frontmatter_excerpt {
             rendered.push_str(&excerpt.render_appendix(term));

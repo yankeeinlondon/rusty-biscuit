@@ -9,6 +9,7 @@
 //!
 //! - `ok` exits 0;
 //! - `fail` exits 7;
+//! - `FAKE_STDERR`, when set, is written before the planned exit;
 //! - `sleep:<ms>` sleeps, then exits 0;
 //! - `hang` sleeps for ten minutes.
 //!
@@ -95,6 +96,7 @@ fn main() {
     } else {
         0
     };
+    if let Ok(line) = env::var("FAKE_STDERR") { eprintln!("{line}"); }
     fs::write(dir.join(format!("done-{n}.txt")), code.to_string()).unwrap();
     std::process::exit(code);
 }

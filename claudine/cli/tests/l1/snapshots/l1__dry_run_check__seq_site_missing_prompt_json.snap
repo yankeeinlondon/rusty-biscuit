@@ -7,35 +7,44 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.reference.missing_document",
+      "code": "sequence/missing-file",
+      "type": "sequence",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "the prompt file does not exist",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 5,
-        "column": 13,
-        "inserted": false
+        "column": 13
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "prompt:",
-      "reference": "./missing.md",
-      "failure": "no-match",
-      "included_via": [],
-      "base": "/work/seq.yaml",
-      "resolved": "/work/missing.md",
-      "hint": "create missing.md before a real run, or correct the `prompt:` reference",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "find",
           "property": "sequence[0].prompt"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "the prompt file does not exist",
+        "reference": "./missing.md",
+        "property": "prompt:",
+        "failure": "no-match",
+        "certain": false,
+        "hint": "create missing.md before a real run, or correct the `prompt:` reference",
+        "reference_details": {
+          "reason": "file not found",
+          "construct": "prompt:",
+          "reference": "./missing.md",
+          "failure": "no-match",
+          "base": "/work",
+          "resolved": "/work/missing.md"
+        }
+      },
+      "title": "Sequence Target Is Missing",
+      "message": "A sequence target document could not be found.\n\nthe prompt file does not exist\n\nCheck the written target and make sure the referenced file exists."
     },
     {
       "code": "dm.check.not_checked",

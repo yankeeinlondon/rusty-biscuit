@@ -870,9 +870,9 @@ fn construct_argv_and_system_prompt(
                 Ok(context) => context,
                 Err(error) => {
                     if request.repo {
-                        return Err(error).wrap_err(
-                            "--repo requires startup repo detection, but launch-context detection failed",
-                        );
+                        return Err(claudine::diagnostics::RestoredDiagnostic::capture(&error)
+                            .with_context(super::launch::REPO_LAUNCH_DETECTION_CONTEXT)
+                            .into());
                     }
                     if !silent && !quiet {
                         log::warn(&format!(
@@ -1460,12 +1460,7 @@ pub(super) fn route_initialize(
         let init_result =
             execute_initialize_catch(guard, init_ctx, source_path, term, init_outcome.clone())?;
         if let Some(setup_error) = init_result.setup_error.as_ref() {
-            let message = if matches!(init_result.control, Some(StackControl::Error { .. })) {
-                setup_error.msg.clone()
-            } else {
-                format!("lifecycle initialize failed: {}", setup_error.msg)
-            };
-            return Err(eyre!(message));
+            return Err(CompositionError::from_lifecycle_error(LifecycleSignal::Initialize, setup_error).into());
         }
         let mut transition = DocumentTransition::Continue;
         let Some(ref control) = init_result.control else {
@@ -1538,10 +1533,8 @@ pub(super) fn route_initialize(
                         .into());
                     }
                     if let Some(StackControl::Error { reason }) = finalize.control.as_ref() {
-                        return Err(eyre!(
-                            "{}",
-                            reason.as_deref().unwrap_or("lifecycle finalize marked the run as failed")
-                        ));
+                        let info = LifecycleErrorInfo::from_action_failure("error", reason.clone().unwrap_or_else(|| "lifecycle finalize marked the run as failed".into()));
+                        return Err(CompositionError::from_lifecycle_error(LifecycleSignal::Finalize, &info).into());
                     }
                     return Ok(CompositionPhaseResult::Completed(Box::new(SingleCompositionOutcome {
                         exit_code: 0,

@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,20 +8,29 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.shell_approval",
+      "code": "shell/not-approved/rejected",
+      "type": "shell",
+      "subtype": "not-approved",
+      "kind": "rejected",
       "severity": "error",
-      "message": "shell command `dd if=doc.md of=ran.txt` is refused by the built-in blacklist: 'dd' is a dangerous command",
-      "source": {
-        "file": "/work/doc.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "/work/doc.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "remove the command or run another; no approval or `--yolo` runs a blacklisted command"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "shell command `dd if=doc.md of=ran.txt` is refused by the built-in blacklist: 'dd' is a dangerous command",
+        "file": "/work/doc.md",
+        "command": "dd if=doc.md of=ran.txt",
+        "failure": "blacklisted",
+        "certain": true,
+        "hint": "remove the command or run another; no approval or `--yolo` runs a blacklisted command"
+      },
+      "title": "Shell Command Is Not Approved",
+      "message": "The command requires approval that this run does not have.\n\nshell command \\`dd if=doc.md of=ran.txt\\` is refused by the built-in blacklist: 'dd' is a dangerous command\n\nReview the command and approve it through the host's supported shell policy when appropriate.\n"
     }
   ],
   "summary": {

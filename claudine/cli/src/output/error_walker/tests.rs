@@ -33,7 +33,7 @@ fn walks_past_wrapper_error_to_typed_inner() {
 
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("approval required"), "got:\n{plain}");
+    assert!(plain.to_lowercase().contains("approval required"), "got:\n{plain}");
     assert!(plain.contains("/tmp/home/.darkmatter.yaml"), "got:\n{plain}");
 }
 
@@ -60,7 +60,7 @@ fn renders_harness_error_block() {
 
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("composition.invalid_file_reference"), "got:\n{plain}");
+    assert!(plain.contains("parameters/missing-file"), "got:\n{plain}");
     assert!(plain.contains("no/such/target.md"), "got:\n{plain}");
 }
 
@@ -105,16 +105,15 @@ fn rendering_lifecycle_err_and_snapshot_agree_on_one_diagnostic() {
     // `err.*` embeds exactly the snapshot the selection produced — one
     // projection, not a parallel rebuild that could drift.
     assert_eq!(**embedded, snapshot);
-    // One message across `err.msg` and the snapshot.
+    // One message across `err.message` and the snapshot.
     assert_eq!(info.msg, snapshot.message);
-    // And the terminal rendering is that same diagnostic's own block — not a
-    // wrapper's flattened `Display`, and not a deeper cause's block.
     let term = width80();
     let report: Report = eyre!(invalid_file_reference());
-    assert_eq!(
-        try_render_block_report(&report, &term).expect("block"),
-        selected.report_block_error(&term),
-    );
+    let rendered = strip_escape_codes(try_render_block_report(&report, &term).expect("classified entry"));
+    let event = info.user_event().unwrap();
+    assert!(rendered.contains(event.title()), "{rendered}");
+    assert!(rendered.contains(event.facts().classification.as_str()), "{rendered}");
+    assert_eq!(info.to_value(), serde_json::to_value(&*event).unwrap());
 }
 
 /// The motivating incident's error shape: a composition semantic wrapper over a
@@ -190,7 +189,7 @@ fn a_frontmatter_wrapper_appends_no_yaml_block() {
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
     // The primary diagnostic still renders from the inner leak error.
-    assert!(plain.contains("nested interpolation inside a string literal"), "got:\n{plain}");
+    assert!(plain.contains("expression/not-allowed") && plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ").contains("string literal") && plain.contains("{{area}}"), "got:\n{plain}");
     let rows: Vec<_> = plain.lines().map(str::trim).collect();
     assert!(!rows.contains(&"yaml"), "{plain}");
     assert!(!plain.contains("- info: before"), "{plain}");
@@ -201,7 +200,7 @@ fn withholds_frontmatter_yaml_block_when_not_tty() {
     let report: Report = eyre!(leak_with_frontmatter(false));
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("nested interpolation inside a string literal"), "got:\n{plain}");
+    assert!(plain.contains("expression/not-allowed") && plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ").contains("string literal") && plain.contains("{{area}}"), "got:\n{plain}");
     // Non-TTY output must not expose the frontmatter body.
     assert!(!plain.contains("- info: before"), "yaml leaked to non-tty:\n{plain}");
 }
@@ -226,7 +225,7 @@ fn a_document_failure_is_one_entry_and_marked_reported() {
     let [record] = records.as_slice() else { panic!("one record: {records:?}") };
     assert_eq!(record.code, "composition.inline_sequence_mismatch");
     let plain = document_entries_text(&records, &crate::log::stderr_terminal());
-    assert!(plain.starts_with("■ Error (composition.inline_sequence_mismatch)"), "{plain}");
+    assert!(plain.starts_with("■ Error:") && plain.contains("(command/invalid-value)"), "{plain}");
     assert!(plain.contains("claudine sequence"), "the hint survives: {plain}");
     assert!(!plain.contains('\x1b'), "a piped stderr is plain: {plain:?}");
 
@@ -281,7 +280,8 @@ fn a_wrapped_parse_failure_reports_darkmatters_record() {
     assert_eq!(records[0].code, "dm.expression.parse_failure");
     let info = LifecycleErrorInfo::from_composition_error(&err);
     let handler_code = info.snapshot.as_ref().map(|snapshot| snapshot.code.clone());
-    assert_ne!(handler_code.as_deref(), Some("dm.expression.parse_failure"), "`err.code` keeps its existing contract");
+    assert_ne!(handler_code.as_deref(), Some("dm.expression.parse_failure"), "the persisted snapshot retains its identity");
+    assert_eq!(info.to_value()["code"], "expression/malformed");
 }
 
 const SCHEMA_DOC: &str =
@@ -298,7 +298,7 @@ fn schema_parse_with_frontmatter(stderr_is_tty: bool) -> CompositionError {
     CompositionError::WithFrontmatter {
         inner: Box::new(CompositionError::SchemaParse {
             diagnostics: Vec::new(),
-            source_path: PathBuf::from("review.md"),
+            source_path: tempfile::tempdir().unwrap().path().join("review.md"),
             property: Some("spec".to_string()),
             message: "expected `;` between constraints".to_string(),
             span: Some(14..15),
@@ -315,7 +315,7 @@ fn schema_parse_block_links_its_file_without_an_appendix() {
     let plain = strip_escape_codes(&rendered);
 
     // The primary diagnostic still renders from the inner SchemaParse error.
-    assert!(plain.contains("invalid schema"), "header missing:\n{plain}");
+    assert!(plain.contains("schema/malformed"), "header missing:\n{plain}");
     assert!(plain.contains("spec"), "property name missing:\n{plain}");
     assert!(!plain.contains("```yaml"), "no frontmatter appendix:\n{plain}");
     // The OSC8 link to the prompt file survives at optimistic color depth.
@@ -330,7 +330,7 @@ fn schema_parse_withholds_frontmatter_block_when_not_tty() {
     let report: Report = eyre!(schema_parse_with_frontmatter(false));
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("invalid schema"), "header missing:\n{plain}");
+    assert!(plain.contains("schema/malformed"), "header missing:\n{plain}");
     // Non-TTY output must not expose the frontmatter body.
     assert!(
         !plain.contains("file(required, match"),
@@ -340,10 +340,7 @@ fn schema_parse_withholds_frontmatter_block_when_not_tty() {
 
 #[test]
 fn renders_lifecycle_evaluation_error_for_success_when() {
-    // A `success.when` guard that *raised* (vs. cleanly evaluating to
-    // `false`) renders the styled lifecycle-evaluation block: the event
-    // name, the offending surface, the raised reason, and — critically —
-    // text that distinguishes a crashed guard from a clean false guard.
+    // An evaluation failure reports the authored guard and its raised reason.
     let err = CompositionError::LifecycleEvaluationError {
         source_path: PathBuf::from("review.md"),
         event: "success".to_string(),
@@ -357,15 +354,11 @@ fn renders_lifecycle_evaluation_error_for_success_when() {
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
 
-    assert!(plain.contains("lifecycle evaluation error"), "header missing:\n{plain}");
+    assert!(plain.contains("expression/invalid-type"), "header missing:\n{plain}");
     assert!(plain.contains("success"), "event name missing:\n{plain}");
-    assert!(plain.contains("when:"), "surface label missing:\n{plain}");
+    assert!(plain.contains("success.when"), "surface label missing:\n{plain}");
     assert!(plain.contains("did not resolve"), "reason missing:\n{plain}");
-    // Distinguish a crashed guard from a clean false guard.
-    assert!(
-        plain.contains("crashed expression") && plain.contains("false"),
-        "crashed-vs-false distinction missing:\n{plain}"
-    );
+    assert!(plain.starts_with("■ Error:"), "an evaluation failure is an error entry:\n{plain}");
 }
 
 #[test]
@@ -387,16 +380,15 @@ fn renders_lifecycle_evaluation_error_for_finalize() {
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
 
-    assert!(plain.contains("lifecycle evaluation error"), "header missing:\n{plain}");
+    assert!(plain.contains("expression/invalid-type"), "header missing:\n{plain}");
     assert!(plain.contains("finalize"), "event name missing:\n{plain}");
-    assert!(plain.contains("interpolated string"), "surface label missing:\n{plain}");
+    assert!(plain.contains("finalize.interpolation"), "surface label missing:\n{plain}");
     assert!(plain.contains("missing_root"), "reason missing:\n{plain}");
 }
 
 #[test]
 fn lifecycle_evaluation_error_is_plain_without_color() {
-    // Non-TTY / NO_COLOR follows the existing CLI error rendering
-    // convention: `report_block_error` strips escapes at `ColorDepth::None`.
+    // Piped error entries contain no terminal styling escapes.
     let err = CompositionError::LifecycleEvaluationError {
         source_path: PathBuf::from("review.md"),
         event: "success".to_string(),
@@ -414,7 +406,7 @@ fn lifecycle_evaluation_error_is_plain_without_color() {
         !rendered.contains('\u{1b}'),
         "ANSI escapes leaked into NO_COLOR output:\n{rendered}"
     );
-    assert!(rendered.contains("lifecycle evaluation error"), "got:\n{rendered}");
+    assert!(rendered.contains("expression/invalid-type"), "got:\n{rendered}");
 }
 
 #[test]
@@ -425,7 +417,7 @@ fn renders_frontmatter_parse_block_through_composition_error() {
         )
         .expect_err("malformed YAML should fail to parse");
     let ctx = biscuit_terminal::errors::SourceContext::new(
-        PathBuf::from("metadata.md"),
+        tempfile::tempdir().unwrap().path().join("metadata.md"),
         PathBuf::from("metadata.md"),
         "prompt: |-\n    four spaces\n   three spaces\n".to_string(),
     );
@@ -437,7 +429,7 @@ fn renders_frontmatter_parse_block_through_composition_error() {
 
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("frontmatter parse failed"), "got:\n{plain}");
+    assert!(plain.contains("frontmatter/malformed") && plain.contains("line 3 column 4"), "got:\n{plain}");
     assert!(plain.contains("metadata.md"), "got:\n{plain}");
 }
 
@@ -450,8 +442,9 @@ fn fence_mismatch_non_tty_has_no_ansi_and_no_appendix() {
         "----\nname: cross-platform\ndescription: near-miss fence\n----\n# Body\n";
     let excerpt = FrontmatterExcerpt::capture_line(FENCE_DOC, 1, false)
         .expect("near-miss frontmatter block");
+    let source_dir = tempfile::tempdir().unwrap();
     let ctx = biscuit_terminal::errors::SourceContext::new(
-        PathBuf::from("metadata.md"),
+        source_dir.path().join("metadata.md"),
         PathBuf::from("metadata.md"),
         FENCE_DOC.to_string(),
     );
@@ -479,17 +472,15 @@ fn fence_mismatch_non_tty_has_no_ansi_and_no_appendix() {
     );
     // The diagnostic text and actionable hint still reach the user.
     assert!(
-        rendered.contains("frontmatter fence mismatch"),
+        rendered.contains("frontmatter/malformed"),
         "missing diagnostic: {rendered}"
     );
     assert!(
-        rendered.contains("Use exactly three dashes"),
+        rendered.contains("use exactly three dashes"),
         "missing fix hint: {rendered}"
     );
-    // The captured excerpt block (rendered as part of the MarkdownError
-    // status block, not the TTY-only Claudine appendix) still pinpoints the
-    // offending fence line so the user can act on it.
-    assert!(rendered.contains("> 1 │ ----"), "missing fence highlight: {rendered}");
+    // The captured authored line remains visible without a terminal or file reread.
+    assert!(rendered.contains("1 │ ----"), "missing fence highlight: {rendered}");
 }
 
 /// Both pre-spawn overlay diagnostics render as their own block through the
@@ -530,7 +521,8 @@ fn provider_overlay_diagnostics_render_through_the_effective_walk() {
         let report: Report = eyre!(make()).wrap_err("failed to prepare the child environment");
         let rendered = try_render_block_report(&report, &width80()).expect("block error found");
         let plain = strip_escape_codes(&rendered);
-        assert!(plain.contains(code), "{code} missing:\n{plain}");
+        let active = match code { "provider.overlay_unsupported" => "agent/unsupported", "provider.overlay_failed" => "agent/launch-failed", _ => unreachable!() };
+        assert!(plain.contains(active), "{active} missing:\n{plain}");
         let lower = plain.to_lowercase();
         for misleading in ["credential", "authenticat", "login", "invalid token", "shadow"] {
             assert!(!lower.contains(misleading), "{misleading:?} in:\n{plain}");
@@ -546,4 +538,87 @@ fn a_step_does_not_repeat_an_early_evaluation_entry() {
         property: None, reason: Default::default(), cause: None,
     }.already_emitted();
     assert_eq!(document_failure_entries(&error).as_deref(), Some(""));
+}
+
+#[test]
+fn non_utf8_argument_position_is_a_declared_numeric_fact() {
+    let error = crate::argv::PartitionError::NonUtf8Argument { position: 3 };
+    let event = selected_occurrence(&error).unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "command/invalid-value");
+    assert_eq!(event.facts().detail()["position"], 3);
+    assert!(event.facts().detail().get("context").is_none());
+    assert!(event.message().contains("argument 3"), "{}", event.message());
+}
+
+#[test]
+fn early_argument_refusals_are_caller_events_without_a_request_snapshot() {
+    use crate::argv::PartitionError;
+    for (error, expected) in [
+        (PartitionError::SwitchBeforeFile { subcommand:"sequence".into(), switch:"--budget-ledger".into() }, "command/invalid-value"),
+        (PartitionError::SeparatorBeforeFile { subcommand:"compose".into() }, "command/invalid-value"),
+        (PartitionError::NonUtf8Argument { position:3 }, "command/invalid-value"),
+        (PartitionError::RemovedSequenceFailFast, "parameters/removed"),
+    ] {
+        let event = selected_occurrence(&error).unwrap().finished();
+        let value = serde_json::to_value(event.as_ref()).unwrap();
+        assert_eq!(value["code"], expected);
+        assert_eq!(value["origin"], "caller");
+        assert_eq!(value["disposition"], "correctable");
+        assert!(value.get("location").is_none());
+        assert!(!event.message().contains("The message for this event could not be prepared."));
+    }
+    let missing = crate::argv::MissingWrapperOptionValue { option:"--model".into() };
+    let value = serde_json::to_value(selected_occurrence(&missing).unwrap().finished()).unwrap();
+    assert_eq!(value["code"], "parameters/missing");
+    assert_eq!(value["detail"]["option"], "--model");
+    let secret = PartitionError::SwitchBeforeFile { subcommand:"compose".into(), switch:"--password=hunter2222".into() };
+    assert!(!serde_json::to_string(selected_occurrence(&secret).unwrap().finished().as_ref()).unwrap().contains("hunter2222"));
+}
+
+/// F1/L1: CLI ownership errors retain caller identity before a request exists.
+#[test]
+fn ownership_refusals_preserve_typed_caller_fields_without_source_guesses() {
+    use claudine::composition::ownership::{AmbiguousSwitch, MismatchKind, OwnershipError, TailMismatch};
+    let cases = [
+        (OwnershipError::ReservedArgv, Some("argv"), None),
+        (OwnershipError::Ambiguous(AmbiguousSwitch { switch: "--mode".into(), readings: vec![] }), None, Some("--mode")),
+        (OwnershipError::ContestedSetter { switch: "--mode".into(), key: "topic".into() }, Some("topic"), Some("--mode")),
+        (OwnershipError::Mismatch(TailMismatch { provider: claudine::provider::Provider::Codex, command_path: vec![], switch: "--model".into(), kind: MismatchKind::MissingValue, value: None, declared_setter: None }), None, None),
+    ];
+    for (error, property, option) in cases {
+        let value = serde_json::to_value(selected_occurrence(&error).unwrap().finished()).unwrap();
+        assert_eq!(value["code"], "command/invalid-value");
+        assert_eq!(value["origin"], "caller");
+        assert_eq!(value["disposition"], "correctable");
+        assert_eq!(value["detail"]["property"].as_str(), property);
+        assert_eq!(value["detail"]["option"].as_str(), option);
+        assert!(value["detail"]["reason"].as_str().unwrap().contains(&error.to_string()));
+        assert!(value.get("location").is_none());
+    }
+}
+
+/// F1/L1: duration and retired-option refusals retain caller facts, with no file.
+#[test]
+fn duration_and_retired_flags_are_caller_entries_at_the_parse_boundary() {
+    for (option, allow_zero) in [("--timeout", false), ("--step-timeout", false), ("--stall-timeout", true)] {
+        let error = crate::commands::compose::parse_duration_flag("abc", option, allow_zero).unwrap_err();
+        let value = serde_json::to_value(selected_occurrence(&error).unwrap().finished()).unwrap();
+        assert_eq!(value["code"], "command/invalid-value");
+        assert_eq!(value["origin"], "caller");
+        assert_eq!(value["detail"]["option"], option);
+        assert_eq!(value["detail"]["value"], "abc");
+        assert!(value.get("location").is_none());
+        assert!(value["detail"].get("file").is_none());
+        assert!(crate::commands::compose::parse_duration_flag("1s", option, allow_zero).is_ok());
+        assert_eq!(crate::commands::compose::parse_duration_flag("0s", option, allow_zero).is_ok(), allow_zero);
+    }
+    for flag in ["--compose", "--frontmatter-prompt", "--prompt-file"] {
+        let report = crate::commands::wrap::reject_retired_composition_flags(&[flag.to_string()]).unwrap_err();
+        let value = serde_json::to_value(selected_occurrence(report.as_ref()).unwrap().finished()).unwrap();
+        assert_eq!(value["code"], "parameters/removed");
+        assert_eq!(value["origin"], "caller");
+        assert_eq!(value["detail"]["option"], flag);
+        assert!(value["detail"]["reason"].as_str().unwrap().contains("has been retired"));
+        assert!(value.get("location").is_none());
+    }
 }

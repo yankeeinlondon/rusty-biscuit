@@ -361,10 +361,8 @@ fn run_audio_worker_if_requested() -> Result<Option<i32>> {
     Ok(runtime.block_on(biscuit_speaks::run_if_worker()))
 }
 
-/// Try to render `report` as a darkmatter `BlockError` via the cause-chain
-/// walker. Falls back to the CLI's generic `log::error` formatting
-/// (preserving the styled `Error:` label) when no cause in the chain
-/// implements `BlockError`.
+/// Deliver the selected classified failure, preserving early-report suppression.
+/// An error without a typed projector is an internal diagnostic defect.
 fn render_top_level_error(report: &Report) {
     #[cfg(feature = "test-fixtures")]
     write_diagnostic_snapshot_for_tests(report);
@@ -378,14 +376,23 @@ fn render_top_level_error(report: &Report) {
     {
         return;
     }
-    let term = log::terminal();
+    let term = log::stderr_terminal();
+    if output::error_walker::find_check_failed(report.as_ref()).is_none()
+        && let Some(event) = output::error_walker::selected_occurrence(report.as_ref())
+    {
+        output::error_walker::emit_user_event(&event, &term);
+        return;
+    }
     if let Some(rendered) = output::error_walker::try_render_block_report(report, &term) {
         log::message("");
         log::message(&rendered);
         log::message("");
         return;
     }
-    log::error(&report.to_string());
+    let mut record = darkmatter::findings::Diagnostic::projected("internal.bug", darkmatter::findings::Severity::Error,
+        report.to_string(), None);
+    darkmatter::user_events::document::attach(&mut record, "internal/bug", serde_json::json!({"reason":report.to_string()}), true);
+    output::error_walker::emit_document_entries(&[record]);
 }
 
 /// Test seam, compiled only with the `test-fixtures` feature (never into a
@@ -716,17 +723,14 @@ async fn dispatch(
         // A document command reports its document failure as log entries
         // where it returns; the outer renderer keeps every other failure.
         Commands::Compose(args) => {
-            output::error_walker::set_document_run();
             return commands::compose::run_compose(args, cli.verbose, startup_timings)
                 .map_err(output::error_walker::emit_document_failure);
         }
         Commands::InlineCompose(args) => {
-            output::error_walker::set_document_run();
             return commands::compose::run_inline_compose(args, cli.verbose, startup_timings)
                 .map_err(output::error_walker::emit_document_failure);
         }
         Commands::Sequence(args) => {
-            output::error_walker::set_document_run();
             return commands::sequence::run_sequence(args, cli.verbose, startup_timings)
                 .map_err(output::error_walker::emit_document_failure);
         }

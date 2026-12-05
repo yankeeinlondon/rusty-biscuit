@@ -7,18 +7,26 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.provider_unresolved",
+      "code": "agent/missing",
+      "type": "agent",
+      "subtype": "missing",
       "severity": "error",
-      "message": "no provider for this document; a non-interactive run fails here",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "add `agent: <provider>` to doc.md, or run with `--provider <provider>`",
-      "notes": [
-        "1. doc.md agent  not set"
-      ]
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "no provider for this document; a non-interactive run fails here",
+        "consequence": "a non-interactive run fails here",
+        "certain": false,
+        "hint": "add `agent: <provider>` to doc.md, or run with `--provider <provider>`",
+        "notes": [
+          "1. doc.md agent  not set"
+        ]
+      },
+      "title": "Agent Selection Is Missing",
+      "message": "An agent or required model has not been selected.\n\nno provider for this document; a non-interactive run fails here\n\nSelect an available agent and any model it requires before running the document."
     },
     {
       "code": "dm.check.not_checked",

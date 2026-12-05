@@ -5,13 +5,16 @@ expression: human.stderr
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (composition.provider_not_installed)
+  ■ Error: Agent Is Not Installed (agent/not-installed)          [TIME]
+  ┃ The selected agent executable is unavailable.
+  ┃
   ┃ the Codex provider (doc.md agent) is not installed: `codex` is not on PATH;
   ┃ a non-interactive run fails here
   ┃
-  ┃ 1. doc.md agent  `codex`: not installed: `codex` is not on PATH
+  ┃ Install the provider CLI or select an installed provider.
   ┃
-  ┃ hint: install Codex, or choose another provider
+  ┃ install Codex, or choose another provider
+  ┃ 1. doc.md agent  `codex`: not installed: `codex` is not on PATH
 
   ℹ not checked: model requirement (no provider)
 

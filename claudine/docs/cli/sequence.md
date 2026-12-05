@@ -35,11 +35,9 @@ claudine sequence @research.md topic="async traits" retries=3
 claudine sequence topic="async traits" @research.md
 ```
 
-A command with setters but no file fails:
-
-```text
-Error: missing file reference: expected exactly one file reference plus optional key=value setters
-```
+A command with setters but no file fails with `command/invalid-value` and
+asks for a file reference. For example, `claudine sequence topic=rust` has
+a setter and needs a document argument.
 
 ### Setters
 
@@ -95,7 +93,7 @@ sequence:
 The Markdown child starts from its own frontmatter and inherits caller
 values that its schema and the caller's schema allow to pass down.
 An executable `prompt: ./review.md` can call it too. Whole list files
-are refused at executable targets with `composition.list_not_runnable`.
+are refused at executable targets with `sequence/not-allowed`.
 See [Sequences](../topics/flow-control/sequences.md) for source and task
 options.
 
@@ -103,7 +101,7 @@ options.
 
 A file without a `sequence` key is not a sequence, whatever else it holds.
 `claudine sequence` refuses it after its `initialize` event and before any
-task, with the code `composition.sequence_undefined`; `--dry-run` reports the
+task, with the code `sequence/missing`; `--dry-run` reports the
 same error and checks no tasks. An empty list (`sequence: []`) is a sequence
 with no steps and runs nothing successfully. An empty Markdown sequence
 still needs an authored body, document-level `prompt:`, `prologue:`, or
@@ -114,7 +112,7 @@ The refusal happens before `start`, so a `blocked` handler sees it:
 ```yaml
 ---
 blocked:
-    - when: "err.code == 'composition.sequence_undefined'"
+    - when: "err.code == 'sequence/missing'"
       say: "That file is a prompt, not a sequence."
 ---
 ```
@@ -177,9 +175,9 @@ prompt’s authored `agent`. A cleared or missing value can use
 
 A task that relies on its own or an ancestor’s `initialize`, or an earlier
 sequential `set: { agent: ... }`, reports
-`composition.agent_conditional_set`. Claudine resolves the agent at the
-task’s turn. A deferred file target without upstream agent evidence reports
-`composition.agent_unverifiable_target`. Both are warnings. See
+`agent/missing` with `detail.certain: false`. Claudine resolves the agent at
+the task’s turn. A deferred file target without upstream agent evidence reports
+the same uncertain warning. See
 [Supplied selection inputs](#supplying-agent-and-model-from-the-command-line)
 for how flags and setters affect this walk.
 
@@ -222,8 +220,11 @@ A task naming a provider that isn't installed fails before any task
 launches, even when its `when:` is false:
 
 ```text
-⤫ CompositionError: task provider selection failed
-  step 2 (`later`) in seq.yaml names its provider with tasks[1].with.agent in seq.yaml.
+task later (sequence[1])
+  ■ Error: Agent Is Not Installed (agent/not-installed)
+  ┃ …
+  ┃ the Goose provider (with.agent) is not installed: `goose` is not on PATH;
+  ┃ the run fails before any task starts
 ```
 
 A hint that reads the provider it selects (`agent: "{{ env.AGENT }}"`, or
@@ -411,7 +412,7 @@ the error the run returned, unless an entry already says it:
 Sequence preflight found 2 errors and 0 warnings; no task ran
 
 task one (sequence[0])
-  ■ Error (composition.missing_properties)
+  ■ Error (parameters/missing)
   ┃ `topic` (string) is required and has no value; a non-interactive run fails
   ┃ here
   ┃
@@ -421,7 +422,7 @@ task one (sequence[0])
   ┃ file
 
 task two (sequence[1])
-  ■ Error (dm.reference.missing_document)
+  ■ Error (sequence/missing-file)
   ┃ the prompt file does not exist
   ┃
   ┃ prompt: ./missing.md
@@ -454,13 +455,12 @@ for common authoring problems:
 
 | Code | What to check |
 | --- | --- |
-| `usage.invalid_argument` | Supply each selection key through either a flag or a setter. |
-| `composition.operation_mismatch` | Choose a task executable that accepts the target's class. |
-| `composition.task_target_invalid` | Use a plain file reference for `compose:`, `inline-compose:`, or `prompt:`. |
-| `composition.task_option_invalid` | Check which options the executable accepts. |
-| `composition.default_values_invalid` | Use a mapping of fallback inputs and omit reserved sequence keys. |
-| `composition.agent_conditional_set` | Check that the eligible agent assignment runs before the task. |
-| `composition.agent_unverifiable_target` | Provide an agent upstream or check the target when its path resolves. |
+| `command/invalid-value` | Supply each selection key through either a flag or a setter. |
+| `sequence/invalid-type` | Choose a task executable that accepts the target's class. |
+| `sequence/not-allowed` | Use a plain file reference for `compose:`, `inline-compose:`, or `prompt:`. |
+| `sequence/not-allowed` | Check which options the executable accepts. |
+| `sequence/invalid-type`, `sequence/not-allowed` | Use a mapping of fallback inputs and omit reserved sequence keys. |
+| `agent/missing` with `detail.certain: false` | Check the eligible agent assignment or provide an agent upstream before the deferred target runs. |
 | `config.provider_default_unreadable` | Inspect the reported native config candidate. Claudine can still look in lower-priority sources. |
 
 ## Interactive sessions
@@ -487,8 +487,8 @@ A `prompt:` task's own document, its `with: interactive`, and an
 task whose document says `interactive: true` runs interactively. Such a
 session is refused before its provider starts when it composes inline on a
 provider that cannot capture the final assistant message
-(`composition.inline_interactive_unsupported`), or when a timeout was asked
-for (`composition.interactive_timeout_conflict`); the dry run reports both
+(`agent/unsupported`), or when a timeout was asked
+for (`session/conflict`); the dry run reports both
 as errors under the task. Both read the task's prepared document, so an
 `interactive` or a timeout given by a `$schema` default or a `{{ … }}`
 expression counts as a literal one does. A task's own `initialize` editing
@@ -518,7 +518,7 @@ root agent, so both tasks inherit Claude. A task's explicit `with.agent`
 takes priority over either form.
 
 Supply each key once. `--claude agent=goose` and
-`--model sonnet --set '{"model":null}'` both report `usage.invalid_argument` and exit 2.
+`--model sonnet --set '{"model":null}'` both report `command/invalid-value` and exit 2.
 
 ## Dry run
 
@@ -587,7 +587,7 @@ a dry run, with stderr redirected, reports every problem of both tasks:
 Dry run of renderers/_fleet.yaml (no commands run)
 
 task find (sequence[0])
-  ■ Warning (composition.selection_key_as_data)
+  ■ Warning (parameters/invalid-value)
   ┃ `agent: opencode` is step data (read as `seq.agent`), not the task's
   ┃ provider
   ┃
@@ -596,7 +596,7 @@ task find (sequence[0])
   ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
   ┃ a fallback in `default-values:`
 
-  ■ Warning (composition.selection_key_as_data)
+  ■ Warning (parameters/invalid-value)
   ┃ `model: gemini/neon` is step data (read as `seq.model`), not the task's
   ┃ model
   ┃
@@ -605,7 +605,7 @@ task find (sequence[0])
   ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`
 
-  ■ Error (composition.provider_unresolved)
+  ■ Error (agent/missing)
   ┃ no provider for this task; a non-interactive run fails here
   ┃
   ┃ 1. agent= setter                not given
@@ -620,7 +620,7 @@ task find (sequence[0])
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
-  ■ Error (composition.no_executable)
+  ■ Error (sequence/missing)
   ┃ this task has no executable, so it would compose the body of
   ┃ renderers/_fleet.yaml, and a YAML file has no body
   ┃
@@ -641,7 +641,7 @@ The exit status is `2`, and `find`'s composed prompt follows on stdout. Add
 
 ```text
 task metadata (sequence[1])
-  ■ Error (dm.reference.missing_document)
+  ■ Error (sequence/missing-file)
   ┃ the prompt file does not exist
   ┃
   ┃ prompt: ./_frontmatter.md
@@ -704,7 +704,7 @@ What the check does:
   no approval is asked for, and no cache is read or written. No lifecycle
   event, `prep` target, or loop pass runs. A command the built-in blacklist
   refuses (a `shell:` task, a `::shell` line, or a lifecycle `shell` action)
-  is still an error entry (`composition.shell_approval`), because the real run
+  is still an error entry (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`), because the real run
   refuses it before any task.
 - A remote read (`load_data`, a read-side function, `::file`, `::code`, a
   `prologue`, or a `$schema` slot given an `http`/`https` URL) follows
@@ -746,17 +746,23 @@ What the check does:
   stops at, located at the value, under the root or the task that references
   the document. Its tasks' providers are still checked; their inputs and
   previews read the refused values, so they are `not checked`.
+  With two or more remaining problems, the JSON event's
+  `detail.validation_problems` gives each one's code, property pointer,
+  and available constraint and location. For example, `count: abc` and
+  `limit: 0` under a schema that requires a numeric count and sets a minimum
+  limit of 1 appear together in validator order. The event's primary code
+  still comes from the first reported problem.
 - Each task is checked for a step-level `agent:`/`model:` (step data, not the
   provider), a missing executable over a body-less document, a missing
   `prompt:` file (with the resolved path and up to three nearby files), the
   provider, a model the provider requires, and provider switches before `--`
-  the provider cannot take (`composition.provider_tail_mismatch`).
+  the provider cannot take (`agent/unsupported`).
 - The provider is chosen by the same rules a real run uses, and the finding
   lists each source it read, in order, up to the one that decided:
 
   ```text
   task find (sequence[0])
-    ■ Error (composition.provider_unresolved)
+    ■ Error (agent/missing)
     ┃ no provider for this task; a non-interactive run fails here
     ┃
     ┃ 1. agent= setter                not given
@@ -883,7 +889,7 @@ What the check does:
 - Approval discovery also refuses a document's shape, whatever its values:
   `::file ./{{ topic }}.md` beside its own `topic: "{{ has_alias('zz') }}"`
   names a file the walk cannot know, so a `prompt:` task or a root body
-  step built that way is an error entry (`dm.shell.failure`, "dynamic
+  step built that way is an error entry (`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`, "dynamic
   command shape") in the dry run and stops the real run; a division by
   zero beside it is still reported. The same probe in
   the task's `with:` is data the walk reads, so that inclusion is only
@@ -892,13 +898,13 @@ What the check does:
   property whose value fails its schema is dropped with a warning where the
   real command drops it (`compose`, `inline-compose`, the sequence
   document's own values, and a root step composing its body), so the dry run
-  reports the same warning as a `composition.optional_dropped` entry and
+  reports the same warning as a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` entry and
   previews without the value. Here `topic: missing` sits beside
   `$schema: { topic: enum(a) }`:
 
   ```text
   doc.md
-    ■ Warning (composition.optional_dropped)
+    ■ Warning (parameters/invalid-type)
     ┃ dropped optional schema property `topic` (from frontmatter, at pre-
     ┃ validation): "missing" is not one of "a"
     ┃
@@ -923,7 +929,7 @@ What the check does:
 
   ```text
   task first → inner (sequence[0])
-    ■ Error (dm.reference.missing_document)
+    ■ Error (sequence/missing-file)
     ┃ the prompt file does not exist
     ┃
     ┃ prompt: ./gone.md
@@ -934,7 +940,7 @@ What the check does:
     ┃ …
 
   task again → inner (sequence[0])
-    ■ Error (dm.reference.missing_document)
+    ■ Error (sequence/missing-file)
     ┃ the prompt file does not exist
     ┃ …
   ```
@@ -974,7 +980,7 @@ What the check does:
 
   ```text
   task l (sequence[3])
-    ■ Error (composition.failed)
+    ■ Error (lifecycle/failed)
     ┃ sequence `…/bad.jsonl` has a record that is not valid JSON: line 2:
     ┃ EOF while parsing a value at line 1 column 8
     ┃
@@ -985,7 +991,7 @@ What the check does:
 
   A list built by `$( … )` is reported as not checked, since only running its
   command can produce it. A command the built-in blacklist refuses is an
-  error at the root (`composition.shell_approval`), as the real run refuses
+  error at the root (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`), as the real run refuses
   it before any task starts; the command is never run.
 
   The same holds for every expression that decides the tasks: a
@@ -1016,7 +1022,7 @@ What the check does:
 
   ```text
   task a → s (sequence[0])
-    ■ Warning (dm.schema.near_miss_key)
+    ■ Warning (parameters/unknown)
     ┃ key `wth` is not a declared field, so it is kept as data
     ┃
     ┃ child.yaml:5:5
@@ -1024,7 +1030,7 @@ What the check does:
     ┃ hint: did you mean `with`?
 
   task b → s (sequence[0])
-    ■ Warning (dm.schema.near_miss_key)
+    ■ Warning (parameters/unknown)
     ┃ key `wth` is not a declared field, so it is kept as data
     ┃
     ┃ child.yaml:5:5
@@ -1034,7 +1040,7 @@ What the check does:
 
   In `--json` output every finding of a task, including its `not checked`
   rows, carries the task's `trail`, so the two occurrences stay apart.
-- Each missing required input is one `composition.missing_properties` finding
+- Each missing required input is one `parameters/missing` finding
   under its task: a warning when an interactive run could ask for every
   missing value (`prompt_for_missing` is on, both stdin and stderr are
   terminals, and every missing value has a type the input prompt can
@@ -1067,7 +1073,7 @@ What the check does:
 
   ```text
   doc.md
-    ■ Error (dm.reference.missing_transclusion)
+    ■ Error (transclude/missing-file)
     ┃ file not found in `::file`
     ┃
     ┃ ::file ./gone.md
@@ -1080,7 +1086,7 @@ What the check does:
     ┃
     ┃ hint: create gone.md, or correct the `::file` reference
 
-    ■ Error (composition.missing_properties)
+    ■ Error (parameters/missing)
     ┃ `topic` (string) is required and has no value; a non-interactive run fails
     ┃ here
     ┃
@@ -1118,7 +1124,7 @@ What the check does:
   `with:` value derived from it, while the task's other checks still run.
   This works the same for `compose` and `inline-compose`.
 - A file the real command would ask you to choose is a pending choice, a
-  `composition.file_choice_pending` warning that lists the files it found;
+  `parameters/ambiguous` warning that lists the files it found;
   no chooser opens. Two routes ask: a bare file name such as `plan.md`,
   which the real command looks up in your prompt folders, and a value such
   as `spec=review` that names no file for a `file(eager; match(…))` input of
@@ -1127,7 +1133,7 @@ What the check does:
 
   ```text
   doc.md
-    ■ Warning (composition.file_choice_pending)
+    ■ Warning (parameters/ambiguous)
     ┃ `spec=review` names no file, so an interactive run asks which file to use;
     ┃ 1 file matches
     ┃
@@ -1216,7 +1222,7 @@ What the check does:
 
   ```text
   doc.md
-    ■ Error (dm.reference.missing_transclusion)
+    ■ Error (transclude/missing-file)
     ┃ file not found in `::file`
     ┃
     ┃ ::file ./missing.md
@@ -1229,7 +1235,7 @@ What the check does:
     ┃
     ┃ hint: create missing.md, or correct the `::file` reference
 
-    ■ Error (dm.expression.evaluation_failure)
+    ■ Error (expression/arguments/invalid-value)
     ┃ interpolation of `3 / 0` failed: division(): Division by zero
     ┃
     ┃ doc.md:5:7
@@ -1276,14 +1282,14 @@ What the check does:
 
   ```text
   doc.md
-    ■ Error (dm.reference.missing_transclusion)
+    ■ Error (transclude/missing-file)
     ┃ file not found in `::file`
     ┃ …
   ```
 
   ```text
   doc.md
-    ■ Warning (dm.reference.missing_transclusion)
+    ■ Warning (transclude/missing-file)
     ┃ file not found in `::file`
     ┃
     ┃ ::file ./missing.md
@@ -1316,7 +1322,7 @@ What the check does:
 
   ```text
   doc.md
-    ■ Error (composition.missing_properties)
+    ■ Error (parameters/missing)
     ┃ `topic` (string) is required and has no value; a non-interactive run fails
     ┃ here
     ┃ …
@@ -1336,13 +1342,13 @@ What the check does:
   | Shared prerequisite | Reported as |
   |---|---|
   | `~/.claudine/config.yaml` (or the repository's) does not load | one error at the problem; the check goes on with the defaults |
-  | `~/.darkmatter.yaml` does not load (broken YAML, a duplicate key, a second document) | one `dm.config.invalid` error at the problem; each task's inputs and preview are `not checked (the configuration does not load)` |
+  | `~/.darkmatter.yaml` does not load (broken YAML, a duplicate key, a second document) | one `config/invalid-value` error at the problem; each task's inputs and preview are `not checked (the configuration does not load)` |
   | a `permissions` setting is invalid (`network: aswk`, `network: ""`, `network: [allow]`, a bad `file-read` or `shell-commands` entry) | one error at the value, even when the prompt reads nothing remote; a remote read the setting refuses is still its own error, with the configuration problem as its related location, and no request is sent |
-  | a schema trigger in a schema root fails to load | one `dm.schema.invalid_trigger` warning naming the trigger file |
+  | a schema trigger in a schema root fails to load | one the typed cause classification warning naming the trigger file |
   | `.claudine/inline-compose.md` still holds retired instructions | one warning at that file, however many inline prompts read it |
   | the launch directory's `.git` names no repository | one error, since a real run refuses to start |
-  | the launch directory cannot be read | one `io.read_failed` error, still in the dry run's report |
-  | a `--timeout`, `--step-timeout`, or `--stall-timeout` value is not a duration (`--step-timeout abc`) | one `composition.lifecycle_invalid` error naming the flag, since a real run refuses it before it reads the document |
+  | the launch directory cannot be read | one `system/file/not-readable` error, still in the dry run's report |
+  | a `--timeout`, `--step-timeout`, or `--stall-timeout` value is not a duration (`--step-timeout abc`) | one the typed cause classification error naming the flag, since a real run refuses it before it reads the document |
 
   An absent or `null` setting is never an error: it takes its default. A
   `permissions` block in `~/.claudine/config.yaml` that `~/.darkmatter.yaml`
@@ -1354,7 +1360,7 @@ What the check does:
 
   ```text
   doc.md
-    ■ Error (dm.config.invalid)
+    ■ Error (config/invalid-value)
     ┃ ~/.darkmatter.yaml:2:12 at `/permissions/network`: "aswk" is not
     ┃ one of "allow", "ask" or "deny"
     ┃
@@ -1375,7 +1381,7 @@ empty:
 {
   "file": "/work/renderers/_fleet.yaml",
   "outcome": "failure",
-  "diagnostics": [{ "code": "composition.provider_unresolved", "severity": "error", "...": "..." }],
+  "diagnostics": [{ "code": "agent/missing", "severity": "error", "...": "..." }],
   "summary": { "errors": 1, "warnings": 0, "info": 1 },
   "models": []
 }

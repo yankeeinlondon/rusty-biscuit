@@ -33,7 +33,7 @@ A missing API-key variable and a provider that cannot find its config are differ
 When `--repo` is enabled on a wrapper command, Claudine does all of the following:
 
 1. It sanitizes the child environment and removes env vars whose names look sensitive unless they were explicitly or automatically allowed.
-2. It plans a provider overlay. If the provider has no verified provider-owned mechanism for repo-resource isolation, the launch stops here with `provider.overlay_unsupported`, before anything is spawned.
+2. It plans a provider overlay. If the provider has no verified provider-owned mechanism for repo-resource isolation, the launch stops here with `agent/unsupported`, before anything is spawned.
 3. It builds the overlay in a new launch root under `~/.claudine/overlays/<provider>/` from the provider's source root: the directory the same launch would use without Claudine, or the directory the user named through the provider's own selector (for example an ambient `CODEX_HOME`). An absolute `CLAUDINE_OVERLAY_DIR` replaces `~/.claudine/overlays` as the parent of the launch roots; it moves only overlay storage, and a relative value refuses the launch. It exists for disposable homes, so a launch can place overlay storage explicitly rather than under whatever home the process sees.
 4. It mirrors the source root entry by entry. Stable entries become symbolic links on Unix and recursive copies on native Windows. The provider-specific resource classes in the table below are omitted. Live state (SQLite databases and their sidecars, lock files, sockets) is never linked or copied.
 5. It points the provider at the overlay through that provider's own selector, such as `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. **Home variables are not changed.** Git, `gpg`, `gh`, SSH, and package managers started by the provider see the same home the user's terminal has.
@@ -69,14 +69,14 @@ Storage left by earlier Claudine versions directly under `~/.claudine/<agent-off
 
 There is no fallback launch. Any failure is a typed diagnostic raised before the provider is spawned:
 
-- `provider.overlay_unsupported` names the provider, the activation reason, and a next action (for `--repo`, "run without `--repo`").
-- `provider.overlay_failed` names the provider, the reason, and the stage that failed, such as `source_root`, `storage_root`, `materialization`, or `mcp_injection`.
+- `agent/unsupported` names the provider, the activation reason, and a next action (for `--repo`, "run without `--repo`").
+- `agent/launch-failed` names the provider, the reason, and the stage that failed, such as `source_root`, `storage_root`, `materialization`, or `mcp_injection`.
 
 A provider source root that does not exist is handled by where it came from:
 
 - **Default root missing** (the provider has never run, so there is no `~/.codex`): Claudine builds an empty overlay and the launch proceeds. The user's root is not created.
-- **Explicit root missing** (for example `CLAUDE_CONFIG_DIR` names a directory that does not exist): the launch stops with `provider.overlay_failed` at `source_root`, because continuing would silently drop the configuration the user asked for.
-- **Root is a file**: the launch stops with `provider.overlay_failed` at `source_root`.
+- **Explicit root missing** (for example `CLAUDE_CONFIG_DIR` names a directory that does not exist): the launch stops with `agent/launch-failed` at `source_root`, because continuing would silently drop the configuration the user asked for.
+- **Root is a file**: the launch stops with `agent/launch-failed` at `source_root`.
 
 ## What Is Actually Masked
 
@@ -103,9 +103,9 @@ So, for example:
 - Gemini repo isolation currently hides user skills and agents, but user `.gemini/commands` remain visible.
 - Qwen repo isolation currently hides user skills and commands, but user agents remain visible.
 
-### Providers That Refuse `--repo`
+### Providers That Refuse Repo Mode
 
-These providers stop with `provider.overlay_unsupported` before spawning. The same command without `--repo` works unchanged.
+These providers stop with `agent/unsupported` before spawning. The same command without `--repo` works unchanged.
 
 | Provider | Why there is no verified mechanism |
 |----------|------------------------------------|
@@ -116,7 +116,8 @@ These providers stop with `provider.overlay_unsupported` before spawning. The sa
 
 Before this contract, Goose and OpenCode appeared to support `--repo`. The launches ran, but the old mechanism either pointed Goose at an empty tree or left OpenCode's user resources visible. A visible refusal replaces a launch that looked isolated and was not.
 
-The evidence for every verdict is in `claudine/fixes/2026-09-12-shadow-home/audit.md`; the verdicts themselves are generated provider metadata (see [Provider Metadata → Provider Overlay](./provider-metadata.md#provider-overlay)).
+The [provider overlay reference](./provider-metadata.md#provider-overlay)
+links to the provider facts, supporting research, and regression tests.
 
 ## Codex Special Case
 
@@ -232,7 +233,7 @@ Some provider-specific nuances are worth calling out explicitly:
 - Codex is also strong, but prompt isolation is handled through a dedicated overlay path rather than through repo-scoped command directories.
 - Gemini and Qwen are only partially isolated today because some user resource directories are still preserved in the overlay.
 - Kimi does not have user command masking because its command story differs from markdown slash-command directories.
-- Antigravity, Goose, OpenCode, and Kilo refuse `--repo`; see [Providers That Refuse `--repo`](#providers-that-refuse---repo).
+- Antigravity, Goose, OpenCode, and Kilo refuse `--repo`. See [Providers That Refuse Repo Mode](#providers-that-refuse-repo-mode).
 
 ## Non-Goals
 

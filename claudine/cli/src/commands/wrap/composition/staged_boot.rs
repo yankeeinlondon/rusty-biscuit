@@ -477,6 +477,7 @@ pub(crate) fn route_stabilized_failure(
         .effective_frontmatter
         .as_object()
         .unwrap_or(&empty);
+    let error = error.capture_user_event();
     let info = LifecycleErrorInfo::from_composition_error(&error);
     let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
     match document.catch_surface(&frontmatter_view).route_blocked(guard, info) {

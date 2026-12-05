@@ -360,8 +360,8 @@ fn parts(err: &CompositionError) -> Option<(String, String)> {
         ),
         E::SequenceUnsupportedConstruct { detail, .. } => ("unsupported sequence construct".into(), capitalized(detail)),
         E::SequenceTaskPromptLaunch { .. } => (
-            "task prompt could not launch".into(),
-            "Fix the launch failure in the message; the task's prompt never ran.".into(),
+            "task prompt failed".into(),
+            "Correct the reported failure before retrying this task.".into(),
         ),
         E::SequenceStepNotExecutable { .. } => (
             "step has nothing to run".into(),

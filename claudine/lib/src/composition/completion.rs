@@ -78,7 +78,7 @@ pub enum CompletionProblemKind {
 }
 
 impl CompletionProblemKind {
-    /// The stable snake_case slug projected to `err.detail.properties[].kind`.
+    /// The stable slug in an event's `detail.problems[].kind`.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Missing => "missing",

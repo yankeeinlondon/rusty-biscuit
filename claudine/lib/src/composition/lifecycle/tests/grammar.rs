@@ -286,9 +286,9 @@ fn a_guarded_bundle_becomes_the_true_branch_in_canonical_order() {
 #[test]
 fn a_body_may_be_a_dictionary_with_its_own_no_error() {
     let config = parse_ok(json!({ "failure": [{
-        "when": "err.category == 'cap'",
+        "when": "err.type == 'agent'",
         "then": { "warn": "cap", "proxy": "@prompts/other.md", "no_error": true },
-        "else": [{ "warn": "{{ err.msg }}" }],
+        "else": [{ "warn": "{{ err.message }}" }],
     }]}));
     let branch = conditional(&config.stack(LifecycleSignal::Failure)[0]);
     assert_eq!(action_paths(&branch.then), ["failure[0].then.warn", "failure[0].then.proxy"]);
@@ -466,7 +466,7 @@ fn an_action_after_an_unconditional_directive_is_rejected_in_every_list() {
 fn a_when_item_never_counts_as_unconditional() {
     parse_ok(json!({ "failure": [
         {
-            "when": "err.is_throttled",
+            "when": "(err.disposition == 'throttled')",
             "then": [{ "info": "throttled" }, { "retry": 3 }],
             "else": [{ "warn": "other" }, { "error": "fatal" }],
         },
@@ -745,7 +745,7 @@ fn with_is_accepted_on_retry_and_proxy() {
     let config = parse_ok(json!({ "failure": [{ "retry": {
         "max_attempts": 3,
         "backoff": "exponential",
-        "with": { "reason": "{{ err.msg }}" },
+        "with": { "reason": "{{ err.message }}" },
     }}]}));
     let LifecycleActionKind::LifecycleControl(LifecycleControlAction::Retry { with, .. }) =
         &only_action(&config, LifecycleSignal::Failure).kind

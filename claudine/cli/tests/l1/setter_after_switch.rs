@@ -75,11 +75,13 @@ fn a_switch_or_separator_before_the_file_keeps_its_ordering_guidance() {
     let file = doc(&fixture, "plan.md", REPRODUCTION);
 
     let (code, _, stderr) = run(&fixture, &["compose", "-c", "x=y", &file, "phase=2"]);
+    let stderr = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert_ne!(code, 0, "{stderr}");
     assert!(stderr.contains("provider switch '-c' appears before the composition file"), "{stderr}");
     assert!(stderr.contains("Supported order: claudine compose <file>"), "{stderr}");
 
     let (code, _, stderr) = run(&fixture, &["compose", "--", &file, "phase=2"]);
+    let stderr = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert_ne!(code, 0, "{stderr}");
     assert!(stderr.contains("'--' appears before the composition file"), "{stderr}");
     assert!(stderr.contains("Supported order: claudine compose <file>"), "{stderr}");

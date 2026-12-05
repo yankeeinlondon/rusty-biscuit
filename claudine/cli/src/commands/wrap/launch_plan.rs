@@ -199,12 +199,11 @@ pub(crate) enum LaunchPlanError {
         context: &'static str,
         source: Box<dyn std::error::Error + Send + Sync>,
     },
-    /// A report-returning producer failure, plus its restorable diagnostic
-    /// projection when the report contains a registered Claudine error.
+    /// A report-returning producer failure with its captured public and native views.
     ProducerReport {
         context: &'static str,
         report: color_eyre::eyre::Report,
-        diagnostic: Option<Box<RestoredDiagnostic>>,
+        source: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
     /// The document moved a facet on a path that recorded no replay slices.
     ReplayUnavailable,
@@ -265,13 +264,17 @@ impl LaunchPlanError {
         context: &'static str,
         report: color_eyre::eyre::Report,
     ) -> Self {
-        let diagnostic = DiagnosticSnapshot::select(report.as_ref())
-            .map(RestoredDiagnostic::new)
-            .map(Box::new);
+        let occurrence = crate::output::error_walker::selected_occurrence(report.as_ref());
+        let source: Option<Box<dyn std::error::Error + Send + Sync>> =
+            match (DiagnosticSnapshot::select(report.as_ref()), occurrence) {
+                (Some(snapshot), occurrence) => Some(Box::new(RestoredDiagnostic::from_captured_snapshot(snapshot, occurrence))),
+                (None, Some(event)) => Some(Box::new(claudine::diagnostics::user_events::CapturedOccurrence::new(event))),
+                (None, None) => None,
+            };
         Self::ProducerReport {
             context,
             report,
-            diagnostic,
+            source,
         }
     }
 }
@@ -280,9 +283,9 @@ impl std::error::Error for LaunchPlanError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::ProducerError { source, .. } => Some(source.as_ref()),
-            Self::ProducerReport { diagnostic, .. } => diagnostic
+            Self::ProducerReport { source, .. } => source
                 .as_deref()
-                .map(|diagnostic| diagnostic as &(dyn std::error::Error + 'static)),
+                .map(|source| source as &(dyn std::error::Error + 'static)),
             Self::ProviderUnavailable(error) => Some(error.as_ref()),
             Self::WriteCapability(error) => Some(error),
             Self::NoMcpInjector(_) | Self::Producer(_) | Self::ReplayUnavailable => None,

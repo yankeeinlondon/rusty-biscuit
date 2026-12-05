@@ -5,13 +5,16 @@ expression: human.stderr
 Dry run of review.md (no commands run)
 
 review.md
-  ■ Error (composition.markdown_sequence_without_action)
+  ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃ A required sequence declaration, name, or executable is missing.
+  ┃
   ┃ Markdown sequence declares no prompt source
   ┃
-  ┃ review.md:3:1
+  ┃ Supply the indicated key before running the sequence.
   ┃
-  ┃ hint: Add a body, prologue, epilogue, or an inline prompt to run for each
-  ┃ row.
+  ┃ Add a body, prologue, epilogue, or an inline prompt to run for each row.
+  ┃
+  ┃ review.md:3:1
 
   ℹ not checked: tasks (`sequence` could not be read)
 

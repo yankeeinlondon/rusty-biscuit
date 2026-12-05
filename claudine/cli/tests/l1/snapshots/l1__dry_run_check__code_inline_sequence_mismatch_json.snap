@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,20 +8,28 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.inline_sequence_mismatch",
+      "code": "command/invalid-value",
+      "type": "command",
+      "subtype": "invalid-value",
       "severity": "error",
-      "message": "`inline-compose` cannot run a document configured as a sequence",
-      "source": {
+      "at": "[TIME]",
+      "origin": "caller",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/doc.md",
         "line": 4,
-        "column": 11,
-        "inserted": false
+        "column": 11
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "run the document with `claudine sequence <file>`"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "`inline-compose` cannot run a document configured as a sequence",
+        "file": "/work/doc.md",
+        "certain": true,
+        "hint": "run the document with `claudine sequence <file>`"
+      },
+      "title": "Invalid Command Argument",
+      "message": "A command argument does not satisfy its accepted values.\n\n\\`inline-compose\\` cannot run a document configured as a sequence\n\nCorrect the argument and run the command again."
     },
     {
       "code": "dm.check.not_checked",

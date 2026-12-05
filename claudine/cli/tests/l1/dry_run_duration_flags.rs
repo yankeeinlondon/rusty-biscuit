@@ -1,7 +1,7 @@
 //! A `--timeout`, `--step-timeout`, or `--stall-timeout` value the duration
 //! grammar rejects stops `compose`, `inline-compose`, and `sequence` before
 //! they read the document, so the dry run reports it as one error under the
-//! root (`composition.lifecycle_invalid`, the real refusal's code). Valid
+//! root (`command/invalid-value`, the real refusal's code). Valid
 //! values are clean, and their real run launches once.
 //!
 //! The real runs use the compiled `claudine-fake-goose`, which appends one
@@ -24,11 +24,7 @@ const DOCUMENTS: &[(&str, &str)] = &[
 
 fn staged(name: &str) -> CliProcessFixture {
     let fixture = CliProcessFixture::named(name);
-    fs::copy(
-        biscuit_test_harness::bin_exe!("claudine-fake-goose"),
-        fixture.bin_dir().join(format!("goose{}", std::env::consts::EXE_SUFFIX)),
-    )
-    .expect("the fake provider is built with `test-fixtures`");
+    fixture.install_fake_provider("goose");
     for (path, text) in DOCUMENTS {
         fs::write(fixture.cwd().join(path), text).unwrap();
     }
@@ -63,11 +59,18 @@ fn cell(name: &str, command: &str, file: &str, flags: &[&str], refused: Option<&
         Some(flag) => {
             assert_eq!(output.status.code(), Some(2), "{envelope:#}");
             assert_eq!(errors.len(), 1, "{envelope:#}");
-            assert_eq!(errors[0]["code"], "composition.lifecycle_invalid", "{envelope:#}");
-            let message = errors[0]["message"].as_str().unwrap_or_default();
+            assert_eq!(errors[0]["code"], "command/invalid-value", "{envelope:#}");
+            assert_eq!(errors[0]["origin"], "caller", "{envelope:#}");
+            assert!(errors[0].get("location").is_none(), "a flag is not a file: {envelope:#}");
+            assert_eq!(errors[0]["detail"]["option"], flag, "{envelope:#}");
+            assert_eq!(errors[0]["detail"]["value"], "abc", "{envelope:#}");
+            let message = errors[0]["detail"]["reason"].as_str().unwrap_or_default();
             assert!(message.contains(&format!("<{flag}>")) && message.contains("\"abc\""), "{envelope:#}");
             assert!(errors[0].get("trail").and_then(Value::as_array).is_none_or(Vec::is_empty), "under the root: {envelope:#}");
             assert_eq!((live.status.code(), launches(&real)), (Some(1), 0), "{stderr}");
+            let live_words = crate::common::report_words(&stderr);
+            assert_eq!(live_words.matches("(command/invalid-value)").count(), 1, "{stderr}");
+            assert!(live_words.contains(flag) && live_words.contains("abc"), "{stderr}");
         }
         None => {
             assert_eq!(output.status.code(), Some(0), "{envelope:#}");

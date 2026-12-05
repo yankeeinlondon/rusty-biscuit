@@ -2,7 +2,7 @@
 //! won the key (a task's `with:`, a caller setter), never the document's
 //! displaced value, in the dry run and the real run; removing the supplier
 //! moves the finding back to the authored value. A section that is not a
-//! string or a list keeps `dm.directive.parse_failure` and the line of its
+//! string or a list keeps `parameters/invalid-type` and the line of its
 //! key in the file that wrote it, an inline prompt's included.
 
 use std::fs;
@@ -11,8 +11,8 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const MISSING: &str = "dm.reference.missing_transclusion";
-const SHAPE: &str = "dm.directive.parse_failure";
+const MISSING: &str = "transclude/missing-file";
+const SHAPE: &str = "parameters/invalid-type";
 /// The document's own `prologue:`, on line 3, which exists.
 const PROMPT: &str = "---\nagent: goose\nprologue: ./old.md\n---\n\nTask body.\n";
 
@@ -58,16 +58,17 @@ fn assert_live_refusal(fixture: &CliProcessFixture, args: &[&str], expected: &[&
 
 fn assert_file_only(row: &Value, file: &str, supplier: &str) {
     assert_eq!(row["code"], MISSING, "{row:#?}");
-    assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
-    assert!(row["source"]["line"].is_null() && row["source"]["column"].is_null(), "{row:#?}");
-    assert!(row["span"].is_null(), "no excerpt of the displaced value: {row:#?}");
-    assert!(row["message"].as_str().is_some_and(|message| message.contains(supplier)), "{row:#?}");
+    assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
+    assert!(row["location"]["line"].is_null() && row["location"]["column"].is_null(), "{row:#?}");
+    assert!(row.get("span").is_none(), "no legacy span or excerpt of the displaced value: {row:#?}");
+    let supplied_by = row["detail"]["via"].as_str().unwrap_or_else(|| row["detail"]["reason"].as_str().unwrap());
+    assert!(supplied_by.contains(supplier), "{row:#?}");
 }
 
 fn assert_authored(row: &Value, file: &str) {
     assert_eq!(row["code"], MISSING, "{row:#?}");
-    assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
-    assert_eq!((row["source"]["line"].as_u64(), row["source"]["column"].as_u64()), (Some(3), Some(11)), "{row:#?}");
+    assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
+    assert_eq!((row["location"]["line"].as_u64(), row["location"]["column"].as_u64()), (Some(3), Some(11)), "{row:#?}");
 }
 
 #[test]
@@ -100,10 +101,10 @@ fn an_inline_prompt_blank_section_keeps_its_code_and_line() {
     let fixture = stage("section-origin-inline-shape", &[("inl.md", inline)]);
     let row = dry_error(&fixture, &["inline-compose", "inl.md"]);
     assert_eq!(row["code"], SHAPE, "{row:#?}");
-    assert!(row["source"]["file"].as_str().is_some_and(|path| path.ends_with("inl.md")), "{row:#?}");
-    assert_eq!(row["source"]["line"], 3, "{row:#?}");
-    assert!(row["hint"].as_str().is_some_and(|hint| hint.contains("`prologue: []`") && !hint.contains("::file")), "{row:#?}");
-    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["■ Error (dm.directive.parse_failure)", "3 │ prologue:"]);
+    assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with("inl.md")), "{row:#?}");
+    assert_eq!(row["location"]["line"], 3, "{row:#?}");
+    assert!(row["detail"]["hint"].as_str().is_some_and(|hint| hint.contains("`prologue: []`") && !hint.contains("::file")), "{row:#?}");
+    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "3 │ prologue:"]);
 }
 
 /// The prompt of a direct or inline composition writing `key: ./old.md`.
@@ -125,7 +126,7 @@ fn a_setter_over_a_section(key: &str, inline: bool, ignore_invalid: bool) {
     let args = [command, "doc.md", setter.as_str()];
     let rows = dry_rows(&fixture, &args);
     let [row] = rows.as_slice() else { panic!("{rows:#?}") };
-    assert_eq!(row["severity"], if ignore_invalid { "warning" } else { "error" }, "{row:#?}");
+    assert_eq!(row["severity"], if ignore_invalid { "warn" } else { "error" }, "{row:#?}");
     assert_file_only(row, "doc.md", &supplier);
     assert!(!fixture.cwd().join("launches").exists());
 
@@ -194,7 +195,7 @@ fn a_task_with_section(key: &str, ignore_invalid: bool, places: [&str; 2]) {
         let rows = dry_rows(&fixture, &["sequence", "seq.yaml"]);
         assert_eq!(rows.len(), occurrences, "{shape}: {rows:#?}");
         for row in &rows {
-            assert_eq!(row["severity"], if ignore_invalid { "warning" } else { "error" }, "{shape}: {row:#?}");
+            assert_eq!(row["severity"], if ignore_invalid { "warn" } else { "error" }, "{shape}: {row:#?}");
             assert_file_only(row, "p.md", &format!("the task's `with.{key}`"));
             assert!(row["trail"].as_array().is_some_and(|trail| !trail.is_empty()), "{shape}: {row:#?}");
         }

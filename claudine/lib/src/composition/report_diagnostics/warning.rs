@@ -38,7 +38,8 @@ pub fn dropped_optional_diagnostic(
         format!("give `{}` a value its schema accepts, or remove it", drop.property),
     )
     .with_source(source)
-    .with_excerpt(excerpt);
+    .with_excerpt(excerpt)
+    .with_display_note(drop.message());
     use simplified_schema::{FileReferenceDiagnostic, ValidationProblemCode};
     let code = match drop.code {
         ValidationProblemCode::TypeMismatch => "parameters/invalid-type",

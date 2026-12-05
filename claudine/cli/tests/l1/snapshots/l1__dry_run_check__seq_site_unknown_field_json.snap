@@ -7,28 +7,36 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.schema.unknown_key",
+      "code": "parameters/unknown",
+      "type": "parameters",
+      "subtype": "unknown",
       "severity": "error",
-      "message": "Additional properties are not allowed ('whem' was unexpected)",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/t.yaml",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "did you mean `when`?",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "t",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "Additional properties are not allowed ('whem' was unexpected)",
+        "property": "/whem",
+        "via": "frontmatter",
+        "schema_path": "/additionalProperties",
+        "certain": false,
+        "hint": "did you mean `when`?"
+      },
+      "title": "Unknown Parameter: /whem",
+      "message": "Additional properties are not allowed ('whem' was unexpected)\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     },
     {
       "code": "dm.check.not_checked",

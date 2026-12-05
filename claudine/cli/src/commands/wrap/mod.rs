@@ -148,12 +148,18 @@ pub(crate) fn resolve_binary_path_direct(
 }
 
 fn binary_missing_error(profile: &dyn WrapperProfile) -> color_eyre::eyre::Error {
-    eyre!(
-        "cannot run wrapped {} session because '{}' is not installed or not on PATH (docs: {})",
-        profile.provider(),
-        profile.binary(),
-        profile.provider().docs_url()
-    )
+    let provider = profile.provider();
+    let binary = profile.binary();
+    let url = provider.docs_url();
+    let occurrence = crate::output::error_walker::capture_cli_error(
+        "agent/not-installed",
+        serde_json::json!({
+            "reason": format!("cannot run wrapped {provider} session because '{binary}' is not installed or not on PATH (docs: {url})"),
+            "provider":provider.as_slug(), "executable":binary, "url":url,
+        }),
+        darkmatter::user_events::EventOrigin::Environment,
+    );
+    claudine::diagnostics::user_events::CapturedOccurrence::new(occurrence).into()
 }
 
 fn bootstrap_mcp_state(repo_root: Option<&std::path::Path>) -> Result<bool> {

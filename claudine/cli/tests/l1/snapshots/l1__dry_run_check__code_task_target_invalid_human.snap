@@ -5,16 +5,21 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ■ Error (composition.task_target_invalid)
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ The sequence uses an option or target form its executable does not support.
+  ┃
   ┃ invalid `prompt:` target `./ask.md -> rows`: takes no suffix, but has an `-
   ┃ >` offset; only `sequence:` selects from a file
+  ┃
+  ┃ Remove the option or use a supported executable and target form.
+  ┃
+  ┃ Write `prompt:` as a plain file reference; select rows with `sequence:` and
+  ┃ its `-> offset` or `::operator`.
   ┃
   ┃ seq.yaml:4:13
   ┃ 4 │     prompt: ./ask.md -> rows
   ┃   │             ^
-  ┃
-  ┃ hint: Write `prompt:` as a plain file reference; select rows with
-  ┃ `sequence:` and its `-> offset` or `::operator`.
 
   ℹ not checked: provider, inputs (the task could not be read)
 

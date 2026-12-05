@@ -403,10 +403,10 @@ refuses:
 
 | Value | Example | Error code |
 | --- | --- | --- |
-| not text, or empty | `timeout: 5`, `timeout: ""`, `timeout: "{{ 1 + 1 }}"` | `composition.schema_validation` |
-| not a duration, `null`, or zero | `timeout: banana`, `timeout:`, `timeout: 0s` | `composition.lifecycle_invalid` |
-| a step timeout above the timeout | `timeout: 5m` with `step_timeout: 6m` | `composition.lifecycle_invalid` |
-| a warning not below its timeout | `timeout: 5m` with `timeout_warn: 5m` | `composition.lifecycle_invalid` |
+| not text, or empty | `timeout: 5`, `timeout: ""`, `timeout: "{{ 1 + 1 }}"` | `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` |
+| not a duration, `null`, or zero | `timeout: banana`, `timeout:`, `timeout: 0s` | the typed cause classification |
+| a step timeout above the timeout | `timeout: 5m` with `step_timeout: 6m` | the typed cause classification |
+| a warning not below its timeout | `timeout: 5m` with `timeout_warn: 5m` | the typed cause classification |
 
 Zero is invalid only in frontmatter: `CLAUDINE_TIMEOUT=0s` turns the rule off,
 and an environment value that does not parse is ignored.
@@ -1046,15 +1046,15 @@ interpolation, `with:` values, and setters), in two steps:
 
 | Value | Example | Error code |
 | --- | --- | --- |
-| a shape the schema refuses | `exit_expressions: 5`, `exit_expressions: [{ pattern: done }, 5]`, `guard_settings: { volume: { max_lines: -1 } }` | `composition.schema_validation` |
-| a rule the guards cannot use | `patterns: []`, `scope: bogus`, `pattern: "("` with `kind: regex` | `config.invalid` |
+| a shape the schema refuses | `exit_expressions: 5`, `exit_expressions: [{ pattern: done }, 5]`, `guard_settings: { volume: { max_lines: -1 } }` | `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` |
+| a rule the guards cannot use | `patterns: []`, `scope: bogus`, `pattern: "("` with `kind: regex` | `config/invalid-value` |
 
 `--dry-run` reports both, located at the field (the rule, for a schema
 problem inside the list). A value the document's own `initialize` rewrites
 is `not checked`.
 
 The same rules in a configuration file refuse every run that launches a
-provider (`config.invalid`). The user file's rules are judged even when the
+provider (`config/invalid-value`). The user file's rules are judged even when the
 repository's replace them: with `patterns: []` in `~/.claudine/config.yaml`
 and a valid list in the repository's `.claudine/config.yaml`, the run still
 refuses. `--dry-run` reports each such file once, as a configuration error

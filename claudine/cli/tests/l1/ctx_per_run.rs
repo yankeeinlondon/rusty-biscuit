@@ -816,7 +816,7 @@ fn a_transclusion_cycle_during_ctx_collection_is_the_cycle_error() {
     assert_eq!(real.code, Some(1), "{}", real.output);
     // The chain's paths wrap with the terminal; compare without layout.
     let collapsed: String = real.output.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
-    assert!(collapsed.contains("■Error(dm.transclusion.failure)") && collapsed.contains("Transclusioncycledetected"), "{}", real.output);
+    assert!(collapsed.contains("(transclude/cycle)") && collapsed.contains("Transclusioncycledetected"), "{}", real.output);
     for name in ["a.md:1", "b.md:1"] {
         assert!(collapsed.contains(name), "`{name}`\n{}", real.output);
     }
@@ -826,7 +826,7 @@ fn a_transclusion_cycle_during_ctx_collection_is_the_cycle_error() {
     let report: serde_json::Value = serde_json::from_str(&check.output).expect("one JSON envelope");
     let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{report:#}");
-    assert_eq!(diagnostics[0]["code"], "dm.transclusion.failure", "{report:#}");
+    assert_eq!(diagnostics[0]["code"], "transclude/cycle", "{report:#}");
     let message = diagnostics[0]["message"].as_str().unwrap_or_default().replace('\\', "/");
     assert!(message.contains("cycle detected"), "{message}");
     for name in ["/a.md:1", "/b.md:1"] {

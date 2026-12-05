@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,15 +8,40 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.interactive_timeout_conflict",
+      "code": "session/conflict",
+      "type": "session",
+      "subtype": "conflict",
       "severity": "error",
-      "message": "interactive mode (from frontmatter) cannot be used with --timeout",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "drop the timeout, or run it non-interactively (`--no-interactive`, or `interactive: false`)"
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [
+        {
+          "file": "/work/doc.md",
+          "line": 3,
+          "column": 1,
+          "note": "interactive: from `interactive`"
+        }
+      ],
+      "detail": {
+        "reason": "interactive mode (from frontmatter) cannot be used with --timeout",
+        "source": "frontmatter",
+        "option": "--timeout",
+        "interactive_origin": {
+          "file": "/work/doc.md",
+          "key": "interactive",
+          "line": 3,
+          "column": 1
+        },
+        "timeout_origin": {
+          "supplier": "the command line (`--timeout 30s`)"
+        },
+        "certain": true,
+        "hint": "drop the timeout, or run it non-interactively (`--no-interactive`, or `interactive: false`)"
+      },
+      "title": "Conflicting Session Settings",
+      "message": "The selected session settings cannot be used together.\n\ninteractive mode (from frontmatter) cannot be used with --timeout\n\nChoose compatible settings before starting the session."
     }
   ],
   "summary": {

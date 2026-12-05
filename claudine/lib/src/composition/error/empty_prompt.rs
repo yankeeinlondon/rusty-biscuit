@@ -61,7 +61,7 @@ impl InlinePromptInput {
     }
 }
 
-/// The compact failure used by sequence task outcomes and lifecycle `err.msg`.
+/// The compact failure used by sequence task outcomes and lifecycle `err.message`.
 pub(super) fn empty_prompt_message(
     path: &Path,
     inline_input: Option<InlinePromptInput>,

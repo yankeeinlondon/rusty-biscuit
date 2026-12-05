@@ -26,7 +26,8 @@ const EXPLICIT_INLINE_REFERENCE: &str = "./docs/unifi/access.md";
 const INLINE_SUGGESTION: &str = "homelab/docs/unifi/access.md";
 const EXPLICIT_SEQUENCE_REFERENCE: &str = "./docs/missing-sequence.md";
 const SEQUENCE_SUGGESTION: &str = "flows/missing-sequence.md";
-const DIAGNOSTIC_CODE: &str = "■ Error (composition.invalid_file_reference)";
+const DIAGNOSTIC_TITLE: &str = "■ Error: Missing File for Parameter";
+const DIAGNOSTIC_CODE: &str = "(parameters/missing-file)";
 const CONFIRMATION_PROMPT: &str = "Use this file? (Y/n)";
 const CHOOSER_HINT: &str = "Enter=Submit";
 
@@ -138,7 +139,7 @@ fn assert_explicit_no_match(body: &str, reference: &str, suggestion: &str, base_
         .chars()
         .filter(|ch| !ch.is_whitespace() && *ch != '┃')
         .collect();
-    for expected in [DIAGNOSTIC_CODE, reference, suggestion, base_dir.as_ref()] {
+    for expected in [DIAGNOSTIC_TITLE, DIAGNOSTIC_CODE, reference, suggestion, base_dir.as_ref(), "failure: no-match"] {
         let compact_expected: String = expected.chars().filter(|ch| !ch.is_whitespace()).collect();
         assert!(
             compact_body.contains(&compact_expected),

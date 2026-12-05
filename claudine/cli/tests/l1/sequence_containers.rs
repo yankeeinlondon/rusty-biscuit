@@ -76,7 +76,7 @@ ready: false
 initialize: [{ stdout: initialize }]
 start: [{ stdout: start }]
 failure:
-  - stderr: "{{ err.msg }}"
+  - stderr: "{{ err.message }}"
   - stdout: failure
   - retry:
       max_attempts: 1
@@ -204,7 +204,7 @@ fn root_resume_reports_typed_no_session_error_and_cleans_up() {
 
 #[test]
 fn body_only_steps_run_root_success_once() {
-    let (stdout, stderr, code) = run("sequence.md", "---\nsuccess: [{ stdout: root-success }]\nfailure: [{ stderr: \"{{ err.msg }}\" }]\nfinalize: [{ stdout: root-cleanup }]\nsequence: [first, second]\n---\nBody for {{ seq.name }}.\n");
+    let (stdout, stderr, code) = run("sequence.md", "---\nsuccess: [{ stdout: root-success }]\nfailure: [{ stderr: \"{{ err.message }}\" }]\nfinalize: [{ stdout: root-cleanup }]\nsequence: [first, second]\n---\nBody for {{ seq.name }}.\n");
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     assert_eq!(stdout.matches("root-success").count(), 1, "{stdout}");
     assert_eq!(stdout.matches("root-cleanup").count(), 1, "{stdout}");

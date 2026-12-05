@@ -7,18 +7,26 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.provider_unknown",
+      "code": "agent/unknown",
+      "type": "agent",
+      "subtype": "unknown",
       "severity": "error",
-      "message": "`nosuch` (doc.md agent) is not a known provider; a non-interactive run fails here",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "use one of: claude, codex, gemini, goose, kimi, opencode, qwen, kilo, pi, antigravity",
-      "notes": [
-        "1. doc.md agent  `nosuch`: not a known provider"
-      ]
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "`nosuch` (doc.md agent) is not a known provider; a non-interactive run fails here",
+        "consequence": "a non-interactive run fails here",
+        "certain": false,
+        "hint": "use one of: claude, codex, gemini, goose, kimi, opencode, qwen, kilo, pi, antigravity",
+        "notes": [
+          "1. doc.md agent  `nosuch`: not a known provider"
+        ]
+      },
+      "title": "Unknown Agent Selection",
+      "message": "The requested agent or model is not recognized.\n\n\\`nosuch\\` (doc.md agent) is not a known provider; a non-interactive run fails here\n\nCheck its spelling against the available provider selections."
     },
     {
       "code": "dm.check.not_checked",

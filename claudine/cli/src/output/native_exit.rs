@@ -27,10 +27,6 @@ pub(crate) struct NativeExit {
     pub(crate) termination: ProcessTermination,
     pub(crate) stdout: Option<StreamTail>,
     pub(crate) stderr: Option<StreamTail>,
-    /// A failure headline already shown for this exit (the composition
-    /// path's per-attempt failure status). A diagnostic line it contains is
-    /// not repeated.
-    pub(crate) shown_headline: Option<String>,
 }
 
 impl NativeExit {
@@ -41,14 +37,7 @@ impl NativeExit {
             termination,
             stdout: None,
             stderr: None,
-            shown_headline: None,
         }
-    }
-
-    /// Record a failure headline the user has already seen.
-    pub(crate) fn with_shown_headline(mut self, headline: &str) -> Self {
-        self.shown_headline = Some(headline.to_string());
-        self
     }
 
     /// Attach stdout, keeping its last [`EXIT_STDOUT_TAIL_LINES`] lines.
@@ -98,7 +87,6 @@ impl std::fmt::Debug for NativeExit {
             .field("termination", &self.termination)
             .field("stdout", &self.stdout)
             .field("stderr", &self.stderr)
-            .field("shown_headline", &self.shown_headline.as_ref().map(String::len))
             .finish()
     }
 }

@@ -62,12 +62,12 @@ A task can name one executable.
 Markdown state rows use the document's body, document-level `prompt:`,
 `prologue:`, or `epilogue:`. An empty sequence still needs an authored
 action. A row or template containing a key such as `shell:` or `prompt:`
-is refused with `composition.markdown_row_action`, including a null-valued
+is refused with `sequence/not-allowed`, including a null-valued
 key. Claudine checks authored inline rows before lifecycle entry and
 checks computed rows during preflight after `initialize`.
 
 Other task keys (each executable accepts only its own, and any other is
-`composition.task_option_invalid`; see the options table in
+`sequence/not-allowed`; see the options table in
 `claudine/docs/topics/flow-control/sequences.md`):
 - `name`;
 - `when` (false means the task is skipped, not failed);
@@ -80,9 +80,9 @@ Other task keys (each executable accepts only its own, and any other is
   it targets a compose or inline-compose document).
 
 A `compose:` or `inline-compose:` target must be that class of document,
-or the task is `composition.operation_mismatch`. A `compose:`,
+or the task is `sequence/invalid-type`. A `compose:`,
 `inline-compose:`, or `prompt:` target is a plain file reference: a `->` or
-`::` suffix is `composition.task_target_invalid`.
+`::` suffix is `sequence/not-allowed`.
 
 A relative path in a task (`prompt: ./draft.md`, `task:`, `sequence:`,
 `group:`, and a `with:` value the prompt types as a file) resolves from the
@@ -149,10 +149,10 @@ sequence:
   call a function with an effect.
 - Claudine refuses a bad step (null, wrong type, missing name, a reserved or
   removed key) with its own error before any template runs. After that the
-  list renderer's codes apply: `dm.list.invalid_name` (blank name),
-  `dm.list.template_expression`, `dm.list.template_shell`,
-  `dm.list.invalid_declaration` (a `$state` that does not resolve), and
-  `dm.list.state` (a finished step `$state` refuses).
+  list renderer's codes apply: `list/empty`, `list/invalid-type`, `list/missing` (blank name),
+  `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown`, `list/not-allowed`,
+  `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown` (a `$state` that does not resolve), and
+  `list/invalid-type`, `list/invalid-value` (a finished step `$state` refuses).
 - Templates are filled once, when the task graph is built. Writes from the
   root's `initialize` are seen, later writes and on-disk edits are not.
 - For a child sequence call, `template:` reads the folded child inputs from
@@ -207,7 +207,7 @@ Darkmatter's list renderer: each rendered row (string shorthand, `template:`
 defaults, `$state`, and `$schema` applied) becomes a step. The list's
 templates read the referencing document's prepared values, except the keys
 its schema isolates. The list is data: it brings no lifecycle events and no
-`sequence:` of its own (a stray one is `dm.list.invalid_root`).
+`sequence:` of its own (a stray one is `list/invalid-type`, `list/missing`, `list/unknown`).
 
 - Moving states from an inline list into a `kind: list` file gives the
   same steps with the same prepared inputs.
@@ -228,7 +228,7 @@ its schema isolates. The list is data: it brings no lifecycle events and no
   returns rendered rows only once Claudine's format 4 registration is installed (format 3:
   the mapping as written). Rows keep `prompt`, `with`, … as values and get
   no run state; a `$state` requiring `sequence_id`, `run_id`, `previous`,
-  `next`, or `outputs` fails the read (`dm.list.state`,
+  `next`, or `outputs` fails the read (`list/invalid-type`, `list/invalid-value`,
   `err.detail.reason == 'execution_only'`).
 - Upgrade order: install the new `md` and `dmls` first, then run
   `claudine registrations publish` (Claudine's `just install` runs it). A
@@ -236,13 +236,13 @@ its schema isolates. The list is data: it brings no lifecycle events and no
   (`unsupported host registration format version 4`), so they lose
   Claudine's schemas until upgraded. `claudine setup` and `doctor --fix`
   keep the installed format; a fresh home gets format 3.
-- A failure keeps its `dm.list.*` code (`dm.list.requirement`,
-  `dm.list.reserved_field`, …). The list is rendered before any task
+- A failure keeps its classification, such as `list/invalid-type`,
+  `list/invalid-value`, or `list/not-allowed`. The list is rendered before any task
   starts, so the root's `blocked` handler (never `failure`) matches
-  `err.code == 'dm.list.requirement'`. A dry run reports every bad row at
+  `(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')`. A dry run reports every bad row at
   its row.
 - `claudine sequence ./roster.yaml` reports
-  `composition.list_not_runnable`. A YAML task targeting the whole list
+  `sequence/not-allowed`. A YAML task targeting the whole list
   reports the same code. See `darkmatter/docs/topics/list-documents.md`
   and `darkmatter/docs/topics/loading-data.md` for rendering rules.
 
@@ -306,8 +306,8 @@ Keep `seq`, `group`, `loop`, and generated or declaration keys out of `with`.
 When the graph knows an agent is missing or invalid, it refuses the run
 before the first task in headless or `--silent` mode. If selection
 relies on an earlier conditional agent write or a path that resolves
-only at launch, the dry run can report `composition.agent_conditional_set`
-or `composition.agent_unverifiable_target`.
+only at launch, the dry run can report `parameters/invalid-value`
+or `parameters/invalid-type`.
 
 ## Previewing
 
@@ -318,12 +318,12 @@ claudine sequence workflow.yaml --dry-run --json   # one JSON report on stdout
 
 A dry run runs nothing: no provider, `shell:`/`side_effect:` task, `$(…)`
 expansion, lifecycle event, loop pass, or question. It reads the whole tree
-and reports every problem under its task (`composition.provider_unresolved`,
-`composition.no_executable`, a missing `prompt:` file, a missing input, a
-file with no `sequence` key (`composition.sequence_undefined`, which a real run
+and reports every problem under its task (`agent/missing`,
+`sequence/missing`, a missing `prompt:` file, a missing input, a
+file with no `sequence` key (`sequence/missing`, which a real run
 refuses too), provider switches before `--` the chosen provider cannot take
-(`composition.provider_tail_mismatch`), a command the built-in blacklist
-refuses (`composition.shell_approval`), …),
+(`agent/unsupported`), a command the built-in blacklist
+refuses (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`), …),
 then exits `2` for errors, `1` for warnings alone, or `0` for a clean or informational report. On a terminal a
 choice the run would ask about is a warning; without one it is an error.
 When the task list is unavailable, the dry run reports the walk as unchecked
@@ -343,7 +343,7 @@ If an admitted `prompt:` task also registers that document for inline
 composition, the shared document's body steps use inline composition too.
 An optional `$schema` value that fails its schema is graded as the run
 treats it: the sequence's own values and a root body step drop it with a
-warning (`composition.optional_dropped`), while a `prompt:` task's document
+warning (`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable`), while a `prompt:` task's document
 refuses it (the schema's error).
 The JSON `models` array reports each predicted task name, provider,
 model and selection source. A refused command line (`--json` without
@@ -378,14 +378,14 @@ already states the failure that stopped the run. The handler still receives
 the original typed `err.*`, including its cause. A document problem during a
 task uses the same entry renderer; provider failures retain their own output.
 For example, a missing required input is a
-`■ Error (composition.missing_properties)` entry under its task, while
+`■ Error (parameters/missing)` entry under its task, while
 `--dry-run --json` keeps that record in the `diagnostics` array.
 
 ## Removed spellings
 
 | Removed | Use instead |
 |---|---|
-| `kind: sequence` + `list:` | `sequence:` to run the steps, or `kind: list` for a data list (refused at `list:` with `dm.list.invalid_root`, reason `wrong_rows_key`) |
+| `kind: sequence` + `list:` | `sequence:` to run the steps, or `kind: list` for a data list (refused at `list:` with `list/invalid-type`, `list/missing`, `list/unknown`, reason `wrong_rows_key`) |
 | `execution:` on a task or group (`serial` or `parallel`) | omit it; a nested `sequence:` for ordered work |
 | sequence `fail_fast:`, `--fail-fast` | `fail_fast` on a group object, or lifecycle handlers |
 | task `fail_fast:` | `fail_fast` on a `group:` object |

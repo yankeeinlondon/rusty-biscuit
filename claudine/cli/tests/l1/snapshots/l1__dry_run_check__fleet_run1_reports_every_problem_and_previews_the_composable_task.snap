@@ -5,54 +5,70 @@ expression: run.stderr
 Dry run of renderers/_fleet.yaml (no commands run)
 
 task find (sequence[0])
-  ■ Warning (composition.selection_key_as_data)
+  ■ Warning: Invalid Value for Parameter: agent (parameters/invalid-value)
+    [TIME]
   ┃ `agent: opencode` is step data (read as `seq.agent`), not the task's
   ┃ provider
+  ┃
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
+  ┃
+  ┃ to choose the provider, set `agent:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`
   ┃
   ┃ renderers/_fleet.yaml:5:7
   ┃ 5 │       agent: opencode
   ┃   │       ^
-  ┃
-  ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
-  ┃ a fallback in `default-values:`
 
-  ■ Warning (composition.selection_key_as_data)
+  ■ Warning: Invalid Value for Parameter: model (parameters/invalid-value)
+    [TIME]
   ┃ `model: gemini/neon` is step data (read as `seq.model`), not the task's
   ┃ model
+  ┃
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
+  ┃
+  ┃ to choose the model, set `model:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`
   ┃
   ┃ renderers/_fleet.yaml:6:7
   ┃ 6 │       model: gemini/neon
   ┃   │       ^
-  ┃
-  ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
-  ┃ fallback in `default-values:`
 
-  ■ Error (composition.provider_unresolved)
+  ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
+  ┃ An agent or required model has not been selected.
+  ┃
   ┃ no provider for this task; a non-interactive run fails here
   ┃
+  ┃ Select an available agent and any model it requires before running the
+  ┃ document.
+  ┃
+  ┃ set `agent:` to an installed provider in the task's `with:`, or run with `--
+  ┃ provider <provider>`
   ┃ 1. agent= setter                not given
   ┃ 2. with.agent                   not set (see `agent:` above)
   ┃ 3. _find.md frontmatter agent   not set
   ┃ 4. enclosing frontmatter agent  not set
   ┃ 5. _fleet.yaml agent            not set
-  ┃
-  ┃ hint: set `agent:` to an installed provider in the task's `with:`, or run
-  ┃ with `--provider <provider>`
 
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
-  ■ Error (composition.no_executable)
+  ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃ A required sequence declaration, name, or executable is missing.
+  ┃
   ┃ this task has no executable, so it would compose the body of
   ┃ renderers/_fleet.yaml, and a YAML file has no body
+  ┃
+  ┃ Supply the indicated key before running the sequence.
+  ┃
+  ┃ add an executable that names a document: a compose file (`compose:
+  ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),
+  ┃ or a prompt file (`prompt: ./metadata.md`)
   ┃
   ┃ renderers/_fleet.yaml:10:7
   ┃ 10 │     - name: metadata
   ┃    │       ^
-  ┃
-  ┃ hint: add an executable that names a document: a compose file (`compose:
-  ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),
-  ┃ or a prompt file (`prompt: ./metadata.md`)
 
   ℹ not checked: provider, inputs (no executable)
 

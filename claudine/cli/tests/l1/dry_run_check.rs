@@ -23,12 +23,10 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Run {
     Run {
         status: output.status,
         stdout: strip_ansi(&String::from_utf8_lossy(&output.stdout)),
-        stderr: strip_ansi(&String::from_utf8_lossy(&output.stderr)),
+        stderr: crate::common::stable_entry_times(&strip_ansi(&String::from_utf8_lossy(&output.stderr))),
     }
 }
 
-/// `text` with each run of whitespace as one space, so a wrapped row reads as
-/// one line.
 /// The report's words on one line, without the entry gutter (`┃`), so an
 /// expectation reads across wrapped and evidence lines alike.
 fn prose(text: &str) -> String {
@@ -72,16 +70,39 @@ fn install_provider_binary(fixture: &CliProcessFixture, binary: &str) {
 fn portable(value: &mut Value, launch: &[String]) {
     match value {
         Value::String(text) => {
-            let mut normalized = text.replace('\\', "/");
+            let mut normalized = text.clone();
             for prefix in launch {
-                normalized = normalized.replace(prefix.as_str(), "/work");
+                for spelling in [prefix.replace('/', "\\\\"), prefix.replace('/', "\\"), prefix.clone()] {
+                    normalized = normalized.replace(&spelling, "/work");
+                }
             }
-            *text = normalized;
+            *text = normalized.replace("/work\\\\", "/work/").replace("/work\\", "/work/");
         }
         Value::Array(items) => items.iter_mut().for_each(|item| portable(item, launch)),
-        Value::Object(map) => map.values_mut().for_each(|item| portable(item, launch)),
+        Value::Object(map) => {
+            if map.contains_key("at") { map.insert("at".into(), Value::String("[TIME]".into())); }
+            map.values_mut().for_each(|item| portable(item, launch));
+            if let Some(Value::String(path)) = map.get_mut("path")
+                && path.starts_with("/work/")
+            {
+                *path = path.replace("\\\\", "/").replace('\\', "/");
+            }
+        },
         _ => {}
     }
+}
+
+#[test]
+fn portable_snapshot_retains_all_fixture_path_components() {
+    let mut detail = serde_json::json!({
+        "path": r"C:\fixture\.claude\settings.json",
+        "related": {"path": r"C:/fixture/.goose\config.yaml"},
+        "reason": r"the value used a literal backslash: \name",
+    });
+    portable(&mut detail, &["C:/fixture".into()]);
+    assert_eq!(detail["path"], "/work/.claude/settings.json");
+    assert_eq!(detail["related"]["path"], "/work/.goose/config.yaml");
+    assert_eq!(detail["reason"], r"the value used a literal backslash: \name");
 }
 
 fn launch_spellings(fixture: &CliProcessFixture) -> Vec<String> {
@@ -239,7 +260,7 @@ mod compose_checks_the_provider_and_its_model_requirement {
             .unwrap();
         let stderr = strip_ansi(&String::from_utf8_lossy(&model.stderr));
         assert_eq!(model.status.code(), Some(2), "stderr:\n{stderr}");
-        assert!(stderr.contains("OpenCode needs a model in a non-interactive run"), "stderr:\n{stderr}");
+        assert!(prose(&stderr).contains("(agent/missing)") && prose(&stderr).contains("OpenCode needs a model in a non-interactive run"), "stderr:\n{stderr}");
     }
 }
 
@@ -254,7 +275,7 @@ fn a_transcluded_part_that_does_not_parse_stops_the_run_before_it_composes() {
     fs::write(fixture.cwd().join("part.md"), "---\ntitle: [unclosed\n---\npart text\n").unwrap();
     let human = run(&fixture, &["compose", "doc.md", "--dry-run"]);
     assert_eq!(human.status.code(), Some(2), "stderr:\n{}", human.stderr);
-    assert!(prose(&human.stderr).contains("Failed to parse frontmatter in"), "stderr:\n{}", human.stderr);
+    assert!(prose(&human.stderr).contains("(frontmatter/malformed)") && human.stderr.contains("part.md"), "stderr:\n{}", human.stderr);
     assert!(human.stderr.contains("Dry run found 1 error and 0 warnings"), "stderr:\n{}", human.stderr);
 
     let json = run(&fixture, &["compose", "doc.md", "--dry-run", "--json"]);
@@ -263,13 +284,13 @@ fn a_transcluded_part_that_does_not_parse_stops_the_run_before_it_composes() {
     let diagnostics = envelope["diagnostics"].as_array().unwrap();
     assert_eq!(diagnostics.len(), 1, "{}", json.stdout);
     assert_eq!(diagnostics[0]["severity"], "error", "{}", json.stdout);
-    assert_eq!(diagnostics[0]["code"], "dm.frontmatter.yaml_parse", "{}", json.stdout);
-    assert!(diagnostics[0]["source"]["file"].as_str().unwrap().ends_with("part.md"), "{}", json.stdout);
-    assert_eq!((&diagnostics[0]["source"]["line"], &diagnostics[0]["source"]["column"]), (&Value::from(3), &Value::from(1)), "{}", json.stdout);
+    assert_eq!(diagnostics[0]["code"], "frontmatter/malformed", "{}", json.stdout);
+    assert!(diagnostics[0]["location"]["file"].as_str().unwrap().ends_with("part.md"), "{}", json.stdout);
+    assert_eq!((&diagnostics[0]["location"]["line"], &diagnostics[0]["location"]["column"]), (&Value::from(3), &Value::from(1)), "{}", json.stdout);
 
     let real = run(&fixture, &["compose", "doc.md"]);
     assert_eq!(real.status.code(), Some(1), "stderr:\n{}", real.stderr);
-    assert!(real.stderr.contains("■ Error (dm.frontmatter.yaml_parse)"), "stderr:\n{}", real.stderr);
+    assert!(real.stderr.contains("■ Error:") && real.stderr.contains("(frontmatter/malformed)"), "stderr:\n{}", real.stderr);
 }
 
 /// The control of [`a_transcluded_part_that_does_not_parse_stops_the_run_before_it_composes`]: a
@@ -312,7 +333,7 @@ fn a_missing_root_document_is_a_finding() {
     let run = run(&fixture, &["sequence", "nope.md", "--dry-run", "--json"]);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
     let envelope: Value = serde_json::from_str(&run.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "dm.reference.missing_document");
+    assert_eq!(envelope["diagnostics"][0]["code"], "parameters/missing-file");
     assert_eq!(envelope["outcome"], "failure");
     assert_eq!(unchecked_rows(&envelope).len(), 1, "{envelope:#}");
     assert!(unchecked_rows(&envelope)[0]["message"].as_str().unwrap().starts_with("not checked: tasks ("));
@@ -414,15 +435,18 @@ fn malformed_sources_leave_the_healthy_task_previewable() {
     let human = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     let stderr = prose(&human.stderr);
     assert_eq!(human.status.code(), Some(2), "stderr:\n{}", human.stderr);
+    assert_eq!(stderr.matches("(frontmatter/malformed)").count(), 4, "{}", human.stderr);
+    assert!(!stderr.contains("(internal/bug)"), "{}", human.stderr);
     // Each parser's coordinate is the row's location, in the file's frame
     // (`child.md`'s frontmatter starts on line 2).
     for expected in [
-        "is not valid YAML: YAML parse error: sequence[0]: duplicate entry with key \"name\" at line 3 column 5 child.yaml:3:5",
+        "is not valid YAML: YAML parse error: sequence[0]: duplicate entry with key \"name\" at line 3 column 5",
+        "child.yaml:3:5",
         "is not valid JSON: JSON5 parse error",
-        "line 1 column 15 (char 14) rows.json5:1:15",
+        "line 1 column 15 (char 14)",
+        "rows.json5:1:15",
         "repeats a key: line 3: duplicate key `name`",
         "rows.jsonl:3:23",
-        "child.md: Failed to parse frontmatter",
         "child.md:4:5",
         "Previewed 1 of 2 tasks.",
     ] {
@@ -444,7 +468,7 @@ fn malformed_sources_keep_their_loader_coordinates_in_json() {
         .iter()
         .filter(|diagnostic| diagnostic["severity"] == "error")
         .map(|diagnostic| {
-            let source = &diagnostic["source"];
+            let source = &diagnostic["location"];
             let file = source["file"].as_str().unwrap().rsplit(['/', '\\']).next().unwrap().to_string();
             (file, source["line"].clone(), source["column"].clone())
         })
@@ -479,7 +503,7 @@ fn a_malformed_executable_reference_is_located_at_its_value() {
         .unwrap()
         .iter()
         .filter(|diagnostic| diagnostic["severity"] == "error")
-        .map(|diagnostic| (diagnostic["source"]["line"].clone(), diagnostic["source"]["column"].clone()))
+        .map(|diagnostic| (diagnostic["location"]["line"].clone(), diagnostic["location"]["column"].clone()))
         .collect();
     let expected: Vec<(Value, Value)> =
         [(5, 13), (7, 13), (9, 11), (11, 12), (13, 15)].into_iter().map(|(line, column)| (line.into(), column.into())).collect();
@@ -501,20 +525,20 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
 
     #[test]
     fn formal() {
-        assert_route("formal", "sequence: ./child.yaml\n", "sequence[1]", Some("`prompt` child.yaml:5:5 hint:"));
+        assert_route("formal", "sequence: ./child.yaml\n", "sequence[1]", Some("child.yaml:5:5"));
     }
 
     // A selected data row resolves from the root, and is located in the
     // data file that wrote it.
     #[test]
     fn data() {
-        assert_route("data", "sequence: ./rows.yaml\n", "[1]", Some("`prompt` rows.yaml:3:3 hint:"));
+        assert_route("data", "sequence: ./rows.yaml\n", "[1]", Some("rows.yaml:3:3"));
     }
 
     // Rows an expression computed have no proven place of their own.
     #[test]
     fn expression() {
-        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", Some("`prompt` seq.yaml hint:"));
+        assert_route("expression", &format!("sequence: \"{{{{ rows }}}}\"\n{}", under("rows")), "sequence", Some("seq.yaml"));
     }
 
     fn assert_route(route: &str, root: &str, property: &str, at: Option<&str>) {
@@ -531,9 +555,14 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
         for expected in [
             format!("task two ({property})"),
             "this task names more than one executable: `shell`, `prompt`".to_string(),
+            "Keep the intended executable action for this step.".to_string(),
+            "keep exactly one executable per task, and move the others into their own tasks".to_string(),
             "Previewed 2 of 3 tasks.".to_string(),
         ].into_iter().chain(at.map(str::to_string)) {
             assert!(stderr.contains(&expected), "{route}: {expected:?} in stderr:\n{}", run.stderr);
+        }
+        if route == "expression" {
+            assert!(!stderr.contains("seq.yaml:"), "{route} invented coordinates:\n{}", run.stderr);
         }
         assert!(run.stdout.contains("first prompt") && run.stdout.contains("third prompt"), "{route} stdout:\n{}", run.stdout);
         assert!(!fixture.cwd().join("marker").exists(), "a dry run runs no command");
@@ -542,7 +571,7 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
 
 /// Each occurrence of a referenced sequence is its own subject, labeled by
 /// the task that references it, and a missing required input is one
-/// `composition.missing_properties` row under its task.
+/// `parameters/missing` row under its task.
 #[test]
 fn nested_occurrences_and_missing_inputs_are_reported_under_their_task() {
     let fixture = CliProcessFixture::named("dry-run-occurrences");
@@ -559,11 +588,11 @@ fn nested_occurrences_and_missing_inputs_are_reported_under_their_task() {
     let report: Value = serde_json::from_str(&run.stdout).unwrap();
     let diagnostics = report["diagnostics"].as_array().unwrap();
     let trail = |diagnostic: &Value| -> Vec<String> {
-        diagnostic["trail"].as_array().unwrap().iter().map(|frame| format!("{} {}", frame["host"].as_str().unwrap(), frame["label"].as_str().unwrap())).collect()
+        diagnostic["trail"].as_array().unwrap().iter().map(|frame| format!("{} {}", frame["frame"].as_str().unwrap(), frame["label"].as_str().unwrap())).collect()
     };
-    let missing: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "dm.reference.missing_document").map(trail).collect();
+    let missing: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "sequence/missing-file").map(trail).collect();
     assert_eq!(missing, [["sequence first", "task inner"], ["sequence again", "task inner"]], "one finding per occurrence:\n{}", run.stdout);
-    let inputs: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "composition.missing_properties").map(trail).collect();
+    let inputs: Vec<_> = diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "parameters/missing").map(trail).collect();
     assert_eq!(inputs, [["task need"]], "{}", run.stdout);
 }
 
@@ -614,21 +643,28 @@ fn a_setter_naming_a_declaration_is_a_finding() {
 #[test]
 fn unreadable_arguments_leave_the_document_not_checked() {
     let fixture = CliProcessFixture::named("dry-run-unreadable-arguments");
-    fs::write(fixture.cwd().join("seq.yaml"), "sequence:\n  - name: run\n    shell: just test\n").unwrap();
+    fs::write(fixture.cwd().join("seq.yaml"), "sequence:\n  - name: run\n    shell: touch marker\n").unwrap();
     let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json", "--set", "[1]"]);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
     let envelope: Value = serde_json::from_str(&run.stdout).unwrap();
     let rows = envelope["diagnostics"].as_array().unwrap();
     let codes: Vec<&str> = rows.iter().map(|row| row["code"].as_str().unwrap()).collect();
-    assert_eq!(codes, ["composition.invalid_arguments", "dm.check.not_checked"], "{envelope:#}");
-    assert!(rows[1]["message"].as_str().unwrap().contains("document"), "{envelope:#}");
+    assert_eq!(codes, ["command/invalid-type", "dm.check.not_checked"], "{envelope:#}");
+    assert_eq!(rows[0]["origin"], "caller", "{envelope:#}");
+    assert_eq!(rows[0]["detail"]["option"], "--set", "{envelope:#}");
+    assert_eq!(rows[0]["detail"]["expected_type"], "object", "{envelope:#}");
+    assert_eq!(rows[0]["detail"]["actual_type"], "array", "{envelope:#}");
+    assert_eq!(rows[1]["message"], "not checked: document (the caller's arguments could not be read)", "{envelope:#}");
+    assert!(!fixture.cwd().join("marker").exists(), "unreadable arguments must not launch a task");
 
     let control = self::run(&fixture, &["sequence", "seq.yaml", "--dry-run", "--json", "--set", "{\"x\": 1}"]);
+    assert_eq!(control.status.code(), Some(0), "stderr:\n{}", control.stderr);
+    assert!(control.stderr.is_empty(), "stderr:\n{}", control.stderr);
     let envelope: Value = serde_json::from_str(&control.stdout).unwrap();
-    assert!(
-        envelope["diagnostics"].as_array().unwrap().iter().all(|row| row["code"] != "composition.invalid_arguments"),
-        "{envelope:#}"
-    );
+    let [row] = envelope["diagnostics"].as_array().unwrap().as_slice() else { panic!("{envelope:#}") };
+    assert_eq!(row["code"], "dm.check.not_checked", "{envelope:#}");
+    assert_eq!(row["message"], "not checked: command (a dry run runs no commands)", "{envelope:#}");
+    assert!(!fixture.cwd().join("marker").exists(), "a dry run runs no command");
 }
 
 /// Every file under `dir`, relative to it, sorted.
@@ -719,7 +755,9 @@ fn a_nested_task_previews_with_values_known_at_launch_and_marks_a_missing_input(
     let missing = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     assert_eq!(missing.status.code(), Some(2), "stdout:\n{}", missing.stdout);
     let report = prose(&missing.stderr);
+    assert_eq!(report.matches("(parameters/missing)").count(), 1, "{report}");
     assert_eq!(report.matches("`spec` (string) is required and has no value").count(), 1, "{report}");
+    assert!(report.contains("pass `spec=<value>` after the file, or give it a default"), "{report}");
     assert!(report.contains("not checked: input `plan` (a `with:` value is known only when the task runs)"), "{report}");
     assert_eq!(
         missing.stdout.trim(),
@@ -781,7 +819,7 @@ fn run_without_model_env(fixture: &CliProcessFixture, args: &[&str]) -> Run {
     Run {
         status: output.status,
         stdout: strip_ansi(&String::from_utf8_lossy(&output.stdout)),
-        stderr: strip_ansi(&String::from_utf8_lossy(&output.stderr)),
+        stderr: crate::common::stable_entry_times(&strip_ansi(&String::from_utf8_lossy(&output.stderr))),
     }
 }
 
@@ -815,7 +853,10 @@ fn assert_code_fixture(code: &str, kind: &str) {
     args.extend(["--dry-run", "--json"]);
     let run = run_without_model_env(&fixture, &args);
     let envelope: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|_| panic!("{full} {kind}: {}", run.stdout));
-    let found = envelope["diagnostics"].as_array().unwrap().iter().any(|diagnostic| diagnostic["code"] == full.as_str());
+    let replacement = darkmatter::user_events::migration::replacement(&full);
+    let found = envelope["diagnostics"].as_array().unwrap().iter().any(|diagnostic| {
+        diagnostic["code"] == full.as_str() || replacement.is_some_and(|mapping| mapping.classifications.iter().any(|code| diagnostic["code"] == *code))
+    });
     assert_eq!(found, expected, "{full} {kind}:\n{}", run.stdout);
     if !expected {
         assert_eq!(run.status.code(), Some(0), "{full} control is clean:\n{}", run.stdout);
@@ -825,7 +866,7 @@ fn assert_code_fixture(code: &str, kind: &str) {
     portable(&mut envelope, &launch_spellings(&fixture));
     insta::assert_json_snapshot!(format!("code_{code}_json"), envelope);
     let human = run_without_model_env(&fixture, &line.split_whitespace().chain(["--dry-run"]).collect::<Vec<_>>());
-    insta::assert_snapshot!(format!("code_{code}_human"), human.stderr);
+    insta::assert_snapshot!(format!("code_{code}_human"), portable_text(&fixture, &human.stderr));
 }
 
 /// An explicit `compose:` checks its target's class through the real
@@ -844,7 +885,7 @@ fn a_compose_task_names_an_inline_compose_document_as_an_error() {
     assert_eq!(refused.status.code(), Some(2), "{}", refused.stdout);
     let envelope: Value = serde_json::from_str(&refused.stdout).unwrap();
     let rows: Vec<&Value> = envelope["diagnostics"].as_array().unwrap().iter()
-        .filter(|row| row["code"] == "composition.operation_mismatch").collect();
+        .filter(|row| row["code"] == "sequence/invalid-type").collect();
     assert_eq!(rows.len(), 1, "{}", refused.stdout);
     assert_eq!(rows[0]["severity"], "error");
     assert!(rows[0]["message"].as_str().unwrap().contains("an inline-compose document"), "{}", rows[0]);
@@ -859,30 +900,56 @@ fn a_compose_task_names_an_inline_compose_document_as_an_error() {
 /// its control, plus guards that the list equals the registry's scope and
 /// that every fixture directory and snapshot has its code.
 mod codes {
-    /// Every error or warning row of every pinned dry-run JSON report
-    /// carries its fix: a dry run never publishes an actionable row
-    /// without `hint`.
+    /// Pinned reports publish active events or explicitly retained routine rows.
+    /// Each actionable event carries its input-specific guidance into the human report.
     #[test]
-    fn every_pinned_error_and_warning_row_has_a_hint() {
+    fn every_pinned_row_uses_the_active_or_routine_contract() {
         let dir = biscuit_test_harness::manifest_dir!().join("tests/l1/snapshots");
         let mut rows = 0;
+        let mut actionable = 0;
         for entry in std::fs::read_dir(&dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_string_lossy().to_string();
-            if !(name.starts_with("l1__dry_run") && name.contains("json") && name.ends_with(".snap")) {
-                continue;
-            }
+            if !(name.starts_with("l1__dry_run") && name.contains("json") && name.ends_with(".snap")) { continue; }
             let text = std::fs::read_to_string(&path).unwrap();
             let body = text.splitn(3, "---").nth(2).unwrap_or_else(|| panic!("{name}: no snapshot body"));
             let report: serde_json::Value = serde_json::from_str(body).unwrap_or_else(|error| panic!("{name}: {error}"));
+            // The malformed YAML test asserts the same guidance on its live human output.
+            let human = (name != "l1__dry_run_check__seq_site_yaml_json.snap").then(|| {
+                let human_path = path.with_file_name(name.replace("_json.snap", "_human.snap"));
+                let text = std::fs::read_to_string(&human_path).unwrap_or_else(|error| panic!("{}: {error}", human_path.display()));
+                let body = text.splitn(3, "---").nth(2).unwrap_or_else(|| panic!("{name}: no human snapshot body"));
+                super::prose(body).replace(' ', "")
+            });
             for row in report["diagnostics"].as_array().into_iter().flatten() {
-                if matches!(row["severity"].as_str(), Some("error" | "warning")) {
-                    rows += 1;
-                    assert!(row["hint"].as_str().is_some_and(|hint| !hint.is_empty()), "{name}: a row without its fix: {row:#}");
+                rows += 1;
+                let code = row["code"].as_str().unwrap();
+                if code.parse::<darkmatter::user_events::Classification>().is_ok() {
+                    assert!(row["title"].as_str().is_some_and(|text| !text.is_empty()), "{name}: {row:#}");
+                    assert!(row["message"].as_str().is_some_and(|text| !text.is_empty()), "{name}: {row:#}");
+                    assert!(row["at"].is_string(), "{name}: {row:#}");
+                    assert!(row.get("hint").is_none(), "{name}: retired field: {row:#}");
+                    assert!(row["detail"].get("context").is_none(), "{name}: undeclared detail context: {row:#}");
+                    let severity = row["severity"].as_str().unwrap();
+                    assert!(matches!(severity, "error" | "warn" | "info" | "debug"), "{name}: {row:#}");
+                    if matches!(severity, "error" | "warn") {
+                        actionable += 1;
+                        let hint = row["detail"]["hint"].as_str().filter(|hint| !hint.trim().is_empty())
+                            .unwrap_or_else(|| panic!("{name}: no input-specific guidance: {row:#}"));
+                        if let Some(human) = &human {
+                            // Some terminals wrap mid-word (for example, `--provider`).
+                            let words: String = hint.chars().filter(|c| !c.is_whitespace()).collect();
+                            assert!(human.contains(&words), "{name}: human report omitted {hint:?}");
+                        }
+                    }
+                } else {
+                    assert!(darkmatter::user_events::migration::replacement(code).is_some_and(|mapping| mapping.routine.is_some()),
+                        "{name}: classified diagnostic leaked its retired contract: {row:#}");
                 }
             }
         }
         assert!(rows > 0, "no pinned rows were read from {}", dir.display());
+        assert!(actionable > 0, "no actionable rows were read from {}", dir.display());
     }
 
     macro_rules! code_fixtures {
@@ -1134,10 +1201,10 @@ fn an_invalid_configuration_is_reported_and_the_check_goes_on() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("config.")))
+        .find(|diagnostic| diagnostic["code"].as_str().is_some_and(|code| code.starts_with("config/")))
         .unwrap_or_else(|| panic!("no configuration finding: {}", json.stdout));
     assert_eq!(finding["severity"], "error");
-    assert!(finding["source"]["file"].as_str().unwrap().ends_with("config.yaml"), "{finding}");
+    assert!(finding["location"]["file"].as_str().unwrap().ends_with("config.yaml"), "{finding}");
     assert_eq!(fs::read_to_string(&config).unwrap(), "not_a_setting: 1\n");
 }
 
@@ -1304,7 +1371,7 @@ fn portable_text(fixture: &CliProcessFixture, text: &str) -> String {
     value.as_str().unwrap().to_string()
 }
 
-/// The error rows of an envelope, as `(code, message, hint)`.
+/// The error rows as `(code, retained reason, hint)`, with routine text as a fallback.
 fn error_rows(envelope: &Value) -> Vec<(String, String, Option<String>)> {
     envelope["diagnostics"]
         .as_array()
@@ -1314,8 +1381,8 @@ fn error_rows(envelope: &Value) -> Vec<(String, String, Option<String>)> {
         .map(|row| {
             (
                 row["code"].as_str().unwrap().to_string(),
-                row["message"].as_str().unwrap().to_string(),
-                row["hint"].as_str().map(ToString::to_string),
+                row["detail"]["reason"].as_str().or_else(|| row["message"].as_str()).unwrap().to_string(),
+                row["detail"]["hint"].as_str().or_else(|| row["hint"].as_str()).map(ToString::to_string),
             )
         })
         .collect()
@@ -1338,7 +1405,9 @@ fn linked_unchecked(envelope: &Value, occurrence: &str, check: &str) {
     assert_eq!(related.len(), 1, "{occurrence} {check}: {envelope:#}");
     let blocker = &related[0];
     assert!(envelope["diagnostics"].as_array().unwrap().iter().any(|row| {
-        row["severity"] == "error" && row["source"] == blocker["source"] && row["message"] == blocker["message"]
+        row["severity"] == "error"
+            && ["file", "line", "column"].into_iter().all(|key| row["location"][key] == blocker["source"][key])
+            && row["detail"]["reason"] == blocker["message"]
     }), "{occurrence} {check}: {envelope:#}");
 }
 
@@ -1579,8 +1648,8 @@ fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
     // The row holds the absolute path, so its wrapping varies by host: the
     // JSON snapshot pins the text, and the human report its shape.
     let stderr = prose(&human.stderr);
-    assert!(stderr.contains("task t (sequence[0]) ■ Error (composition.failed) task file `"), "{}", human.stderr);
-    assert!(stderr.contains("bad.yaml:3:1 hint: Fix the YAML syntax of `"), "{}", human.stderr);
+    assert!(stderr.contains("task t (sequence[0])") && stderr.contains("(frontmatter/malformed)") && stderr.contains("task file"), "{}", human.stderr);
+    assert!(stderr.contains("bad.yaml:3:1") && stderr.contains("Fix the YAML syntax of"), "{}", human.stderr);
     insta::assert_json_snapshot!("seq_site_yaml_json", envelope);
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -1671,7 +1740,7 @@ fn an_unknown_task_field_offers_its_near_miss() {
     insta::assert_json_snapshot!("seq_site_unknown_field_json", envelope);
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
-    assert_eq!(rows[0].0, "dm.schema.unknown_key");
+    assert_eq!(rows[0].0, "parameters/unknown");
     assert_eq!(rows[0].2.as_deref(), Some("did you mean `when`?"));
 }
 
@@ -1686,7 +1755,7 @@ fn an_unknown_task_field_near_nothing_is_one_row() {
     let (_, envelope) = sequence_json(&control);
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
-    assert_eq!(rows[0].0, "dm.schema.unknown_key", "{envelope:#}");
+    assert_eq!(rows[0].0, "parameters/unknown", "{envelope:#}");
     assert!(rows[0].1.contains("'zzzzzz' was unexpected"), "{envelope:#}");
     assert_eq!(rows[0].2.as_deref(), Some("remove `zzzzzz`"), "{envelope:#}");
 }
@@ -1768,7 +1837,7 @@ fn the_retired_list_key_run_directly_is_refused_with_its_migration() {
     assert_retired_list_advice(&strict.stderr);
 }
 
-/// The dry run of the same file agrees: one `dm.list.invalid_root` and the
+/// The dry run of the same file agrees: one `list/unknown` and the
 /// same advice.
 #[test]
 fn the_retired_list_key_dry_run_reports_its_migration() {
@@ -1778,7 +1847,7 @@ fn the_retired_list_key_dry_run_reports_its_migration() {
     let codes: Vec<&str> =
         envelope["diagnostics"].as_array().unwrap().iter().filter_map(|diagnostic| diagnostic["code"].as_str()).collect();
     // Beside it, only the tasks the refused root leaves not checked.
-    assert_eq!(codes, ["dm.list.invalid_root", "dm.check.not_checked"], "{envelope:#}");
+    assert_eq!(codes, ["list/unknown", "dm.check.not_checked"], "{envelope:#}");
     let human = run(&fixture, &["sequence", "roster.yaml", "--dry-run"]);
     assert_retired_list_advice(&human.stderr);
 }
@@ -1798,13 +1867,15 @@ fn markdown_state_actions_each_report_once_and_keep_the_valid_sibling_preview() 
     assert_eq!(dry.status.code(), Some(2), "{}", dry.stderr);
     let report: serde_json::Value = serde_json::from_str(&dry.stdout).unwrap();
     let diagnostics = report["diagnostics"].as_array().unwrap();
-    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "composition.markdown_row_action").collect();
+    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "sequence/not-allowed").collect();
     assert_eq!(actions.len(), 2, "{report}");
     for (action, (property, line)) in actions.iter().zip([("prompt", 6), ("shell", 7)]) {
         assert_eq!(action["detail"]["property"], property);
+        assert!(action["trail"].as_array().unwrap().iter().any(|frame| frame["property"] == format!("sequence[0].{property}")), "{action:#}");
         assert_eq!(action["detail"]["row"], 1);
-        assert_eq!(action["source"]["line"], line);
-        assert_eq!(action["source"]["column"], 5);
+        assert!(action["detail"].get("context").is_none());
+        assert_eq!(action["location"]["line"], line);
+        assert_eq!(action["location"]["column"], 5);
     }
     assert!(diagnostics.iter().any(|d| d["code"] == "composition.no_executable" && d["trail"][0]["label"] == "kept"));
     assert!(!fixture.cwd().join("effects.log").exists());
@@ -1823,7 +1894,7 @@ fn whole_list_state_actions_keep_their_typed_sites_in_the_passive_report() {
     assert_eq!(dry.status.code(), Some(2), "{}", dry.stderr);
     let report: Value = serde_json::from_str(&dry.stdout).unwrap();
     let diagnostics = report["diagnostics"].as_array().unwrap();
-    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "composition.markdown_row_action").collect();
+    let actions: Vec<_> = diagnostics.iter().filter(|d| d["code"] == "sequence/not-allowed").collect();
     assert_eq!(actions.len(), 4, "{report:#}");
     let owner_file = biscuit_file::canonicalize_simplified(&owner).unwrap();
     let list_file = biscuit_file::canonicalize_simplified(&list).unwrap();
@@ -1834,17 +1905,19 @@ fn whole_list_state_actions_keep_their_typed_sites_in_the_passive_report() {
         ("group", 8, 5, Value::from(1), Value::from("draft")),
     ] {
         let action = actions.iter().find(|action| action["detail"]["property"] == property).unwrap();
-        assert_eq!(action["source"]["line"], line, "{action:#}");
-        assert_eq!(action["source"]["column"], column, "{action:#}");
-        assert_eq!(action["detail"], serde_json::json!({
-            "document": biscuit_file::to_forward_slash_string(&owner_file),
-            "source": biscuit_file::to_forward_slash_string(&list_file),
-            "property": property, "row": row, "name": name,
-        }), "{action:#}");
-        assert_eq!(action["related"][0]["source"]["line"], 3, "{action:#}");
-        assert_eq!(action["related"][0]["source"]["column"], 1, "{action:#}");
+        assert_eq!(action["location"]["line"], line, "{action:#}");
+        assert_eq!(action["location"]["column"], column, "{action:#}");
+        let detail = &action["detail"];
+        assert!(detail.get("context").is_none());
+        assert_eq!(detail["document"], biscuit_file::to_forward_slash_string(&owner_file), "{action:#}");
+        assert_eq!(detail["source"], biscuit_file::to_forward_slash_string(&list_file), "{action:#}");
+        assert_eq!(detail["property"], property, "{action:#}");
+        assert_eq!(detail["row"], row, "{action:#}");
+        assert_eq!(detail["name"], name, "{action:#}");
+        assert_eq!(action["related"][0]["line"], 3, "{action:#}");
+        assert_eq!(action["related"][0]["column"], 1, "{action:#}");
     }
-    assert!(diagnostics.iter().all(|d| d["code"] != "dm.list.template"), "{report:#}");
+    assert_eq!(diagnostics.iter().filter(|diagnostic| diagnostic["severity"] == "error").count(), actions.len(), "no duplicate or generic error accompanies the typed actions: {report:#}");
     assert!(!fixture.cwd().join("effects.log").exists());
 }
 
@@ -1857,7 +1930,7 @@ macro_rules! selection_conflict {
             let result = run(&fixture, &[$mode, $file, $($arg),+, "--dry-run", "--json"]);
             assert_eq!(result.status.code(), Some(2), "{}", result.stdout);
             let envelope: Value = serde_json::from_str(&result.stdout).unwrap();
-            assert_eq!(envelope["diagnostics"][0]["code"], "usage.invalid_argument", "{envelope:#}");
+            assert_eq!(envelope["diagnostics"][0]["code"], "command/invalid-value", "{envelope:#}");
             let real = run(&fixture, &[$mode, $file, $($arg),+]);
             assert_eq!(real.status.code(), Some(2), "{}", real.stderr);
             assert!(!fixture.cwd().join("started").exists());
@@ -1922,9 +1995,9 @@ fn null_data_defaults_are_refused_even_with_a_provider_flag() {
     assert_eq!(preview.status.code(), Some(2), "{}\n{}", preview.stdout, preview.stderr);
     let envelope: Value = serde_json::from_str(&preview.stdout).unwrap();
     let diagnostic = envelope["diagnostics"].as_array().unwrap().iter()
-        .find(|row| row["code"] == "composition.default_values_invalid").unwrap_or_else(|| panic!("{envelope:#}"));
-    assert!(diagnostic["source"]["file"].as_str().unwrap().ends_with("seq.yaml"), "{diagnostic:#}");
-    assert_eq!(diagnostic["source"]["line"], 2, "{diagnostic:#}");
+        .find(|row| row["code"] == "sequence/invalid-type").unwrap_or_else(|| panic!("{envelope:#}"));
+    assert!(diagnostic["location"]["file"].as_str().unwrap().ends_with("seq.yaml"), "{diagnostic:#}");
+    assert_eq!(diagnostic["location"]["line"], 2, "{diagnostic:#}");
     assert_eq!(diagnostic["detail"]["property"], "default-values", "{diagnostic:#}");
     assert_eq!(diagnostic["detail"]["key"], Value::Null, "{diagnostic:#}");
     assert_eq!(fs::read_to_string(&source).unwrap(), invalid);
@@ -1939,7 +2012,7 @@ fn a_reserved_task_input_blocks_a_live_sequence_before_initialize() {
     fs::write(fixture.cwd().join("ask.md"), "Control prompt.\n").unwrap();
     let live = run(&fixture, &["sequence", "seq.yaml", "--silent"]);
     assert_eq!(live.status.code(), Some(1), "{}\n{}", live.stdout, live.stderr);
-    assert!(prose(&live.stderr).contains("composition.task_with_reserved"), "{}", live.stderr);
+    assert!(prose(&live.stderr).contains("sequence/not-allowed"), "{}", live.stderr);
     assert!(!fixture.cwd().join("started.log").exists());
     assert_eq!(fs::read_to_string(fixture.cwd().join("seq.yaml")).unwrap(), source);
 }
@@ -1964,6 +2037,6 @@ fn silent_dry_run_refuses_a_missing_agent_even_when_stderr_is_a_terminal() {
         .args(["compose", "doc.md", "--silent", "--dry-run", "--json"]).output().unwrap();
     assert_eq!(result.status.code(), Some(2), "{}", String::from_utf8_lossy(&result.stdout));
     let envelope: Value = serde_json::from_slice(&result.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "composition.provider_unresolved", "{envelope:#}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "agent/missing", "{envelope:#}");
     assert_eq!(envelope["diagnostics"][0]["severity"], "error", "{envelope:#}");
 }

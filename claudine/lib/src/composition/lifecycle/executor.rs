@@ -352,7 +352,7 @@ impl StackExecutionContext<'_> {
     /// Return a copy of this context with the `err` global attached.
     ///
     /// Used when routing an unintentional action error into the `failure`
-    /// event so `err.kind`/`err.variant`/`err.msg` are available to the
+    /// event so `err.type`/`err.code`/`err.message` are available to the
     /// failure stack.
     pub fn with_error<'a>(
         &'a self,

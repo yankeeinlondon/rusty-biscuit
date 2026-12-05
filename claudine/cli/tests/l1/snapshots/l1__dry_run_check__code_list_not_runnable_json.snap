@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,25 +8,30 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.list_not_runnable",
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
       "severity": "error",
-      "message": "a whole `kind: list` document cannot run as an executable",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/rows.yaml",
         "line": 1,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
+      "trail": [],
+      "related": [],
       "detail": {
+        "reason": "a whole `kind: list` document cannot run as an executable",
+        "property": "kind",
+        "file": "/work/rows.yaml",
         "source": "/work/rows.yaml",
-        "document": null,
-        "property": null
+        "certain": true,
+        "hint": "Read the list as states with `sequence: ./list.yaml` in a Markdown document with a prompt source."
       },
-      "hint": "Read the list as states with `sequence: ./list.yaml` in a Markdown document with a prompt source."
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "The sequence uses an option or target form its executable does not support.\n\na whole \\`kind: list\\` document cannot run as an executable\n\nRemove the option or use a supported executable and target form."
     },
     {
       "code": "dm.check.not_checked",

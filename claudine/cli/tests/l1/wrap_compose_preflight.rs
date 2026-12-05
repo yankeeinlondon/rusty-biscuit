@@ -162,7 +162,7 @@ fn compose_non_tty_uses_cwd_config_when_source_outside_git() {
     assert_eq!(output.status.code(), Some(2), "{envelope}");
     let codes: Vec<&str> =
         envelope["diagnostics"].as_array().unwrap().iter().filter_map(|finding| finding["code"].as_str()).collect();
-    assert!(codes.contains(&"composition.provider_unresolved"), "{envelope}");
+    assert!(codes.contains(&"agent/missing"), "{envelope}");
 }
 
 /// Proves `--interactive` flag is wired up for compose preflight with a

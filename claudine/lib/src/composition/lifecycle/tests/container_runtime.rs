@@ -191,7 +191,9 @@ fn cancellation_scope_inherits_first_cause_and_restores_its_caller() {
         assert_eq!(actual, declared);
         assert_eq!(err["detail"]["group"], "checks");
         assert_eq!(err["detail"]["leg"], "lint");
-        assert_eq!(err["detail"]["cause"]["msg"], "lint failed");
+        assert_eq!(err["detail"]["cause"]["code"], "lifecycle/failed");
+        assert_eq!(err["detail"]["cause"]["detail"]["reason"], "lint failed");
+        assert!(err["detail"]["cause"].get("msg").is_none());
         {
             let _cleanup = cancellation::CleanupScope::enter();
             assert!(!cancellation::requested());

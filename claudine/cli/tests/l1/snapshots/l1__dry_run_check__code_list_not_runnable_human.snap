@@ -5,13 +5,18 @@ expression: human.stderr
 Dry run of rows.yaml (no commands run)
 
 rows.yaml
-  ■ Error (composition.list_not_runnable)
+  ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
+    [TIME]
+  ┃ The sequence uses an option or target form its executable does not support.
+  ┃
   ┃ a whole `kind: list` document cannot run as an executable
   ┃
-  ┃ rows.yaml:1:1
+  ┃ Remove the option or use a supported executable and target form.
   ┃
-  ┃ hint: Read the list as states with `sequence: ./list.yaml` in a Markdown
-  ┃ document with a prompt source.
+  ┃ Read the list as states with `sequence: ./list.yaml` in a Markdown document
+  ┃ with a prompt source.
+  ┃
+  ┃ rows.yaml:1:1
 
   ℹ not checked: tasks (the file has no `sequence`)
 

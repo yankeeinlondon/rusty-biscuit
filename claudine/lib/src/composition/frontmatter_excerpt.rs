@@ -48,6 +48,7 @@ pub struct FrontmatterExcerpt {
     /// The file that owns the lines, when capture held a resolved source.
     document: Option<PathBuf>,
     primary_lines: std::collections::BTreeMap<String, usize>,
+    schema_pointer_lines: std::collections::BTreeMap<String, usize>,
 }
 
 /// One contiguous run of frontmatter source lines.
@@ -134,6 +135,52 @@ impl FrontmatterExcerpt {
         Some(excerpt)
     }
 
+    /// Capture schema positions whose decoded pointer cannot be represented
+    /// by the display path. Keep the declaration highlights for ordinary keys.
+    pub(crate) fn capture_validation_properties(
+        source_text: &str,
+        properties: &[String],
+        problems: &[simplified_schema::ValidationProblem],
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Option<Self> {
+        use super::error::pointer_to_dotted;
+
+        let exact_names: std::collections::BTreeSet<_> = problems.iter().filter(|problem| {
+            problem.instance_path.segments().iter().any(|segment| {
+                segment.is_empty() || segment.contains(['.', '[', ']'])
+                    || segment.bytes().all(|byte| byte.is_ascii_digit())
+            })
+        }).map(|problem| pointer_to_dotted(&problem.path)).collect();
+        if exact_names.is_empty() {
+            return Self::capture_schema_properties(source_text, properties, stderr_is_tty);
+        }
+        let legacy_properties: Vec<_> = properties.iter().filter(|property| !exact_names.contains(*property)).collect();
+        let legacy = Self::capture_schema_properties(source_text, &legacy_properties, stderr_is_tty);
+        let block = capture_frontmatter_block(source_text)?;
+        let yaml = biscuit_file::frontmatter::extract_frontmatter_block(&block).ok()??;
+        let positions = simplified_schema::PositionMap::deferred(std::sync::Arc::from(yaml.yaml));
+        let pointer_lines: std::collections::BTreeMap<_, _> = problems.iter().filter_map(|problem| {
+            let segments = problem.instance_path.segments();
+            if !exact_names.contains(&pointer_to_dotted(&problem.path))
+                || segments.first().is_some_and(|key| supplied.contains(key))
+                || problem.default.is_some() || problem.caller_file.is_some()
+            {
+                return None;
+            }
+            let offset = positions.exact_offset(segments, problem.offending_property.as_deref())?;
+            let (line, _) = biscuit_file::source_position(&block, yaml.yaml_span.start + offset)?;
+            Some((problem.path.clone(), line))
+        }).collect();
+        let mut lines: Vec<_> = legacy.iter().flat_map(|excerpt| &excerpt.regions)
+            .flat_map(|region| region.highlighted.iter().copied()).collect();
+        lines.extend(pointer_lines.values().copied());
+        let mut excerpt = Self::focus(&block, lines, stderr_is_tty)?;
+        excerpt.primary_lines = legacy.map_or_else(Default::default, |excerpt| excerpt.primary_lines);
+        excerpt.schema_pointer_lines = pointer_lines;
+        Some(excerpt)
+    }
+
     /// Capture an excerpt for a schema-body parse failure, mapping a byte span
     /// within the offending property's type-and-constraint string to a source
     /// line.
@@ -212,6 +259,7 @@ impl FrontmatterExcerpt {
             stderr_is_tty,
             document: None,
             primary_lines: Default::default(),
+            schema_pointer_lines: Default::default(),
         })
     }
 
@@ -225,7 +273,8 @@ impl FrontmatterExcerpt {
     }
 
     pub(crate) fn property_line(&self, pointer: &str) -> Option<usize> {
-        self.primary_lines.get(&super::error::pointer_to_dotted(pointer)).copied()
+        self.schema_pointer_lines.get(pointer)
+            .or_else(|| self.primary_lines.get(&super::error::pointer_to_dotted(pointer))).copied()
     }
 
     /// The retained authored line at `line`, independent of the legacy

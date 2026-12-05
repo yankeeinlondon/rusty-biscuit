@@ -2183,14 +2183,14 @@ fn lifecycle_shell_resolution_source_is_optional_and_leaves_display_unmoved() {
     let untyped = CompositionError::LifecycleShellResolution {
         source_path: PathBuf::from("run.md"),
         property: "start[0].shell.command".to_string(),
-        raw: "echo {{ err.msg }}".to_string(),
+        raw: "echo {{ err.message }}".to_string(),
         message: "late-binding reference `err`".to_string(),
         source: None,
     };
     let typed = CompositionError::LifecycleShellResolution {
         source_path: PathBuf::from("run.md"),
         property: "start[0].shell.command".to_string(),
-        raw: "echo {{ err.msg }}".to_string(),
+        raw: "echo {{ err.message }}".to_string(),
         message: "late-binding reference `err`".to_string(),
         source: Some(Box::new(markdown_error())),
     };
@@ -2810,7 +2810,7 @@ fn every_location_wrapper_speaks_with_its_cause() {
 
 /// A task whose prompt never launched speaks with the identity of the
 /// failure its wrapper raised, so a sequence's `failure` handler matches
-/// `err.code == 'composition.model_required'` as a direct run's would; the
+/// `(err.code == 'agent/missing')` as a direct run's would; the
 /// message keeps naming the task. Without a registered diagnostic the
 /// wrapper keeps the catch-all.
 #[test]
@@ -3138,6 +3138,13 @@ fn caller_input_schema_problem_in_clarify_highlights_the_arm_declaration() {
             alternatives: vec![vec![vec!["**/*spec*.md".to_string()]]],
             is_array: false,
             reason: "no existing file matched reference `fix`".to_string(),
+            problem: Box::new({
+                let mut problem = simplified_schema::yaml_documents::locating_problem(&["spec".to_string()]);
+                problem.code = simplified_schema::ValidationProblemCode::InvalidFileReference;
+                problem.file_reference = Some(simplified_schema::FileReferenceDiagnostic::NoMatch { raw: "fix".into(), resolved_from: None });
+                problem.message = "no existing file matched reference `fix`".into();
+                problem
+            }),
         },
         CompositionError::MissingProperties {
             source_path: PathBuf::from("prompts/clarify.md"),

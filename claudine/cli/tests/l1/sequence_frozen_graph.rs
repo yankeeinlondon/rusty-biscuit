@@ -238,7 +238,7 @@ frozen_graph!(a_root_retry_that_changes_an_input_keeps_the_planned_template_stat
 /// `failure` prints the refusal, runs the `edit` actions, and then retries
 /// with the missing value.
 fn failed_admission_root(edit: &str) -> String {
-    format!("kind: sequence\nfailure:\n  - stdout: \"refused: {{{{ err.msg }}}}\"\n{edit}  - retry: {{ max_attempts: 1, with: {{ reviewer: ada }} }}\nsuccess: [{{ stdout: \"{{{{ seq.outputs }}}}\" }}]\nsequence:\n  - name: checked\n    $schema: {{ reviewer: string(required) }}\n    sequence: [{{ name: sign, shell: echo signed }}]\n  - {{ name: nested, sequence: child.yaml }}\n")
+    format!("kind: sequence\nfailure:\n  - stdout: \"refused: {{{{ err.message }}}}\"\n{edit}  - retry: {{ max_attempts: 1, with: {{ reviewer: ada }} }}\nsuccess: [{{ stdout: \"{{{{ seq.outputs }}}}\" }}]\nsequence:\n  - name: checked\n    $schema: {{ reviewer: string(required) }}\n    sequence: [{{ name: sign, shell: echo signed }}]\n  - {{ name: nested, sequence: child.yaml }}\n")
 }
 
 const ADMISSION_CHILD: &str = "kind: sequence\nsequence:\n  - { name: original, shell: echo child }\n";
@@ -250,10 +250,10 @@ fn a_retry_after_a_failed_inline_check_runs_the_frozen_graph() {
         ("root.yaml", &failed_admission_root("")), ("child.yaml", ADMISSION_CHILD),
     ]);
     assert_eq!(code, 0, "{stderr}\n{stdout}");
-    let lines: Vec<&str> = stdout.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-    assert_eq!(lines.len(), 2, "one refusal, then the retried run's outputs: {stdout}");
-    assert!(lines[0].starts_with("refused:") && lines[0].contains("failed its `$schema` check at `reviewer`"), "{stdout}");
-    assert_eq!(lines[1], r#"[["signed"],["child"]]"#, "{stderr}");
+    let (refusal, outputs) = stdout.trim_end().rsplit_once('\n').unwrap();
+    assert_eq!(refusal.matches("refused:").count(), 1, "one refusal: {stdout}");
+    assert!(refusal.starts_with("refused:") && refusal.contains("\"reviewer\" is a required property"), "{stdout}");
+    assert_eq!(outputs, r#"[["signed"],["child"]]"#, "{stderr}");
 }
 
 /// A failed admission is not an approval boundary: a command its `failure`
@@ -267,7 +267,7 @@ fn a_failed_inline_check_never_reopens_command_approval() {
     ]);
     assert_ne!(code, 0, "{stderr}\n{stdout}");
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(stdout.contains("refused:") && stdout.contains("failed its `$schema` check at `reviewer`"), "{stdout}");
+    assert!(stdout.contains("refused:") && stdout.contains("\"reviewer\" is a required property"), "{stdout}");
     assert!(flat.contains("shell command `echo forbidden`"), "{flat}");
     assert!(flat.contains("introduced an unapproved command after sequence approval closed"), "{flat}");
     assert!(!stdout.lines().any(|line| line.trim() == "forbidden"), "{stdout}");
@@ -283,7 +283,7 @@ const TIGHTENED: &str = "reviewer: string(required)";
 /// then runs `rest` (the rest of its `sequence:` list).
 fn tightening_root(target: &str, indent: usize, rest: &str) -> String {
     format!(
-        "kind: sequence\ninitialized: false\nworked: false\nfailure:\n  - stdout: \"handled initialized={{{{ initialized }}}} worked={{{{ worked }}}}: {{{{ err.msg }}}}\"\nsuccess:\n  - stdout: \"done worked={{{{ worked }}}}\"\nsequence:\n  - name: tighten\n    side_effect: {{ append_line: [{target}, '{}{TIGHTENED}'] }}\n{rest}",
+        "kind: sequence\ninitialized: false\nworked: false\nfailure:\n  - stdout: \"handled initialized={{{{ initialized }}}} worked={{{{ worked }}}}: {{{{ err.message }}}}\"\nsuccess:\n  - stdout: \"done worked={{{{ worked }}}}\"\nsequence:\n  - name: tighten\n    side_effect: {{ append_line: [{target}, '{}{TIGHTENED}'] }}\n{rest}",
         " ".repeat(indent),
     )
 }
@@ -300,7 +300,7 @@ fn assert_refused_before_initialize(stdout: &str, stderr: &str, code: i32) {
     assert_ne!(code, 0, "{stderr}\n{stdout}");
     assert!(!stdout.contains("INIT-RAN"), "{stdout}");
     assert!(stdout.contains("handled initialized=false worked=false"), "{stdout}\n{stderr}");
-    assert!(stdout.contains("failed its `$schema` check at `reviewer`"), "{stdout}");
+    assert!(stdout.contains("\"reviewer\" is a required property"), "{stdout}");
 }
 
 #[test]
@@ -450,7 +450,7 @@ fn a_deferred_sequence_checks_known_agents_before_its_initializer() {
 fn deferred_sequence_detects_a_mixed_prompt_and_sequence_cycle() {
     let (stdout, stderr, code) = run_sequence("run.yaml", &[
         ("run.yaml", concat!(
-            "failure: [{stderr: \"{{ err.msg }}\"}]\nsequence:\n",
+            "failure: [{stderr: \"{{ err.message }}\"}]\nsequence:\n",
             "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
             "  - name: call\n    sequence: '{{ fm.target }}'\n",
         )),
@@ -462,7 +462,7 @@ fn deferred_sequence_detects_a_mixed_prompt_and_sequence_cycle() {
 }
 
 #[rstest::rstest]
-#[case::missing("Prompt.\n", "didn't suggest any Agents")]
+#[case::missing("Prompt.\n", "it names no provider")]
 #[case::invalid("---\nagent: unrecognized-provider\n---\nPrompt.\n", "unrecognized-provider")]
 fn known_agent_refusal_blocks_root_initialize_and_earlier_tasks(#[case] prompt: &str, #[case] reason: &str) {
     let fixture = CliProcessFixture::named("sequence-missing-descendant");
@@ -557,7 +557,7 @@ fn a_coerced_fallback_stays_a_fallback_on_the_next_call(#[case] rank: &str) {
 fn deferred_sequence_detects_a_cycle_of_sequence_calls() {
     let (stdout, stderr, code) = run_sequence("run.yaml", &[
         ("run.yaml", concat!(
-            "failure: [{stderr: \"{{ err.msg }}\"}]\nsequence:\n",
+            "failure: [{stderr: \"{{ err.message }}\"}]\nsequence:\n",
             "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
             "  - name: call\n    sequence: '{{ fm.target }}'\n",
         )),

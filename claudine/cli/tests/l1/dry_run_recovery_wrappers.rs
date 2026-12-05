@@ -17,7 +17,7 @@ use crate::common::CliProcessFixture;
 use crate::dry_run_network_approval::{Responder, dry_run, fixture, rows};
 
 const APPROVAL_ROW: &str = "needs network approval (`permissions.network: ask`), which a dry run does not ask for";
-const EMPTY_BODY: &str = "dm.compose.empty_body";
+const EMPTY_BODY: &str = "body/empty";
 
 /// The guarded body, as Markdown lines.
 fn guarded(condition: &str) -> String {

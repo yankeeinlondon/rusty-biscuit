@@ -83,13 +83,17 @@ fn compose(values: &str) -> (Outcome, String) {
 
 /// One test per row: each spawns one `claudine compose`.
 macro_rules! presence_rows {
-    ($($name:ident: $values:expr => $expected:expr, $property:expr;)*) => {$(
+    ($($name:ident: $values:expr => $expected:expr, $evidence:expr;)*) => {$(
         #[test]
         fn $name() {
             let (outcome, stderr) = compose($values);
             assert_eq!(outcome, $expected, "stderr:\n{stderr}");
-            if let Some(property) = $property {
+            let evidence: &[&str] = $evidence;
+            for &property in evidence {
                 assert!(stderr.contains(property), "stderr lacks `{property}`:\n{stderr}");
+            }
+            if outcome == Outcome::FailedAtCompletion {
+                assert_eq!(stderr.matches("(output/invalid-value)").count(), 1, "{stderr}");
             }
         }
     )*};
@@ -102,27 +106,27 @@ const CLEAR_AT_START: &str = "start:\n    - {set: {a: null, b: null, c: null}}\n
 presence_rows! {
     // Control row: every requirement met, the null-admitting ones by `null`.
     null_admitting_properties_may_be_explicitly_null:
-        "a: null\nb: null\nc: null\nd: present\ne: [1, x, null]\n" => Outcome::Succeeded, None::<&str>;
+        "a: null\nb: null\nc: null\nd: present\ne: [1, x, null]\n" => Outcome::Succeeded, &[];
     // A null-admitting type does not make its key optional.
     null_admitting_required_properties_must_be_written:
-        "d: present\ne: []\n" => Outcome::FailedAtLaunch, Some("composition.missing_properties");
+        "d: present\ne: []\n" => Outcome::FailedAtLaunch, &["(parameters/missing)", "Missing Parameter: a", "Missing Parameter: b", "Missing Parameter: c"];
     // Direct `compose` has no agent to supply a property, so its launch gate
     // already demands every required one.
     an_omitted_required_string_fails_before_launch:
-        "a: null\nb: null\nc: null\ne: []\n" => Outcome::FailedAtLaunch, Some("composition.missing_properties");
+        "a: null\nb: null\nc: null\ne: []\n" => Outcome::FailedAtLaunch, &["(parameters/missing)", "`d` (string) is required and has no value"];
     an_omitted_required_unknown_list_fails_before_launch:
-        "a: null\nb: null\nc: null\nd: present\n" => Outcome::FailedAtLaunch, Some("composition.missing_properties");
+        "a: null\nb: null\nc: null\nd: present\n" => Outcome::FailedAtLaunch, &["(parameters/missing)", "`e` (unknown[]) is required and has no value"];
     nullables_cleared_by_start_pass_completion:
-        &format!("a: null\nb: x\nc: abc\nd: present\ne: []\n{CLEAR_AT_START}") => Outcome::Succeeded, None::<&str>;
+        &format!("a: null\nb: x\nc: abc\nd: present\ne: []\n{CLEAR_AT_START}") => Outcome::Succeeded, &[];
     a_required_string_cleared_by_start_fails_completion:
-        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {d: null}}\n" => Outcome::FailedAtCompletion, Some("completion schema");
+        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {d: null}}\n" => Outcome::FailedAtCompletion, &["(output/invalid-value)", "d: string (invalid)", "d: null is not of type \"string\""];
     a_required_unknown_list_cleared_by_start_fails_completion:
-        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {e: null}}\n" => Outcome::FailedAtCompletion, Some("completion schema");
+        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {e: null}}\n" => Outcome::FailedAtCompletion, &["(output/invalid-value)", "e: unknown[] (invalid)", "e: null is not of type \"array\""];
     // Claudine's consumer policy for an invalid *optional* value: it is
     // dropped with a warning rather than failing the run.
     a_short_value_in_an_optional_nullable_union_is_dropped:
-        "a: null\nb: null\nc: null\nd: present\ne: []\nf: ab\n" => Outcome::Succeeded, Some("dropped optional schema property `f`");
+        "a: null\nb: null\nc: null\nd: present\ne: []\nf: ab\n" => Outcome::Succeeded, &["dropped optional schema property `f`"];
     // A required one is not dropped: the run fails before launch.
     a_short_value_in_a_required_nullable_union_fails_before_launch:
-        "a: null\nb: null\nc: ab\nd: present\ne: []\n" => Outcome::FailedAtLaunch, None::<&str>;
+        "a: null\nb: null\nc: ab\nd: present\ne: []\n" => Outcome::FailedAtLaunch, &[];
 }

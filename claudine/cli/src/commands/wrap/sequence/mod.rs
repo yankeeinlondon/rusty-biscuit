@@ -1128,6 +1128,7 @@ fn execute_sequence_inner(
             let mut error = claudine::composition::lifecycle::context::LifecycleErrorInfo::from_action_failure(
                 "sequence", step.error.clone().unwrap_or_else(|| "a sequence child failed".into()));
             error.snapshot = step.error_snapshot.clone();
+            if step.error_event.occurrence().is_some() { error.event = step.error_event.clone(); }
             root.child_error = Some(error);
         }
         if let Some(acc) = perf_accumulator.as_mut() {

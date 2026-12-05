@@ -13,6 +13,8 @@ use std::path::PathBuf;
 #[error("{message}")]
 pub(crate) struct UnrecoveredLifecycleDowngrade {
     pub(crate) message: String,
+    #[source]
+    pub(crate) error: claudine::composition::CompositionError,
 }
 
 /// The root source a document loop composes its later ordinary passes from,

@@ -2274,10 +2274,10 @@ mod template_position {
     #[test]
     fn forbidden_roots_stay_refused_even_beside_a_late_root() {
         for (command, root) in [
-            ("echo {{ err.msg }}", "err"),
+            ("echo {{ err.message }}", "err"),
             ("echo {{ timing.total }}", "timing"),
             ("echo {{ current.branch }}", "current"),
-            ("echo {{ last(seq.outputs) }} {{ err.msg }}", "err"),
+            ("echo {{ last(seq.outputs) }} {{ err.message }}", "err"),
             ("echo {{ last(seq.outputs) || timing.total }}", "timing"),
             ("echo {{ loop.count + current.branch }}", "current"),
         ] {
@@ -3076,7 +3076,7 @@ mod phase7 {
     #[test]
     fn container_shells_refuse_unavailable_roots_even_beside_late_values() {
         let dir = TempDir::new().unwrap();
-        for root in ["err.msg", "timing.total", "current.model"] {
+        for root in ["err.message", "timing.total", "current.model"] {
             let path = write_sequence_fixture(dir.path(), "root.yaml", &[("sequence", json!([
                 {"name":"nested","sequence":[],"finalize":[{"shell":format!("echo {{{{ {root} }}}} {{{{ seq.outputs }}}}")}]}
             ]))]);
@@ -3598,14 +3598,14 @@ mod static_analysis_characterization {
         // The malformed occurrence suppresses the approval diagnostics, so
         // `err` is no longer refused by name; resolution then evaluates the
         // occurrences in order and stops at the first failure.
-        let error = commands_graph(&["echo {{ err.msg }} {{ 1 + }}"]).unwrap_err();
-        assert_parse_failure(&error, "echo {{ err.msg }} {{ 1 + }}", "1 +");
+        let error = commands_graph(&["echo {{ err.message }} {{ 1 + }}"]).unwrap_err();
+        assert_parse_failure(&error, "echo {{ err.message }} {{ 1 + }}", "1 +");
 
-        let error = commands_graph(&["echo {{ 1 + }} {{ err.msg }}"]).unwrap_err();
+        let error = commands_graph(&["echo {{ 1 + }} {{ err.message }}"]).unwrap_err();
         let CompositionError::SequenceShellResolution { source: Some(source), message, .. } = &error else {
             panic!("expected a resolution failure, got {error:?}");
         };
-        assert!(message.contains("interpolation of `err.msg` failed"), "{message}");
+        assert!(message.contains("interpolation of `err.message` failed"), "{message}");
         let MarkdownError::Interpolation { cause, .. } = &**source else { panic!("{source:?}") };
         assert!(matches!(**cause, ExpressionError::Binding(_)), "{cause:?}");
     }
@@ -3737,7 +3737,7 @@ mod static_analysis_characterization {
 
     #[test]
     fn a_set_value_diagnostic_offset_indexes_the_raw_wrapper_and_a_late_namespace_has_none() {
-        let value = "$(git é {{ err.msg }})";
+        let value = "$(git é {{ err.message }})";
         for later in [false, true] {
             let error = set_graph(value, later).unwrap_err();
             let CompositionError::SequenceShellLateBinding { command, root, source: Some(source), .. } = &error else {
@@ -3750,7 +3750,7 @@ mod static_analysis_characterization {
                 panic!("{binding:?}");
             };
             let span = unavailable.span.clone().expect("a normal diagnostic carries its raw span");
-            assert_eq!(&value[span], "err.msg", "the span indexes the raw wrapper bytes");
+            assert_eq!(&value[span], "err.message", "the span indexes the raw wrapper bytes");
         }
 
         // The late-namespace append pass reports the read without a span.

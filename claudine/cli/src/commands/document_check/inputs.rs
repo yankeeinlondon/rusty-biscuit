@@ -100,17 +100,10 @@ impl Check {
             Err(CompositionError::SchemaValidation { source_path, violations, .. })
                 if self.prompt_declaration_for(task).is_some() => {
                 for problem in violations.iter().filter(|problem| !prompt_shape_problem(problem)) {
-                    let supplied = problem.instance_path.segments().first()
-                        .and_then(|key| self.supplied_value_source(&source_path, key, Some(task)));
-                    let source = if problem.default.is_some() || problem.instance_path.is_empty() {
-                        DiagnosticSource::file_only(Some(source_path.clone()))
-                    } else if let Some(supplied) = supplied {
-                        supplied
-                    } else {
-                        self.locate_in(&source_path, &super::launch::pointer_property(&problem.path), None, true)
-                    };
-                    let row = Diagnostic::projected(problem.code.diagnostic_code(), Severity::Error, problem.message.clone(), problem.hint.clone())
+                    let source = self.schema_problem_source(&source_path, problem, Some(task));
+                    let mut row = Diagnostic::projected(problem.code.diagnostic_code(), Severity::Error, problem.message.clone(), problem.hint.clone())
                         .with_source(source).with_trail(task.trail.clone());
+                    darkmatter::user_events::document_schema::validation_problem(&mut row, problem, false);
                     self.push_row(task.subject, row);
                 }
             }

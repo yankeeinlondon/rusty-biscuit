@@ -95,7 +95,7 @@ const EARLY_AND_LATE: &str = r#"---
 title: Widget
 failure:
     - say: "{{ title }} failed"
-    - say: "failed: {{ err.msg }}"
+    - say: "failed: {{ err.message }}"
     - when: "false"
       then:
           - say: "nested {{ fm['title'] }}"

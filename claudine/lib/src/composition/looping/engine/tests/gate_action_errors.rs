@@ -77,9 +77,13 @@ fn a_refused_gate_write_warns_once_naming_target_and_root_and_the_loop_completes
     assert_eq!(result.iteration_count, 1);
     assert_eq!(lines.len(), 1, "one report: {lines:?}");
     let line = &lines[0];
-    assert!(line.starts_with("warn: `loop` action failed: refusing to write outside the mutation root"), "{line}");
-    assert!(line.contains(&*target.to_string_lossy()), "names the target: {line}");
-    assert!(line.contains("(root: "), "names the root: {line}");
+    let event: Value = serde_json::from_str(line.strip_prefix("event: ").expect("a classified warning")).unwrap();
+    assert_eq!(event["code"], "system/file/not-allowed");
+    assert_eq!(event["severity"], "warn");
+    let reason = event["detail"]["reason"].as_str().unwrap();
+    assert!(reason.starts_with("refusing to write outside the mutation root"), "{event:#}");
+    assert!(reason.contains(&*target.to_string_lossy()), "names the target: {event:#}");
+    assert!(reason.contains("(root: "), "names the root: {event:#}");
     assert!(!target.exists());
 }
 
@@ -113,10 +117,10 @@ fn a_gate_evaluation_error_fails_the_loop_and_is_not_an_action_failure() {
 
     let (result, lines) = run_gate(json!({ "ensure_file": "{{ 1 / 0 }}" }), &root);
 
-    assert!(
-        matches!(result.error, Some(CompositionError::LifecycleEvaluationError { .. })),
-        "{:?}",
-        result.error
-    );
-    assert!(lines.iter().all(|line| !line.contains("action failed")), "{lines:?}");
+    let error = result.error.as_ref().expect("an evaluation error fails the loop");
+    let event = error.user_event_occurrence().unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "expression/arguments/invalid-value");
+    assert_eq!(event.facts().detail()["name"], "division");
+    assert_eq!(event.facts().detail()["property"], "loop.gate[0].ensure_file");
+    assert!(lines.is_empty(), "the returned evaluation error is not a tolerated warning: {lines:?}");
 }

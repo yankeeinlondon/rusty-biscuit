@@ -279,6 +279,8 @@ pub struct ShellAuditOutcome {
     pub passed: bool,
     /// Prose-ready human-readable message.
     pub message: String,
+    /// Original typed refusal and its captured occurrence; absent for approved commands.
+    pub failure: Option<std::sync::Arc<crate::composition::CompositionError>>,
 }
 
 /// Complete audit report.

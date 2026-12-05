@@ -67,9 +67,12 @@ fn a_user_file_that_does_not_load_stops_before_anything_is_dispatched() {
     assert!(!run.success, "{}", run.stderr);
     assert_eq!(run.launches, 0, "no provider launched");
     assert!(!run.commands_ran, "no command ran");
-    let squeezed: String = run.stderr.split_whitespace().collect();
-    let located: String = format!("{}:2:1", config.display()).split_whitespace().collect();
-    assert!(squeezed.contains(&located), "file, line, and column: {}", run.stderr);
+    let location = format!("{}:2:16", biscuit_file::to_forward_slash_string(&config));
+    let message = common::report_words(&run.stderr).replace('\\', "/");
+    let squeezed: String = message.split_whitespace().collect();
+    let location: String = location.split_whitespace().collect();
+    assert!(message.contains("(config/invalid-value)"), "{}", run.stderr);
+    assert!(squeezed.contains(&location), "file, line, and column: {}", run.stderr);
 }
 
 #[test]

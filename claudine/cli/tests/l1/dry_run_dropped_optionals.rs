@@ -3,7 +3,7 @@
 //! property whose value fails its schema, with a warning, and run without it;
 //! a sequence's prompt task (and a nested body step) is composed by the
 //! task's pre-launch barrier, which refuses it. So the dry run's row is a
-//! `composition.optional_dropped` warning (exit 1 when there are no errors) on
+//! classified parameter warning with `consequence: dropped` (exit 1 when there are no errors) on
 //! the first routes and the schema's own error on the others, and a required
 //! property's invalid or missing value is an error everywhere.
 //!
@@ -18,21 +18,19 @@ use serde_json::Value;
 
 use crate::common::{CliProcessFixture, strip_ansi};
 
-const DROPPED: &str = "composition.optional_dropped";
-
 /// What the dry run concludes.
 enum Dry {
-    /// Exit 1 with no error and a `composition.optional_dropped` warning
+    /// Exit 1 with no error and a classified dropped-value warning
     /// naming each property.
-    Dropped(&'static [&'static str]),
+    Dropped(&'static [(&'static str, &'static str)]),
     /// Exit 2 with an error row of this code, and a
-    /// `composition.optional_dropped` warning for exactly these properties.
-    Refused(&'static str, &'static [&'static str]),
+    /// dropped-value warning for exactly these properties.
+    Refused(&'static str, &'static [(&'static str, &'static str)]),
     /// Exit 2 with exactly one error, of this code, for the invalid required
-    /// value, and a `composition.optional_dropped` warning for each invalid
+    /// value, and a classified dropped-value warning for each invalid
     /// optional beside it, which the real run drops once that value is
     /// fixed. The real run's error lists the required value alone.
-    RefusedBeside(&'static str, &'static [&'static str]),
+    RefusedBeside(&'static str, &'static [(&'static str, &'static str)]),
 }
 
 const OPTIONAL: &str = "---\nagent: goose\ntopic: missing\n$schema:\n  topic: enum(a)\n---\n\nRead {{ topic }}.\n";
@@ -124,25 +122,18 @@ fn run(fixture: &CliProcessFixture, command: &[&str], extra: &[&str]) -> std::pr
     cmd.output().unwrap()
 }
 
-/// Every row as `(code, severity, message)`.
-fn rows(envelope: &Value) -> Vec<(String, String, String)> {
-    envelope["diagnostics"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|row| {
-            let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
-            (text(&row["code"]), text(&row["severity"]), text(&row["message"]))
-        })
-        .collect()
+/// Every diagnostic row in report order.
+fn rows(envelope: &Value) -> Vec<&Value> {
+    envelope["diagnostics"].as_array().unwrap().iter().collect()
 }
 
 fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
     let rows = rows(envelope);
-    let errors: Vec<&str> = rows.iter().filter(|row| row.1 == "error").map(|row| row.0.as_str()).collect();
-    let dropped: Vec<&(String, String, String)> = rows.iter().filter(|row| row.0 == DROPPED).collect();
+    let errors: Vec<&str> = rows.iter().filter(|row| row["severity"] == "error")
+        .map(|row| row["code"].as_str().unwrap()).collect();
+    let dropped: Vec<_> = rows.iter().filter(|row| row["detail"]["consequence"] == "dropped").collect();
     assert_eq!(code, Some(if matches!(expected, Dry::Dropped(_)) { 1 } else { 2 }), "{rows:#?}");
-    assert!(dropped.iter().all(|row| row.1 == "warning"), "{rows:#?}");
+    assert!(dropped.iter().all(|row| row["severity"] == "warn"), "{rows:#?}");
     let (expected_dropped, refused) = match expected {
         Dry::Dropped(properties) => (*properties, None),
         Dry::Refused(code, properties) => (*properties, Some(*code)),
@@ -156,9 +147,9 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
         Some(code) => assert!(errors.contains(&code), "expected `{code}`: {rows:#?}"),
     }
     assert_eq!(dropped.len(), expected_dropped.len(), "{rows:#?}");
-    for property in expected_dropped {
-        let needle = format!("dropped optional schema property `{property}`");
-        assert!(dropped.iter().any(|row| row.2.contains(&needle)), "one `{DROPPED}` row for `{property}`: {rows:#?}");
+    for (property, classification) in expected_dropped {
+        assert!(dropped.iter().any(|row| row["detail"]["property"] == *property && row["code"] == *classification),
+            "one `{classification}` dropped-value row for `{property}`: {rows:#?}");
     }
 }
 
@@ -180,7 +171,13 @@ macro_rules! dropped_optionals {
             assert_eq!(real.status.code(), Some($real), "{stderr}");
             assert_eq!(launches(&fixture), $launched, "{stderr}");
             if matches!($dry, Dry::Dropped(_) | Dry::Refused(_, [_, ..])) {
-                assert!(stderr.contains("■ Warning (composition.optional_dropped)") && stderr.contains("dropped optional schema property"), "{stderr}");
+                assert!(stderr.contains("■ Warning:") && stderr.contains("dropped optional schema property"), "{stderr}");
+                let properties = match &$dry {
+                    Dry::Dropped(properties) | Dry::Refused(_, properties) | Dry::RefusedBeside(_, properties) => *properties,
+                };
+                for (_, classification) in properties {
+                    assert!(stderr.contains(&format!("({classification})")), "{stderr}");
+                }
             }
         }
     )*};
@@ -191,41 +188,41 @@ const SEQUENCE: [&str; 2] = ["sequence", "seq.yaml"];
 
 dropped_optionals! {
     compose_drops_an_invalid_optional_literal: single("doc.md", OPTIONAL), ["compose", "doc.md"],
-        Dry::Dropped(&["topic"]), real: 0, launched: 1;
+        Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     compose_drops_an_invalid_optional_template_at_composition: single("doc.md", OPTIONAL_TEMPLATE), ["compose", "doc.md"],
-        Dry::Dropped(&["topic"]), real: 0, launched: 1;
+        Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     compose_drops_an_optional_of_the_wrong_type: single("doc.md", OPTIONAL_NUMBER), ["compose", "doc.md"],
-        Dry::Dropped(&["count"]), real: 0, launched: 1;
+        Dry::Dropped(&[("count", "parameters/invalid-type")]), real: 0, launched: 1;
     compose_drops_an_invalid_optional_setter: single("doc.md", REQUIRED_ABSENT.replace("string(required)", "enum(a)").as_str()),
         ["compose", "doc.md", "topic=missing"],
-        Dry::Dropped(&["topic"]), real: 0, launched: 1;
+        Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     compose_refuses_an_invalid_required_value: single("doc.md", REQUIRED), ["compose", "doc.md"],
-        Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
+        Dry::Refused("parameters/invalid-value", &[]), real: 1, launched: 0;
     compose_refuses_a_missing_required_value: single("doc.md", REQUIRED_ABSENT), ["compose", "doc.md"],
-        Dry::Refused("composition.missing_properties", &[]), real: 1, launched: 0;
+        Dry::Refused("parameters/missing", &[]), real: 1, launched: 0;
     inline_compose_drops_an_invalid_optional: single("inline.md", INLINE), ["inline-compose", "inline.md"],
-        Dry::Dropped(&["topic"]), real: 0, launched: 1;
+        Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     compose_refuses_the_required_value_beside_a_literal_optional: single("doc.md", BESIDE_LITERALS), ["compose", "doc.md"],
-        Dry::RefusedBeside("dm.schema.type_mismatch", &["topic"]), real: 1, launched: 0;
+        Dry::RefusedBeside("parameters/invalid-type", &[("topic", "parameters/invalid-value")]), real: 1, launched: 0;
     compose_refuses_the_required_value_beside_a_template_optional: single("doc.md", BESIDE_TEMPLATES), ["compose", "doc.md"],
-        Dry::RefusedBeside("dm.schema.type_mismatch", &["topic"]), real: 1, launched: 0;
+        Dry::RefusedBeside("parameters/invalid-type", &[("topic", "parameters/invalid-value")]), real: 1, launched: 0;
     inline_compose_refuses_the_required_value_beside_an_optional: single("inline.md", BESIDE_INLINE), ["inline-compose", "inline.md"],
-        Dry::RefusedBeside("dm.schema.type_mismatch", &["topic"]), real: 1, launched: 0;
+        Dry::RefusedBeside("parameters/invalid-type", &[("topic", "parameters/invalid-value")]), real: 1, launched: 0;
     // The root's own verdict refuses before its body step composes.
     a_root_body_step_refuses_the_required_value_beside_an_optional: single("seq.md", BESIDE_SEQUENCE_BODY), MARKDOWN_SEQUENCE,
-        Dry::RefusedBeside("composition.schema_validation", &["topic"]), real: 1, launched: 0;
+        Dry::RefusedBeside("parameters/invalid-type", &[("topic", "parameters/invalid-value")]), real: 1, launched: 0;
     a_root_body_step_drops_the_roots_invalid_optional: single("seq.md", SEQUENCE_BODY), MARKDOWN_SEQUENCE,
-        Dry::Dropped(&["topic"]), real: 0, launched: 1;
+        Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     a_sequence_root_drops_its_own_invalid_optional: root_optional(), SEQUENCE,
-        Dry::Dropped(&["topic"]), real: 0, launched: 1;
+        Dry::Dropped(&[("topic", "parameters/invalid-value")]), real: 0, launched: 1;
     a_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: doc.md", "doc.md", OPTIONAL), SEQUENCE,
-        Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
+        Dry::Refused("parameters/invalid-value", &[]), real: 1, launched: 0;
     an_inline_prompt_task_refuses_its_documents_invalid_optional: prompt_task("prompt: inline.md", "inline.md", INLINE), SEQUENCE,
-        Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
+        Dry::Refused("parameters/invalid-value", &[]), real: 1, launched: 0;
     // The root drops its optional at the start. The nested prompt task's
     // barrier refuses the same invalid value in its own document.
     a_nested_prompt_task_refuses_its_documents_invalid_optional: nested_prompt(), SEQUENCE,
-        Dry::Refused("dm.schema.constraint", &["topic"]), real: 1, launched: 0;
+        Dry::Refused("parameters/invalid-value", &[("topic", "parameters/invalid-value")]), real: 1, launched: 0;
     a_referenced_documents_body_step_refuses_its_invalid_optional: referenced_body(), SEQUENCE,
-        Dry::Refused("dm.schema.constraint", &[]), real: 1, launched: 0;
+        Dry::Refused("parameters/invalid-value", &[]), real: 1, launched: 0;
 }

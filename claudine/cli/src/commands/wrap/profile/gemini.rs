@@ -35,7 +35,9 @@ impl WrapperProfile for GeminiWrapper {
             if let Some(existing) = option_value(args, flag)
                 && !existing.eq_ignore_ascii_case(value)
             {
-                bail!("--yolo conflicts with existing '{flag} {existing}' for gemini");
+                return Err(super::super::flags::WrapperArgumentError::ApprovalModeConflict {
+                    provider: self.provider(), value: existing.to_string(),
+                }.into_captured_report());
             }
             return Ok(super::YoloOutcome::applied());
         }
@@ -114,10 +116,7 @@ impl WrapperProfile for GeminiWrapper {
     }
 
     fn apply_non_interactive_flags(&self, args: &mut [String]) -> Result<()> {
-        if has_flag(args, "-i") || has_flag(args, "--prompt-interactive") {
-            bail!("--non-interactive conflicts with interactive prompt mode for gemini");
-        }
-        Ok(())
+        super::apply::reject_interactive_prompt_flags(self.provider(), args)
     }
 
     fn apply_system_prompt(

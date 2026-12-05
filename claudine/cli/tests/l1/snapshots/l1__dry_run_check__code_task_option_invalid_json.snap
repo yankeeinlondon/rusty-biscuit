@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,28 +8,37 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.task_option_invalid",
+      "code": "sequence/not-allowed",
+      "type": "sequence",
+      "subtype": "not-allowed",
       "severity": "error",
-      "message": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 6,
-        "column": 14,
-        "inserted": false
+        "column": 14
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "Remove `timeout`; a `compose:` task takes `name`, `with`, `default-values`, `operation`, `flow`, `when`.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "review",
           "property": "sequence[0].timeout"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
+        "option": "timeout",
+        "executable": "compose",
+        "property": "sequence[0].timeout",
+        "file": "/work/seq.yaml",
+        "certain": true,
+        "hint": "Remove `timeout`; a `compose:` task takes `name`, `with`, `default-values`, `operation`, `flow`, `when`."
+      },
+      "title": "Sequence Option Is Not Allowed Here",
+      "message": "The sequence uses an option or target form its executable does not support.\n\n\\`timeout\\` is not accepted on a \\`compose:\\` task: this executable does not read it; move it to a task whose executable does\n\nRemove the option or use a supported executable and target form."
     },
     {
       "code": "dm.check.not_checked",

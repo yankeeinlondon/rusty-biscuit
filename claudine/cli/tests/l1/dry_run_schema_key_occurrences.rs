@@ -47,7 +47,7 @@ fn check_json(fixture: &CliProcessFixture, root: &str) -> (Option<i32>, Value) {
 struct Row {
     code: String,
     severity: String,
-    message: String,
+    reason: String,
     hint: Option<String>,
     /// The file name, line, and column of the row's source.
     at: Option<(String, Option<u64>, Option<u64>)>,
@@ -63,11 +63,14 @@ fn rows(envelope: &Value) -> Vec<Row> {
         .map(|row| Row {
             code: row["code"].as_str().unwrap().to_string(),
             severity: row["severity"].as_str().unwrap().to_string(),
-            message: row["message"].as_str().unwrap().to_string(),
-            hint: row["hint"].as_str().map(ToString::to_string),
-            at: row["source"]["file"].as_str().map(|file| {
+            reason: if row["code"] == "dm.check.not_checked" || row["code"] == "composition.no_executable" {
+                assert_eq!(row["severity"], "info", "{row:#}");
+                row["message"].as_str().unwrap().to_string()
+            } else { row["detail"]["reason"].as_str().unwrap_or_else(|| panic!("a typed key finding reason: {row:#}")).to_string() },
+            hint: row["detail"]["hint"].as_str().map(ToString::to_string),
+            at: row["location"]["file"].as_str().map(|file| {
                 let name = file.replace('\\', "/").rsplit('/').next().unwrap().to_string();
-                (name, row["source"]["line"].as_u64(), row["source"]["column"].as_u64())
+                (name, row["location"]["line"].as_u64(), row["location"]["column"].as_u64())
             }),
             trail: row["trail"]
                 .as_array()
@@ -95,9 +98,9 @@ const WTH_HINT: &str = "did you mean `with`?";
 
 fn whem(at: Option<(String, Option<u64>, Option<u64>)>, trail: &[&str]) -> Row {
     Row {
-        code: "dm.schema.unknown_key".into(),
+        code: "parameters/unknown".into(),
         severity: "error".into(),
-        message: WHEM_MESSAGE.into(),
+        reason: WHEM_MESSAGE.into(),
         hint: Some(WHEM_HINT.into()),
         at,
         trail: trail.iter().map(ToString::to_string).collect(),
@@ -106,9 +109,9 @@ fn whem(at: Option<(String, Option<u64>, Option<u64>)>, trail: &[&str]) -> Row {
 
 fn wth(at: Option<(String, Option<u64>, Option<u64>)>, trail: &[&str]) -> Row {
     Row {
-        code: "dm.schema.near_miss_key".into(),
-        severity: "warning".into(),
-        message: WTH_MESSAGE.into(),
+        code: "parameters/unknown".into(),
+        severity: "warn".into(),
+        reason: WTH_MESSAGE.into(),
         hint: Some(WTH_HINT.into()),
         at,
         trail: trail.iter().map(ToString::to_string).collect(),
@@ -213,7 +216,7 @@ fn a_yaml_sequence_used_twice_advises_each_occurrence() {
 fn inline_yaml_sequences_advise_as_their_referenced_equivalents() {
     let yaml = twice("keys-yaml-twice", Some(("child.yaml", "kind: sequence\nsequence:\nSTEP")));
     let inline = twice("keys-inline-twice", None);
-    let advice = |rows: &[Row]| rows.iter().map(|row| (row.code.clone(), row.message.clone(), row.hint.clone())).collect::<Vec<_>>();
+    let advice = |rows: &[Row]| rows.iter().map(|row| (row.code.clone(), row.reason.clone(), row.hint.clone())).collect::<Vec<_>>();
     assert_eq!(advice(&inline), advice(&yaml));
     assert_eq!(
         inline.iter().map(|row| row.trail.clone()).collect::<Vec<_>>(),
@@ -235,7 +238,7 @@ fn a_called_markdown_sequence_locates_the_action_and_marks_both_calls_unchecked(
     assert_eq!(code, Some(2), "{envelope:#}");
     let errors = findings(&envelope);
     let [refusal] = errors.as_slice() else { panic!("{envelope:#}") };
-    assert_eq!(refusal.code, "composition.markdown_row_action");
+    assert_eq!(refusal.code, "sequence/not-allowed");
     assert_eq!(refusal.at, at("child.md", 5, 5));
     let paths = rows(&envelope);
     for outer in ["a@sequence[0]", "b@sequence[1]"] {
@@ -312,7 +315,7 @@ fn a_selected_catalog_entrys_keys_are_reported_at_their_occurrence() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 2, "{rows:#?}");
-    assert_eq!(rows[0].code, "dm.schema.removed_key");
+    assert_eq!(rows[0].code, "parameters/removed");
     assert_eq!(rows[0].at, at("cat.yaml", 8, 5));
     assert_eq!(rows[0].trail, vec!["g@sequence[0]".to_string()]);
     assert_eq!(rows[1], whem(at("cat.yaml", 12, 9), &["g@sequence[0]"]));
@@ -333,7 +336,7 @@ fn repeated_occurrences_keep_their_trails_on_unchecked_rows() {
     let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = rows(&envelope);
-    let missing: Vec<_> = rows.iter().filter(|row| row.code == "dm.reference.missing_document").map(|row| row.trail.clone()).collect();
+    let missing: Vec<_> = rows.iter().filter(|row| row.code == "sequence/missing-file").map(|row| row.trail.clone()).collect();
     assert_eq!(
         missing,
         vec![
@@ -341,7 +344,7 @@ fn repeated_occurrences_keep_their_trails_on_unchecked_rows() {
             vec!["b@sequence[1]".to_string(), "s@sequence[0].prompt".to_string()],
         ]
     );
-    let unchecked: Vec<_> = rows.iter().filter(|row| row.code == "dm.check.not_checked").map(|row| (row.message.clone(), row.trail.clone())).collect();
+    let unchecked: Vec<_> = rows.iter().filter(|row| row.code == "dm.check.not_checked").map(|row| (row.reason.clone(), row.trail.clone())).collect();
     let trail = |outer: &str| vec![outer.to_string(), "s@sequence[0]".to_string()];
     assert_eq!(
         unchecked,
@@ -373,8 +376,8 @@ fn a_failed_occurrence_does_not_make_the_next_one_a_cycle() {
     assert_eq!(
         rows.iter().map(|row| (row.code.as_str(), row.at.clone(), row.trail.clone())).collect::<Vec<_>>(),
         vec![
-            ("dm.schema.removed_key", at("child.yaml", 2, 1), vec!["a@sequence[0]".to_string()]),
-            ("dm.schema.removed_key", at("child.yaml", 2, 1), vec!["b@sequence[1]".to_string()]),
+            ("parameters/removed", at("child.yaml", 2, 1), vec!["a@sequence[0]".to_string()]),
+            ("parameters/removed", at("child.yaml", 2, 1), vec!["b@sequence[1]".to_string()]),
         ]
     );
 
@@ -413,13 +416,17 @@ fn the_cli_reports_the_referenced_parity_fixture_findings() {
 fn assert_parity_rows(fixture: &CliProcessFixture, root: &str) {
     let (_, envelope) = check_json(fixture, root);
     let expected: Vec<Value> = serde_json::from_str(PARITY_EXPECTED).unwrap();
-    let key_rows: Vec<Row> = rows(&envelope).into_iter().filter(|row| row.code.starts_with("dm.schema.")).collect();
+    let key_rows: Vec<Row> = rows(&envelope).into_iter().filter(|row| matches!(row.code.as_str(), "parameters/unknown" | "parameters/removed")).collect();
     let mut expected_rows: Vec<_> = expected
         .iter()
         .map(|finding| {
             (
-                finding["code"].as_str().unwrap().to_string(),
-                finding["severity"].as_str().unwrap().to_string(),
+                match finding["code"].as_str().unwrap() {
+                    "dm.schema.unknown_key" | "dm.schema.near_miss_key" => "parameters/unknown",
+                    "dm.schema.removed_key" => "parameters/removed",
+                    other => panic!("unexpected native key fixture code: {other}"),
+                }.to_string(),
+                match finding["severity"].as_str().unwrap() { "warning" => "warn", value => value }.to_string(),
                 finding["message"].as_str().unwrap().to_string(),
                 finding["hint"].as_str().map(ToString::to_string),
                 at("sequence.yaml", finding["line"].as_u64().unwrap(), finding["column"].as_u64().unwrap()),
@@ -428,7 +435,7 @@ fn assert_parity_rows(fixture: &CliProcessFixture, root: &str) {
         .collect();
     let mut published: Vec<_> = key_rows
         .into_iter()
-        .map(|row| (row.code, row.severity, row.message, row.hint, row.at))
+        .map(|row| (row.code, row.severity, row.reason, row.hint, row.at))
         .collect();
     expected_rows.sort();
     published.sort();
@@ -447,7 +454,7 @@ fn an_already_authored_group_option_is_never_a_rename_target() {
     let (_, envelope) = check_json(&fixture, "seq.yaml");
     let findings = findings(&envelope);
     assert_eq!(findings.len(), 1, "{envelope:#}");
-    assert_eq!(findings[0].code, "dm.schema.unknown_key");
+    assert_eq!(findings[0].code, "parameters/unknown");
     let hint = findings[0].hint.as_deref().unwrap();
     assert!(hint.starts_with("remove `max_paralel`"), "{hint}");
     assert!(!hint.contains("`max_parallel`"), "{hint}");
@@ -455,7 +462,7 @@ fn an_already_authored_group_option_is_never_a_rename_target() {
     fs::write(fixture.cwd().join("seq.yaml"), sequence("")).unwrap();
     let (_, control) = check_json(&fixture, "seq.yaml");
     let control = rows(&control);
-    assert_eq!(control.iter().find(|row| row.code == "dm.schema.unknown_key").unwrap().hint.as_deref(), Some("did you mean `max_parallel`?"));
+    assert_eq!(control.iter().find(|row| row.code == "parameters/unknown").unwrap().hint.as_deref(), Some("did you mean `max_parallel`?"));
 }
 
 #[test]
@@ -508,14 +515,14 @@ fn an_existing_companion_option_suppresses_an_incompatible_executable_rename() {
         ("draft.md", "Draft body.\n"),
     ]);
     let (_, envelope) = check_json(&fixture, "sequence.yaml");
-    assert!(rows(&envelope).iter().all(|row| row.code != "dm.schema.near_miss_key"), "{envelope:#}");
+    assert!(rows(&envelope).iter().all(|row| row.code != "parameters/unknown"), "{envelope:#}");
 
     fs::write(fixture.cwd().join("sequence.yaml"), source("")).unwrap();
     let (code, envelope) = check_json(&fixture, "sequence.yaml");
     assert_eq!(code, Some(1), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
-    assert_eq!(rows[0].code, "dm.schema.near_miss_key");
+    assert_eq!(rows[0].code, "parameters/unknown");
     assert_eq!(rows[0].hint.as_deref(), Some("did you mean `shell`?"));
 }
 
@@ -685,7 +692,7 @@ macro_rules! operator_key_case {
                 assert_eq!(code, Some(1), "{envelope:#}");
                 let key_rows = findings(&envelope);
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
-                assert_eq!(key_rows[0].code, "dm.schema.near_miss_key");
+                assert_eq!(key_rows[0].code, "parameters/unknown");
                 assert_eq!(key_rows[0].hint.as_deref(), Some($hint));
             }
         }
@@ -722,7 +729,7 @@ macro_rules! referenced_removed_case {
                 if key == "setup" {
                     assert_eq!(code, Some(2), "{envelope:#}");
                     assert_eq!(findings.len(), 1, "{envelope:#}");
-                    assert_eq!(findings[0].code, "dm.schema.removed_key");
+                    assert_eq!(findings[0].code, "parameters/removed");
                     assert_eq!(findings[0].at, at($file, $line, $column));
                     assert!(findings[0].hint.as_deref().unwrap().contains("side_effect:"));
                 } else {
@@ -759,7 +766,7 @@ macro_rules! closed_reference_case {
             let key_rows = findings(&envelope);
             assert_eq!(code, Some(2), "{envelope:#}");
             assert_eq!(key_rows.len(), 1, "{envelope:#}");
-            assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
+            assert_eq!(key_rows[0].code, "parameters/unknown");
             assert_eq!(key_rows[0].at, at($file, $line, $column));
             assert_eq!(key_rows[0].hint.as_deref(), Some(WTH_HINT));
 
@@ -804,8 +811,8 @@ macro_rules! markdown_closed_reference {
                 let key_rows = findings(&envelope);
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
-                assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
-                assert_eq!(key_rows[0].message, "Additional properties are not allowed ('whem', 'wth' were unexpected)");
+                assert_eq!(key_rows[0].code, "parameters/unknown");
+                assert_eq!(key_rows[0].reason, "Additional properties are not allowed ('whem', 'wth' were unexpected)");
                 assert_eq!(key_rows[0].at, at("child.md", $line, $column));
                 assert_eq!(key_rows[0].trail, $trail);
                 let hint = key_rows[0].hint.as_deref().unwrap();
@@ -819,8 +826,8 @@ macro_rules! markdown_closed_reference {
                 let key_rows = findings(&envelope);
                 assert_eq!(code, Some(2), "{envelope:#}");
                 assert_eq!(key_rows.len(), 1, "{envelope:#}");
-                assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
-                assert_eq!(key_rows[0].message, "Additional properties are not allowed ('wth' was unexpected)");
+                assert_eq!(key_rows[0].code, "parameters/unknown");
+                assert_eq!(key_rows[0].reason, "Additional properties are not allowed ('wth' was unexpected)");
                 assert_eq!(key_rows[0].hint.as_deref(), Some(WTH_HINT));
                 assert_eq!(key_rows[0].at, at("child.md", $line + 1, $column));
             }
@@ -893,7 +900,7 @@ fn markdown_task_removal_uses_the_shared_replacement_at_its_key() {
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert_eq!(key_rows[0].at, at("child.md", 4, 1));
     assert_eq!(key_rows[0].hint.as_deref(), Some("use a preceding `side_effect:` task for an action or `shell:` task for a command"));
 }
@@ -914,10 +921,10 @@ macro_rules! markdown_group_capacity {
                 let (code, rows) = check(child);
                 assert_eq!(code, Some(2), "{rows:#?}");
                 assert_eq!(rows.len(), 2, "{rows:#?}");
-                let typo = rows.iter().find(|row| row.code == "dm.schema.unknown_key").unwrap();
+                let typo = rows.iter().find(|row| row.code == "parameters/unknown").unwrap();
                 assert_eq!(typo.at, at("child.md", $line, $column));
                 assert_eq!(typo.hint.as_deref(), Some("did you mean `max_parallel`?"));
-                let removed = rows.iter().find(|row| row.code == "dm.schema.removed_key").unwrap();
+                let removed = rows.iter().find(|row| row.code == "parameters/removed").unwrap();
                 assert_eq!(removed.at, at("child.md", $line + 1, $column));
                 assert_eq!(removed.hint.as_deref(), Some("omit execution; use a nested sequence for ordered work"));
             }
@@ -942,7 +949,7 @@ macro_rules! markdown_group_capacity {
                 let (code, rows) = check(&without_selected_removal());
                 assert_eq!(code, Some(2), "{rows:#?}");
                 assert_eq!(rows.len(), 1, "{rows:#?}");
-                assert_eq!(rows[0].code, "dm.schema.unknown_key");
+                assert_eq!(rows[0].code, "parameters/unknown");
                 assert_eq!(rows[0].at, at("child.md", $line, $column));
             }
 
@@ -976,8 +983,8 @@ fn markdown_task_container_schema_cannot_admit_a_task_key() {
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.unknown_key");
-    assert_eq!(key_rows[0].message, "Additional properties are not allowed ('wth' was unexpected)");
+    assert_eq!(key_rows[0].code, "parameters/unknown");
+    assert_eq!(key_rows[0].reason, "Additional properties are not allowed ('wth' was unexpected)");
     assert_eq!(key_rows[0].at, at("child.md", 9, 1));
 }
 
@@ -1004,10 +1011,10 @@ fn markdown_group_schema_cannot_admit_a_group_key() {
     let key_rows = findings(&envelope);
     assert_eq!(code, Some(2), "{envelope:#}");
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
-    let unknown = key_rows.iter().find(|row| row.code == "dm.schema.unknown_key").unwrap();
-    assert_eq!(unknown.message, "Additional properties are not allowed ('max_paralel', '$schema' were unexpected)");
+    let unknown = key_rows.iter().find(|row| row.code == "parameters/unknown").unwrap();
+    assert_eq!(unknown.reason, "Additional properties are not allowed ('max_paralel', '$schema' were unexpected)");
     assert_eq!(unknown.at, at("child.md", 3, 1));
-    assert!(key_rows.iter().any(|row| row.message.contains("a group object takes no `$schema`")));
+    assert!(key_rows.iter().any(|row| row.reason.contains("a group object takes no `$schema`")));
 }
 
 #[test]
@@ -1034,7 +1041,7 @@ fn a_closed_json5_group_uses_the_shared_removal_replacement() {
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
     assert_eq!(key_rows[0].at, at("group.json5", 2, 2));
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert_eq!(key_rows[0].hint.as_deref(), Some("omit execution; use a nested sequence for ordered work"));
 
     fs::write(fixture.cwd().join("group.json5"),
@@ -1093,7 +1100,7 @@ fn an_unresolved_catalog_reference_does_not_own_other_entries() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert!(key_rows[0].message.contains("missing") && !key_rows[0].code.starts_with("dm.schema."), "{envelope:#}");
+    assert!(key_rows[0].reason.contains("missing") && !matches!(key_rows[0].code.as_str(), "parameters/unknown" | "parameters/removed"), "{envelope:#}");
 }
 
 #[test]
@@ -1106,7 +1113,7 @@ fn an_unresolved_markdown_catalog_reference_does_not_own_other_entries() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 1, "{envelope:#}");
-    assert!(key_rows[0].message.contains("missing") && !key_rows[0].code.starts_with("dm.schema."), "{envelope:#}");
+    assert!(key_rows[0].reason.contains("missing") && !matches!(key_rows[0].code.as_str(), "parameters/unknown" | "parameters/removed"), "{envelope:#}");
 }
 
 #[test]
@@ -1119,10 +1126,10 @@ fn a_schema_key_only_covers_a_parser_refusal_at_the_same_authored_path() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert!(key_rows[0].trail.first().unwrap().starts_with("first"));
     assert!(key_rows[1].trail.first().unwrap().starts_with("second"));
-    assert!(key_rows[1].message.contains("setup"), "{envelope:#}");
+    assert!(key_rows[1].reason.contains("setup"), "{envelope:#}");
 }
 
 referenced_key_case!(offset_brackets_are_literal_mapping_keys, "steps.yaml",
@@ -1139,7 +1146,7 @@ fn an_independent_root_refusal_keeps_authored_key_advice_without_a_preview() {
     let (code, envelope) = check_json(&fixture, "seq.yaml");
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
-    assert!(key_rows.iter().any(|row| row.message.contains("guard")), "{envelope:#}");
+    assert!(key_rows.iter().any(|row| row.reason.contains("guard")), "{envelope:#}");
     assert!(key_rows.contains(&wth(at("steps.yaml", 6, 5), &[])), "{envelope:#}");
     assert!(!envelope.to_string().contains("A prompt the unread plan cannot preview"), "{envelope:#}");
 }
@@ -1179,7 +1186,7 @@ fn a_command_backed_list_remains_unchecked_and_passive() {
     let (code, envelope) = check_json(&fixture, "seq.md");
     assert_eq!(code, Some(0), "{envelope:#}");
     assert!(findings(&envelope).is_empty(), "{envelope:#}");
-    assert!(rows(&envelope).iter().any(|row| row.code == "dm.check.not_checked" && row.message.contains("command")), "{envelope:#}");
+    assert!(rows(&envelope).iter().any(|row| row.code == "dm.check.not_checked" && row.reason.contains("command")), "{envelope:#}");
     assert!(!fixture.cwd().join("marker").exists());
 }
 
@@ -1207,10 +1214,10 @@ fn a_parser_refusal_is_not_covered_by_another_use_of_the_same_authored_row() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let key_rows = findings(&envelope);
     assert_eq!(key_rows.len(), 2, "{envelope:#}");
-    assert_eq!(key_rows[0].code, "dm.schema.removed_key");
+    assert_eq!(key_rows[0].code, "parameters/removed");
     assert!(key_rows[0].trail.first().unwrap().starts_with("first"));
     assert!(key_rows[1].trail.first().unwrap().starts_with("second"));
-    assert!(key_rows[1].message.contains("setup"), "{envelope:#}");
+    assert!(key_rows[1].reason.contains("setup"), "{envelope:#}");
 }
 
 referenced_key_case!(offset_numeric_segments_are_mapping_keys, "steps.yaml",
@@ -1286,7 +1293,7 @@ fn state_and_selected_markdown_share_authored_positions() {
     let fixture = fixture("batched-markdown-diagnostic-positions", &[("seq.yaml", root), ("child.md", child), ("x.md", "x\n")]);
     let (rows, prepared) = indexed_report(&fixture, 2);
     assert_eq!(rows.len(), 2, "{rows:#?}");
-    assert_eq!(rows[0].code, "composition.markdown_row_action");
+    assert_eq!(rows[0].code, "sequence/not-allowed");
     assert_eq!(rows[0].at, at("child.md", 5, 5));
     assert_eq!(rows[1], wth(at("child.md", 10, 5), &["selected@sequence[1]", "two@rows[0].wth"]));
     assert_eq!(prepared.iter().filter(|file| *file == "child.md").count(), 1, "{prepared:?}");
@@ -1382,9 +1389,9 @@ fn selected_group_leg_keeps_its_authored_refusal(#[case] field: &str, #[case] op
     let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [Row {
-        code: "dm.schema.unknown_key".into(),
+        code: "parameters/unknown".into(),
         severity: "error".into(),
-        message: "Additional properties are not allowed ('wth' was unexpected)".into(),
+        reason: "Additional properties are not allowed ('wth' was unexpected)".into(),
         hint: Some(WTH_HINT.into()),
         at: at("rows", 6, 9),
         trail: vec!["outer@[0]".into(), trail],
@@ -1414,7 +1421,7 @@ fn selected_child_removal_names_the_authored_key(
     let found = findings(&report);
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(found.len(), 1, "{report:#}");
-    assert_eq!(found[0].code, "dm.schema.removed_key");
+    assert_eq!(found[0].code, "parameters/removed");
     assert_eq!(found[0].severity, "error");
     assert_eq!(found[0].at, at("rows", line, column));
     assert_eq!(found[0].trail, [format!("{container}@[0]"), trail.into()]);
@@ -1462,10 +1469,10 @@ fn missing_reference_in_mapped_group_still_points_to_its_supplier() {
     let found = findings(&report);
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(found.len(), 1, "{report:#}");
-    assert_eq!(found[0].code, "dm.reference.missing_document");
+    assert_eq!(found[0].code, "sequence/missing-file");
     assert_eq!(found[0].at, at("rows", 2, 70));
     assert!(found[0].hint.as_deref().is_some_and(|hint| hint.contains("correct the `prompt:` reference")), "{report:#}");
-    assert!(report["diagnostics"][0]["suggestions"].as_array().is_some_and(|paths| {
+    assert!(report["diagnostics"][0]["detail"]["reference_details"]["suggestions"].as_array().is_some_and(|paths| {
         paths.iter().any(|path| path.as_str().is_some_and(|path| path.ends_with("/ok.md")))
     }), "{report:#}");
 
@@ -1512,7 +1519,7 @@ fn selected_template_advice_depends_on_which_key_is_read(
         assert!(found.is_empty(), "{report:#}");
     } else {
         assert_eq!(found.len(), 1, "{report:#}");
-        assert!(found[0].message.contains("empty name"), "{report:#}");
+        assert!(found[0].reason.contains("empty name"), "{report:#}");
     }
 }
 
@@ -1541,9 +1548,9 @@ fn a_mapped_group_key_covers_its_containers_parser_refusal() {
     let (code, report) = check_json(&fixture, "root.yaml");
     assert_eq!(code, Some(2), "{report:#}");
     assert_eq!(findings(&report), [Row {
-        code: "dm.schema.removed_key".into(),
+        code: "parameters/removed".into(),
         severity: "error".into(),
-        message: "key `execution` has been removed".into(),
+        reason: "key `execution` has been removed".into(),
         hint: Some("omit execution; use a nested sequence for ordered work".into()),
         at: at("rows", 3, 5),
         trail: vec!["outer@[0].incoming.execution".into()],

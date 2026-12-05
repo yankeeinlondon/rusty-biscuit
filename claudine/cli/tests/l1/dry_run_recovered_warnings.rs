@@ -16,7 +16,7 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const REFERENCE: &str = "dm.reference.missing_transclusion";
+const REFERENCE: &str = "transclude/missing-file";
 const NO_EXECUTABLE: &str = "composition.no_executable";
 
 /// The prompt body: two inclusions, the first independent of the child's.
@@ -125,8 +125,8 @@ fn expected(route: Route, state: State) -> Vec<(String, String)> {
         rows.push((NO_EXECUTABLE, "info"));
     }
     match state {
-        State::BothMissing => rows.extend([(REFERENCE, "error"), (REFERENCE, "warning")]),
-        State::FirstCreated => rows.push((REFERENCE, "warning")),
+        State::BothMissing => rows.extend([(REFERENCE, "error"), (REFERENCE, "warn")]),
+        State::FirstCreated => rows.push((REFERENCE, "warn")),
         State::AllCreated => {}
     }
     rows.into_iter().map(|(code, severity)| (code.to_string(), severity.to_string())).collect()
@@ -186,7 +186,7 @@ fn supplied_section(policy: &str, severity: &str, key: &str) {
 
         let (code, rows) = check(&fixture, &["sequence", "seq.yaml"]);
 
-        assert_eq!(code, Some(if severity == "warning" { 1 } else { 2 }), "{key} {with}: {rows:?}");
+        assert_eq!(code, Some(if severity == "warn" { 1 } else { 2 }), "{key} {with}: {rows:?}");
         assert_eq!(rows, vec![(REFERENCE.to_string(), severity.to_string()); entries.len()], "{key} {with}");
     }
 }
@@ -201,8 +201,8 @@ macro_rules! supplied_cases {
 }
 
 supplied_cases! {
-    tolerant_supplied_prologue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warning", "prologue";
-    tolerant_supplied_epilogue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warning", "epilogue";
+    tolerant_supplied_prologue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warn", "prologue";
+    tolerant_supplied_epilogue_is_one_warning_per_occurrence: "ignore_invalid: true\n", "warn", "epilogue";
     strict_supplied_prologue_is_one_error_per_occurrence: "", "error", "prologue";
     strict_supplied_epilogue_is_one_error_per_occurrence: "", "error", "epilogue";
 }

@@ -146,7 +146,7 @@ fn assert_cell(setting: &str, server: &Responder, (code, envelope): (Option<i32>
         }
         "deny" => {
             assert_eq!(code, Some(2), "{rows:#?}");
-            assert!(rows.iter().any(|(_, severity, message)| severity == "error" && message.contains(denied)), "{rows:#?}");
+            assert!(envelope["diagnostics"].as_array().unwrap().iter().any(|row| row["severity"] == "error" && row["detail"]["reason"].as_str().is_some_and(|reason| reason.contains(denied))), "{envelope:#}");
             assert!(approvals.is_empty(), "{rows:#?}");
             assert_eq!(server.requests(), 0, "{rows:#?}");
         }
@@ -230,14 +230,14 @@ fn compose_schema_slot(setting: &str) {
         let rows = rows(&envelope);
         let errors: Vec<_> = rows.iter().filter(|(_, severity, _)| severity == "error")
             .map(|(code, _, _)| code.as_str()).collect();
-        assert_eq!(errors, ["dm.schema.slot_network_denied"], "{rows:#?}");
+        assert_eq!(errors, ["schema/not-approved/rejected"], "{rows:#?}");
         for check in ["launch controls", "timeouts"] {
             let prefix = format!("not checked: {check} (");
             assert!(rows.iter().any(|(code, severity, message)| {
                 code == "dm.check.not_checked" && severity == "info" && message.starts_with(&prefix)
             }), "{rows:#?}");
         }
-        assert!(!rows.iter().any(|(code, _, _)| code == "dm.schema.slot_approval_required"), "{rows:#?}");
+        assert!(!rows.iter().any(|(code, _, _)| code == "schema/not-approved/non-interactive"), "{rows:#?}");
     }
     assert_cell(setting, &server, (code, envelope), 1, "`permissions.network` is `deny`");
 }

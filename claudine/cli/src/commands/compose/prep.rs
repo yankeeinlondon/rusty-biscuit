@@ -36,7 +36,7 @@ use darkmatter::lifecycle::preflight::CheckStage;
 use darkmatter::lifecycle::run::EntryReason;
 use claudine::invocation_context::{InvocationContext, SourceContext};
 use claudine::system_prompt::SystemPromptArgs;
-use color_eyre::eyre::{Result, WrapErr, eyre};
+use color_eyre::eyre::{Result, eyre};
 use tracing::info_span;
 
 use super::interrupt::{USER_INTERRUPT_EXIT_CODE, install_user_interrupt_guard};
@@ -209,9 +209,7 @@ pub(crate) fn run_composition_inner(
     let mut prep_substages: Vec<crate::perf::SubstageTiming> = Vec::new();
     // The clap positionals hold the file and any setters before it; the
     // arguments after the file are owned once the file is read, below.
-    let file = parse_composition_positionals(&args)?.file_ref.ok_or_else(|| {
-        eyre!("missing file reference: expected exactly one file reference plus optional key=value setters")
-    })?;
+    let file = parse_composition_positionals(&args)?.file_ref.ok_or(super::CallerSetterError::MissingFile)?;
 
     // Install the process-scoped SIGINT handler now so Ctrl+C during the
     // (potentially slow) compose prep phase produces the same INFO notice
@@ -953,8 +951,7 @@ fn eager_shell_preflight(
 /// timeout for a session the document makes interactive.
 fn validate_timeout_flags(shared: &SharedComposeArgs) -> Result<()> {
     if let Some(ref raw) = shared.timeout {
-        claudine::harness::parse_timeout(raw, std::path::Path::new("<--timeout>"))
-            .wrap_err("invalid --timeout value")?;
+        crate::commands::compose::parse_duration_flag(raw, "--timeout", false)?;
     }
     Ok(())
 }

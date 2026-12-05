@@ -5,11 +5,11 @@
 //!
 //! - an interactive `inline-compose` (or a sequence task that composes
 //!   inline) on a provider that cannot capture the final assistant message
-//!   (`composition.inline_interactive_unsupported`);
+//!   (`agent/unsupported`);
 //! - an interactive session with an explicit timeout from a flag, the
-//!   frontmatter, or the environment (`composition.interactive_timeout_conflict`);
+//!   frontmatter, or the environment (`session/conflict`);
 //! - a provider that needs a model only when it runs non-interactively
-//!   (`composition.model_required`), which an interactive session never
+//!   (`agent/missing`), which an interactive session never
 //!   refuses.
 //!
 //! A document whose own `initialize` rewrites `interactive` leaves those
@@ -28,9 +28,9 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const INLINE: &str = "composition.inline_interactive_unsupported";
-const TIMEOUT: &str = "composition.interactive_timeout_conflict";
-const MODEL: &str = "composition.model_required";
+const INLINE: &str = "agent/unsupported";
+const TIMEOUT: &str = "session/conflict";
+const MODEL: &str = "agent/missing";
 
 /// What the dry run reports and what the real run does.
 enum Expect {
@@ -326,7 +326,7 @@ mod model_presence {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!((output.status.code(), launches(&fixture)), (Some($status), $launches), "{stderr}");
                 if $launches == 0 {
-                    assert!(stderr.contains("No model specified"), "{stderr}");
+                    assert!(stderr.contains("(agent/missing)") && stderr.contains("No model was specified"), "{stderr}");
                 }
             }
         )*};

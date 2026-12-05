@@ -588,7 +588,7 @@ exit 0
 "#,
     );
 
-    fixture
+    let assert = fixture
         .command()
         .args(["claude", "--dangerously-skip-permissions", "hi"])
         .assert()
@@ -596,10 +596,14 @@ exit 0
         .stderr(contains("Error:"))
         .stderr(contains("do not pass"))
         .stderr(contains("--dangerously-skip-permissions"))
-        .stderr(contains("use Claudine's"))
+        .stderr(contains("command/invalid-value"))
         .stderr(contains("--yolo"))
         .stderr(contains("-y"))
         .stderr(contains("switches instead"));
+    let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
+    let flat = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("use Claudine's"), "{stderr}");
+    assert!(!stderr.contains("internal/bug") && !stderr.contains("<blue>"), "{stderr}");
 }
 
 #[cfg(unix)]
@@ -862,7 +866,7 @@ fn wrapper_missing_explicit_system_prompt_fails_visibly() {
         .stderr(contains("prompt.md"))
         // `ClaudineError` reaches the walker through the diagnostic registry,
         // so this renders a coded block rather than the generic `Error:` line.
-        .stderr(contains("io.read_failed"));
+        .stderr(contains("parameters/missing-file"));
 }
 
 #[cfg(unix)]

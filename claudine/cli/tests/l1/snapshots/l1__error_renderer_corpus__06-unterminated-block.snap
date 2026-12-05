@@ -3,27 +3,33 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error (dm.directive.parse_failure)
-┃ Page block error: Unterminated ::block starting at line 5
+■ Error: Unclosed Directive (directive/unclosed)                 [TIME]
+┃ Unterminated ::block starting at line 5
+┃
+┃ Correct the directive at the indicated position and check its options and
+┃ closing marker.
+┃
+┃ add a matching `::end-block` directive to close the block
 ┃
 ┃ doc.md:5:1
 ┃ 5 │ ::block when="name == 'World'"
 ┃   │ ^
-┃
-┃ hint: add a matching `::end-block` directive to close the block
 
 dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (dm.directive.parse_failure)
-  ┃ Page block error: Unterminated ::block starting at line 5
+  ■ Error: Unclosed Directive (directive/unclosed)               [TIME]
+  ┃ Unterminated ::block starting at line 5
+  ┃
+  ┃ Correct the directive at the indicated position and check its options and
+  ┃ closing marker.
+  ┃
+  ┃ add a matching `::end-block` directive to close the block
   ┃
   ┃ doc.md:5:1
   ┃ 5 │ ::block when="name == 'World'"
   ┃   │ ^
-  ┃
-  ┃ hint: add a matching `::end-block` directive to close the block
 
 doc.md uses Goose model default (provider default)
 
@@ -39,23 +45,28 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.directive.parse_failure",
+      "code": "directive/unclosed",
+      "type": "directive",
+      "subtype": "unclosed",
       "severity": "error",
-      "message": "Page block error: Unterminated ::block starting at line 5",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/cwd/doc.md",
         "line": 5,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 33,
-        "end": 34
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "Unterminated ::block starting at line 5",
+        "directive": "::block when=\"name == 'World'\"",
+        "certain": true,
+        "hint": "add a matching `::end-block` directive to close the block"
       },
-      "iteration_path": [],
-      "hint": "add a matching `::end-block` directive to close the block"
+      "title": "Unclosed Directive",
+      "message": "Unterminated ::block starting at line 5\n\nCorrect the directive at the indicated position and check its options and closing marker."
     }
   ],
   "summary": {

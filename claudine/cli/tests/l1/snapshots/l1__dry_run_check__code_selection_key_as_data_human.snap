@@ -5,15 +5,19 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task ask (sequence[0])
-  ■ Warning (composition.selection_key_as_data)
+  ■ Warning: Invalid Value for Parameter: agent (parameters/invalid-value)
+    [TIME]
   ┃ `agent: claude` is step data (read as `seq.agent`), not the task's provider
+  ┃
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
+  ┃
+  ┃ to choose the provider, set `agent:` in the task's `with:` or provide a
+  ┃ fallback in `default-values:`
   ┃
   ┃ seq.yaml:3:5
   ┃ 3 │     agent: claude
   ┃   │     ^
-  ┃
-  ┃ hint: to choose the provider, set `agent:` in the task's `with:` or provide
-  ┃ a fallback in `default-values:`
 
 ask uses Claude model default (provider default)
 

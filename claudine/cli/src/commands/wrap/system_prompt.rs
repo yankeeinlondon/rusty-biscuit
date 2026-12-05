@@ -206,6 +206,80 @@ fn maybe_gitignore(base: &Path, entry: &str) {
 /// Hard cap for Codex append inline argv size (64 KiB).
 const CODEX_INLINE_LIMIT_BYTES: usize = 64 * 1024;
 
+#[derive(Debug, thiserror::Error)]
+enum SystemPromptDeliveryError {
+    #[error("could not {} system-prompt file at {}: {source}", .operation.as_str(), .path.display())]
+    File {
+        path: PathBuf,
+        operation: SystemPromptFileOperation,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("codex append-system-prompt exceeds {}KB argv limit ({bytes}B); shrink the system prompt or use --replace-system-prompt instead", CODEX_INLINE_LIMIT_BYTES / 1024)]
+    InlineTooLarge { bytes: usize },
+}
+
+#[derive(Debug, Clone, Copy)]
+enum SystemPromptFileOperation {
+    Read,
+    Create,
+    Write,
+}
+
+impl SystemPromptFileOperation {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Read => "read",
+            Self::Create => "create",
+            Self::Write => "write",
+        }
+    }
+}
+
+impl SystemPromptDeliveryError {
+    fn occurrence(&self) -> darkmatter::user_events::catalog::EventOccurrence {
+        use darkmatter::user_events::EventOrigin;
+        use serde_json::json;
+
+        let reason = claudine::secrets::mask_secrets(&self.to_string()).into_owned();
+        let (code, detail, origin) = match self {
+            Self::File { path, operation, source } => {
+                let code = if source.kind() == std::io::ErrorKind::PermissionDenied {
+                    "system/file/not-allowed"
+                } else if matches!(operation, SystemPromptFileOperation::Read) {
+                    "system/file/not-readable"
+                } else {
+                    "system/file/not-writable"
+                };
+                (code, json!({
+                    "reason":reason, "path":biscuit_file::to_forward_slash_string(path),
+                    "operation":operation.as_str(),
+                }), EventOrigin::Environment)
+            }
+            Self::InlineTooLarge { bytes } => ("command/invalid-value", json!({
+                "reason":reason, "provider":"codex", "option":"--append-system-prompt",
+                "limit_kind":"bytes", "count":bytes, "maximum":CODEX_INLINE_LIMIT_BYTES,
+            }), EventOrigin::Caller),
+        };
+        crate::output::error_walker::capture_cli_error(code, detail, origin)
+    }
+
+    fn into_captured_report(self) -> color_eyre::eyre::Report {
+        claudine::diagnostics::user_events::CapturedOccurrence::new(self.occurrence())
+            .with_source(self).into()
+    }
+}
+
+fn write_system_prompt_artifact(base: &Path, content: &str) -> Result<NamedTempFile> {
+    let mut artifact = scoped_tempfile(base, "system-prompt-").map_err(|source| SystemPromptDeliveryError::File {
+        path: base.to_path_buf(), operation: SystemPromptFileOperation::Create, source,
+    }.into_captured_report())?;
+    artifact.write_all(content.as_bytes()).map_err(|source| SystemPromptDeliveryError::File {
+        path: artifact.path().to_path_buf(), operation: SystemPromptFileOperation::Write, source,
+    }.into_captured_report())?;
+    Ok(artifact)
+}
+
 /// Spec-driven system-prompt dispatcher.
 ///
 /// Reads [`SystemPromptSpec`] and applies the correct delivery mechanism
@@ -219,8 +293,6 @@ pub(crate) fn apply_system_prompt_via_spec(
     real_provider_dir: Option<&Path>,
     scoped_tmp: &Path,
 ) -> Result<SystemPromptApplication> {
-    use color_eyre::eyre::bail;
-
     let delivery_by_mode = match mode {
         SystemPromptMode::Append => &spec.append,
         SystemPromptMode::Replace => &spec.replace,
@@ -239,8 +311,7 @@ pub(crate) fn apply_system_prompt_via_spec(
             app.args.push(content.to_string());
         }
         SystemPromptDelivery::FileFlag { flag } => {
-            let mut tmp = scoped_tempfile(scoped_tmp, "system-prompt-")?;
-            tmp.write_all(content.as_bytes())?;
+            let tmp = write_system_prompt_artifact(scoped_tmp, content)?;
             app.args.push(flag.to_string());
             app.args.push(tmp.path().display().to_string());
             app.artifacts.push(SystemPromptArtifact::TempFile(tmp));
@@ -250,7 +321,10 @@ pub(crate) fn apply_system_prompt_via_spec(
                 if let Some(provider_dir) = real_provider_dir {
                     let existing = provider_dir.join("GEMINI.md");
                     if existing.is_file() {
-                        let existing_content = std::fs::read_to_string(&existing)?;
+                        let existing_content = std::fs::read_to_string(&existing)
+                            .map_err(|source| SystemPromptDeliveryError::File {
+                                path: existing, operation: SystemPromptFileOperation::Read, source,
+                            }.into_captured_report())?;
                         format!("{}\n\n{}", existing_content.trim_end(), content)
                     } else {
                         content.to_string()
@@ -262,8 +336,7 @@ pub(crate) fn apply_system_prompt_via_spec(
                 content.to_string()
             };
 
-            let mut tmp = scoped_tempfile(scoped_tmp, "system-prompt-")?;
-            tmp.write_all(merged.as_bytes())?;
+            let tmp = write_system_prompt_artifact(scoped_tmp, &merged)?;
             app.env.push((
                 OsString::from(env_var),
                 OsString::from(tmp.path().display().to_string()),
@@ -272,20 +345,14 @@ pub(crate) fn apply_system_prompt_via_spec(
         }
         SystemPromptDelivery::ConfigKeyInline { flag, key } => {
             if content.len() > CODEX_INLINE_LIMIT_BYTES {
-                bail!(
-                    "codex append-system-prompt exceeds {}KB argv limit ({}B); \
-                     shrink the system prompt or use --replace-system-prompt instead",
-                    CODEX_INLINE_LIMIT_BYTES / 1024,
-                    content.len()
-                );
+                return Err(SystemPromptDeliveryError::InlineTooLarge { bytes: content.len() }.into_captured_report());
             }
             let escaped = content.replace('"', "\\\"");
             app.args.push(flag.to_string());
             app.args.push(format!("{}=\"{}\"", key, escaped));
         }
         SystemPromptDelivery::ConfigKeyFile { flag, key } => {
-            let mut tmp = scoped_tempfile(scoped_tmp, "system-prompt-")?;
-            tmp.write_all(content.as_bytes())?;
+            let tmp = write_system_prompt_artifact(scoped_tmp, content)?;
             app.args.push(flag.to_string());
             app.args.push(format!("{}={}", key, tmp.path().display()));
             app.artifacts.push(SystemPromptArtifact::TempFile(tmp));

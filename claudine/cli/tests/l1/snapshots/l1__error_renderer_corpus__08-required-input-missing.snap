@@ -1,28 +1,35 @@
 ---
 source: claudine/cli/tests/l1/error_renderer_corpus.rs
+assertion_line: 317
 expression: report
 ---
 real entries:
-■ Error (composition.missing_properties)
+■ Error: Missing Parameter: topic (parameters/missing)           [TIME]
 ┃ `topic` (string) is required and has no value; a non-interactive run fails
 ┃ here
 ┃
+┃ Correct the indicated input or its declaration; check which source supplied
+┃ the value.
+┃
+┃ pass `topic=<value>` after the file, or give it a default
+┃
 ┃ doc.md:4
 ┃ 4 │   topic: string(required)
-┃
-┃ hint: pass `topic=<value>` after the file, or give it a default
 
 dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (composition.missing_properties)
+  ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
   ┃ `topic` (string) is required and has no value; a non-interactive run fails
   ┃ here
   ┃
-  ┃ doc.md
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
   ┃
-  ┃ hint: pass `topic=<value>` after the file, or give it a default
+  ┃ pass `topic=<value>` after the file, or give it a default
+  ┃
+  ┃ doc.md
 
 doc.md uses Goose model default (provider default)
 
@@ -39,20 +46,27 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.missing_properties",
+      "code": "parameters/missing",
+      "type": "parameters",
+      "subtype": "missing",
       "severity": "error",
-      "message": "`topic` (string) is required and has no value; a non-interactive run fails here",
-      "source": {
-        "file": "[ROOT]/cwd/doc.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/doc.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "pass `topic=<value>` after the file, or give it a default"
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "`topic` (string) is required and has no value; a non-interactive run fails here",
+        "property": "topic",
+        "expected_type": "string",
+        "certain": true,
+        "hint": "pass `topic=<value>` after the file, or give it a default"
+      },
+      "title": "Missing Parameter: topic",
+      "message": "\\`topic\\` (string) is required and has no value; a non-interactive run fails here\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     }
   ],
   "summary": {

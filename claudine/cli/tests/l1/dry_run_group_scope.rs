@@ -247,11 +247,11 @@ group_case! {
     a_literal_true_condition_in_a_group_composes: placed(Placement::Inline, &guarded(LITERAL)),
         Dry::Proven, real: 0, launched: 1;
     a_dotted_read_outside_any_group_is_refused_by_both: placed(Placement::Outside, &guarded(DOTTED)),
-        Dry::Refused(&["dm.expression.evaluation_failure"]), real: 1, launched: 0, outside;
+        Dry::Refused(&["expression/not-allowed"]), real: 1, launched: 0, outside;
     a_bracket_read_outside_any_group_is_refused_by_both: placed(Placement::Outside, &guarded(BRACKET)),
-        Dry::Refused(&["dm.expression.evaluation_failure"]), real: 1, launched: 0, outside;
+        Dry::Refused(&["expression/not-allowed"]), real: 1, launched: 0, outside;
     a_parenthesized_read_outside_any_group_is_refused_by_both: placed(Placement::Outside, &guarded(PARENTHESIZED)),
-        Dry::Refused(&["dm.expression.evaluation_failure"]), real: 1, launched: 0, outside;
+        Dry::Refused(&["expression/not-allowed"]), real: 1, launched: 0, outside;
 
     // R4-F2.2
     a_body_interpolation_of_group_is_unchecked: placed(Placement::Inline, "---\n---\n\nRead {{ group.topic }}.\n"),
@@ -265,9 +265,9 @@ group_case! {
     an_enum_on_a_static_value_in_a_group_is_still_judged: placed(
         Placement::Inline,
         "---\nsubject: other\n$schema:\n  subject: enum(research)\n---\n\nRead {{ subject }}.\n",
-    ), Dry::Refused(&["dm.schema.constraint"]), real: 1, launched: 0;
+    ), Dry::Refused(&["parameters/invalid-value"]), real: 1, launched: 0;
     a_body_interpolation_of_group_outside_any_group_is_refused: placed(Placement::Outside, "---\n---\n\nRead {{ group.topic }}.\n"),
-        Dry::Refused(&["dm.expression.evaluation_failure"]), real: 1, launched: 0, outside;
+        Dry::Refused(&["expression/not-allowed"]), real: 1, launched: 0, outside;
 
     // R4-F2.3: the stub writes no artifact, so the inline run fails after
     // its launch.
@@ -280,7 +280,7 @@ group_case! {
     an_inline_prompt_outside_any_group_is_refused: placed(
         Placement::Outside,
         "---\nprompt: |\n  ::block when=\"group.topic == 'research'\"\n  Read.\n  ::end-block\n---\n",
-    ), Dry::Refused(&["composition.failed"]), real: 1, launched: 0, outside;
+    ), Dry::Refused(&["directive/malformed"]), real: 1, launched: 0, outside;
 
     // R4-F2.5
     a_static_inclusion_guarded_by_group_is_conditional: {
@@ -291,7 +291,7 @@ group_case! {
     a_missing_static_inclusion_guarded_by_group_is_still_reported: placed(
         Placement::Inline,
         "---\n---\n\nIntro.\n\n::file ./static.md when=\"group.topic == 'research'\"\n",
-    ), Dry::Refused(&["dm.reference.missing_transclusion"]), real: 1, launched: 0;
+    ), Dry::Refused(&["transclude/missing-file"]), real: 1, launched: 0;
 
     // R4-F2.7: a `with:` value reading `group` is known at the task's turn.
     a_with_input_reading_group_is_known_at_the_tasks_turn: placed_with(
@@ -317,13 +317,13 @@ mod named_by_group {
 
     group_case! {
         a_file_target: files("---\n---\n\n::file ./{{ group.topic }}.md\n"),
-            Dry::Refused(&["dm.reference.missing_transclusion"]), real: 1, launched: 0;
+            Dry::Refused(&["transclude/missing-file"]), real: 1, launched: 0;
         a_code_target: files("---\n---\n\n::code ./{{ group.topic }}.md\n"),
-            Dry::Refused(&["dm.reference.missing_transclusion"]), real: 1, launched: 0;
+            Dry::Refused(&["transclude/missing-file"]), real: 1, launched: 0;
         a_prologue_target: files("---\nprologue: ./{{ group.topic }}.md\n---\n\nBody.\n"),
-            Dry::Refused(&["dm.reference.missing_transclusion"]), real: 1, launched: 0;
+            Dry::Refused(&["transclude/missing-file"]), real: 1, launched: 0;
         an_epilogue_target: files("---\nepilogue: ./{{ group.topic }}.md\n---\n\nBody.\n"),
-            Dry::Refused(&["dm.reference.missing_transclusion"]), real: 1, launched: 0;
+            Dry::Refused(&["transclude/missing-file"]), real: 1, launched: 0;
     }
 
     /// The refused target's own preview is `not checked`, not a scope error.
@@ -412,7 +412,7 @@ mod collections {
         an_untyped_group_source_is_still_a_declaration_error: placed(
             Placement::Inline,
             "---\n---\n\n::map group.items \"i => i\"\n- {{ i }}\n::end-map\n",
-        ), Dry::Refused(&["dm.collection.untyped_map_source"]), real: 1, launched: 0;
+        ), Dry::Refused(&["collection/untyped-source"]), real: 1, launched: 0;
     }
 }
 

@@ -1,19 +1,24 @@
 ---
 source: claudine/cli/tests/l1/error_renderer_corpus.rs
+assertion_line: 317
 expression: report
 ---
 dry report:
 Dry run of seq.yaml (no commands run)
 
 task step-1 (sequence[0])
-  ■ Error (composition.failed)
+  ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃ A required sequence declaration, name, or executable is missing.
+  ┃
   ┃ step 1 is missing its required `name` property
+  ┃
+  ┃ Supply the indicated key before running the sequence.
+  ┃
+  ┃ Add a `name:` to the step.
   ┃
   ┃ seq.yaml:3:5
   ┃ 3 │   - prompt: ./plan.md
   ┃   │     ^
-  ┃
-  ┃ hint: Add a `name:` to the step.
 
   ℹ not checked: provider, inputs (the task could not be read)
 
@@ -29,28 +34,36 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.failed",
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
       "severity": "error",
-      "message": "step 1 is missing its required `name` property",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/cwd/seq.yaml",
         "line": 3,
-        "column": 5,
-        "inserted": false
+        "column": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "Add a `name:` to the step.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "step-1",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "step 1 is missing its required `name` property",
+        "property": "sequence[0]",
+        "file": "[ROOT]/cwd/seq.yaml",
+        "key": "name",
+        "certain": true,
+        "hint": "Add a `name:` to the step."
+      },
+      "title": "Required Sequence Value Is Missing",
+      "message": "A required sequence declaration, name, or executable is missing.\n\nstep 1 is missing its required \\`name\\` property\n\nSupply the indicated key before running the sequence."
     },
     {
       "code": "dm.check.not_checked",

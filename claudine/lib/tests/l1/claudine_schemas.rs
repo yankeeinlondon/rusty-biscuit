@@ -33,8 +33,9 @@ use simplified_schema::triggers::{PathSubject, parse_trigger_envelope_from_str};
 use simplified_schema::validate::build_position_map;
 use claudine::composition::registration::{FileKind, PublishedFile, RegistrationInventory};
 use darkmatter::config::registration::{RegisteredHostProfile, RegisteredHosts};
-use darkmatter::markdown::schemas::{DarkmatterSchemas, ValidationReport};
+use darkmatter::markdown::schemas::{DarkmatterSchemas, Route, ValidationReport};
 use simplified_schema::SchemaError;
+use simplified_schema::yaml_documents::LoadedYamlDocument;
 use serde_json::{Value, json};
 
 /// A key that selects `composition.yaml` without adding a lifecycle stack.
@@ -2306,13 +2307,27 @@ struct CancelledSite {
     pointer: &'static str,
 }
 
-fn judge_cancelled(
-    repo: &SchemaRepo, discovered: &Discovered, name: &str, values: &str, claudine: &str, inline: &str,
-) -> ValidationReport {
-    if values.starts_with("kind: sequence\n") {
-        let path = repo.write_document(&format!("{name}.yaml"), values);
-        crate::sequence_schema::yaml_contract(discovered, &path, values).report
-    } else {
+fn cancelled_judge<'a>(
+    repo: &'a SchemaRepo, discovered: &'a Discovered, frontmatter: &'a str,
+    claudine: &'a str, inline: &'a str,
+) -> impl Fn(&str, &str) -> ValidationReport + 'a {
+    // Each cell edits the cancellation stack and keeps the YAML declaration.
+    let yaml = frontmatter.starts_with("kind: sequence\n").then(|| {
+        let control = frontmatter.replace("ITEMS", "[]");
+        let path = repo.write_document("sequence.yaml", &control);
+        let document = LoadedYamlDocument::load(&control, &path).expect("the control parses");
+        let contract = discovered.schemas.prepare_yaml_contract(&document).expect("the schema loads")
+            .expect("the sequence kind is registered");
+        assert_eq!(contract.route(), &Route::Kind("sequence".into()));
+        (path, document.declaration_key(), contract)
+    });
+    move |name, items| {
+        let values = frontmatter.replace("ITEMS", items);
+        if let Some((path, declaration, contract)) = &yaml {
+            let document = LoadedYamlDocument::load(&values, path).expect("the fixture parses");
+            assert_eq!(document.declaration_key(), *declaration, "{name}");
+            return contract.validate(&document).report;
+        }
         let path = repo.write_document(&format!("{name}.md"), &format!("---\n{values}\n---\n"));
         discovered.judge(&path, claudine, inline).expect("judged").report
     }
@@ -2330,9 +2345,7 @@ fn assert_cancelled_restricted_at(
 ) {
     let repo = SchemaRepo::new(bundle);
     let discovered = repo.discover().expect("the shipped bundle loads");
-    let judge = |name: &str, items: &str| {
-        judge_cancelled(&repo, &discovered, name, &site.frontmatter.replace("ITEMS", items), claudine, inline)
-    };
+    let judge = cancelled_judge(&repo, &discovered, site.frontmatter, claudine, inline);
     let CancelledSite { name: site_name, pointer, .. } = site;
     for (verb, item) in forbidden {
         let report = judge(&format!("cancelled-{verb}"), &format!("[{item}]"));
@@ -2603,31 +2616,13 @@ fn in_conditional(level: usize, branch: &str, leaf: &str) -> (String, String) {
 /// conditional `level` levels deep: each is rejected at its exact instance
 /// path, and `stop` in the same places, `[stop]`, and `[]` are valid.
 fn assert_cancelled_restricted_in_conditionals(site: &StackSite, level: usize, forbidden: &[(&str, &str)]) {
-    use simplified_schema::yaml_documents::LoadedYamlDocument;
-
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
-    // Each cell edits only a stack, so the same kind contract applies.
-    let sequence_contract = site.frontmatter.starts_with("kind: sequence\n").then(|| {
-        let control = site.frontmatter.replace("ITEMS", "[]");
-        let path = repo.write_document("sequence.yaml", &control);
-        let document = LoadedYamlDocument::load(&control, &path).expect("the control parses");
-        let contract = discovered.schemas.prepare_yaml_contract(&document).expect("the schema loads")
-            .expect("the sequence kind is registered");
-        (path, contract)
-    });
-    let judge = |name: &str, items: &str| {
-        let values = site.frontmatter.replace("ITEMS", items);
-        if let Some((path, contract)) = &sequence_contract {
-            let document = LoadedYamlDocument::load(&values, path).expect("the fixture parses");
-            return contract.validate(&document).report;
-        }
-        judge_cancelled(
-            &repo, &discovered, name, &values,
-            include_str!("../../../registration/composition.yaml"),
-            include_str!("../../../registration/inline-composition.yaml"),
-        )
-    };
+    let judge = cancelled_judge(
+        &repo, &discovered, site.frontmatter,
+        include_str!("../../../registration/composition.yaml"),
+        include_str!("../../../registration/inline-composition.yaml"),
+    );
     let StackSite { name: site_name, stack: base, .. } = site;
     for branch in ["then", "else"] {
         for (verb, item) in forbidden {
@@ -2691,20 +2686,18 @@ fn cancelled_conditional_depth_is_the_parsers_alone_to_limit() {
     let repo = SchemaRepo::new(&shipped_bundle!());
     let discovered = repo.discover().expect("the shipped bundle loads");
     let level = PARSER_MAX_CONDITIONAL_DEPTH + 1;
-    let judge = |site: &StackSite, items: &str| {
-        judge_cancelled(
-            &repo, &discovered, "too-deep", &site.frontmatter.replace("ITEMS", items),
+    for site in [DOCUMENT_CANCELLED, TASK_2_CANCELLED] {
+        let judge = cancelled_judge(
+            &repo, &discovered, site.frontmatter,
             include_str!("../../../registration/composition.yaml"),
             include_str!("../../../registration/inline-composition.yaml"),
-        )
-    };
-    for site in [DOCUMENT_CANCELLED, TASK_2_CANCELLED] {
+        );
         let (items, _) = in_conditional(level, "then", "stop");
-        let report = judge(&site, &items);
+        let report = judge("too-deep-stop", &items);
         assert!(report.valid, "{}: a level-{level} conditional is schema-valid: {:?}", site.name, problems(&report));
         let (items, below) = in_conditional(level, "else", "{ retry: 2 }");
         let pointer = format!("{}{below}", site.stack);
-        let found = problems(&judge(&site, &items));
+        let found = problems(&judge("too-deep-retry", &items));
         assert!(
             found.iter().any(|(path, _)| *path == pointer),
             "{}: `retry` in a level-{level} `else` is rejected at `{pointer}`: {found:?}",

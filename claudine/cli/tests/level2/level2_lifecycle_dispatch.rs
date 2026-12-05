@@ -233,17 +233,8 @@ fn marker(event: &str) -> String {
     format!("{event}:\n    - {{append_line: [\"events.log\", \"{event}\"]}}\n")
 }
 
-/// A lifecycle event block whose stack appends, for each `field` in `fields`,
-/// the runtime value of `err.<field>` to `events.log`. Each line lands as
-/// `err-<field>=<value>` (e.g. `err-kind=LifecycleAction`), so an assertion
-/// can both locate the err-payload line — the `err-<field>=` prefix is
-/// unique to this test surface — and read the runtime value the stack
-/// expression engine observed.
-///
-/// The literal prefix and `err.<field>` are joined with `+`, which
-/// Darkmatter treats as string concatenation when either operand is a
-/// string. `append_line` itself is strictly 2-arg (`append_line: [file, text]`),
-/// so the 3-arg form would not parse.
+/// Read a classified event or detail field through the lifecycle expression
+/// engine and append its value with a field-specific prefix.
 fn err_marker(event: &str, fields: &[&str]) -> String {
     let actions: String = fields
         .iter()
@@ -570,24 +561,13 @@ fn level2_lifecycle_success_stack_error_downgrades_keeps_success_comm() {
     );
 }
 
-/// `failure` list observes the runtime `err` payload (review-4 critical
-/// finding). A provider exiting non-zero (99) routes through
-/// `LifecycleErrorInfo::from_action_failure("agent_failure", msg)` at
-/// `loop_control.rs:1772-1775`, so `err.kind`/`err.variant`/`err.msg` must
-/// all reach the stack expression engine. Each is appended to `events.log`
-/// as `err-<field>=<value>`.
-///
-/// The static parse-time scan only proves `err` *placement*; this test
-/// proves the user-observable event-time behavior. Before the production
-/// fix the runtime path executed `failure` with `err: None`, so every
-/// `err.*` reference resolved to `null` and the `err-<field>=` lines would
-/// have read `err-kind=` / `err-variant=` / `err-msg=` (empty values).
+/// A provider exiting 99 supplies the classified event to the failure stack.
 #[test]
 #[serial(level2_lifecycle)]
 fn level2_lifecycle_failure_stack_observes_err_payload() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    let failure = err_marker("failure", &["kind", "variant", "msg"]);
+    let failure = err_marker("failure", &["type", "code", "message", "detail.reason"]);
     let doc = format!(
         "---\ntitle: lifecycle failure err payload\n\
          {init}{start}{success}{blocked}{failure}{finalize}---\nBody\n",
@@ -603,66 +583,28 @@ fn level2_lifecycle_failure_stack_observes_err_payload() {
     let pane = run_compose_in_tmux(&staged, "finalize");
 
     let lines = event_lines(&staged);
-    // `agent_failure` is a classifiable error_kind (→ `provider.exited`), so the
-    // deprecated `err.kind`/`err.variant` aliases now read as the faceted
-    // `err.category`/`err.code` values (`provider` / `provider.exited`), not the
-    // internal `LifecycleAction` / `agent_failure` labels.
-    assert!(
-        lines.iter().any(|l| l == "err-kind=provider"),
-        "err.kind must reach the failure stack as 'provider' (alias of err.category); \
-         events.log was {lines:?}; pane:\n{pane}"
-    );
-    assert!(
-        lines.iter().any(|l| l == "err-variant=provider.exited"),
-        "err.variant must reach the failure stack as 'provider.exited' \
-         (alias of err.code; outcome.error_kind defaults to 'agent_failure' for a \
-         plain non-zero exit, which classifies to provider.exited); \
-         events.log was {lines:?}; pane:\n{pane}"
-    );
-    assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("err-msg=") && l.contains("agent exited with error code 99")),
-        "err.msg must reach the failure stack and include the provider exit code \
-         (fallback message is `agent exited with error code 99`, no attempt \
-         suffix at attempt 1); \
-         events.log was {lines:?}; pane:\n{pane}"
-    );
+    for expected in [
+        "err-type=agent",
+        "err-code=agent/exited",
+        "err-message=The agent process ended with an unsuccessful exit status.",
+        "err-detail.reason=agent exited with error code 99",
+    ] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "failure stack did not observe {expected:?}; events.log was {lines:?}; pane:\n{pane}"
+        );
+    }
 }
 
-/// `blocked` list observes the runtime `err` payload (review-4 critical
-/// finding). A blacklisted shell command in `start` list fails shell audit
-/// during composition preflight and routes through the blocked path, so
-/// `err.kind`/`err.variant` must reach the stack expression engine.
-///
-/// The provider is never invoked on the blocked path, so `provider-ran`
-/// stays absent.
-///
-/// ## The migrated values
-///
-/// This site used to call
-/// `LifecycleErrorInfo::from_action_failure("shell_approval", fail_msg)`, which
-/// synthesized the facet-less labels `err.kind = "LifecycleAction"` and
-/// `err.variant = "shell_approval"`. Error-propagation Phase 5 (§D7) pointed it
-/// at the typed pre-flight error instead, and `err.kind` / `err.variant` are now
-/// **deprecated aliases** of `err.category` / `err.code`.
-///
-/// Phase 5 landed that as `composition` / `composition.failed`, which was a loss
-/// of specificity — a shell denial became indistinguishable from any other
-/// uncoded composition failure. Phase 8 (§D-14) gave the approval family a typed
-/// variant and the `composition.shell_approval` code, so the distinction the
-/// old `shell_approval` label carried is back as a faceted value, and
-/// `err.detail.reason` (`blacklisted` here) says which approval failure it was.
-///
-/// What this test proves is unchanged and is the reason it exists: the payload
-/// **reaches** the blocked stack's expression engine at all.
+/// A preflight shell rejection reaches the blocked stack before the provider
+/// starts. The event distinguishes it from a provider failure.
 #[test]
 #[serial(level2_lifecycle)]
 fn level2_lifecycle_blocked_stack_observes_err_payload() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let start = "start:\n  - {shell: \"rm -rf /tmp/nonexistent\"}\n";
-    let blocked = err_marker("blocked", &["kind", "variant"]);
+    let blocked = err_marker("blocked", &["type", "code"]);
     let doc = format!(
         "---\ntitle: lifecycle blocked err payload\n\
          {init}{start}{success}{blocked}{failure}{finalize}---\nBody\n",
@@ -678,50 +620,31 @@ fn level2_lifecycle_blocked_stack_observes_err_payload() {
     let pane = run_compose_in_tmux(&staged, "finalize");
 
     let lines = event_lines(&staged);
-    assert!(
-        lines.iter().any(|l| l == "err-kind=composition"),
-        "err.kind must reach the blocked stack as the typed error's category \
-         ('composition') — it is a deprecated alias of err.category since the \
-         error-propagation migration; events.log was {lines:?}; pane:\n{pane}"
-    );
-    assert!(
-        lines.iter().any(|l| l == "err-variant=composition.shell_approval"),
-        "err.variant must reach the blocked stack as the typed error's code \
-         ('composition.shell_approval') — it is a deprecated alias of err.code since \
-         the error-propagation migration; events.log was {lines:?}; pane:\n{pane}"
-    );
+    for expected in ["err-type=shell", "err-code=shell/not-approved/rejected"] {
+        assert!(
+            lines.iter().any(|line| line == expected),
+            "blocked stack did not observe {expected:?}; events.log was {lines:?}; pane:\n{pane}"
+        );
+    }
     assert!(
         !lines.iter().any(|l| l == "provider-ran"),
         "the provider must never run on the blocked path; got {lines:?}"
     );
 }
 
-/// Failed-`finalize` observes the runtime `err` payload on the **blocked**
-/// route (review-4 critical finding — the explicitly-named blocked-then-
-/// finalize case). A blacklisted shell command in `start` list fails shell
-/// audit during composition preflight and routes to `blocked` then `finalize`
-/// with the same `err_info` attached, so the `when: "err"` guard on the
-/// `finalize` list must be truthy and observe `err.variant` carrying the
-/// typed error's code (see the alias and `composition.shell_approval` notes on
-/// `level2_lifecycle_blocked_stack_observes_err_payload`).
-///
-/// This complements `level2_lifecycle_finalize_stack_observes_err_after_failure`
-/// (which covers the provider-failure route): together they prove the failed-
-/// finalize `err` payload reaches the stack on **both** the blocked and the
-/// failure routes, not just one. Before the production fix the blocked-route
-/// `finalize` carried `err: None`, so `when: "err"` resolved to `null` (falsy)
-/// and the guarded append would never land.
+/// A shell rejection leaves a truthy event in `finalize`, with the same
+/// classification that reached the blocked stack.
 #[test]
 #[serial(level2_lifecycle)]
 fn level2_lifecycle_finalize_stack_observes_err_after_blocked() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
     let start = "start:\n  - {shell: \"rm -rf /tmp/nonexistent\"}\n";
-    // `finalize` list guards an `err.variant` append with `when: "err"`, then
+    // `finalize` list guards an `err.code` append with `when: "err"`, then
     // appends the trailing `finalize` marker the polling loop awaits.
     let finalize = "finalize:\n  \
         - when: \"err\"\n    \
-        then: {append_line: [\"events.log\", \"{{ 'finalize-err-variant=' + err.variant }}\"]}\n  \
+        then: {append_line: [\"events.log\", \"{{ 'finalize-err-code=' + err.code }}\"]}\n  \
         - {append_line: [\"events.log\", \"finalize\"]}\n";
     let doc = format!(
         "---\ntitle: lifecycle finalize err after blocked\n\
@@ -741,8 +664,8 @@ fn level2_lifecycle_finalize_stack_observes_err_after_blocked() {
     assert!(
         lines
             .iter()
-            .any(|l| l == "finalize-err-variant=composition.shell_approval"),
-        "err.variant must reach the failed-finalize stack on the blocked route — \
+            .any(|l| l == "finalize-err-code=shell/not-approved/rejected"),
+        "err.code must reach the failed-finalize stack on the blocked route — \
          `when: 'err'` must be truthy after a shell-audit block; \
          events.log was {lines:?}; pane:\n{pane}"
     );
@@ -758,36 +681,24 @@ fn level2_lifecycle_finalize_stack_observes_err_after_blocked() {
     );
     // The finalize stack ran to completion (the trailing marker landed).
     assert!(
-        lines.iter().any(|l| l == "finalize"),
-        "the finalize event must have fired (the trailing marker); \
+        lines.iter().filter(|line| *line == "finalize").count() == 1,
+        "the finalize event must have fired once (the trailing marker); \
          events.log was {lines:?}; pane:\n{pane}"
     );
 }
 
-/// Failed-`finalize` observes the runtime `err` payload (review-4 critical
-/// finding). When a provider exits non-zero, `failure` fires first then
-/// `finalize` fires with the same `err_info` attached
-/// (`loop_control.rs:1826-1836`). The `when: "err"` guard on a
-/// `finalize` list action must evaluate truthy — a non-empty JSON object
-/// is truthy per Darkmatter's rule — so the action fires and observes
-/// `err.msg`.
-///
-/// Before the production fix the failed-`finalize` runtime path carried
-/// `err: None`, so `when: "err"` resolved to `null` (falsy), the action
-/// was silently skipped, and no `finalize-err-msg=` line would land in
-/// `events.log`. The trailing `{append_line: ["events.log", "finalize"]}`
-/// action is the done-marker the polling loop awaits and also proves the
-/// stack continued past the `when: "err"` item.
+/// A provider failure leaves a truthy event in `finalize`. Its message
+/// introduces the failure and retains the exit reason on a later line.
 #[test]
 #[serial(level2_lifecycle)]
 fn level2_lifecycle_finalize_stack_observes_err_after_failure() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    // `finalize` list guards an err.msg append with `when: "err"`, then
+    // `finalize` guards the message append with `when: "err"`, then
     // appends a trailing `finalize` marker the polling loop awaits.
     let finalize = "finalize:\n  \
         - when: \"err\"\n    \
-        then: {append_line: [\"events.log\", \"{{ 'finalize-err-msg=' + err.msg }}\"]}\n  \
+        then: {append_line: [\"events.log\", \"{{ 'finalize-err-message=' + err.message }}\"]}\n  \
         - {append_line: [\"events.log\", \"finalize\"]}\n";
     let doc = format!(
         "---\ntitle: lifecycle finalize err payload\n\
@@ -804,12 +715,14 @@ fn level2_lifecycle_finalize_stack_observes_err_after_failure() {
     let pane = run_compose_in_tmux(&staged, "finalize");
 
     let lines = event_lines(&staged);
+    let start = lines.iter().position(|line| {
+        line == "finalize-err-message=The agent process ended with an unsuccessful exit status."
+    }).unwrap_or_else(|| panic!("the guarded finalize action did not read err.message: {lines:?}; pane:\n{pane}"));
+    let end = lines.iter().position(|line| line == "finalize")
+        .unwrap_or_else(|| panic!("finalize did not reach its last action: {lines:?}; pane:\n{pane}"));
     assert!(
-        lines
-            .iter()
-            .any(|l| l.starts_with("finalize-err-msg=") && l.contains("agent exited with error code 99")),
-        "err.msg must reach the failed-finalize stack — `when: 'err'` must be \
-         truthy on a failure path; events.log was {lines:?}; pane:\n{pane}"
+        start < end && lines[start + 1..end].iter().any(|line| line == "agent exited with error code 99"),
+        "the complete message must retain the provider exit reason: {lines:?}; pane:\n{pane}"
     );
     // The failure event fired (otherwise finalize would carry no `err`).
     assert!(
@@ -819,8 +732,8 @@ fn level2_lifecycle_finalize_stack_observes_err_after_failure() {
     );
     // The finalize stack ran to completion (the trailing marker landed).
     assert!(
-        lines.iter().any(|l| l == "finalize"),
-        "the finalize event must have fired (the trailing marker); \
+        lines.iter().filter(|line| *line == "finalize").count() == 1,
+        "the finalize event must have fired once (the trailing marker); \
          events.log was {lines:?}; pane:\n{pane}"
     );
 }

@@ -7,78 +7,98 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.selection_key_as_data",
-      "severity": "warning",
-      "message": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
-      "source": {
+      "code": "parameters/invalid-value",
+      "type": "parameters",
+      "subtype": "invalid-value",
+      "severity": "warn",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/renderers/_fleet.yaml",
         "line": 5,
-        "column": 7,
-        "inserted": false
+        "column": 7
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "find",
           "property": "sequence[0].agent"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "property": "agent",
+        "value": "opencode",
+        "reason": "`agent: opencode` is step data (read as `seq.agent`), not the task's provider",
+        "certain": false,
+        "hint": "to choose the provider, set `agent:` in the task's `with:` or provide a fallback in `default-values:`"
+      },
+      "title": "Invalid Value for Parameter: agent",
+      "message": "\\`agent: opencode\\` is step data (read as \\`seq.agent\\`), not the task's provider\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     },
     {
-      "code": "composition.selection_key_as_data",
-      "severity": "warning",
-      "message": "`model: gemini/neon` is step data (read as `seq.model`), not the task's model",
-      "source": {
+      "code": "parameters/invalid-value",
+      "type": "parameters",
+      "subtype": "invalid-value",
+      "severity": "warn",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/renderers/_fleet.yaml",
         "line": 6,
-        "column": 7,
-        "inserted": false
+        "column": 7
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "find",
           "property": "sequence[0].model"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "property": "model",
+        "value": "gemini/neon",
+        "reason": "`model: gemini/neon` is step data (read as `seq.model`), not the task's model",
+        "certain": false,
+        "hint": "to choose the model, set `model:` in the task's `with:` or provide a fallback in `default-values:`"
+      },
+      "title": "Invalid Value for Parameter: model",
+      "message": "\\`model: gemini/neon\\` is step data (read as \\`seq.model\\`), not the task's model\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     },
     {
-      "code": "composition.provider_unresolved",
+      "code": "agent/missing",
+      "type": "agent",
+      "subtype": "missing",
       "severity": "error",
-      "message": "no provider for this task; a non-interactive run fails here",
-      "source": null,
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`",
-      "notes": [
-        "1. agent= setter                not given",
-        "2. with.agent                   not set (see `agent:` above)",
-        "3. _find.md frontmatter agent   not set",
-        "4. enclosing frontmatter agent  not set",
-        "5. _fleet.yaml agent            not set"
-      ],
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "find",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "no provider for this task; a non-interactive run fails here",
+        "consequence": "a non-interactive run fails here",
+        "certain": false,
+        "hint": "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`",
+        "notes": [
+          "1. agent= setter                not given",
+          "2. with.agent                   not set (see `agent:` above)",
+          "3. _find.md frontmatter agent   not set",
+          "4. enclosing frontmatter agent  not set",
+          "5. _fleet.yaml agent            not set"
+        ]
+      },
+      "title": "Agent Selection Is Missing",
+      "message": "An agent or required model has not been selected.\n\nno provider for this task; a non-interactive run fails here\n\nSelect an available agent and any model it requires before running the document."
     },
     {
       "code": "dm.check.not_checked",
@@ -99,35 +119,44 @@ expression: envelope
       ]
     },
     {
-      "code": "dm.reference.missing_document",
+      "code": "sequence/missing-file",
+      "type": "sequence",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "the prompt file does not exist",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/renderers/_fleet.yaml",
         "line": 12,
-        "column": 15,
-        "inserted": false
+        "column": 15
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "prompt:",
-      "reference": "./_frontmatter.md",
-      "failure": "no-match",
-      "included_via": [],
-      "base": "/work/renderers/_fleet.yaml",
-      "resolved": "/work/renderers/_frontmatter.md",
-      "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "metadata",
           "property": "sequence[1].prompt"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "the prompt file does not exist",
+        "reference": "./_frontmatter.md",
+        "property": "prompt:",
+        "failure": "no-match",
+        "certain": false,
+        "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
+        "reference_details": {
+          "reason": "file not found",
+          "construct": "prompt:",
+          "reference": "./_frontmatter.md",
+          "failure": "no-match",
+          "base": "/work/renderers",
+          "resolved": "/work/renderers/_frontmatter.md"
+        }
+      },
+      "title": "Sequence Target Is Missing",
+      "message": "A sequence target document could not be found.\n\nthe prompt file does not exist\n\nCheck the written target and make sure the referenced file exists."
     },
     {
       "code": "dm.check.not_checked",

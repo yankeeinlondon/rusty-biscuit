@@ -121,7 +121,7 @@ fn inline_compose_loop_refuses_a_later_pass_that_leaves_the_deliverable_unchange
         r#"---
 prompt: "Generate a number"
 failure:
-  info: 'FAILURE code={{ err.code }} reason={{ err.detail.reason }}'
+  info: 'FAILURE code={{ err.code }} reason={{ err.subtype }}'
 loop:
   while: "counter < 1"
   actions:
@@ -166,7 +166,7 @@ Body
     assert_eq!(fs::read_to_string(&count_path).unwrap().trim(), "2", "{text}");
     assert!(!output.status.success(), "pass 2 changed nothing and must fail:\n{text}");
     assert!(
-        text.contains("FAILURE code=composition.body_unchanged reason=unchanged"),
+        text.contains("FAILURE code=output/unchanged reason=unchanged"),
         "pass 2 reports the unchanged-body verdict:\n{text}"
     );
     let pass_one = fs::read(&snapshot_path).expect("pass 2 snapshotted its baseline");
@@ -719,6 +719,8 @@ exit 0
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
+    assert!(plain.contains("(agent/rate-limited)"), "{plain}");
+    assert!(!plain.contains("CompositionError:"), "{plain}");
     assert!(
         plain.contains("rate limited") || plain.contains("rate_limit"),
         "stderr must surface the rate-limit halt; got: {plain}"
@@ -795,6 +797,8 @@ exit 0
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
+    assert!(plain.contains("(agent/rate-limited)"), "{plain}");
+    assert!(!plain.contains("CompositionError:"), "{plain}");
     assert!(
         plain.contains("rate limited") || plain.contains("rate_limit"),
         "stderr must surface the rate-limit halt; got: {plain}"
@@ -1116,8 +1120,9 @@ exit 1
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
+    let prose = plain.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        plain.contains("Iteration 1 exited with code 1"),
+        plain.contains("(agent/exited)") && prose.contains("iteration 1 failed with exit code 1"),
         "stderr must surface the loop iteration failure; got: {plain}"
     );
     assert!(
@@ -1176,8 +1181,9 @@ exit 1
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
+    let prose = plain.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
-        plain.contains("Iteration 1 exited with code 1"),
+        plain.contains("(agent/exited)") && prose.contains("iteration 1 failed with exit code 1"),
         "stderr must surface the loop iteration failure; got: {plain}"
     );
     assert!(

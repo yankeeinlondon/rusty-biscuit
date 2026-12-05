@@ -42,7 +42,8 @@ esac
 }
 
 // `CLAUDINE_TEST_DIAGNOSTIC_SNAPSHOT` is compiled into the binary only by
-// `test-fixtures` builds, so this helper and its callers are too.
+// `test-fixtures` builds, so this helper and its callers are too. It retains
+// the native snapshot's persistence format; human entries use event codes.
 #[cfg(feature = "test-fixtures")]
 fn run_compose_failure(
     fixture: &CliProcessFixture,
@@ -741,15 +742,17 @@ fn assert_direct_and_proxy_file_failure_agree(case: &str, schema: &str, expressi
         run_compose_failure(&fixture, fixture.cwd(), &target, &[&setter]);
     let (proxied, proxied_diagnostic) =
         run_compose_failure(&fixture, fixture.cwd(), &router, &[&setter]);
-    let diagnostic_headline = if case == "lazy-read-missing" {
-        "invalid file path"
-    } else {
-        "■ Error (dm.schema.invalid_file_reference)"
+    let diagnostic_code = match case {
+        "lazy-read-missing" => "transclude/missing-file",
+        "eager-missing" => "parameters/missing-file",
+        "malformed" => "parameters/malformed-path",
+        other => panic!("no public file-failure classification for {other}"),
     };
+    let diagnostic_headline = format!("({diagnostic_code})");
 
     for (route, output) in [("direct", &direct), ("proxy", &proxied)] {
         assert!(
-            output.contains(diagnostic_headline),
+            output.contains(&diagnostic_headline),
             "{case} {route} lost the expected typed diagnostic: {output}"
         );
         assert!(
@@ -810,7 +813,7 @@ fn assert_direct_and_proxy_file_failure_agree(case: &str, schema: &str, expressi
         let projected = fixture.cwd().join(raw).to_string_lossy().into_owned();
         for output in [&direct, &proxied] {
             assert!(
-                !output.contains(&format!("invalid file path: {projected}")),
+                !output.contains(&format!("{projected} Check the reference and inclusion options")),
                 "lazy diagnostic exposed only the projected candidate instead of caller evidence: {output}"
             );
         }
@@ -886,7 +889,7 @@ fn dynamic_array_selection_keeps_complete_direct_and_proxy_diagnostics() {
             ("proxy", &proxied, &proxied_diagnostic),
         ] {
             assert!(
-                stderr.contains("invalid file path"),
+                stderr.contains("(transclude/missing-file)"),
                 "{index} {route}: {stderr}"
             );
             assert!(stderr.contains(raw), "{index} {route}: {stderr}");

@@ -7,7 +7,7 @@ use claudine::composition::{
     self, CompositionError, MarkdownLoadCause, ResolvedCompositionSource, SequenceExecutionOptions,
     SequenceShellCause, parse_interactive_hint,
 };
-use color_eyre::eyre::{Result, WrapErr, eyre};
+use color_eyre::eyre::Result;
 use tracing::info_span;
 
 use super::compose::SharedComposeArgs;
@@ -219,19 +219,16 @@ fn run_sequence_inner(
         args,
     } = args;
 
-    // Early validation: both flags share the same duration grammar.
     if let Some(ref raw) = shared.timeout {
-        claudine::harness::parse_timeout(raw, std::path::Path::new("<--timeout>"))
-            .wrap_err("invalid --timeout value")?;
+        crate::commands::compose::parse_duration_flag(raw, "--timeout", false)?;
     }
     shared.step_timeout_secs()?;
     shared.stall_timeout_secs()?;
 
     // The clap positionals hold the file and any setters before it; the
     // arguments after the file are owned once the file is read, below.
-    let file = super::compose::parse_composition_positionals(&args)?.file_ref.ok_or_else(|| {
-        eyre!("missing file reference: expected exactly one file reference plus optional key=value setters")
-    })?;
+    let file = super::compose::parse_composition_positionals(&args)?.file_ref
+        .ok_or(super::compose::CallerSetterError::MissingFile)?;
     let _interrupt_guard = super::compose::interrupt::install_user_interrupt_guard(&file);
     let stderr_is_tty = std::io::stderr().is_terminal()
         || std::env::var_os("FORCE_COLOR").is_some();

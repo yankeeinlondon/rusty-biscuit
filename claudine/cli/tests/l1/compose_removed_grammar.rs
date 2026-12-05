@@ -186,7 +186,7 @@ fn assert_rejected(row_name: &str, mode: Mode) {
     let reported = matches!(mode, Mode::Sequence)
         && stderr.contains("Sequence preflight found")
         && stderr.contains(&format!("removed `{}` grammar", row.removed));
-    let typed = reported || stderr.contains("■ Error (composition.lifecycle_invalid)");
+    let typed = stderr.contains("(lifecycle/removed)") && (reported || stderr.contains("■ Error:"));
     assert!(typed, "`{command}`/`{row_name}` renders the typed diagnostic:\n{stderr}");
     for needle in [row.path, row.removed, row.replacement] {
         assert!(stderr.contains(needle), "`{command}`/`{row_name}` names `{needle}`:\n{stderr}");
@@ -251,7 +251,7 @@ fn a_retired_read_introduced_by_a_transclusion_is_rejected_at_render() {
     );
 
     assert_eq!(code, Some(1), "{stderr}");
-    assert!(stderr.contains("■ Error (composition.lifecycle_invalid)"), "{stderr}");
+    assert!(stderr.contains("■ Error:") && stderr.contains("(lifecycle/removed)"), "{stderr}");
     assert!(stderr.contains("_loop_count") && stderr.contains("loop.count"), "{stderr}");
     assert!(!launched, "the provider must not launch:\n{stderr}");
 }

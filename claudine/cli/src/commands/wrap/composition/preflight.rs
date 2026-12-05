@@ -64,7 +64,7 @@ pub(super) enum PreflightBlockedOutcome {
 ///
 /// `err_info` should faithfully describe which preflight failed
 /// (e.g. `from_action_failure("harness_plan", msg)`) so a user-authored
-/// `blocked` stack can reference `{{ err.msg }}` meaningfully.
+/// `blocked` stack can reference `{{ err.message }}` meaningfully.
 ///
 /// A late-binding evaluation error raised by the `blocked` or `finalize`
 /// stack (a crashed `when:` guard, an unknown function)

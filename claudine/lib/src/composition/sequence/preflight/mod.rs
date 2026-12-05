@@ -3926,6 +3926,7 @@ impl<'a> Loader<'a> {
                     evaluated.insert(key.clone(), resolved);
                 }
                 Ok(Err(error)) => {
+                    let mut is_defect = false;
                     if self.check.is_some() && guard.is_none() && !initial_deferred && check::fails_whatever_it_reads(&error) {
                         let deferred_at_turn = turn.as_ref().is_some_and(|turn| {
                             let _turn = crate::composition::passive_scope::enter(turn.clone());
@@ -3933,14 +3934,11 @@ impl<'a> Loader<'a> {
                             let _ = reapproval::compose_approval_value(value, origin, state, &self.context, &file_resolution_context);
                             recording.deferred()
                         });
-                        if !deferred_at_turn {
-                            defective.push((key.clone(), error.to_string()));
-                        }
+                        is_defect = !deferred_at_turn;
                     }
-                    failed.insert(
-                        key.clone(),
-                        crate::composition::lifecycle_context::LifecycleCause::new(Box::new(error).into()),
-                    );
+                    let cause = crate::composition::lifecycle_context::LifecycleCause::new(Box::new(error).into());
+                    if is_defect { defective.push((key.clone(), cause.clone())); }
+                    failed.insert(key.clone(), cause);
                     deferred.push(key.clone());
                 }
                 // The resolution context itself could not be built; the

@@ -508,7 +508,7 @@ mod shell_approval_boundary {
     fn existing_refusal(subcommand: &str) -> &'static str {
         match subcommand {
             "sequence" => "references `current`",
-            _ => "late-binding reference `current` is not available in shell commands",
+            _ => "reads the global `current`, which is unavailable in scope `claudine.approval.lifecycle-shell`",
         }
     }
 
@@ -530,6 +530,7 @@ mod shell_approval_boundary {
         let squeezed: String = refused.stderr.replace(['┃', '│'], " ").split_whitespace().collect();
         let expected: String = existing_refusal(subcommand).split_whitespace().collect();
         assert!(squeezed.contains(&expected), "{}", refused.stderr);
+        assert!(subcommand == "sequence" || refused.stderr.contains("(expression/not-allowed)"), "{}", refused.stderr);
         assert!(commands(&fixture).is_empty(), "nothing may run: {}", refused.stderr);
         assert_eq!(launches(&fixture), 0, "{}", refused.stderr);
         let saved = saved_rules(&fixture);
@@ -627,6 +628,7 @@ mod shell_approval_boundary {
             let expected: String = existing_refusal(subcommand).split_whitespace().collect();
             assert_ne!(output.status.code(), Some(0), "{subcommand}: {stderr}");
             assert!(squeezed.contains(&expected), "{subcommand}: {stderr}");
+            assert!(subcommand == "sequence" || stderr.contains("(expression/not-allowed)"), "{subcommand}: {stderr}");
             assert!(commands(&fixture).is_empty(), "{subcommand}: {stderr}");
             assert_eq!(launches(&fixture), 0, "{subcommand}: {stderr}");
         }
@@ -731,7 +733,7 @@ Say hello.\n"
         let run = run(&fixture, "compose", &doc, "ok", &[]);
         assert_ne!(run.code, Some(0), "{}", run.stderr);
         assert!(
-            run.stderr.contains("■ Error (dm.expression.evaluation_failure)") && run.stderr.contains("is null"),
+            run.stderr.contains("(expression/arguments/invalid-type)") && run.stderr.contains("■ Error:") && run.stderr.contains("is null"),
             "{read}: {}",
             run.stderr
         );
@@ -820,7 +822,7 @@ initialize:\n  - append_line: [events.log, {}]\n\
 start:\n  - append_line: [events.log, {}]\n\
 blocked:\n  - append_line: [events.log, {}]\n\
 success:\n  - append_line: [events.log, {}]\n\
-failure:\n  - append_line: [events.log, {}]\n  - append_line: [events.log, \"failure-err {{{{ err.msg }}}}\"]\n\
+failure:\n  - append_line: [events.log, {}]\n  - append_line: [failure-error.log, \"{{{{ err.message }}}}\"]\n\
 finalize:\n  - append_line: [events.log, {}]\n\
 ---\n\
 Say hello.\n",
@@ -833,17 +835,12 @@ Say hello.\n",
         )
     }
 
-    /// The `failure-err` line: the error `failure` received, if it ran.
     fn failure_error(fixture: &CliProcessFixture) -> String {
-        events(fixture)
-            .into_iter()
-            .find_map(|line| line.strip_prefix("failure-err").map(|rest| rest.trim().to_string()))
-            .unwrap_or_default()
+        fs::read_to_string(fixture.cwd().join("failure-error.log")).unwrap_or_default()
     }
 
-    /// Every event read but the `failure-err` line.
     fn reads_only(fixture: &CliProcessFixture) -> Vec<String> {
-        events(fixture).into_iter().filter(|line| !line.starts_with("failure-err")).collect()
+        events(fixture)
     }
 
     #[test]

@@ -205,8 +205,9 @@ fn an_unknown_set_suffix_fails_the_composition_and_lists_the_valid_ones() {
     let run = compose_set("set-shell-bogus-suffix", "$(git status)::bogus");
     assert_ne!(run.code, Some(0), "{}", run.output);
     let collapsed = run.collapsed();
+    let spellings: String = collapsed.split_whitespace().collect();
     for fragment in ["`::bogus`", "`::ok`", "`::exit-code`", "`::result`", "`::timeout:<seconds>`", "`::no-cache`"] {
-        assert!(collapsed.contains(fragment), "missing {fragment}: {collapsed}");
+        assert!(spellings.contains(fragment), "missing {fragment}: {collapsed}");
     }
     assert!(!collapsed.contains("start ran"), "{collapsed}");
 }

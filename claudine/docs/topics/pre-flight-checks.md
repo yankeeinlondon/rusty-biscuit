@@ -137,7 +137,7 @@ The same error, with a reason such as
 `::file` directive. A command that fails inside a `::shell-block` is reported
 like a `::shell` command: `doc.md`, `Origin: frontmatter.prompt`, its exit
 code and stderr, and no block or command line. These errors keep the code
-(`composition.failed`) the same directive has in a body.
+(the typed cause classification) the same directive has in a body.
 
 `::map` and `::filter` regions follow the same rule. A source that cannot be
 iterated, a callback or `when=` gate that fails while the region repeats its
@@ -335,7 +335,7 @@ The permissions are captured once per document: each document reads the
 configuration of its own repository (a prompt in another repository gets that
 repository's rules), and nothing reloads the file while a session runs.
 **An invalid `permissions` block fails every command** that reaches a policy
-decision with the configuration error (`config.invalid`); Claudine never
+decision with the configuration error (`config/invalid-value`); Claudine never
 substitutes an empty or default policy. The built-in blacklist still refuses
 first.
 
@@ -400,7 +400,7 @@ Without a terminal there is no prompt: an unapproved command fails pre-flight as
 
 If the user denies any command, Claudine stops. No provider session is started. The error message states exactly which command was denied and confirms that nothing was executed.
 
-A rule that cannot be saved (the file changed shape, a `!` entry still matches the command, there is no home, or the write failed) still approves this run, and Claudine warns with `dm.config.not_saved` naming the file and the reason.
+A rule that cannot be saved (the file changed shape, a `!` entry still matches the command, there is no home, or the write failed) still approves this run, and Claudine warns with `system/file/not-writable` naming the file and the reason.
 
 ### Shared Approval Cache
 
@@ -512,13 +512,13 @@ ancestor's `initialize` stack or on an earlier sequential
 `side_effect: {set: {agent: claude}}`. The assignment must supply a usable
 agent. A later assignment or a parallel sibling's write cannot supply it.
 Because the eligible action can be skipped, this produces
-`composition.agent_conditional_set` and the task checks the value again
-at launch.
+an `agent/missing` warning with `detail.certain: false`; the task checks the
+value again at launch.
 
 A file path such as `prompt: "{{ next_prompt }}"` is checked immediately
 when the expression is known. If it depends on state available only at
 launch, a dry run reports `dm.check.not_checked`. When that path also
-has no known agent, it reports `composition.agent_unverifiable_target`.
+has no known agent, it reports the same uncertain `agent/missing` warning.
 Claudine checks the resolved target at the task's turn. A statically
 missing agent on a reachable prompt opens review when a terminal is
 available. Headless and `--silent` runs fail preflight on that missing
@@ -537,7 +537,7 @@ that check proves, once, instead of the single error block:
 Sequence preflight found 2 errors and 0 warnings; no task ran
 
 task one (sequence[0])
-  ■ Error (composition.missing_properties)
+  ■ Error (parameters/missing)
   ┃ `topic` (string) is required and has no value; a non-interactive run fails
   ┃ here
   ┃
@@ -547,7 +547,7 @@ task one (sequence[0])
   ┃ file
 
 task two (sequence[1])
-  ■ Error (dm.reference.missing_document)
+  ■ Error (sequence/missing-file)
   ┃ the prompt file does not exist
   ┃
   ┃ prompt: ./missing.md

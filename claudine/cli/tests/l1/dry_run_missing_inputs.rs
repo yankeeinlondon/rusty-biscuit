@@ -1,6 +1,6 @@
 //! A missing input under `--dry-run` makes unavailable only what reads it.
 //!
-//! The input is one `composition.missing_properties` finding with its
+//! The input is one `parameters/missing` finding with its
 //! remedy; what reads it stays in the preview as written and marked
 //! `[missing input]`; and every check that does not read it still runs, so
 //! an independent broken `::file` is reported beside it and the static text
@@ -58,7 +58,7 @@ fn codes(run: &Run) -> Vec<String> {
     report["diagnostics"].as_array().unwrap().iter().map(|row| row["code"].as_str().unwrap().to_string()).collect()
 }
 
-const MISSING: &str = "composition.missing_properties";
+const MISSING: &str = "parameters/missing";
 const MARKED: &str = "{{ topic }} [missing input]";
 
 /// The rows both findings print: the input with its remedy, and the
@@ -68,7 +68,7 @@ fn assert_both_findings(run: &Run, remedy: &str) {
     assert_eq!(run.code, Some(2), "stderr:\n{}", run.stderr);
     assert_eq!(report.matches("`topic` (string) is required and has no value").count(), 1, "{report}");
     assert!(report.contains(remedy), "{report}");
-    assert!(report.contains("file not found in `::file` ::file ./gone.md"), "{report}");
+    assert!(report.contains("transclude/missing-file") && report.contains("::file ./gone.md") && report.contains("file not found"), "{report}");
 }
 
 /// Direct compose: a required `topic` with no value and a broken `::file`
@@ -81,7 +81,7 @@ fn compose_reports_the_missing_input_and_the_independent_inclusion_and_previews_
     fs::write(fixture.cwd().join("doc.md"), doc).unwrap();
 
     let missing = run(&fixture, &["compose", "doc.md", "--dry-run"]);
-    assert_both_findings(&missing, "hint: pass `topic=<value>` after the file, or give it a default");
+    assert_both_findings(&missing, "pass `topic=<value>` after the file, or give it a default");
     assert!(missing.stdout.contains("Static intro."), "stdout:\n{}", missing.stdout);
     assert!(missing.stdout.contains(&format!("Topic is {MARKED}.")), "stdout:\n{}", missing.stdout);
 
@@ -100,7 +100,7 @@ fn each_repair_removes_only_its_own_finding() {
     fs::write(fixture.cwd().join("doc.md"), doc).unwrap();
 
     let supplied = run(&fixture, &["compose", "doc.md", "topic=docs", "--dry-run", "--json"]);
-    assert_eq!(codes(&supplied), ["dm.reference.missing_transclusion"], "{}", supplied.stdout);
+    assert_eq!(codes(&supplied), ["transclude/missing-file"], "{}", supplied.stdout);
 
     fs::write(fixture.cwd().join("gone.md"), "Included.\n").unwrap();
     let repaired = run(&fixture, &["compose", "doc.md", "--dry-run", "--json"]);
@@ -138,7 +138,7 @@ fn a_sequence_body_is_previewed_beside_its_missing_input() {
     fs::write(fixture.cwd().join("seq.md"), doc).unwrap();
 
     let missing = run(&fixture, &["sequence", "seq.md", "--dry-run"]);
-    assert_both_findings(&missing, "hint: pass `topic=<value>` after the file, or give it a default");
+    assert_both_findings(&missing, "pass `topic=<value>` after the file, or give it a default");
     assert!(missing.stdout.contains(&format!("Static root intro about {MARKED}.")), "stdout:\n{}", missing.stdout);
 
     fs::write(fixture.cwd().join("gone.md"), "Included.\n").unwrap();
@@ -157,7 +157,7 @@ fn a_prompt_task_keeps_its_reference_check_and_preview_beside_its_missing_input(
     fs::write(fixture.cwd().join("task.md"), task).unwrap();
 
     let missing = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
-    assert_both_findings(&missing, "hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the file");
+    assert_both_findings(&missing, "add `topic` to the task's `with:`, or pass `topic=<value>` after the file");
     assert!(missing.stdout.contains(&format!("Task intro on {MARKED}.")), "stdout:\n{}", missing.stdout);
 
     fs::write(fixture.cwd().join("gone.md"), "Included.\n").unwrap();

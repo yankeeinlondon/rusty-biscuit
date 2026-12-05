@@ -24,8 +24,8 @@ use serde_json::Value;
 
 use crate::common::{CliProcessFixture, strip_ansi};
 
-const EMPTY: &str = "dm.compose.empty_body";
-const EVALUATION: &str = "dm.expression.evaluation_failure";
+const EMPTY: &str = "body/empty";
+const EVALUATION: &str = "expression/arguments/invalid-value";
 
 /// What the dry run concludes.
 enum Dry {

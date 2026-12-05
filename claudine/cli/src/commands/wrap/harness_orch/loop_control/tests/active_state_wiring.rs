@@ -70,6 +70,7 @@ fn a_resume_followup_recorded_on_the_model_overrides_the_composed_body() {
         max_attempts: 2,
     });
     let action = dispatch_terminal_control(
+        LifecycleSignal::Finalize,
         &outcome,
         1,
         active.iteration_mut(),
@@ -182,6 +183,7 @@ fn a_retry_after_a_resume_drops_the_live_session() {
         max_attempts: 3,
     });
     dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &resume,
         1,
         active.iteration_mut(),
@@ -207,6 +209,7 @@ fn a_retry_after_a_resume_drops_the_live_session() {
         overlay: indexmap::IndexMap::new(),
     });
     dispatch_terminal_control(
+        LifecycleSignal::Failure,
         &retry,
         2,
         active.iteration_mut(),

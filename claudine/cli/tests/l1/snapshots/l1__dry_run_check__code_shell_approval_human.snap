@@ -1,18 +1,24 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (composition.shell_approval)
+  ■ Error: Shell Command Is Not Approved (shell/not-approved/rejected)
+    [TIME]
+  ┃ The command requires approval that this run does not have.
+  ┃
   ┃ shell command `dd if=doc.md of=ran.txt` is refused by the built-in
   ┃ blacklist: 'dd' is a dangerous command
   ┃
-  ┃ doc.md
+  ┃ Review the command and approve it through the host's supported shell policy
+  ┃ when appropriate.
   ┃
-  ┃ hint: remove the command or run another; no approval or `--yolo` runs a
+  ┃ remove the command or run another; no approval or `--yolo` runs a
   ┃ blacklisted command
+  ┃
+  ┃ doc.md
 
 doc.md uses Claude model default (provider default)
 

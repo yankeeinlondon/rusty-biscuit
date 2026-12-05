@@ -160,8 +160,7 @@ fn sequence_rejects_interactive_true_frontmatter_via_cli() {
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
-    // The styled BlockError word-wraps the body, so tokens like
-    // `--interactive` and `inline-compose` may break across lines at hyphens,
+    // The entry word-wraps the body, so a switch can break across lines at hyphens,
     // with the frame's `┃` border glyph reinserted at each wrapped line.
     // Strip whitespace and the border glyph before substring-matching so wrap
     // points don't defeat the assertion.
@@ -169,16 +168,14 @@ fn sequence_rejects_interactive_true_frontmatter_via_cli() {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '┃')
         .collect();
-    // The rendered diagnostic must name `interactive: true`, point to the
-    // compose/inline-compose commands, and mention the `--interactive`
-    // single-run override.
+    // The rejected document key has a remedy for either one run or one task.
     assert!(
         collapsed.contains("interactive:true"),
         "error should quote the rejected `interactive: true` key; stderr:\n{plain}"
     );
     assert!(
-        collapsed.contains("inline-compose"),
-        "error should point to compose / inline-compose for dialog prompts; stderr:\n{plain}"
+        collapsed.contains("remove`interactive`fromthesequencedocument") && collapsed.contains("foronetask"),
+        "error should explain how to remove the key and choose the mode per run or task; stderr:\n{plain}"
     );
     assert!(
         collapsed.contains("--interactive"),

@@ -11,9 +11,9 @@ const ROOT_BODY: &str = "Invocation prompt.";
 const LIST_BODY: &str = "List document body.";
 const LIST: &str = "sequence: [{name: body}]\n";
 const WHOLE: &str = "sequence: ./list.md\n";
-const MISSING: &str = "dm.reference.missing_transclusion";
-const NO_EXECUTABLE: &str = "composition.no_executable";
-const SCHEMA: &str = "composition.schema_validation";
+const MISSING: &str = "transclude/missing-file";
+const NO_EXECUTABLE: &str = "sequence/missing";
+const SCHEMA: &str = "parameters/invalid-value";
 
 fn document(fields: &str, body: &str) -> String {
     format!("---\nagent: goose\n{fields}---\n{body}\n")
@@ -63,7 +63,7 @@ fn errors(report: &Value) -> Vec<&Value> {
 }
 
 fn file(row: &Value) -> &str {
-    row["source"]["file"].as_str().unwrap().rsplit(['/', '\\']).next().unwrap()
+    row["location"]["file"].as_str().unwrap().rsplit(['/', '\\']).next().unwrap()
 }
 
 fn assert_prompt(fixture: &CliProcessFixture, args: &[&str], expected: &str) {
@@ -135,7 +135,7 @@ fn whole_list_cannot_supply_the_invocations_provider() {
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.model_required", "{report:#}");
+    assert_eq!(errors[0]["code"], "agent/missing", "{report:#}");
     assert_live_refusal(&fixture);
 }
 
@@ -166,7 +166,7 @@ fn whole_list_preserves_its_schema_verdict_while_previewing_the_root() {
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(errors[0]["code"], SCHEMA, "{report:#}");
     assert_eq!(file(errors[0]), "list.md", "{report:#}");
-    assert_eq!(errors[0]["source"]["line"], 3, "{report:#}");
+    assert_eq!(errors[0]["location"]["line"], 3, "{report:#}");
     assert_live_refusal(&fixture);
 }
 
@@ -184,7 +184,7 @@ fn a_whole_lists_failure_does_not_replace_the_invocations_schema_blocker() {
         row["code"] == "dm.check.not_checked"
             && row["message"].as_str().is_some_and(|message| message.starts_with("not checked: preview"))
     }).unwrap();
-    assert_eq!(file(&preview["related"][0]), "seq.md", "{report:#}");
+    assert_eq!(std::path::Path::new(preview["related"][0]["source"]["file"].as_str().unwrap()).file_name().unwrap().to_str().unwrap(), "seq.md", "{report:#}");
     assert_live_refusal(&fixture);
 }
 
@@ -198,7 +198,7 @@ fn whole_list_cannot_hide_a_missing_invocation_reference() {
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(errors[0]["code"], MISSING, "{report:#}");
     assert_eq!(file(errors[0]), "seq.md", "{report:#}");
-    assert_eq!(errors[0]["source"]["line"], 5, "{report:#}");
+    assert_eq!(errors[0]["location"]["line"], 5, "{report:#}");
     assert_eq!(errors[0]["trail"][0]["label"], "body", "{report:#}");
     assert_live_refusal(&fixture);
 }
@@ -212,7 +212,7 @@ fn whole_list_cannot_supply_an_empty_invocation_prompt() {
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(errors[0]["code"], NO_EXECUTABLE, "{report:#}");
     assert_eq!(file(errors[0]), "list.md", "{report:#}");
-    assert_eq!(errors[0]["source"]["line"], 4, "{report:#}");
+    assert_eq!(errors[0]["location"]["line"], 4, "{report:#}");
     assert!(errors[0]["message"].as_str().unwrap().contains("seq.md"), "{report:#}");
     assert_live_refusal(&fixture);
 }
@@ -249,11 +249,11 @@ fn whole_list_keeps_the_explicit_steps_position_specific_probe() {
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "dm.expression.evaluation_failure", "{report:#}");
+    assert_eq!(errors[0]["code"], "expression/arguments/invalid-value", "{report:#}");
     assert_eq!(file(errors[0]), "seq.md", "{report:#}");
     let related = &errors[0]["related"][0];
-    assert!(related["message"].as_str().unwrap().contains("`explicit`"), "{report:#}");
-    assert_eq!(related["source"]["line"], 5, "{report:#}");
+    assert!(related["note"].as_str().unwrap().contains("`explicit`"), "{report:#}");
+    assert_eq!(related["line"], 5, "{report:#}");
     assert_live_refusal(&fixture);
 }
 
@@ -285,9 +285,9 @@ fn whole_list_keeps_the_invocation_timeout_verdict() {
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.lifecycle_invalid", "{report:#}");
+    assert_eq!(errors[0]["code"], "parameters/invalid-value", "{report:#}");
     assert_eq!(file(errors[0]), "seq.md", "{report:#}");
-    assert_eq!(errors[0]["source"]["line"], 4, "{report:#}");
+    assert_eq!(errors[0]["location"]["line"], 4, "{report:#}");
     assert_live_refusal(&fixture);
 }
 
@@ -297,7 +297,7 @@ fn assert_body_with_refused(fixture: &CliProcessFixture) {
     let report = report(fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.task_option_invalid", "{report:#}");
+    assert_eq!(errors[0]["code"], "sequence/not-allowed", "{report:#}");
     assert_eq!(file(errors[0]), "list.md", "{report:#}");
     assert_live_refusal(fixture);
 }
@@ -326,9 +326,9 @@ fn nested_list_body_preserves_its_empty_agent_refusal() {
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(file(errors[0]), "list.md", "{report:#}");
-    assert_eq!(errors[0]["source"]["line"], 3, "{report:#}");
-    assert_eq!(errors[0]["code"], "composition.failed", "{report:#}");
-    assert!(errors[0]["message"].as_str().unwrap().contains("`agent` list needs at least one entry"), "{report:#}");
+    assert_eq!(errors[0]["location"]["line"], 3, "{report:#}");
+    assert_eq!(errors[0]["code"], "parameters/invalid-value", "{report:#}");
+    assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`agent` list needs at least one entry"), "{report:#}");
     let live = run(&fixture, &["--silent"]);
     assert_eq!(live.status.code(), Some(1), "{live:?}");
     assert!(String::from_utf8_lossy(&live.stderr).contains("needs at least one entry"), "{live:?}");

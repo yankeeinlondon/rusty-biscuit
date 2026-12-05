@@ -359,7 +359,7 @@ Step {{seq}} with tier {{tier}}.
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.to_lowercase().contains("schema validation"),
+        plain.contains("parameters/invalid-value"),
         "expected SchemaValidation surface for shell-expanded sequence step; stderr:\n{plain}"
     );
     assert!(
@@ -531,7 +531,7 @@ Step {{ seq }}.
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        collapsed.to_ascii_lowercase().contains("schema validation failed for"),
+        collapsed.contains("parameters/missing-file"),
         "expected the typed schema surface; stderr:\n{plain}"
     );
     assert!(

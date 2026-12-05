@@ -1400,7 +1400,7 @@ fn nested_body_preview_mode_requires_an_admitted_registration() {
 
     let child = ("child.md", "---\nprompt: 'Rewrite the body'\nrows: [{name: body}]\n---\nBody.\n");
     for (start, expected_mode, expected_refusal) in [
-        ("'echo {{ err.msg }}'", CompositionMode::ChainedDocument, true),
+        ("'echo {{ err.message }}'", CompositionMode::ChainedDocument, true),
         ("'echo start'", CompositionMode::InlineFrontmatterPrompt, false),
     ] {
         let seq = format!("kind: sequence

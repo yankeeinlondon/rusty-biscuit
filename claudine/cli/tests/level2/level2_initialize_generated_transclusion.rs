@@ -12,7 +12,7 @@
 //!
 //! Before the fix, command-level template discovery dereferences the body's
 //! `::file` transclusion (condition-blind by design) before `initialize` runs,
-//! so the run fails with `TransclusionError: file not found in ::file` / `File not found`
+//! so the run fails with `transclude/missing-file`
 //! and the file that initialization would have created is never written.
 //!
 //! A third test pins the R2 approval boundary on the direct route: without
@@ -201,7 +201,7 @@ fn event_lines(staged: &Staged) -> Vec<String> {
 /// received the composed target body.
 fn assert_generated_flow(staged: &Staged, frame: &str, status: &str) -> String {
     assert!(
-        !frame.contains("TransclusionError") && !frame.contains("File not found"),
+        !frame.contains("(transclude/missing-file)") && !frame.contains("File not found"),
         "body discovery dereferenced the generated transclusion before initialize ran:\n{frame}"
     );
     assert_eq!(status, "0", "the proxied compose run failed:\n{frame}");
@@ -293,8 +293,8 @@ fn level2_direct_initialize_shell_has_no_effect_when_approval_is_unavailable() {
 /// OQ1 Option A in a real terminal: a sequence keeps its static preflight, so a
 /// prompt step whose own `initialize` would create an included file fails
 /// before any step starts. The pane shows the note telling the author to create
-/// the file first, then the combined preflight report once, in place of the
-/// typed error block, ending with the line that names the stopping cause.
+/// the file first, then one classified entry in the combined report. Its
+/// last line names the stopping cause.
 #[test]
 #[serial(level2_terminal)]
 fn level2_sequence_preflight_note_renders_for_an_include_initialize_would_create() {
@@ -312,11 +312,11 @@ fn level2_sequence_preflight_note_renders_for_an_include_initialize_would_create
          ::file generated/notes.md\n",
     );
     write(
-        &cwd.join("seq.md"),
-        "---\nsequence:\n    - name: one\n      prompt: target.md\n---\nBody.\n",
+        &cwd.join("seq.yaml"),
+        "kind: sequence\nsequence:\n    - name: one\n      prompt: ./target.md\n",
     );
 
-    let (frame, status) = run_claudine(&staged, "sequence seq.md -y --claude");
+    let (frame, status) = run_claudine(&staged, "sequence seq.yaml -y --claude");
     // The note is one logical line; the pane soft-wraps it mid-word, so compare
     // with all whitespace removed.
     let squash = |text: &str| text.split_whitespace().collect::<String>();
@@ -336,17 +336,18 @@ fn level2_sequence_preflight_note_renders_for_an_include_initialize_would_create
         1,
         "the combined report renders once:\n{frame}"
     );
-    assert!(
-        !flat.contains("TransclusionError"),
-        "the retired typed error block must not render beside the report:\n{frame}"
+    assert_eq!(
+        flat.matches("(transclude/missing-file)").count(),
+        1,
+        "the classified failure must appear once inside the report:\n{frame}"
     );
 
     let finding = flat[report..]
-        .find(&squash("file not found in `::file`"))
+        .find("(transclude/missing-file)")
         .map(|offset| report + offset)
         .unwrap_or_else(|| panic!("the report omits the transclusion finding:\n{frame}"));
     let location = flat[finding..]
-        .find("attarget.md:7:1")
+        .find("target.md:7:1")
         .map(|offset| finding + offset)
         .unwrap_or_else(|| panic!("the finding is not located at target.md:7:1:\n{frame}"));
     assert!(

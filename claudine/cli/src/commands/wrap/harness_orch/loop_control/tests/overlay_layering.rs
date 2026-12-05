@@ -810,6 +810,7 @@ impl OverlayFixture {
         assert!(guard.record_event_emission(LifecycleSignal::Failure));
         let attempt = active.iteration().attempt().number();
         dispatch_terminal_control(
+            LifecycleSignal::Failure,
             &outcome_with(control),
             attempt,
             active.iteration_mut(),

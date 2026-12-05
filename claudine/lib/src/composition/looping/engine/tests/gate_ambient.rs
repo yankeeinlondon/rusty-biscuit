@@ -41,6 +41,9 @@ impl LifecycleEmitter for TextRecorder {
     fn emit_warn(&self, text: &str, _term: &biscuit_terminal::terminal::Terminal) {
         self.push("warn", text);
     }
+    fn emit_user_event(&self, _: LifecycleSignal, occurrence: &darkmatter::user_events::catalog::EventOccurrence, _: &biscuit_terminal::terminal::Terminal) {
+        self.push("event", &serde_json::to_string(occurrence.finished().as_ref()).unwrap());
+    }
     fn emit_speech(&self, _text: &str, _tts_config: biscuit_speaks::TtsConfig) {}
     fn emit_effect(&self, _name: &str) {}
     fn emit_notification(&self, _title: &str) {}

@@ -359,24 +359,32 @@ mod lifecycle_artifact {
         }
     }
 
-    /// The published error codes are exactly Claudine's diagnostic registry:
-    /// every code, each with the `detail` field names it declares, so the
-    /// editor completes and checks `err.code` and `err.detail` as the runtime
-    /// classifies.
+    /// The artifact publishes active event codes and their prepared template
+    /// detail names, plus the routine cancellation record. Native diagnostic
+    /// registry entries do not reappear as public aliases.
     #[test]
     fn the_artifact_publishes_every_registered_code_with_its_detail() {
         let published: Vec<(String, Vec<String>)> =
             profile().error_codes().iter().map(|(code, detail)| (code.clone(), detail.clone())).collect();
-        let mut registered: Vec<(String, Vec<String>)> = claudine::diagnostics::CODES
+        let catalog = darkmatter::user_events::catalog::embedded_catalog().expect("the shipped event catalog is valid");
+        let mut registered: Vec<(String, Vec<String>)> = darkmatter::user_events::catalog::ACTIVE_CLASSIFICATIONS
             .iter()
-            .map(|spec| (spec.code.to_string(), spec.detail.iter().map(|field| field.to_string()).collect()))
+            .map(|code| {
+                let template = catalog.select(code.parse().expect("a registered classification")).expect("an active template");
+                let fields = template.detail_declaration().as_object().expect("a closed detail declaration")
+                    .keys().filter(|name| !name.starts_with('$')).cloned().collect();
+                ((*code).to_string(), fields)
+            })
             .collect();
+        registered.push(("composition.cancelled".to_string(), ["group", "leg", "cause"].map(str::to_string).to_vec()));
         registered.sort();
         assert_eq!(published, registered);
-        assert_eq!(
-            profile().error_codes().get("composition.unknown_current_member").map(Vec::as_slice),
-            Some(&["path".to_string()][..])
-        );
+        let profile = profile();
+        assert!(!profile.error_codes().contains_key("composition.unknown_current_member"));
+        let fields = &profile.error_codes()["interpolate/undefined-untyped"];
+        for field in ["name", "certain", "reference_details"] {
+            assert!(fields.iter().any(|name| name == field), "{field}: {fields:?}");
+        }
     }
 
     /// The artifact rebuilds exactly the registry composition uses, rejects

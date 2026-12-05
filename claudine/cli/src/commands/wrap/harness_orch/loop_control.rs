@@ -226,7 +226,9 @@ pub(crate) fn run_harness_loop(
     let result = match run_harness_loop_inner(ctx) {
         Err(error) if claudine::composition::lifecycle::cancellation::requested() => {
             let info = LifecycleErrorInfo::from_error_or_action("cancelled_setup", error.as_ref());
-            lifecycle_guard.emitter().emit_warn(info.msg.as_str(), term);
+            if let Some(event) = info.event.occurrence() {
+                lifecycle_guard.emitter().emit_user_event(LifecycleSignal::Cancelled, &event.with_severity(darkmatter::user_events::EventSeverity::Warn), term);
+            } else { lifecycle_guard.emitter().emit_warn(info.msg.as_str(), term); }
             return Ok((130, None, None, None));
         }
         result => result?,
@@ -308,10 +310,9 @@ fn rollback_inline_document(inline: Option<&mut InlineOperation>, term: &Termina
     match claudine::composition::restore_inline_baseline(&operation.guard) {
         Ok(()) => operation.body_changed = false,
         Err(rollback) => {
-            use biscuit_terminal::errors::BlockError;
-            crate::log::message("");
-            crate::log::message(&rollback.report_block_error(term));
-            crate::log::message("");
+            if let Some(occurrence) = rollback.user_event_occurrence() {
+                crate::output::error_walker::emit_user_event(&occurrence, term);
+            }
         }
     }
 }
@@ -725,15 +726,7 @@ fn start_lifecycle_phase(
         ));
     }
     if let Some(setup_error) = catch_result.setup_error.as_ref() {
-        let message = if matches!(
-            catch_result.control,
-            Some(StackControl::Error { .. })
-        ) {
-            setup_error.msg.clone()
-        } else {
-            format!("lifecycle start failed: {}", setup_error.msg)
-        };
-        return Err(eyre!(message));
+        return Err(CompositionError::from_lifecycle_error(LifecycleSignal::Start, setup_error).into());
     }
     if let Some(ref control) = catch_result.control {
         match control {
@@ -763,6 +756,7 @@ fn start_lifecycle_phase(
                     let ledger_ref: &RunLedger =
                         shared_guard.as_deref().unwrap_or_else(|| coordinator.ledger());
                     dispatch_terminal_control(
+                        LifecycleSignal::Start,
                         &start_outcome,
                         attempt,
                         active.iteration_mut(),
@@ -876,10 +870,8 @@ fn settle_break_before_launch(
         .into());
     }
     if let Some(StackControl::Error { reason }) = finalize.control.as_ref() {
-        return Err(eyre!(
-            "{}",
-            reason.as_deref().unwrap_or("lifecycle finalize marked the run as failed")
-        ));
+        let info = LifecycleErrorInfo::from_action_failure("error", reason.clone().unwrap_or_else(|| "lifecycle finalize marked the run as failed".into()));
+        return Err(CompositionError::from_lifecycle_error(LifecycleSignal::Finalize, &info).into());
     }
     Ok(Some(LoopStep::Return((0, None, None, None))))
 }
@@ -946,7 +938,7 @@ fn install_recovery_preparation(
         )
     }) {
         let previous = recovery_failure_view(prompt.prompt_state);
-        return Err(bootstrap_blocked(prompt, lifecycle, &previous, &error));
+        return Err(bootstrap_blocked(prompt, lifecycle, &previous, error.into()));
     }
     crate::commands::wrap::composition::staged_boot::install_prepared_lifecycle(
         lifecycle.guard,
@@ -1222,7 +1214,7 @@ fn bootstrap_adopted_document_phase(
         prompt.harness_context.shell_options(),
         prompt.child_cwd,
     ) {
-        return Err(bootstrap_blocked(prompt, lifecycle, materialized, &error));
+        return Err(bootstrap_blocked(prompt, lifecycle, materialized, error.into()));
     }
     // The stabilized reread replaces the document *and* the launch bundle
     // together: a launch plan rebuilt from the pre-`initialize` read would
@@ -1261,7 +1253,7 @@ fn bootstrap_adopted_document_phase(
             prompt.harness_context.shell_options(),
         )
     }) {
-        return Err(bootstrap_blocked(prompt, lifecycle, &document.materialized, &error));
+        return Err(bootstrap_blocked(prompt, lifecycle, &document.materialized, error.into()));
     }
     crate::commands::wrap::composition::staged_boot::install_prepared_lifecycle(
         lifecycle.guard,
@@ -1314,7 +1306,7 @@ fn bootstrap_adopted_document_phase(
             // invocation cannot assemble for it. Route through the target's
             // `blocked`/`finalize` rather than launching it against the router's
             // bundle — the whole point of the R6 rebuild.
-            Err(error) => return Err(bootstrap_blocked(prompt, lifecycle, materialized, &error)),
+            Err(error) => return Err(bootstrap_blocked(prompt, lifecycle, materialized, launch_plan_report(error))),
         };
         apply_target_env_overrides(materialized, &rebuild.env_overrides);
         // The rebuilt identity updates the installed pair and its
@@ -1464,10 +1456,10 @@ fn launch_plan_failure(
     repo_root: Option<&Path>,
     term: &Terminal,
     effect_engine: &EffectEngine,
-    error: &crate::commands::wrap::launch_plan::LaunchPlanError,
+    error: crate::commands::wrap::launch_plan::LaunchPlanError,
     loop_start: std::time::Instant,
 ) -> color_eyre::eyre::Report {
-    let err_info = launch_plan_err_info(error);
+    let err_info = launch_plan_err_info(&error);
     match emit_failure_finalize_with_err(
         lifecycle_guard,
         materialized,
@@ -1479,7 +1471,7 @@ fn launch_plan_failure(
         loop_start,
     ) {
         Some(composition) => composition.into(),
-        None => eyre!("{error}"),
+        None => launch_plan_report(error),
     }
 }
 
@@ -1488,7 +1480,7 @@ fn launch_plan_failure(
 /// A provider the invocation's snapshot cannot run is not a launch-plan
 /// *assembly* failure: it is the ordinary selection diagnostic a direct
 /// invocation of the refreshed document raises, so it keeps that identity —
-/// same `err.category`/`err.code` on both routes (review-11 finding 2).
+/// same `err.type`/`err.code` on both routes (review-11 finding 2).
 fn launch_plan_err_info(
     error: &crate::commands::wrap::launch_plan::LaunchPlanError,
 ) -> LifecycleErrorInfo {
@@ -1496,7 +1488,7 @@ fn launch_plan_err_info(
         crate::commands::wrap::launch_plan::LaunchPlanError::ProviderUnavailable(composition) => {
             LifecycleErrorInfo::from_composition_error(composition)
         }
-        other => LifecycleErrorInfo::from_action_failure("launch_plan", other.to_string()),
+        other => LifecycleErrorInfo::from_error_or_action("launch_plan", other),
     }
 }
 
@@ -1514,6 +1506,16 @@ fn launch_plan_report(
             (*composition).into()
         }
         other => other.into(),
+    }
+}
+
+fn materialization_err_info(error: &color_eyre::Report) -> LifecycleErrorInfo {
+    if let Some(composition) = error.downcast_ref::<CompositionError>() {
+        LifecycleErrorInfo::from_composition_error(composition)
+    } else if let Some(launch) = error.downcast_ref::<crate::commands::wrap::launch_plan::LaunchPlanError>() {
+        LifecycleErrorInfo::from_error_or_action("materialize", launch)
+    } else {
+        LifecycleErrorInfo::from_action_failure("materialize", error.to_string())
     }
 }
 
@@ -1550,9 +1552,13 @@ fn bootstrap_blocked(
     prompt: &mut AttemptPromptPreparation<'_>,
     lifecycle: &mut AttemptLifecycleExecution<'_, '_>,
     materialized: &MaterializedHarnessPrompt,
-    error: &dyn std::fmt::Display,
+    error: color_eyre::Report,
 ) -> color_eyre::eyre::Report {
-    let err_info = LifecycleErrorInfo::from_action_failure("shell_approval", error.to_string());
+    let error = match error.downcast::<CompositionError>() {
+        Ok(error) => color_eyre::Report::from(error.capture_user_event()),
+        Err(error) => error,
+    };
+    let err_info = LifecycleErrorInfo::from_error_or_action("shell_approval", error.as_ref());
     emit_blocked_finalize_with_err(
         lifecycle.guard,
         materialized,
@@ -1564,7 +1570,7 @@ fn bootstrap_blocked(
         lifecycle.loop_start,
     )
     .map(color_eyre::eyre::Report::from)
-    .unwrap_or_else(|| eyre!("{error}"))
+    .unwrap_or(error)
 }
 
 /// A materialization with no document content, whose catch stacks resolve
@@ -1783,7 +1789,7 @@ fn materialize_attempt_prompt_phase(
                 repo_root,
                 term,
                 effect_engine,
-                &error,
+                error,
                 loop_start,
             )
         })?;
@@ -1850,12 +1856,9 @@ fn materialize_attempt_prompt_phase(
         // malformed lifecycle stack, a schema failure, a shell denial). Keep the
         // typed identity rather than flattening it to a generic "materialize"
         // action failure: a target's parse error must present the same
-        // `err.category`/`err.code` whether the target was invoked directly or
+        // `err.type`/`err.code` whether the target was invoked directly or
         // proxied to.
-        let err_info = match error.downcast_ref::<claudine::composition::CompositionError>() {
-            Some(composition) => LifecycleErrorInfo::from_composition_error(composition),
-            None => LifecycleErrorInfo::from_action_failure("materialize", error.to_string()),
-        };
+        let err_info = materialization_err_info(&error);
         // Attach the frontmatter excerpt the direct route attaches at its own
         // render boundary. Enrichment happens *after* `err_info` above because
         // it wraps the error, and the classification reads the unwrapped
@@ -1917,7 +1920,8 @@ fn prepare_harness_plan_phase(
         )
     })
     .map_err(|error| {
-        let err_info = LifecycleErrorInfo::from_harness_error(&error);
+        let error = CompositionError::PreFlightShellAuditFailed { source: error }.capture_user_event();
+        let err_info = LifecycleErrorInfo::from_composition_error(&error);
         emit_blocked_finalize_with_err(
             lifecycle_guard,
             materialized,
@@ -1944,17 +1948,11 @@ fn prepare_harness_plan_phase(
     let composes_retained_source = matches!(prompt_state.mode, HarnessPromptMode::Compose)
         && prompt_state.entry == claudine::composition::DocumentEntryReason::LoopIteration;
     if !composes_retained_source && !prompt_state.source_path.exists() {
+        let error = CompositionError::FileNotFound(biscuit_file::to_forward_slash_string(&prompt_state.source_path)).capture_user_event();
+        let err_info = LifecycleErrorInfo::from_composition_error(&error);
         if show_checks {
-            claudine::harness::report::report_unhandled_failure(
-                "source file does not exist — cannot proceed",
-                term,
-            );
+            crate::output::error_walker::emit_user_event(err_info.event.occurrence().expect("missing source is classified"), term);
         }
-        let message = format!(
-            "source file does not exist: {}",
-            biscuit_file::to_forward_slash_string(&prompt_state.source_path)
-        );
-        let err_info = LifecycleErrorInfo::from_action_failure("missing_source", &message);
         if let Some(error) = emit_blocked_finalize_with_err(
             lifecycle_guard,
             materialized,
@@ -1967,13 +1965,23 @@ fn prepare_harness_plan_phase(
         ) {
             return Err(error.into());
         }
-        return Err(eyre!(message));
+        let report = color_eyre::Report::from(error);
+        return Err(if show_checks { report.wrap_err(crate::output::error_walker::DocumentDiagnosticEmitted) } else { report });
     }
 
     if matches!(prompt_state.mode, HarnessPromptMode::Passthrough) {
-        let source_text = std::fs::read_to_string(&prompt_state.source_path).ok();
-        let auditable = claudine::harness::collect_auditable_commands(source_text.as_deref())?;
-        let audit_report = info_span!(
+        let source_text = std::fs::read_to_string(&prompt_state.source_path).map_err(|source| {
+            let error = CompositionError::MarkdownLoad { path: prompt_state.source_path.clone(), source: claudine::composition::MarkdownLoadCause::Read(source) }.capture_user_event();
+            let info = LifecycleErrorInfo::from_composition_error(&error);
+            if show_checks { crate::output::error_walker::emit_user_event(info.event.occurrence().expect("a source read failure is classified"), term); }
+            emit_blocked_finalize_with_err(lifecycle_guard, materialized, &prompt_state.source_path, repo_root,
+                term, effect_engine, &info, loop_start).map(color_eyre::Report::from).unwrap_or_else(|| {
+                    let report = color_eyre::Report::from(error);
+                    if show_checks { report.wrap_err(crate::output::error_walker::DocumentDiagnosticEmitted) } else { report }
+                })
+        })?;
+        let auditable = claudine::harness::collect_auditable_commands(Some(&source_text))?;
+        let mut audit_report = info_span!(
             "harness_shell_audit",
             attempt,
             command_count = auditable.len(),
@@ -1981,6 +1989,19 @@ fn prepare_harness_plan_phase(
         .in_scope(|| {
             claudine::harness::audit_shell_commands(&auditable, harness_context.shell_options())
         });
+        for outcome in &mut audit_report.outcomes {
+            let Some(failure) = outcome.failure.as_mut().and_then(std::sync::Arc::get_mut) else { continue };
+            let CompositionError::Captured { records, .. } = failure else { continue };
+            let claudine::harness::model::AuditedCommandSource::ComposeSourceLine { line } = outcome.command.source;
+            for record in records {
+                let mut source = darkmatter::findings::DiagnosticSource::file_only(Some(prompt_state.source_path.clone()));
+                source.line = Some(line);
+                record.source = Some(source);
+                record.display.excerpt = source_text.lines().nth(line.saturating_sub(1)).map(|text|
+                    darkmatter::findings::DiagnosticExcerpt::of_line(Some(prompt_state.source_path.clone()), text, line, None, None));
+                darkmatter::user_events::document::refresh(record);
+            }
+        }
         if show_checks {
             claudine::harness::report::report_shell_audit_header(
                 audit_report.outcomes.len(),
@@ -1989,17 +2010,11 @@ fn prepare_harness_plan_phase(
             claudine::harness::report::report_shell_audit_outcomes(&audit_report, term);
         }
         if !audit_report.all_passed() {
-            let message = format!(
-                "shell audit failed: {} denied directive(s) in source page",
-                audit_report.failures().len()
-            );
-            if show_checks {
-                claudine::harness::report::report_unhandled_failure(
-                    "shell audit failed for source-page directives — cannot proceed",
-                    term,
-                );
-            }
-            let err_info = LifecycleErrorInfo::from_action_failure("shell_audit", &message);
+            let failure = audit_report.outcomes.into_iter().find_map(|outcome| outcome.failure)
+                .expect("a refused audit retains its typed failure");
+            // This freshly returned report has never shared ownership with another reader.
+            let error = std::sync::Arc::try_unwrap(failure).expect("the fresh audit owns its failure");
+            let err_info = LifecycleErrorInfo::from_composition_error(&error);
             if let Some(error) = emit_blocked_finalize_with_err(
                 lifecycle_guard,
                 materialized,
@@ -2012,7 +2027,8 @@ fn prepare_harness_plan_phase(
             ) {
                 return Err(error.into());
             }
-            return Err(eyre!(message));
+            let report = color_eyre::Report::from(error);
+            return Err(if show_checks { report.wrap_err(crate::output::error_walker::DocumentDiagnosticEmitted) } else { report });
         }
     }
     if attempt == 1 && !matches!(prompt_state.mode, HarnessPromptMode::Passthrough) {
@@ -2349,7 +2365,7 @@ fn classify_attempt_phase(
     let ExecutedHarnessAttempt {
         mut materialized,
         outcome,
-        iteration_signals,
+        mut iteration_signals,
         provider,
         profile,
         native_exit,
@@ -2370,11 +2386,6 @@ fn classify_attempt_phase(
     if outcome.termination == claudine::harness::ProcessTermination::Interrupted
         || claudine::composition::lifecycle::cancellation::requested()
     {
-        if !matches!(claudine::composition::lifecycle::cancellation::cause(),
-            Some(claudine::composition::lifecycle::cancellation::CancellationCause::SiblingFailure { .. }))
-        {
-            crate::log::message(&crate::output::format_user_interrupt_status());
-        }
         // An interrupted agent may have left half a document behind, so the
         // baseline goes back before any terminal event observes the file.
         rollback_inline_document(inline.as_mut(), term);
@@ -2392,12 +2403,12 @@ fn classify_attempt_phase(
 
     if claudine::harness::classify_failure(&outcome).is_some() {
         let message = claudine::harness::failure_message(&outcome, attempt);
-        if show_checks {
-            claudine::harness::report::report_unhandled_failure(&message, term);
-        }
+        let native = crate::output::error_report::AgentErrorReport::for_native_exit(
+            provider, &native_exit, &provider_tail, None,
+        );
         // Attribute the failure honestly: prefer the per-guard label the
         // outcome already carries (e.g. `step_timeout`, `runaway_repetition`)
-        // so a `failure.stack` referencing `err.variant` branches correctly;
+        // so a `failure.stack` referencing `err.code` branches correctly;
         // fall back to `agent_failure` when no structured label exists.
         let mut err_info = LifecycleErrorInfo::from_action_failure(
             outcome.error_kind.as_deref().unwrap_or("agent_failure"),
@@ -2407,6 +2418,25 @@ fn classify_attempt_phase(
             && signals.event.occurrence().is_some()
         {
             err_info.event = signals.event.clone();
+        }
+        let prefer_native = err_info.event.occurrence().is_none_or(|event| match event.facts().classification.as_str() {
+            "lifecycle/failed" => true,
+            "agent/exited" => native.classified,
+            _ => false,
+        });
+        if prefer_native { err_info.event = native.report.event.clone(); }
+        if let Some(values) = &materialized.loop_values
+            && let Some(event) = err_info.event.occurrence()
+        {
+            let kind = outcome.error_kind.as_deref().map(|kind| format!(" ({kind})")).unwrap_or_default();
+            let note = format!("iteration {} failed with exit code {}{kind}", values.iteration, outcome.exit_code);
+            let mut evidence = event.evidence().clone();
+            if !evidence.notes.contains(&note) { evidence.notes.push(note); }
+            err_info.event = event.clone().with_evidence(evidence).into();
+        }
+        iteration_signals.get_or_insert_with(Default::default).event = err_info.event.clone();
+        if show_checks {
+            crate::output::error_walker::emit_user_event(err_info.event.occurrence().expect("a provider failure is classified"), term);
         }
         // A non-zero provider exit is the first rollback case: whatever the
         // agent wrote is unattested, so recovery starts from the baseline.
@@ -2457,22 +2487,9 @@ fn classify_attempt_phase(
             }
             TerminalRecovery::Completed => {}
         }
-        // Recovery is exhausted, so this is the terminal failure: the one
-        // place a provider's rejection of the forwarded tail is reported.
-        // Other causes keep the failure reporting above.
-        let native_exit = if show_checks {
-            native_exit.with_shown_headline(&message)
-        } else {
-            native_exit
-        };
-        let native = crate::output::error_report::AgentErrorReport::for_native_exit(
-            provider,
-            &native_exit,
-            &provider_tail,
-            None,
-        );
-        if native.correlated {
-            native.report.render(term);
+        // Quiet failures keep the final forwarded-argument explanation after recovery settles.
+        if native.correlated && !show_checks {
+            crate::output::error_walker::emit_user_event(err_info.event.occurrence().expect("a provider failure is classified"), term);
         }
         // For provider-level failures, preserve the exit code at the
         // boundary rather than converting it into an `eyre` error. This
@@ -2581,10 +2598,11 @@ fn classify_attempt_phase(
     };
 
     if let Some(error) = verdict_error {
-        if show_checks {
-            claudine::harness::report::report_unhandled_failure(&error.to_string(), term);
-        }
+        let error = error.capture_user_event();
         let err_info = LifecycleErrorInfo::from_composition_error(&error);
+        if show_checks {
+            crate::output::error_walker::emit_user_event(err_info.event.occurrence().expect("a completion verdict is classified"), term);
+        }
         // Ordinary `failure` recovery: `retry`, `resume`, and `proxy` recover a
         // failed verdict exactly as they recover a provider failure, and
         // `success` never fires because the verdict is taken first.

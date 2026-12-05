@@ -545,10 +545,13 @@ fn assert_combined_report(root: &str, owner: &str) {
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     // One row per missing input (the spec's one finding per input), no aggregate copy.
     assert!(flat.contains("Sequence preflight found 2 errors and 0 warnings; no task ran"), "{flat}");
-    assert!(flat.contains("root.yaml ■ Error (composition.missing_properties) `topic` (string — what is reviewed) is required and has no value"), "{flat}");
+    assert!(flat.contains("root.yaml ■ Error: Missing Parameter: topic (parameters/missing)"), "{flat}");
+    assert!(flat.contains("`topic` (string — what is reviewed) is required and has no value"), "{flat}");
+    assert_eq!(flat.matches("(parameters/missing)").count(), 2, "{flat}");
     let child = flat.find(owner).map(|at| &flat[at..]).unwrap_or_else(|| panic!("no `{owner}` subject: {flat}"));
     assert!(child.contains("`reviewer` (string — who signs off) is required and has no value"), "{flat}");
-    assert!(child.contains("here lists/child.yaml hint:"), "{flat}");
+    assert!(child.contains("lists/child.yaml"), "{flat}");
+    assert!(child.contains("pass `reviewer=<value>` after the file, or give it a default"), "{flat}");
     for log in ["events.log", "lists/events.log"] {
         assert!(!fixture.cwd().join(log).exists(), "collection ran a lifecycle event ({log}): {flat}");
     }
@@ -557,7 +560,7 @@ fn assert_combined_report(root: &str, owner: &str) {
 
 #[test]
 fn a_root_references_missing_input_joins_the_roots_in_one_report_and_runs_no_event() {
-    assert_combined_report("sequence: lists/child.yaml\n", "root.yaml ■ Error (composition.missing_properties) `topic`");
+    assert_combined_report("sequence: lists/child.yaml\n", "root.yaml ■ Error: Missing Parameter: topic (parameters/missing)");
 }
 
 #[test]
@@ -1055,7 +1058,7 @@ fn a_dry_run_leaves_an_input_only_initialize_writes_not_checked() {
     assert_eq!(output.status.code(), Some(0), "{stdout}");
     let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let diagnostics = envelope["diagnostics"].as_array().unwrap();
-    assert!(!diagnostics.iter().any(|diagnostic| diagnostic["code"] == "composition.missing_properties"), "{stdout}");
+    assert!(!diagnostics.iter().any(|diagnostic| diagnostic["code"] == "parameters/missing"), "{stdout}");
     assert!(stdout.contains("input `who`"), "{stdout}");
     assert!(!fixture.audio_spool().exists());
 }

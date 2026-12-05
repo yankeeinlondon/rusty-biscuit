@@ -248,7 +248,7 @@ fn event_set_failure_projects_its_source_rooted_nested_path_without_committing()
     assert!(snapshot.message.contains("t.md"), "{}", snapshot.message);
     let err_value = info.to_value();
     assert_eq!(err_value["detail"]["property"], snapshot.detail["property"]);
-    assert_eq!(err_value["code"], json!(snapshot.code));
+    assert_eq!(err_value["code"], "expression/unknown");
 
     let diagnostic = CompositionError::lifecycle_evaluation("success", "t.md", &info)
         .enrich_frontmatter_text(source_text, true);

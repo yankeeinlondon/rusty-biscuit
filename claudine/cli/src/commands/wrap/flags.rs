@@ -1,6 +1,6 @@
 use clap::Args;
 use claudine::provider::{OutputFormatSelector, Provider, SwitchAttachment, match_switch_token, provider_info};
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
 
 /// Shared wrapper args for provider subcommands.
 ///
@@ -163,6 +163,55 @@ fn has_flag_value(args: &[String], flag: &str, value: &str) -> bool {
     })
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("{flag} has been retired; use `{replacement}` instead")]
+pub(crate) struct RetiredCompositionFlag {
+    pub(crate) flag: &'static str,
+    pub(crate) replacement: &'static str,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum WrapperArgumentError {
+    #[error("{option} requires an interactive terminal")]
+    InteractiveTerminalRequired { option: &'static str },
+    #[error("do not pass `{argument}` directly to claudine {provider}; use Claudine's `--yolo` or `-y` switches instead. Claudine uses this CLI convention for all agents it provides a wrapper to.")]
+    DirectYolo { provider: claudine::provider::Provider, argument: String },
+    #[error("--non-interactive conflicts with interactive prompt mode for {}", .provider.as_slug())]
+    InteractivePromptConflict { provider: Provider, option: &'static str },
+    #[error("--yolo conflicts with existing '--approval-mode {value}' for {}", .provider.as_slug())]
+    ApprovalModeConflict { provider: Provider, value: String },
+}
+
+impl WrapperArgumentError {
+    pub(crate) fn occurrence(&self) -> darkmatter::user_events::catalog::EventOccurrence {
+        let mut detail = serde_json::json!({"reason":claudine::secrets::mask_secrets(&self.to_string()).into_owned()});
+        match self {
+            Self::InteractiveTerminalRequired { option } => detail["option"] = (*option).into(),
+            Self::DirectYolo { provider, argument } => {
+                detail["provider"] = provider.as_slug().into();
+                detail["option"] = argument.clone().into();
+            }
+            Self::InteractivePromptConflict { provider, option } => {
+                detail["provider"] = provider.as_slug().into();
+                detail["option"] = (*option).into();
+            }
+            Self::ApprovalModeConflict { provider, value } => {
+                detail["provider"] = provider.as_slug().into();
+                detail["option"] = "--approval-mode".into();
+                detail["value"] = claudine::secrets::mask_secrets(value).into_owned().into();
+            }
+        }
+        crate::output::error_walker::capture_cli_error(
+            "command/invalid-value", detail, darkmatter::user_events::EventOrigin::Caller,
+        )
+    }
+
+    pub(crate) fn into_captured_report(self) -> color_eyre::eyre::Report {
+        claudine::diagnostics::user_events::CapturedOccurrence::new(self.occurrence())
+            .with_source(self).into()
+    }
+}
+
 /// Reject retired composition flags that should no longer be forwarded to
 /// wrapped providers. Users should migrate to `claudine compose` or
 /// `claudine inline-compose`.
@@ -184,9 +233,7 @@ pub(crate) fn reject_retired_composition_flags(args: &[String]) -> Result<()> {
             .iter()
             .any(|a| a == flag || a.starts_with(&format!("{flag}=")))
         {
-            return Err(eyre!(
-                "{flag} has been retired; use `{replacement}` instead"
-            ));
+            return Err(RetiredCompositionFlag { flag, replacement }.into());
         }
     }
 

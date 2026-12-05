@@ -314,7 +314,7 @@ fn a_file_still_missing_after_initialize_blocks_once_without_launching() {
 
     assert!(!success, "a missing include after initialize must fail:\n{output}");
     assert_eq!(
-        output.matches("■ Error (dm.reference.missing_transclusion)").count(),
+        output.matches("(transclude/missing-file)").count(),
         1,
         "the typed missing-file diagnostic renders exactly once:\n{output}"
     );
@@ -342,7 +342,7 @@ fn a_document_without_initialize_still_fails_eagerly_on_a_missing_include() {
 
     assert!(!success, "{output}");
     assert!(
-        output.contains("■ Error (dm.reference.missing_transclusion)") && output.contains(GENERATED),
+        output.contains("(transclude/missing-file)") && output.contains(GENERATED),
         "the eager boundary keeps its typed diagnostic:\n{output}"
     );
     assert!(

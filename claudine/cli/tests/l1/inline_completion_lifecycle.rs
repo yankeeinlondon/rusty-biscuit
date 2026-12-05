@@ -142,7 +142,7 @@ fn a_missing_completion_property_fails_the_run_and_keeps_the_written_artifact() 
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        prose.contains("does not satisfy its `$schema`"),
+        prose.contains("does not satisfy its schema at completion"),
         "the completion-schema block must render:\n{stderr}"
     );
     let written = fixture.document_text();
@@ -210,7 +210,7 @@ fn a_direct_compose_run_fails_completion_when_a_start_effect_invalidates_a_prope
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("FAILURE code=composition.completion_schema"),
+        stderr.contains("FAILURE code=output/invalid-value"),
         "`failure` must fire with the typed err:\n{stderr}"
     );
     assert!(
@@ -369,7 +369,7 @@ fn a_duplicate_owned_key_is_refused_and_rolled_back() {
     let stderr = stderr_of(&assert);
     let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(
-        flat.contains("agent frontmatter rejected") && flat.contains("(line 3)"),
+        flat.contains("cannot be saved: line 3:") && flat.contains("`prompt` appears more than once"),
         "a duplicate owned key is refused and names the agent's line:\n{stderr}"
     );
     assert_eq!(
@@ -404,6 +404,8 @@ fn a_failed_rollback_reports_the_typed_cause_and_keeps_the_initiating_error() {
     fs::set_permissions(&docs_dir, fs::Permissions::from_mode(0o755)).unwrap();
 
     let stderr = stderr_of(&assert);
+    assert!(stderr.contains("(system/file/not-writable)"), "{stderr}");
+    assert!(!stderr.contains("CompositionError:"), "{stderr}");
     assert!(
         stderr.contains("could not restore"),
         "a failed rollback must be reported with its own typed cause:\n{stderr}"
@@ -591,7 +593,7 @@ fn a_failed_inline_verdict_fires_failure_with_the_typed_err_then_finalize() {
         "success:\n",
         "  info: 'SUCCESS-SENTINEL'\n",
         "failure:\n",
-        "  info: 'FAILURE code={{ err.code }} category={{ err.category }}'\n",
+        "  info: 'FAILURE code={{ err.code }} category={{ err.type }}'\n",
         "finalize:\n",
         "  info: 'FINALIZE-SENTINEL'\n",
         "---\n",
@@ -606,7 +608,7 @@ fn a_failed_inline_verdict_fires_failure_with_the_typed_err_then_finalize() {
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("FAILURE code=composition.completion_schema category=composition"),
+        stderr.contains("FAILURE code=output/invalid-value category=output"),
         "the failure stack must see the typed completion err:\n{stderr}"
     );
     assert!(!stderr.contains("SUCCESS-SENTINEL"), "{stderr}");
@@ -619,7 +621,7 @@ fn a_failed_inline_verdict_fires_failure_with_the_typed_err_then_finalize() {
     );
 }
 
-/// A refused body carries `composition.body_unchanged` rather than the schema
+/// A refused body carries `output/unchanged` rather than the schema
 /// code, so a `failure` stack can tell the two verdict halves apart.
 #[test]
 fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
@@ -628,7 +630,7 @@ fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
         "prompt: Research VoIP handsets\n",
         "agent: goose\n",
         "failure:\n",
-        "  info: 'FAILURE code={{ err.code }} reason={{ err.detail.reason }}'\n",
+        "  info: 'FAILURE code={{ err.code }} reason={{ err.subtype }}'\n",
         "---\n",
         "original body\n",
     );
@@ -642,7 +644,7 @@ fn a_refused_body_fires_failure_with_the_body_unchanged_code() {
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("FAILURE code=composition.body_unchanged reason=unchanged"),
+        stderr.contains("FAILURE code=output/unchanged reason=unchanged"),
         "the body half projects its own code and reason:\n{stderr}"
     );
 }

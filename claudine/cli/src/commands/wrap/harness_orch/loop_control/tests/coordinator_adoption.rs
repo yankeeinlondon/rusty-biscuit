@@ -743,7 +743,7 @@ fn an_unresolvable_target_exposes_its_typed_cause_to_the_error_chain() {
 }
 
 /// A refused hand-off's `err` payload is built from the concrete cause rather
-/// than from a rendered message, so a `failure` stack branching on `err.kind`
+/// than from a rendered message, so a `failure` stack branching on `err.type`
 /// branches correctly per variant.
 #[test]
 fn a_refused_handoff_projects_typed_err_facets_per_variant() {

@@ -319,7 +319,7 @@ fn inline_compose_keeps_agent_frontmatter_and_refuses_a_malformed_document() {
             "---\nprompt: [\n---\nReplacement body\n",
             // Malformed YAML is refused before restoring, attributed to the
             // agent's edit.
-            Err("agent frontmatter rejected"),
+            Err("output/invalid-value"),
         ),
     ] {
         let fixture = CliProcessFixture::named("inline-compose-frontmatter-drift");
@@ -653,7 +653,7 @@ fn inline_compose_dry_run_missing_input_reports_on_stderr_and_marks_the_preview(
         .output()
         .unwrap();
     let envelope: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
-    assert_eq!(envelope["diagnostics"][0]["code"], "composition.missing_properties", "{envelope}");
+    assert_eq!(envelope["diagnostics"][0]["code"], "parameters/missing", "{envelope}");
     assert_eq!(
         fs::read_to_string(&md_file).unwrap(),
         original,
@@ -670,7 +670,7 @@ mod opencode_model_integration {
     use super::*;
 
     #[test]
-    fn no_model_provided_renders_blockquote_without_text_above() {
+    fn no_model_provided_renders_one_classified_entry_with_advice() {
         let fixture = CliProcessFixture::named("opencode-no-model");
 
         write_executable(
@@ -689,7 +689,7 @@ exit 0
         let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
         let plain = strip_ansi(&stderr);
 
-        assert!(plain.contains("No model specified!"));
+        assert!(plain.contains("No model was specified."));
         assert!(plain.contains("OPENCODE_MODEL"));
         assert!(plain.contains("--model"));
         assert!(plain.contains("opencode models"));
@@ -697,10 +697,8 @@ exit 0
         let block_quote_start = plain.find("┃").unwrap();
         let before_block = &plain[..block_quote_start];
         let trimmed_before = before_block.trim();
-        assert!(
-            trimmed_before.is_empty(),
-            "no text should appear above the BlockQuote; got: '{trimmed_before}'"
-        );
+        assert!(trimmed_before.contains("Agent Selection Is Missing (agent/missing)"), "{plain}");
+        assert_eq!(plain.matches("(agent/missing)").count(), 1, "{plain}");
     }
 
     #[test]

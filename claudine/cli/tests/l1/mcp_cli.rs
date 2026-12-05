@@ -6,6 +6,7 @@ use claudine::mcp::types::{
     McpCatalog, McpDefaults, McpOrigin, McpProviderState, McpServer, McpServerMetadata,
     McpTransport, ProviderScopeEntries, ProviderStateEntry, RepoProviderState,
 };
+#[cfg(unix)]
 use predicates::str::contains;
 use crate::common;
 use common::{CliProcessFixture, init_git_repo};
@@ -405,13 +406,11 @@ fn mcp_list_outside_repo_returns_no_repo_defaults() {
 #[test]
 fn mcp_default_repo_fails_outside_repo() {
     let fixture = CliProcessFixture::named("mcp-default-repo-outside");
-
-    fixture
-        .command()
-        .args(["mcp", "default", "--repo", "calendar"])
-        .assert()
-        .failure()
-        .stderr(contains("repo root"));
+    let output = fixture.command().args(["mcp", "default", "--repo", "calendar"]).output().unwrap();
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr).replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(stderr.contains("command/invalid-value") && stderr.contains("repo root"), "{stderr}");
+    assert!(!stderr.contains("internal/bug"), "{stderr}");
 }
 
 // ---------------------------------------------------------------------------

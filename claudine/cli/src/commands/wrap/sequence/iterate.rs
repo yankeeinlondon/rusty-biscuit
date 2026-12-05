@@ -138,6 +138,7 @@ pub(super) enum StepOutcome {
         /// Boxed to keep `StepOutcome` small — it is returned by value from
         /// every step-running path.
         snapshot: Option<Box<DiagnosticSnapshot>>,
+        event: darkmatter::user_events::catalog::EventAttachment,
         agent_perf: Option<crate::perf::AgentExecutionPerf>,
         compose_perf: Option<darkmatter::markdown::compose::ComposePerfReport>,
         tasks: Vec<SequenceTaskResult>,
@@ -145,9 +146,6 @@ pub(super) enum StepOutcome {
         /// container's `failure` event refusing its own action after a child
         /// failed. Reported after the step's own failure line.
         secondary: Vec<claudine::composition::lifecycle::context::LifecycleErrorInfo>,
-        /// The rendered block of the launch refusal that failed the step,
-        /// shown under its status line; `None` for any other failure.
-        launch_block: Option<String>,
         /// The step's document failure as log entries, shown in place of the
         /// status line's message; `None` for any other failure.
         document_entries: Option<String>,
@@ -219,7 +217,7 @@ pub(super) fn run_sequence_steps(
         let skipped = matches!(outcome, StepOutcome::Skipped);
 
         let mut secondary = Vec::new();
-        let mut launch_block = None;
+        let mut error_event = Default::default();
         let mut document_entries = None;
         let (success, error, error_snapshot, providers, agent_perf, compose_perf, tasks) =
             match outcome {
@@ -232,15 +230,15 @@ pub(super) fn run_sequence_steps(
             StepOutcome::Failed {
                 message,
                 snapshot,
+                event,
                 agent_perf,
                 compose_perf,
                 tasks,
                 secondary: also,
-                launch_block: block,
                 document_entries: entries,
             } => {
+                error_event = event;
                 secondary = also;
-                launch_block = block;
                 document_entries = entries;
                 (
                     false,
@@ -290,12 +288,33 @@ pub(super) fn run_sequence_steps(
         } else {
             summary.failed += 1;
         }
+        if let Some(occurrence) = error_event.occurrence() {
+            let mut record = darkmatter::findings::Diagnostic::projected(occurrence.facts().classification.as_str(), darkmatter::findings::Severity::Error, "", None);
+            record.display = occurrence.evidence().clone();
+            record.source = record.display.source.clone();
+            record.reference_details = record.display.reference_details.clone();
+            record.data_location = record.display.data_location.clone();
+            let frame = darkmatter::findings::TrailFrame::Host {
+                host: "task", label: step.name.clone(),
+                property: claudine::composition::sequence::preflight::TaskIdentity::root(step_index).authored_trail(), source: None,
+            };
+            let mut frames = vec![frame.clone()];
+            frames.extend(record.display.trail.frames().iter().filter(|existing| **existing != frame).cloned());
+            record.trail = darkmatter::findings::Trail::new(frames);
+            let context = format!("in: {}", record.trail);
+            if !record.display.notes.contains(&context) { record.display.notes.push(context); }
+            record.event = error_event;
+            darkmatter::user_events::document::refresh(&mut record);
+            error_event = record.event;
+        }
+        let error_occurrence = error_event.occurrence().cloned();
         summary.steps.push(SequenceStepResult {
             step: step_index + 1,
             name: step.name.clone(),
             success,
             error: error.clone(),
             error_snapshot,
+            error_event,
             duration,
             tasks: tasks.clone(),
             skipped,
@@ -304,17 +323,18 @@ pub(super) fn run_sequence_steps(
         if !run.silent && skipped {
             emit_step_skipped(step_index, total_steps);
         } else if !run.silent {
-            // A document failure's entries state the failure; the status line
-            // names the step alone.
-            let status_error = if document_entries.is_some() { None } else { error.clone() };
+            // Captured entries state the failure; the status line names the step alone.
+            let status_error = if document_entries.is_some() || error_occurrence.is_some() { None } else { error.clone() };
             emit_step_status(step_index, total_steps, success, &status_error, &providers);
-            if let Some(block) = &launch_block {
-                log::message(block);
-            }
             if let Some(entries) = &document_entries {
                 log::message(entries);
             }
             let subject = format!("step {}/{}", step_index + 1, total_steps);
+            if document_entries.is_none() && let Some(occurrence) = error_occurrence {
+                let mut evidence = occurrence.evidence().clone();
+                evidence.notes.push(format!("{subject} failed:"));
+                crate::output::error_walker::emit_user_event(&occurrence.with_evidence(evidence), &log::stderr_terminal());
+            }
             for info in &secondary {
                 claudine::composition::lifecycle::report::report_container_failure(
                     &claudine::composition::DefaultLifecycleEmitter, &log::terminal(), &subject, info,
@@ -586,29 +606,22 @@ fn run_one_step(
                 "provider {} exited with code {}",
                 launch_log.last().unwrap_or(outcome.provider), outcome.exit_code
             ),
-            // The provider ran and exited non-zero; no typed error was raised.
             snapshot: None,
+            event: outcome.iteration_signals.as_ref().map(|signals| signals.event.clone()).unwrap_or_default(),
             agent_perf: outcome.agent_perf,
             compose_perf,
             tasks: Vec::new(),
             secondary: Vec::new(),
-            launch_block: None,
             document_entries: None,
         },
         Err(error) => StepOutcome::Failed {
             document_entries: crate::output::error_walker::document_failure_entries(error.as_ref()),
-            // The step composes and launches the document's own body: the
-            // step is the task.
-            launch_block: launch_refusal_block(&error, claudine::composition::LaunchTask {
-                name: &run.plan.steps[step_index].name,
-                trail: &claudine::composition::sequence::preflight::TaskIdentity::root(step_index).authored_trail(),
-                prompt: &live.resolved_path,
-            }),
             message: error.to_string(),
             // `Report` boxes its source rather than discarding it, so the typed
             // diagnostic is still reachable by downcast here — the last point
             // that has it.
             snapshot: DiagnosticSnapshot::select(error.as_ref()).map(Box::new),
+            event: claudine::diagnostics::user_events::selected(error.as_ref()).map(Into::into).unwrap_or_default(),
             agent_perf: None,
             compose_perf,
             tasks: Vec::new(),
@@ -795,21 +808,14 @@ impl StepOutcome {
         StepOutcome::Failed {
             message: error.to_string(),
             snapshot: DiagnosticSnapshot::select(error).map(Box::new),
+            event: claudine::diagnostics::user_events::selected(error).map(Into::into).unwrap_or_default(),
             agent_perf: None,
             compose_perf: None,
             tasks: Vec::new(),
             secondary: Vec::new(),
-            launch_block: None,
             document_entries: None,
         }
     }
-}
-
-/// The rendered block of a launch refusal in `error`'s chain, raised by
-/// `task`; `None` when the chain holds none.
-pub(super) fn launch_refusal_block(error: &color_eyre::Report, task: claudine::composition::LaunchTask<'_>) -> Option<String> {
-    let term = log::terminal();
-    error.chain().find_map(|cause| cause.downcast_ref::<CompositionError>()?.launch_block_in_task(task, &term))
 }
 
 /// List a group step's member tasks with their outcome and timing.

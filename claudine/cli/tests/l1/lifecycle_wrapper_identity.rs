@@ -1,27 +1,35 @@
 //! A failure that a wrapper reports only with its own location added (the
 //! `prep` call that met it, the task whose field it was) reaches lifecycle
-//! handlers with the code and detail of its typed cause, never the
-//! catch-all `composition.failed`, while `err.msg` still names the call or
-//! the task.
+//! handlers with the code and detail of its typed cause through
+//! a host wrapper. The original message retains the cause, and the canonical
+//! trail and human report retain the call or task that reached it.
 //!
 //! The providers are the compiled `claudine-fake-goose`, installed as `goose`
 //! and `opencode`, which appends one line per launch to `PROVIDER_MARKER`.
 
 use std::fs;
+
+use biscuit_terminal::components::prose::Prose;
+use biscuit_terminal::components::renderable::TerminalRenderable;
 use std::path::PathBuf;
 
 use crate::common::CliProcessFixture;
 
+struct Scope {
+    trail: Option<serde_json::Value>,
+    stderr: String,
+}
+
 /// A handler stack that records what it saw, when `code` is the failure's.
 fn record(code: &str) -> String {
     format!(
-        "  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.category }}}} | {{{{ err.msg }}}}\"]\n"
+        "  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.type }}}} | {{{{ err.message }}}}\"]\n      - append_line: [trail.json, \"{{{{ err.trail }}}}\"]\n"
     )
 }
 
 /// Runs `claudine <args>` over `files`: its exit status, the provider's
 /// launch count, and what the handler recorded.
-fn run(name: &str, files: &[(&str, String)], args: &[&str]) -> (Option<i32>, usize, Option<String>) {
+fn run(name: &str, files: &[(&str, String)], args: &[&str]) -> (Option<i32>, usize, Option<String>, Scope) {
     let fixture = CliProcessFixture::named(name);
     for provider in ["goose", "opencode"] {
         fixture.install_fake_provider(provider);
@@ -36,23 +44,34 @@ fn run(name: &str, files: &[(&str, String)], args: &[&str]) -> (Option<i32>, usi
     }
     let output = command.env("PROVIDER_MARKER", &marker).args(args).output().unwrap();
     let launches = fs::read_to_string(&marker).map_or(0, |log| log.lines().count());
-    (output.status.code(), launches, fs::read_to_string(fixture.cwd().join("handled.txt")).ok())
+    let scope = Scope {
+        trail: fs::read_to_string(fixture.cwd().join("trail.json")).ok()
+            .map(|text| serde_json::from_str(&text).expect("the handler records the canonical trail")),
+        stderr: crate::common::strip_ansi(&String::from_utf8_lossy(&output.stderr))
+            .replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" "),
+    };
+    (output.status.code(), launches, fs::read_to_string(fixture.cwd().join("handled.txt")).ok().map(|text| crate::common::strip_ansi(&Prose::new(text).render_optimistic(None)).split_whitespace().collect::<Vec<_>>().join(" ")), scope)
 }
 
 /// A `prep` target that cannot launch for want of a model fails the caller's
-/// `start` with `composition.model_required`, so the caller's `failure`
+/// `start` with `agent/missing`, so the caller's `failure`
 /// handler can tell it from any other failed call.
 #[test]
 fn a_failed_prep_call_reaches_failure_with_its_targets_code() {
-    let caller = format!("---\nagent: goose\nstart:\n  - prep: \"@helper.md\"\nfailure:\n{}---\nCaller\n", record("composition.model_required"));
+    let caller = format!("---\nagent: goose\nstart:\n  - prep: \"@helper.md\"\nfailure:\n{}---\nCaller\n", record("agent/missing"));
     let files = [("caller.md", caller), ("helper.md", "---\nagent: opencode\n---\nHelp.\n".to_string())];
-    let (status, launches, handled) = run("prep-model", &files, &["compose", "caller.md"]);
+    let (status, launches, handled, scope) = run("prep-model", &files, &["compose", "caller.md"]);
     assert_eq!((status, launches), (Some(1), 0));
     let handled = handled.expect("the `failure` handler matched the target's code");
     assert!(
-        handled.starts_with("composition.model_required composition | `prep` of `@helper.md` failed: No model specified!"),
+        handled.starts_with("agent/missing agent | ") && handled.contains("No model specified!"),
         "{handled}"
     );
+    let trail = scope.trail.expect("the matched handler records its trail");
+    assert!(trail.as_array().unwrap().iter().any(|frame| frame["frame"] == "task"
+        && frame["label"] == "prep @helper.md"
+        && frame["property"].as_str().is_some_and(|property| property.ends_with(".prep"))), "{trail:#}");
+    assert!(scope.stderr.contains("`prep` of `@helper.md` failed"), "{}", scope.stderr);
 }
 
 /// A task whose `timeout:` is not a duration fails with the same code a
@@ -61,30 +80,33 @@ fn a_failed_prep_call_reaches_failure_with_its_targets_code() {
 fn an_invalid_task_timeout_reaches_failure_with_the_timeouts_code() {
     let seq = format!(
         "kind: sequence\nsequence:\n  - name: build\n    shell: echo hi\n    timeout: \"{{{{ 'soon' }}}}\"\nfailure:\n{}",
-        record("composition.lifecycle_invalid")
+        record("sequence/invalid-type")
     );
-    let (status, launches, handled) = run("task-timeout", &[("seq.yaml", seq)], &["sequence", "--yolo", "seq.yaml"]);
+    let (status, launches, handled, _scope) = run("task-timeout", &[("seq.yaml", seq)], &["sequence", "--yolo", "seq.yaml"]);
     assert_eq!((status, launches), (Some(1), 0));
     let handled = handled.expect("the `failure` handler matched the timeout's code");
     assert!(
-        handled.starts_with("composition.lifecycle_invalid composition | `timeout` in step 1 (`build`) is not a valid duration"),
+        handled.starts_with("sequence/invalid-type sequence | ") && handled.contains("`timeout` in step 1 (`build`) is not a valid duration"),
         "{handled}"
     );
 }
 
 /// A `$( … )` task list whose command approval refuses stops the run before
 /// any task, as pre-flight's refusals do, and reaches `blocked` with
-/// `composition.shell_approval` and its `reason`, while `err.msg` still names
+/// the shell approval classification and its reason, while `err.message` still names
 /// the source. The blacklisted command would write `ran.txt`, which the
 /// handler records as absent: nothing ran it.
 fn assert_refused_shell_source(name: &str, source: &str, args: &[&str], reason: &str) {
-    let recorder = "  - when: \"err.code == 'composition.shell_approval'\"\n    then:\n      - append_line: [handled.txt, \"{{ err.code }} {{ err.detail.reason }} {{ err.detail.property }} ran={{ file_exists('ran.txt') }} | {{ err.msg }}\"]\n";
+    let recorder = "  - when: \"(err.code == 'shell/not-approved/non-interactive' || err.code == 'shell/not-approved/rejected')\"\n    then:\n      - append_line: [handled.txt, \"{{ err.code }} {{ err.detail.reason }} {{ err.detail.property }} ran={{ file_exists('ran.txt') }} | {{ err.message }}\"]\n";
     let seq = format!("---\nsequence: \"$({source})\"\nblocked:\n{recorder}---\nDo it.\n");
-    let (status, launches, handled) = run(name, &[("seq.md", seq)], args);
+    let (status, launches, handled, _) = run(name, &[("seq.md", seq)], args);
     assert_eq!((status, launches), (Some(1), 0), "{name}");
     let handled = handled.unwrap_or_else(|| panic!("{name}: the `blocked` handler matched the approval code"));
-    let expected = format!("composition.shell_approval {reason} sequence ran=false | sequence shell source `$({source})` failed: ");
-    assert!(handled.starts_with(&expected), "{name}: {handled}");
+    let code = if reason == "no_handler" { "shell/not-approved/non-interactive" } else { "shell/not-approved/rejected" };
+    assert!(handled.starts_with(code), "{name}: {handled}");
+    assert!(handled.contains(&format!("sequence shell source `$({source})` failed:")), "{name}: {handled}");
+    assert!(handled.contains("sequence ran=false | "), "{name}: {handled}");
+    assert!(handled.contains(if reason == "no_handler" { "shell command denied" } else { "shell command blacklisted" }), "{name}: {handled}");
 }
 
 /// One `#[test]` per case of [`assert_refused_shell_source`].
@@ -116,6 +138,6 @@ fn an_approved_shell_source_runs_its_tasks() {
     // has no `echo` program (and `cmd` is blacklisted).
     let echo = if cfg!(windows) { "hostname" } else { "echo step" };
     let seq = format!("---\nagent: goose\nsequence: \"$({echo})\"\nblocked:\n  - append_line: [handled.txt, \"{{{{ err.code }}}}\"]\n---\nDo it.\n");
-    let (status, launches, handled) = run("source-approved", &[("seq.md", seq)], &["sequence", "--yolo", "seq.md"]);
+    let (status, launches, handled, _) = run("source-approved", &[("seq.md", seq)], &["sequence", "--yolo", "seq.md"]);
     assert_eq!((status, launches, handled), (Some(0), 1, None));
 }

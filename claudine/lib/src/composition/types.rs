@@ -1172,12 +1172,8 @@ pub struct CompositionExecutionRequest {
     pub prep_launch_context: Option<crate::system_prompt::LaunchContext>,
     /// Launch-CWD `EnvironmentContext` projected from captured evidence.
     pub prep_env_context: Option<crate::events::EnvironmentContext>,
-    /// Diagnostic snapshot of the request owner's retained launch failure.
-    ///
-    /// A [`DiagnosticSnapshot`](crate::diagnostics::DiagnosticSnapshot)
-    /// rather than a `String` so the typed `sniff::SniffError` retained
-    /// upstream survives into this `Clone` record.
-    pub prep_launch_detection_error: Option<crate::diagnostics::DiagnosticSnapshot>,
+    /// The request owner's captured launch failure and original public occurrence.
+    pub prep_launch_detection_error: Option<crate::diagnostics::RestoredDiagnostic>,
     /// Whether the caller already emitted the execution header up front.
     ///
     /// `compose` / `inline-compose` resolve the agent eagerly (prompting
@@ -1309,6 +1305,8 @@ pub struct SequenceStepResult {
     /// chain that held only prose.
     /// Boxed to match the `StepOutcome` variant it is moved from.
     pub error_snapshot: Option<Box<DiagnosticSnapshot>>,
+    /// The original classified occurrence, retained for the root failure handler.
+    pub error_event: darkmatter::user_events::catalog::EventAttachment,
     /// Wall-clock duration of the step.
     pub duration: std::time::Duration,
     /// When the step ran a group, one entry per member task that ran, in

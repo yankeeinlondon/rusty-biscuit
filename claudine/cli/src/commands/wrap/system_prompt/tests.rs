@@ -173,6 +173,44 @@ fn gemini_append_composes_existing_gemini_md() {
 }
 
 #[test]
+fn gemini_append_reports_an_unreadable_existing_prompt() {
+    use claudine::provider::{Provider, provider_info};
+
+    let provider_dir = tempfile::tempdir().unwrap();
+    let scoped_tmp = tempfile::tempdir().unwrap();
+    let prompt = provider_dir.path().join("GEMINI.md");
+    std::fs::write(&prompt, [0xff]).unwrap();
+    let error = apply_system_prompt_via_spec(
+        provider_info(Provider::Gemini).system_prompt, SystemPromptMode::Append, false,
+        "overlay", Some(provider_dir.path()), scoped_tmp.path(),
+    ).unwrap_err();
+    let occurrence = crate::output::error_walker::selected_occurrence(error.as_ref()).unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-readable");
+    assert_eq!(occurrence.facts().detail()["operation"], "read");
+    assert_eq!(occurrence.facts().detail()["path"], biscuit_file::to_forward_slash_string(&prompt));
+    assert_eq!(std::fs::read_dir(scoped_tmp.path()).unwrap().count(), 0);
+    let library_event = claudine::diagnostics::user_events::selected(error.as_ref()).unwrap().finished();
+    assert!(std::sync::Arc::ptr_eq(&library_event, &occurrence.finished()));
+}
+
+#[test]
+fn system_prompt_write_failure_retains_the_typed_operation_and_source() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("system-prompt.md");
+    let error = SystemPromptDeliveryError::File {
+        path: path.clone(),
+        operation: SystemPromptFileOperation::Write,
+        source: std::io::Error::new(std::io::ErrorKind::WriteZero, "fixture write stopped"),
+    }.into_captured_report();
+    let occurrence = claudine::diagnostics::user_events::selected(error.as_ref()).unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-writable");
+    assert_eq!(occurrence.facts().detail()["operation"], "write");
+    assert_eq!(occurrence.facts().detail()["path"], biscuit_file::to_forward_slash_string(&path));
+    assert!(error.chain().any(|cause| cause.downcast_ref::<std::io::Error>()
+        .is_some_and(|source| source.kind() == std::io::ErrorKind::WriteZero)));
+}
+
+#[test]
 fn gemini_replace_writes_only_overlay() {
     let scoped_tmp = tempfile::tempdir().unwrap();
     let fake_home = tempfile::tempdir().unwrap();

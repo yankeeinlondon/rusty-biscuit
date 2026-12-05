@@ -56,7 +56,7 @@ enum TaskEnding {
     /// provider IDs. A later success for the *same ID* clears the earlier stop.
     StoppedThenCompleted,
     /// Twelve stopped tasks with names long enough that listing them all makes
-    /// the lifecycle headline far longer than 240 characters.
+    /// the lifecycle message far longer than 240 characters.
     ManyLongNamedStops,
 }
 
@@ -108,8 +108,7 @@ impl TaskEnding {
     }
 }
 
-/// Enough tasks with long enough names that the clamped headline must drop
-/// some of them.
+/// Enough long names to expose a truncated lifecycle message.
 const LONG_NAMED_STOP_COUNT: usize = 12;
 
 fn long_task_name(index: usize) -> String {
@@ -137,6 +136,14 @@ fn lifecycle_trace(fixture: &CliProcessFixture) -> Vec<String> {
         .filter(|line| !line.is_empty())
         .map(str::to_string)
         .collect()
+}
+
+/// The message is the final append in the fixture's failure stack and can
+/// contain several Markdown paragraphs.
+fn failure_message(trace: &[String]) -> String {
+    let start = trace.iter().position(|line| line.starts_with("failure-msg="))
+        .unwrap_or_else(|| panic!("no failure message: {trace:?}"));
+    trace[start..].join("\n").trim_start_matches("failure-msg=").to_string()
 }
 
 /// Stderr collapsed to single-spaced text, so a sentence the renderer folded
@@ -186,17 +193,14 @@ fn stopped_subagents_fire_the_failure_stack_and_never_the_success_stack() {
     assert!(
         trace
             .iter()
-            .any(|line| line == "failure-code=provider.incomplete_subagents"),
+            .any(|line| line == "failure-code=session/incomplete"),
         "the failure stack must observe the locked code; trace: {trace:?}\nstderr: {plain}"
     );
     assert!(
-        trace.iter().any(|line| line == "failure-category=provider"),
-        "the failure must classify under the provider category; trace: {trace:?}\nstderr: {plain}"
+        trace.iter().any(|line| line == "failure-category=session"),
+        "the failure must classify as an incomplete session; trace: {trace:?}\nstderr: {plain}"
     );
-    let message = trace
-        .iter()
-        .find(|line| line.starts_with("failure-msg="))
-        .unwrap_or_else(|| panic!("no failure-msg line; trace: {trace:?}\nstderr: {plain}"));
+    let message = failure_message(&trace);
     assert!(
         message.contains("sub-agent"),
         "the headline must name the failure; got {message:?}"
@@ -297,10 +301,10 @@ fn a_later_success_for_the_same_task_id_clears_the_stop() {
 }
 
 /// A long incomplete-task headline is never shortened: the lifecycle
-/// `err.msg`, the JSONL machine record, and the terminal diagnostic all name
+/// `err.message`, the JSONL machine record, and the terminal diagnostic all name
 /// every task.
 #[test]
-fn the_headline_and_the_machine_record_both_name_every_task() {
+fn the_message_and_the_machine_record_both_name_every_task() {
     let (fixture, md_file) =
         replay_fixture("truncated-subagents", TaskEnding::ManyLongNamedStops);
 
@@ -314,17 +318,9 @@ fn the_headline_and_the_machine_record_both_name_every_task() {
     let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     let trace = lifecycle_trace(&fixture);
 
-    // The lifecycle headline names every task, in declaration order …
-    let headline = trace
-        .iter()
-        .find(|line| line.starts_with("failure-msg="))
-        .unwrap_or_else(|| panic!("no failure-msg line; trace: {trace:?}\nstderr: {plain}"))
-        .trim_start_matches("failure-msg=")
-        .to_string();
-    assert!(
-        headline.starts_with("12 sub-agent tasks did not complete"),
-        "the headline must carry the incomplete count; got {headline:?}"
-    );
+    // The lifecycle message names every task, in declaration order …
+    let headline = failure_message(&trace);
+    assert!(headline.contains("12 sub-agent tasks did not complete"), "the message must carry the incomplete count: {headline}");
     let positions: Vec<usize> = (0..LONG_NAMED_STOP_COUNT)
         .map(|index| {
             headline

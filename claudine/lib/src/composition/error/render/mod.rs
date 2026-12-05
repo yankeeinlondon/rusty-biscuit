@@ -26,7 +26,7 @@ impl BlockError for CompositionError {
         match self {
             // Transparent wrappers render their inner error directly, so the
             // deepest typed block survives (see the CLI error walker).
-            CompositionError::WithFrontmatter { inner, .. }
+            CompositionError::Captured { inner, .. } | CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => {
                 inner.status_block(term)
             }
@@ -299,7 +299,7 @@ fn site_detail(base: &mut Value, site: &SequenceSite) {
 }
 
 /// The class a `composition.operation_mismatch` detail names.
-fn document_class_name(class: crate::composition::DocumentClass) -> &'static str {
+pub(super) fn document_class_name(class: crate::composition::DocumentClass) -> &'static str {
     use crate::composition::DocumentClass as C;
     match class {
         C::Compose => "compose",
@@ -525,9 +525,9 @@ fn caller_root_provenance_slug(provenance: biscuit_file::RootProvenance) -> &'st
 impl Diagnostic for CompositionError {
     fn role(&self) -> DiagnosticRole {
         match self {
-            // The only two variants that forward `code`, `detail`, *and*
-            // `status_block` to `inner` — they add a render appendix and an
-            // emission marker respectively, never an identity of their own.
+            // Capturing a report must not promote a transparent wrapper to a semantic cause.
+            CompositionError::Captured { inner, .. } => inner.role(),
+            // These wrappers change presentation without introducing an error identity.
             CompositionError::WithFrontmatter { .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { .. } => {
                 DiagnosticRole::Transparent
@@ -541,6 +541,7 @@ impl Diagnostic for CompositionError {
 
     fn diagnostic_source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
+            CompositionError::Captured { inner, .. } => inner.diagnostic_source(),
             CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => Some(inner.as_ref()),
             // Below the cause, not the cause: the wrapper speaks with the
@@ -558,7 +559,7 @@ impl Diagnostic for CompositionError {
         match self {
             // Transparent wrappers: classify by the cause they carry (§6), the
             // same delegation their `status_block` and `Display` already do.
-            CompositionError::WithFrontmatter { inner, .. }
+            CompositionError::Captured { inner, .. } | CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => inner.code(),
             CompositionError::CheckFailed { cause, .. } => checked_diagnostic(cause).code(),
             // A list a sequence read speaks with Darkmatter's shared
@@ -717,7 +718,7 @@ impl Diagnostic for CompositionError {
         // overwrite the keys they can populate; variants with no extractable
         // specifics keep the all-`null` base.
         match self {
-            CompositionError::WithFrontmatter { inner, .. }
+            CompositionError::Captured { inner, .. } | CompositionError::WithFrontmatter { inner, .. }
             | CompositionError::LifecycleEvaluationAlreadyEmitted { inner } => {
                 return inner.detail();
             }
@@ -1247,6 +1248,7 @@ fn carried_identity(err: &CompositionError) -> Option<(&'static str, Carried<'_>
         CompositionError::SequenceTaskPromptLaunch { snapshot: Some(snapshot), .. }
         | CompositionError::LoopIterationFailed { snapshot: Some(snapshot), .. }
         | CompositionError::LifecyclePrepFailed { snapshot: Some(snapshot), .. } => Carried::Snapshot(snapshot),
+        CompositionError::LifecycleActionFailed { info, .. } => Carried::Snapshot(info.snapshot.as_deref()?),
         CompositionError::PreFlightShellAuditFailed { source }
         | CompositionError::SequenceTaskTimeoutInvalid { source, .. } => Carried::Typed(effective(source)),
         CompositionError::LoopEvaluationFailed { source, .. } => Carried::Typed(effective(source.as_ref())),

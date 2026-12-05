@@ -1,19 +1,22 @@
 ---
 source: claudine/cli/tests/l1/error_renderer_corpus.rs
+assertion_line: 317
 expression: report
 ---
 dry report:
 Dry run of seq.yaml (no commands run)
 
 task write (sequence[0])
-  ■ Error (composition.missing_properties)
+  ■ Error: Missing Parameter: topic (parameters/missing)         [TIME]
   ┃ `topic` (string) is required and has no value; a non-interactive run fails
   ┃ here
   ┃
-  ┃ write.md
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
   ┃
-  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
-  ┃ file
+  ┃ add `topic` to the task's `with:`, or pass `topic=<value>` after the file
+  ┃
+  ┃ write.md
 
 write uses Goose model default (provider default)
 
@@ -30,28 +33,33 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.missing_properties",
+      "code": "parameters/missing",
+      "type": "parameters",
+      "subtype": "missing",
       "severity": "error",
-      "message": "`topic` (string) is required and has no value; a non-interactive run fails here",
-      "source": {
-        "file": "[ROOT]/cwd/write.md",
-        "line": null,
-        "column": null,
-        "inserted": false
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "[ROOT]/cwd/write.md"
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "hint": "add `topic` to the task's `with:`, or pass `topic=<value>` after the file",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "write",
           "property": "sequence[0]"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "`topic` (string) is required and has no value; a non-interactive run fails here",
+        "property": "topic",
+        "expected_type": "string",
+        "certain": true,
+        "hint": "add `topic` to the task's `with:`, or pass `topic=<value>` after the file"
+      },
+      "title": "Missing Parameter: topic",
+      "message": "\\`topic\\` (string) is required and has no value; a non-interactive run fails here\n\nCorrect the indicated input or its declaration; check which source supplied the value."
     }
   ],
   "summary": {

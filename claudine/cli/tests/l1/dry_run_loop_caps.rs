@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const SCHEMA: &str = "composition.schema_validation";
+const SCHEMA: &str = "parameters/invalid-value";
 const PROMPT: &str = "sequence: [{name: child, prompt: ./child.md}]\n";
 const BODY: &str = "sequence: [{name: body}]\n";
 const MIXED: &str = "sequence: [{name: body}, {name: child, prompt: ./child.md}]\n";
@@ -46,13 +46,21 @@ fn errors(report: &Value) -> Vec<&Value> {
     report["diagnostics"].as_array().unwrap().iter().filter(|row| row["severity"] == "error").collect()
 }
 
+fn related_source_matches(row: &Value, target: &Value) -> bool {
+    let source = &row["related"][0]["source"];
+    let file = |point: &Value| biscuit_file::to_forward_slash_string(std::path::Path::new(point["file"].as_str().unwrap()));
+    file(source) == file(target) && source["inserted"] == false
+        && ["line", "column"].into_iter().all(|key| source[key] == target[key])
+}
+
 fn assert_cap(report: &Value, file: &str, line: u64, mode_error: bool) {
     let rows = errors(report);
     assert_eq!(rows.len(), 1 + usize::from(mode_error), "{report:#}");
-    let cap = rows.iter().find(|row| row["message"].as_str().unwrap().contains("max` must be"))
+    let cap = rows.iter().find(|row| row["detail"]["reason"].as_str().unwrap().contains("max` must be"))
         .unwrap_or_else(|| panic!("{report:#}"));
-    assert_eq!(cap["source"]["file"].as_str().unwrap().rsplit(['/', '\\']).next(), Some(file), "{report:#}");
-    assert_eq!(cap["source"]["line"], line, "{report:#}");
+    assert_eq!(cap["code"], "lifecycle/invalid-value", "{report:#}");
+    assert_eq!(cap["location"]["file"].as_str().unwrap().rsplit(['/', '\\']).next(), Some(file), "{report:#}");
+    assert_eq!(cap["location"]["line"], line, "{report:#}");
     if mode_error {
         let mode = rows.iter().find(|row| row["code"] == SCHEMA).unwrap();
         let message = mode["message"].as_str().unwrap();
@@ -125,7 +133,7 @@ fn root_body_cap_only_blocks_preview_on_the_grammar_row() {
     let cap = errors(&report)[0];
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| {
         row["message"].as_str().is_some_and(|message| message.contains("not checked: preview"))
-            && row["related"][0]["source"] == cap["source"]
+            && related_source_matches(row, &cap["location"])
     }), "{report:#}");
 }
 
@@ -140,7 +148,7 @@ fn mixed_root_cap_links_the_body_and_explicit_probe_to_one_refusal() {
     for decision in ["preview", "composition"] {
         assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| {
             row["message"].as_str().is_some_and(|message| message.contains(&format!("not checked: {decision}")))
-                && row["related"][0]["source"] == cap["source"]
+                && related_source_matches(row, &cap["location"])
         }), "{report:#}");
     }
 }
@@ -182,8 +190,8 @@ fn repeated_referenced_owners_keep_one_cap_each() {
     for name in ["one", "two"] {
         let occurrence: Vec<_> = rows.iter().copied().filter(|row| row["trail"][0]["label"] == name).collect();
         assert_eq!(occurrence.len(), 2, "{report:#}");
-        assert!(occurrence.iter().any(|row| row["source"]["line"] == 8 && row["message"].as_str().unwrap().contains("loop.max")), "{report:#}");
-        assert!(occurrence.iter().any(|row| row["source"]["line"] == 4 && row["message"].as_str().unwrap().contains("/mode")), "{report:#}");
+        assert!(occurrence.iter().any(|row| row["location"]["line"] == 8 && row["message"].as_str().unwrap().contains("loop.max")), "{report:#}");
+        assert!(occurrence.iter().any(|row| row["location"]["line"] == 4 && row["message"].as_str().unwrap().contains("/mode")), "{report:#}");
     }
 }
 
@@ -265,7 +273,7 @@ macro_rules! prompt_caps {
             if $exit == 2 {
                 assert_eq!(rows.len(), 1, "{report:#}");
                 assert_eq!(rows[0]["code"], SCHEMA, "{report:#}");
-                assert!(rows[0]["message"].as_str().unwrap().contains("/loop/max"), "{report:#}");
+                assert_eq!(rows[0]["detail"]["property"], "/loop/max", "{report:#}");
             } else {
                 assert!(rows.is_empty(), "{report:#}");
             }
@@ -333,8 +341,8 @@ fn a_child_cap_only_is_reconciled_in_body_and_explicit_root_probes() {
     let report = report_document("child-cap-only", "seq.md", &root, &[("tasks.yaml", workflow(&fields))], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
-    let cap = rows.iter().find(|row| row["source"]["line"] == 9).unwrap();
-    assert!(cap["message"].as_str().unwrap().contains("sequence[0].loop.max"), "{report:#}");
-    let probe = rows.iter().find(|row| row["code"] == "dm.expression.evaluation_failure").unwrap();
-    assert!(probe["related"][0]["message"].as_str().unwrap().contains("step `explicit`"), "{report:#}");
+    let cap = rows.iter().find(|row| row["location"]["line"] == 9).unwrap();
+    assert!(cap["detail"]["reason"].as_str().unwrap().contains("sequence[0].loop.max"), "{report:#}");
+    let probe = rows.iter().find(|row| row["code"] == "expression/arguments/invalid-value").unwrap();
+    assert!(probe["related"][0]["note"].as_str().unwrap().contains("step `explicit`"), "{report:#}");
 }

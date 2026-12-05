@@ -249,8 +249,8 @@ and the composition reuses that result:
 | `network` | Real run | Dry run |
 | --- | --- | --- |
 | `allow` | fetches, then launches | fetches |
-| `ask` | asks on a terminal; with none, fails with `dm.schema.slot_approval_required` | sends nothing; a `not checked` row |
-| `deny` | fails with `dm.schema.slot_network_denied`, sending nothing | the same refusal as an error entry |
+| `ask` | asks on a terminal; with none, fails with `schema/not-approved/non-interactive` | sends nothing; a `not checked` row |
+| `deny` | fails with `schema/not-approved/rejected`, sending nothing | the same refusal as an error entry |
 
 An invalid `network` value (`aswk`, `""`, a list) is not one of these three:
 a real run still runs a prompt that reads nothing remote, refuses every remote
@@ -265,16 +265,16 @@ $schema:
     os: "enum({{ load_data('https://example.com/os.yaml', 'string[]') }})"
 ```
 
-A refused slot stops the run with `composition.schema_slot_failed`, whose
+A refused slot stops the run with the typed cause classification, whose
 `slot_code` detail is the slot's own code, so a `failure` handler can tell
-the cases apart (`when: "err.detail.slot_code == 'dm.schema.slot_network_denied'"`).
+the cases apart (`when: "err.detail.slot_code == 'schema/not-approved/rejected'"`).
 Claudine has no per-run host allowance, so its refusals name the
 `permissions.network` setting as the remedy.
 
 A `--dry-run` reports a refused slot by the slot's own code, at the slot in
 the schema file, once for each task that reads the schema (for example
-`dm.schema.slot_forbidden_binding at schema.yaml:3:20` for a slot that reads a
-bare document key), never also as `composition.schema_slot_failed`.
+`expression/not-allowed at schema.yaml:3:20` for a slot that reads a
+bare document key), never also as the typed cause classification.
 
 It does not limit the agent's own network access once it runs.
 

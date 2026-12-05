@@ -7,9 +7,7 @@
 # pauses instead of deleting or commenting out an entry.
 #
 # Major-version changes (new binary, new wire protocol/parsing, new config
-# surface) enter as a NEW roster entry with its own slug rather than mutating an
-# existing one; see "Major-version changes are new providers" in
-# features/2026-07-02-provider-metadata/spec.md.
+# surface) get a new roster entry with their own slug. Keep the existing entry.
 kind: sequence
 template:
     desc: "{{name}} (_site: {{site}}, repo: {{ repo || 'n/a' }}_)"

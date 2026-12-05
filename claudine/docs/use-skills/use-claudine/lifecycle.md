@@ -47,7 +47,7 @@ start:
 
 ```yaml
 failure:
-  notify: "Review failed: {{ err.msg }}"
+  notify: "Review failed: {{ err.message }}"
   effect: cartoon-cry
 ```
 
@@ -154,7 +154,7 @@ live session.
 
 | Name | Where | Holds |
 |---|---|---|
-| `err` | `blocked`, `failure`, `cancelled`, `finalize` (`null` on success) | `code` (e.g. `cap.rate_limit`, `timeout.wall_clock`), `msg`, `category`, `detail.*`, `cause.*`, `is_transient`, `is_throttled`, `is_correctable`, `reset_at`, `retry_after_ms` |
+| `err` | `blocked`, `failure`, `cancelled`, `finalize` (`null` on success) | `code` (e.g. `agent/rate-limited`, `session/timed-out/wall-clock`), `message`, `type`, `subtype`, optional `kind`, `disposition`, optional `retry_at`, `location`, `trail`, `related`, typed `detail.*`, and optional `cause.*` |
 | `timing` | every event | `document_ms`, `total_ms`, `step_ms` |
 | `current` | every event | live `ctx` values, plus `claudine_pid` and `agent_pid` (below) |
 | `seq` | every event | sequence position and `seq.outputs` |
@@ -204,7 +204,7 @@ loop:
 
 `claudine errors` lists every `err.code`.
 
-`err.msg` is the complete explanation folded onto one escape-free line. It
+`err.message` is the prepared Markdown explanation shared with reports. It
 is never shortened, so it can be long. To announce a failure briefly, write a
 fixed message or use `err.code`; to decide what to do, match on `err.code`,
 never on the message text. A notification center or remote service may show
@@ -220,16 +220,16 @@ failure:
 
 ```yaml
 failure:
-  - when: "err.is_throttled"
+  - when: "err.disposition == 'throttled'"
     then: [ {warn: "rate limited; retrying"}, {retry: {max_attempts: 2, delay: "60s", backoff: exponential}} ]
-  - when: "err.code == 'composition.completion_schema'"
+  - when: "err.code == 'output/invalid-value' && err.detail.stage == 'completion'"
     then: [ {resume: "You did not set `ready` in the frontmatter; set it now."} ]
-  - notify: "{{ fm.title }} failed: {{ err.msg }}"
+  - notify: "{{ fm.title }} failed: {{ err.message }}"
 ```
 
-`composition.completion_schema` is the code for a result that fails the
-document's completion schema. `claudine errors` lists all 50 codes, with
-details.
+The completion schema reports `output/invalid-value` with
+`detail.stage: completion`. `claudine errors` lists active codes and their
+detail declarations.
 
 ## `loop:`: repeat a document
 
@@ -275,3 +275,10 @@ loop:
 | `stack:` wrapper, `- action:` items, `{action: shell, command}` | list the verbs directly; `shell: {command}` |
 | `say_first`, `message:`/`sound:` in long forms, `route:` | list order; `text:`; messaging config |
 | `_loop_*`, `loop.max_iterations`, `loop.fail_fast` | `loop.*`, `max`, a `failure` handler |
+
+Classified `err` values are the same finished records the run reports. Read
+`err.message`, `err.location` and explicit `err.disposition`; optional
+`err.retry_at` is a UTC bound. Use `err.type == 'session' && err.subtype ==
+ 'timed-out'` to include the parent and both timeout kinds. Narrow
+`err.cause` independently of the outer event. User-entry headers include
+local occurrence time, while machine records retain UTC `at`.

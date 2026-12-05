@@ -5,12 +5,15 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of seq.yaml (no commands run)
 
 task t (sequence[0])
-  ■ Error (dm.schema.unknown_key)
+  ■ Error: Unknown Parameter: /whem (parameters/unknown)         [TIME]
   ┃ Additional properties are not allowed ('whem' was unexpected)
   ┃
-  ┃ t.yaml:3:1
+  ┃ Correct the indicated input or its declaration; check which source supplied
+  ┃ the value.
   ┃
-  ┃ hint: did you mean `when`?
+  ┃ did you mean `when`?
+  ┃
+  ┃ t.yaml:3:1
 
   ℹ not checked: provider, inputs (the task could not be read)
 

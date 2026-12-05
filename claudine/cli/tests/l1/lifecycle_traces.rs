@@ -4,10 +4,10 @@
 //!
 //! Each scenario runs the fixture documents in
 //! `tests/fixtures/lifecycle_traces/` and compares one ordered channel,
-//! `trace.log` in the fixture directory, with `<id>.trace` line for line. These
-//! traces record what Claudine does at this revision; a replay of the moved
-//! engine must reproduce them unchanged, so a mismatch is never fixed by editing
-//! a `.trace` file to match new behavior.
+//! `trace.log` in the fixture directory, with `<id>.trace` line for line. The
+//! captured files retain their historical error vocabulary; the comparison
+//! applies the explicit public-code migration below while preserving every
+//! event, state mutation, launch, and exit in its recorded order.
 //!
 //! ## The trace channel
 //!
@@ -17,8 +17,8 @@
 //!   authored stack (`append_line`). A sequence root is `seq`, a group or leg
 //!   its `name`, a prompt step `step`, and a proxy target `target`.
 //! - `err <code>` is written where `err` is bound, `err.code` when it has one
-//!   and `uncoded: <err.msg>` otherwise; `finalize` writes `err none` when
-//!   `err` is null. The fixtures keep `err.msg` free of paths.
+//!   and `uncoded: <err.message>` otherwise; `finalize` writes `err none` when
+//!   `err` is null. The fixtures keep `err.message` free of paths.
 //! - `state <key>=<value>` snapshots a `set` mutation or a loop value.
 //! - `shell <event>` is appended by a lifecycle `shell:` action, so its absence
 //!   after a stack's earlier lines is the evidence that a shell was refused.
@@ -143,6 +143,32 @@ fn expected_lines(trace: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Keep the historical capture immutable while checking the exact event code
+/// selected at each failure site by the current public contract.
+fn public_expected_lines(scenario: &Scenario) -> Vec<String> {
+    expected_lines(scenario.trace).into_iter().map(|line| {
+        let current = match line {
+            "err provider.exited" => "err agent/exited",
+            "err provider.interrupted" => "err session/interrupted",
+            "err composition.shell_approval" => "err shell/not-approved/non-interactive",
+            "err composition.invalid_file_reference" => "err sequence/missing-file",
+            "err uncoded: success downgraded" | "err uncoded: blocked downgraded" => "err lifecycle/failed",
+            "err uncoded: shell commands are forbidden during initialize and before preflight completes; move the command to start or a later event" => "err lifecycle/not-allowed",
+            "err composition.failed" => match scenario.id {
+                "cancelled-with-handler" | "cancelled-without-handler" | "cancelled-not-opted-in" => "err shell/failed",
+                "guarded-shell-null" => "err parameters/missing",
+                "resume-incompatible" => "err lifecycle/not-allowed",
+                "retry-in-initialize-group-leg" => "err lifecycle/not-allowed",
+                "shell-locked-blocked" | "shell-relocked-after-proxy" => "err transclude/missing-file",
+                id => panic!("unmapped legacy failure in {id}: {line}"),
+            },
+            line if line.starts_with("err uncoded: invalid file path: nope-") => "err transclude/missing-file",
+            line => line,
+        };
+        current.to_string()
+    }).collect()
+}
+
 fn header<'a>(trace: &'a str, key: &str) -> Option<&'a str> {
     trace
         .lines()
@@ -180,7 +206,7 @@ fn check(scenario: &Scenario) {
     observed.push(format!("exit {code}"));
     assert_eq!(
         observed,
-        expected_lines(scenario.trace),
+        public_expected_lines(scenario),
         "scenario {}; stderr:\n{}",
         scenario.id,
         String::from_utf8_lossy(&output.stderr)

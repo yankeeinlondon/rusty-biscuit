@@ -495,7 +495,7 @@ impl Diagnostic for HarnessError {
 /// The slug is derived from the typed error, never back-derived from the
 /// reference kind. The match is intentionally exhaustive so adding a shared
 /// error variant requires an explicit vocabulary decision here.
-fn file_reference_failure_slug(error: &FileReferenceError) -> &'static str {
+pub(crate) fn file_reference_failure_slug(error: &FileReferenceError) -> &'static str {
     use FileReferenceError as E;
     match error {
         E::InvalidSyntax(_)

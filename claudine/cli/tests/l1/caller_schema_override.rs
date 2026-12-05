@@ -70,7 +70,14 @@ fn a_refusing_override_gives_its_own_verdict_and_no_override_gives_the_authored_
             let (code, launched, text) =
                 run("schema-override-absent", &document, &["compose", "doc.md", "--dry-run", "--json"]);
             assert_eq!((code, launched), (Some(2), false), "{text}");
-            assert!(text.contains("composition.schema_load") && text.contains("nosuchtype"), "{text}");
+            let report: serde_json::Value = serde_json::from_str(&text).expect("the dry run is a JSON report");
+            let error = report["diagnostics"].as_array().unwrap().iter()
+                .find(|error| error["code"] == "schema/unknown").expect("the authored schema is unknown");
+            assert_eq!(error["detail"]["name"], "nosuchtype", "{text}");
+            assert_eq!(error["detail"]["property"], "kind", "{text}");
+            assert_eq!(error["location"]["line"], 4, "{text}");
+            assert_eq!(error["location"]["column"], 3, "{text}");
+            assert_eq!(report["summary"]["errors"], 1, "{text}");
         });
     });
 }

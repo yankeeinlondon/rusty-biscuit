@@ -215,6 +215,39 @@ fn snapshots_keep_exact_codes_and_refuse_erased_catchalls() {
     assert!(from_snapshot(&erased).is_none());
 }
 
+#[test]
+fn persisted_details_narrow_only_when_the_native_verdict_proves_them() {
+    use crate::diagnostics::{DiagnosticSnapshot, DiagnosticSnapshotExt};
+
+    for (legacy, field, evidence, expected) in [
+        ("cap.plan_limit", "limit_kind", json!("five_hour"), Some("agent/plan-capped/5-hour")),
+        ("cap.plan_limit", "limit_kind", json!("5-hour"), Some("agent/plan-capped/5-hour")),
+        ("cap.plan_limit", "limit_kind", json!(7), Some("agent/plan-capped")),
+        ("auth.invalid", "reason", json!("invalid api key"), Some("agent/not-authorized")),
+        ("io.permission_denied", "operation", json!("read"), Some("system/file/not-readable")),
+        ("io.permission_denied", "operation", json!("write"), Some("system/file/not-writable")),
+        ("io.permission_denied", "operation", json!("find"), Some("system/file/not-allowed")),
+        ("io.read_failed", "path", json!("/work/example"), None),
+        ("io.read_failed", "operation", json!("read"), Some("system/file/not-readable")),
+        ("io.network", "url", json!("https://example.test/"), None),
+        ("composition.invalid_file_reference", "failure", json!("no_match"), Some("parameters/missing-file")),
+        ("composition.invalid_file_reference", "failure", json!("missing_context"), Some("parameters/malformed-path")),
+        ("composition.invalid_file_reference", "failure", json!("permission_io"), None),
+        ("composition.invalid_file_reference", "failure", Value::Null, None),
+    ] {
+        let mut snapshot = DiagnosticSnapshot::from_code(legacy, "error evidence".to_string()).unwrap();
+        snapshot.detail[field] = evidence;
+        assert_eq!(from_snapshot(&snapshot).map(|event| event.facts().classification.as_str()), expected, "{snapshot:?}");
+    }
+
+    let mut snapshot = DiagnosticSnapshot::from_code("cap.plan_limit", "error evidence".to_string()).unwrap();
+    snapshot.code = "dm.link.malformed_structured_title".into();
+    assert!(from_snapshot(&snapshot).is_none());
+    snapshot.code = "cap.plan_limit".into();
+    snapshot.schema_version += 1;
+    assert!(from_snapshot(&snapshot).is_none());
+}
+
 
 #[test]
 fn every_actionable_signal_prepares_without_fallback() {
@@ -295,11 +328,46 @@ async fn http_timeout_is_slow_without_guessing_from_the_message() {
 
 #[tokio::test]
 async fn http_connection_failure_is_unreachable() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = listener.local_addr().unwrap();
-    drop(listener);
-    let client = reqwest::Client::builder().no_proxy().connect_timeout(std::time::Duration::from_secs(1)).build().unwrap();
+    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = reserved.local_addr().unwrap();
+    // Windows retries the loopback connection before reporting refusal.
+    let client = reqwest::Client::builder().no_proxy().connect_timeout(std::time::Duration::from_secs(10)).build().unwrap();
     let error = client.get(format!("http://{address}/")).send().await.unwrap_err();
-    assert!(error.is_connect());
+    drop(reserved);
+    assert!(error.is_connect() && !error.is_timeout(), "{error:#?}");
     assert_eq!(from_claudine_error(&ClaudineError::HttpError(error)).facts().classification.as_str(), "system/network/unreachable");
+}
+
+#[test]
+fn launch_directory_failures_keep_caller_values_and_established_io_evidence() {
+    use crate::child_environment::ChildEnvironmentError;
+    for (error, code, origin, property) in [
+        (ChildEnvironmentError::NonAbsoluteHookValue { value: "relative/path".into() }, "parameters/malformed-path", "caller", Some("AGENT_CWD")),
+        (ChildEnvironmentError::NonAbsoluteEntryDirectory { value: "relative/path".into() }, "parameters/malformed-path", "caller", Some("launch-directory")),
+        (ChildEnvironmentError::CurrentDirectory { source: std::sync::Arc::new(std::io::Error::new(std::io::ErrorKind::NotFound, "entry directory was removed")) }, "system/file/not-readable", "environment", None),
+    ] {
+        let event = selected(&error).expect("the typed launch failure has an occurrence");
+        let value = serde_json::to_value(event.finished()).unwrap();
+        assert_eq!(value["code"], code);
+        assert_eq!(value["origin"], origin);
+        assert!(value.get("location").is_none(), "no file was established: {value}");
+        if let Some(property) = property {
+            assert_eq!(value["detail"]["property"], property);
+            assert_eq!(value["detail"]["value"], "relative/path");
+        } else {
+            assert!(value["detail"]["reason"].as_str().unwrap().contains("entry directory was removed"));
+        }
+    }
+}
+
+#[test]
+fn signal_entries_retain_input_reason_and_repetition_stop_evidence() {
+    let message = "could not read the requested file: permission denied";
+    let event = from_signal(&SignalEvent::HumanInputRequested { prompt: Some(message.into()) }, Some("codex"), at()).unwrap();
+    assert!(event.finished().message().contains(message));
+    let event = from_signal(&SignalEvent::RunawayRepetition { cycle_len: 1, repeats: 30 }, Some("codex"), at()).unwrap();
+    assert!(event.finished().message().contains("runaway repetition detected (cycle length 1, 30 repeats)"));
+    assert_eq!(event.facts().detail()["cycle_len"], 1);
+    assert_eq!(event.facts().detail()["repeats"], 30);
 }

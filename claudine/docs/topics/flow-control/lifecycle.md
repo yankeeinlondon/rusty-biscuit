@@ -20,12 +20,12 @@ success:
   - effect: "confirmation"
   - say: "release notes written"
 failure:
-  - when: "err.is_transient"
+  - when: "err.disposition == 'transient'"
     then:
       - warn: "transient failure; trying once more"
       - retry: 1
     else:
-      - notify: "release notes failed: {{ err.msg }}"
+      - notify: "release notes failed: {{ err.message }}"
 ---
 ```
 
@@ -44,7 +44,7 @@ sequence: '{{ rows }}'
 initialize:
     - set: { rows: [{ name: review, shell: null }] }
 blocked:
-    - when: "err.code == 'composition.markdown_row_action'"
+    - when: "err.code == 'sequence/not-allowed'"
       then:
           - warn: "Move {{ err.detail.property }} to a YAML task."
 ---
@@ -61,7 +61,7 @@ sequence:
     - name: review
       sequence: ./review.md
 failure:
-    - when: "err.code == 'composition.markdown_row_action'"
+    - when: "err.code == 'sequence/not-allowed'"
       then:
           - warn: "The review row cannot declare {{ err.detail.property }}."
 ```
@@ -95,7 +95,7 @@ document's `start:`, `success:`, or `loop:` key is ordinary frontmatter data.
 start:                    # Darkmatter's `composed`
   - say: "starting the review"
 blocked:                  # Darkmatter's `failed`
-  - warn: "review could not start: {{ err.msg }}"
+  - warn: "review could not start: {{ err.message }}"
 ```
 
 What you write in a Claudine document is unchanged by this split. Claudine's
@@ -188,7 +188,7 @@ The verdict asks two questions — did the body change meaningfully (inline only
 and does the document satisfy the schema that was resolved at launch (its
 `$schema` plus Claudine's [trigger schemas](../schemas.md))? A
 failed verdict fires `failure` with a typed `err`
-(`composition.body_unchanged` or `composition.completion_schema`, the latter
+(`output/empty`, `output/unchanged` or `output/invalid-value`, the latter
 carrying `err.detail.properties[]`), so `success` cannot have fired first. It
 then enters ordinary `failure` recovery: `retry`, `resume`, and `proxy` recover
 it exactly as they recover a provider failure, and the process exits non-zero
@@ -254,7 +254,7 @@ The third row means `blocked` can follow `start`. Under `md compose`, the
 start:
   - proxy: "./missing.md"   # the target does not resolve
 blocked:
-  - warn: "{{ err.code }}"  # composition.invalid_file_reference
+  - warn: "{{ err.code }}"  # parameters/malformed-path
 ```
 
 This runs `initialize`, `start`, `blocked`, then `finalize`, and exits `1`
@@ -306,7 +306,7 @@ An action can fail after its values evaluated: a write refused because its
 target is outside the mutation root, a message that could not be sent, an
 editor that could not run. Where it fails decides what happens to the run,
 but Claudine always tells you which action failed and why; you do not need a
-`failure` stack that prints `err.msg`.
+`failure` stack that prints `err.message`.
 
 | Where the action failed | The run | What is reported |
 |---|---|---|
@@ -326,7 +326,7 @@ This run still exits `0`, and prints:
 ```
 
 The report is the whole message, however long the target and root paths
-are, and `err.msg` carries the same complete text (see [`err.msg`](#errmsg)).
+are, and `err.message` carries the same complete text (see [`err.message`](#errmsg)).
 
 `no_error: true` on the action silences both the failure and its report.
 Containers fail on a failed action in any event; see
@@ -434,15 +434,15 @@ an else-if chain is a `when` inside `else`:
 
 ```yaml
 failure:
-  - when: "err.code == 'cap.rate_limit'"
+  - when: "err.code == 'agent/rate-limited'"
     then:
       - retry: 3
     else:
-      - when: "err.category == 'cap'"
+      - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
         then:
           - proxy: "@prompts/feature-codex.md"
         else:
-          - warn: "unrecoverable: {{ err.msg }}"
+          - warn: "unrecoverable: {{ err.message }}"
 ```
 
 A `when` in the event's own list is level one, and each `when` inside a body
@@ -635,12 +635,12 @@ in a directive, so an item after it is legal:
 
 ```yaml
 failure:
-  - when: "err.is_throttled"
+  - when: "err.disposition == 'throttled'"
     then:
       - info: "throttled; retrying"
       - retry: 3
     else:
-      - warn: "not a throttle: {{ err.msg }}"
+      - warn: "not a throttle: {{ err.message }}"
   - message: "failure handled"   # legal: the when item is conditional
 ```
 
@@ -812,7 +812,7 @@ success:
   - effect: "chime"
   - say: "{{ fm.title }} is done"      # known now: pre-warmed
 failure:
-  - say: "failed: {{ err.msg }}"       # needs err: synthesized when failure fires
+  - say: "failed: {{ err.message }}"       # needs err: synthesized when failure fires
 ```
 
 Pre-warm is an optimization only. It never changes what is spoken, the order
@@ -1593,7 +1593,7 @@ shell commands, so an `edit` waits as long as you keep the file open.
 A failure stops the event like any action failure unless `no_error: true`
 tolerates it. It reads
 `` `initialize[0].edit` could not edit the file: <reason> ``, and its error
-code is `composition.lifecycle_edit_failed`. The reasons are: no editor
+code is `lifecycle/failed`. The reasons are: no editor
 matches (including one that cannot wait), the host cannot run the chosen
 editor, the target is refused or already exists under `create_new: true`, the
 editor fails to start or exits nonzero, or the file was deleted or replaced
@@ -1741,130 +1741,54 @@ exist.
 
 ### `err` Fields
 
-Match handlers on these **faceted** fields — a stable, versioned contract (see [error-architecture.md](../error-architecture.md) for the catalog of facets and how a failure's facets are selected). Matching on these instead of human prose is what makes a lifecycle handler portable across providers and codes.
+A failure handler reads the same classified occurrence that the command
+reports and renders. Match its structured fields rather than its message.
+See [Error Architecture](../error-architecture.md) for selection and transport.
 
-Every field below describes the **effective diagnostic** — the one error in the failure's cause chain selected to speak for it. The terminal block you see, the `err.*` you match on, and the serialized machine output are all projected from that same selection, so what you match can never be a different error than what was rendered.
+| Field | Value |
+| --- | --- |
+| `err.code` | exact raisable code, such as `agent/plan-capped/weekly` |
+| `err.type`, `err.subtype`, `err.kind` | classification segments; `kind` is absent for a two-segment code |
+| `err.severity` | `error`, `warn`, `info` or `debug`, independent of the run verdict |
+| `err.title`, `err.message` | prepared title and Markdown explanation |
+| `err.at`, `err.retry_at` | UTC observation time and optional advised retry bound |
+| `err.origin`, `err.disposition` | who can act and how the problem can resolve |
+| `err.location` | proven file and optional one-based line, column and section |
+| `err.trail`, `err.related` | always-present lists of run context and other relevant locations |
+| `err.detail` | object checked against the selected template's closed detail declaration |
+| `err.cause` | optional immediate classified cause with its own fields and no nested cause |
 
-| Field | Type | Description |
-|-------|------|-------------|
-| `err.code` | string | Stable dotted code, e.g. `composition.invalid_file_reference`, `cap.plan_limit`, `timeout.step_silence`. The most specific handle. |
-| `err.category` | string | Coarse domain — the dotted prefix of `code` (`composition`, `cap`, `timeout`, `provider`, `document`, `vcs`, `io`, `config`, `usage`, `runaway`, `auth`, `internal`). |
-| `err.disposition` | string | Generic remediation strategy: `transient`, `throttled`, `correctable`, `needs_input`, or `unrecoverable`. |
-| `err.origin` | string | Who remediates: `provider`, `author`, `caller`, `environment`, or `internal`. |
-| `err.severity` | string | Operator-facing severity: `info`, `warning`, or `error`. Defaulted from `disposition` (`transient`/`throttled`/`needs_input` → `warning`, `correctable`/`unrecoverable` → `error`) and overridable per code. |
-| `err.detail.*` | typed | Per-instance payload — the fields that vary per occurrence (`err.detail.reference`, `err.detail.property`, `err.detail.reset_at`, …). Shape depends on `code`; an absent field reads as `null`. |
-| `err.msg` | string | The complete, single-line, escape-free message of the selected error; never shortened — see [below](#errmsg). |
-| `err.cause.*` | typed | The next registered diagnostic below the selected one — see [below](#errcause). |
-
-#### A registered code always carries a detail object
-
-If `err.code` names a code in the catalog, `err.detail` is **always an object**, with **every field that code declares present as a key**. A value the run could not determine reads as `null`.
-
-This matters for two things that look alike but are not:
-
-- `err.detail.reset_at == null` — the catalog says `cap.rate_limit` has a `reset_at`, and this occurrence did not carry one. Honest, and matchable.
-- `err.detail.reset_at` against a *scalar* `err.detail` — a bug. It cannot happen: a code with no per-instance data available still projects the full all-`null` object rather than a bare `null`.
-
-So `err.detail.<field>` is always a safe read for a registered code, and the value — not the shape — is what tells you whether the field was known. Only bare `when: "err.detail"` sees a difference, and it is a truthiness test on a container that no handler should be making.
-
-Promoted conveniences (sugar over the canonical fields, present only when the error is classifiable):
-
-| Field | Type | Description |
-|-------|------|-------------|
-| `err.is_transient` / `err.is_throttled` / `err.is_correctable` | bool | Predicate sugar derived from `err.disposition`. |
-| `err.reset_at` | string | RFC 3339 timestamp lifted from `err.detail.reset_at` (cap codes); `null` otherwise. |
-| `err.retry_after_ms` | number | Suggested wait lifted from `err.detail.retry_after_ms` (cap codes); `null` otherwise. |
+Unavailable optional values are omitted in data and read as `null` in an
+expression. They are not fabricated from another occurrence. Narrow a detail
+object by proving its code, or prove `type` and optionally `subtype`/`kind`
+to access fields common to all reachable events. Narrow a cause separately.
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.shell_expansion'"
-    notify: "Shell command was denied"
+  - when: "err.code == 'agent/plan-capped/weekly'"
+    warn: "Weekly limit: {{ err.message }}"
+  - when: "err.type == 'agent' && err.subtype == 'plan-capped'"
+    warn: "Account limit; retry no earlier than {{ err.retry_at }}"
+  - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
+    warn: "The command failed: {{ err.cause.message }}"
 ```
 
-#### `err.msg`
+Use `err.disposition == 'transient'` or `err.disposition == 'throttled'`
+for retry decisions. Match all provider timeouts with
+`err.type == 'session' && err.subtype == 'timed-out'`; exact codes distinguish
+`session/timed-out/wall-clock` and `session/timed-out/step-silence`.
 
-The selected diagnostic's complete message, normalized to one line: escape sequences are stripped and line breaks, tabs, and other control characters are folded into single spaces. It is **never shortened**, so a long explanation stays whole and can be long. The same text reaches the run's error, a step's failure line, an `action failed` warning, the diagnostic snapshot's `message`, and `err.msg`.
+#### Messages and compatibility
 
-It is deliberately **not** the multi-line rendered block — that block is for a terminal. It is also not a classifier input: match on `err.code`, never on this text.
+`err.message` is the prepared Markdown explanation, shared with machine
+reports and human entries. Speech and notification channels decide how much
+they display. For a short announcement, supply fixed text or `err.title`.
+Never branch on message text.
 
-A delivery channel with its own size limit (a speech engine, a chat message, a desktop notification) fits the text itself; Claudine submits the whole message, which is not a promise that a notification center or remote service displays all of it. To announce a failure briefly, write a fixed message or use `err.code`:
-
-```yaml
-failure:
-  - say: "The run failed. Check the terminal for the full explanation."
-  - notify: "Run failed: {{ err.code }}"
-```
-
-For a provider attempt failure, `err.msg` keeps the established `harness::failure_message` precedence (the provider's explicit error, kept whole, then the guard, timeout, last-useful-stderr-line, and exit-code fallbacks, plus the `(attempt N)` suffix) rather than being replaced by a typed error's `Display`. Both producers pass through the same hygiene stage, so a typed error and a provider failure cannot reach a notification under different rules.
-
-#### `err.cause`
-
-The **next registered diagnostic** below the selected one, when the chain has one. Unregistered prose causes are walked through, so `err.cause` is the next thing with facets — not merely the next `source()`.
-
-| Field | Type |
-|-------|------|
-| `err.cause.code` / `err.cause.category` / `err.cause.disposition` / `err.cause.origin` / `err.cause.severity` | string |
-| `err.cause.detail.*` | typed |
-| `err.cause.message` | string |
-
-It is a strict **one-level** projection. **`err.cause.cause` is not exposed in v1** — it is unrepresentable in the underlying type rather than merely undocumented, so it cannot quietly start working. `err.cause` is `null` when the selected error has no registered cause, and always `null` for a facet-less failure.
-
-```yaml
-failure:
-  # the write failed; the cause says why
-  - when: "err.code == 'io.write_failed' && err.cause.code == 'io.permission_denied'"
-    notify: "Cannot write {{ err.detail.path }} — check permissions"
-```
-
-#### Planned: delayed-completion diagnostic
-
-**Planned, not yet implemented:** `ClaudineCompletionDelayed` will use
-`err.code == 'timeout.claudine_completion_delayed'` when Claudine reaches its
-cleanup deadline without a confirmed provider completion verdict. Its
-`err.detail` will retain available response data and the observed cleanup
-state, with explicit completeness flags. `err.msg` will remain the one-line
-selected message and will not include the response body.
-
-For example, a failure handler will be able to print an identified answer:
-
-```yaml
-failure:
-  - when: "err.code == 'timeout.claudine_completion_delayed' && err.detail.response_text != null"
-    stdout: "{{ err.detail.response_text }}"
-```
-
-Printing the answer will not repair the failed transaction. Existing recovery
-directives and enclosing container failure policy will govern subsequent work.
-A confirmed successful provider result with delayed presentation will remain
-success and will not fire this failure handler. See
-[planned completion behavior](../timeouts.md#planned-delayed-claudine-completion).
-
-The planned diagnostic's `transient` disposition means another attempt may
-succeed. It does not mean the provider did nothing: edits, commits, or messages
-may already have completed before Claudine lost confirmation. Read the retained
-answer and inspect the resulting state before choosing `retry`, which repeats
-the transaction. Retained provider text is data; do not execute it as a shell
-command or treat it as authored lifecycle instructions.
-
-A sequence stops on an unhandled failure. To continue, wrap optional work in
-a one-leg group with `fail_fast: false`; that group handles its leg failure
-and publishes its result, allowing later sequence steps to run. The group can
-report the failed leg through `group.failed`. A loop has no `fail_fast`: a
-failed iteration is an unhandled failure unless a `failure` event handles it. `no_error` only covers lifecycle side-effect failures;
-it does not repair an unconfirmed provider transaction. The diagnostic-specific
-sequence example and recovery checks remain planned until populated detail
-reaches both `failure` and `finalize`.
-
-#### Deprecated aliases
-
-The original `err` fields remain available for backward compatibility but are **deprecated** — new documents should match the faceted fields above.
-
-`err.kind` and `err.variant` are the deprecated *spellings* of `err.category` and `err.code`: for a classifiable error they carry exactly those facet values, so prefer the faceted names directly. They fall back to Claudine's internal Rust error labels **only** for a facet-less action failure (a generic `shell`/`set_frontmatter` verb that maps to no diagnostic code), where there is no faceted equivalent — those residual values describe the internal shape, drift, and are not portable.
-
-| Deprecated field | Type | Description |
-|------------------|------|-------------|
-| `err.kind` | string | Deprecated alias of `err.category`. Mirrors the category for a classifiable error; falls back to the internal Rust error *type* name (`ClaudineError`, `HarnessError`, `CompositionError`) only for a facet-less action failure. |
-| `err.variant` | string | Deprecated alias of `err.code`. Mirrors the code for a classifiable error; falls back to the internal Rust enum *arm* name (`Io`, `ShellCommandDenied`, `SchemaLoad`) only for a facet-less action failure. |
+The old `msg`, `category`, `variant`, boolean conveniences, `reset_at` and
+`retry_after_ms` top-level fields are removed. `kind` now means the third
+classification segment. Use `retry_at` for a usable absolute retry bound.
+Internal diagnostic snapshots keep their persistence contract.
 
 ### `fm.err` Escape Hatch
 
@@ -1974,7 +1898,7 @@ finalize:
 ```yaml
 ---
 failure:
-  - when: "err.category == 'composition'"
+  - when: "err.origin == 'author' || err.origin == 'caller'"
     then:
       - notify: "Composition failed"
     else:
@@ -2027,21 +1951,21 @@ This runs three times and reports `finished iteration 1 of 3`, then `2 of 3`, th
 
 ### Recover from a usage cap by switching providers
 
-When a provider hits a usage cap or rate limit, the failure surfaces in the `failure` event classified into the locked `cap.*` codes — `cap.rate_limit`, `cap.plan_limit`, or `cap.billing`. The classifier folds each provider's raw label into one of these, so the guard matches the **contract**, not provider-specific strings. There is no in-place "switch provider" action; instead `proxy` hands the same task off to a sibling prompt that pins a different agent.
+When a provider hits a usage cap or rate limit, the failure surfaces in the `failure` event with an agent classification such as `agent/rate-limited`, `agent/plan-capped`, `agent/plan-capped/5-hour`, `agent/plan-capped/weekly`, or `agent/out-of-credit`. Claudine classifies each provider's report, so the guard can match a shared code. There is no in-place "switch provider" action; instead `proxy` hands the same task off to a sibling prompt that pins a different agent.
 
 ```yaml
 ---
 agent: claude
 prompt: "Implement the feature described in @spec.md"
 failure:
-  - when: "err.category == 'cap'"
+  - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Claude usage cap reached — handing off to Codex"
       - proxy: "@prompts/feature-codex.md"
 ---
 ```
 
-`@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter; `proxy` starts it fresh at its own `initialize`. Matching `err.category == 'cap'` catches every cap — rate limit, plan/usage quota, and billing stop. To react only to the *waitable* caps (rate limit and plan/usage quota, which auto-lift) and not a hard billing stop, match `err.is_throttled` instead; to target one code, use `err.code == 'cap.rate_limit'`.
+`@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter; `proxy` starts it fresh at its own `initialize`. Matching `(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))` catches every cap — rate limit, plan/usage quota, and billing stop. To react only to the *waitable* caps (rate limit and plan/usage quota, which auto-lift) and not a hard billing stop, match `err.disposition == 'throttled'` instead; to target one code, use `err.code == 'agent/rate-limited'`.
 
 ### Verify an artifact on success, then retry once from `finalize`
 
@@ -2078,7 +2002,7 @@ finalize:
       - retry:
           max_attempts: 1
           with:
-            reason: "The previous attempt failed: {{ err.msg }}"
+            reason: "The previous attempt failed: {{ err.message }}"
 ---
 ```
 
@@ -2086,7 +2010,7 @@ See [Flow Control Reference — Passing values with `with:`](flow-control-refere
 
 ### Resume after a timeout
 
-Both the wall-clock `timeout` and the step-silence `step_timeout` surface in the `failure` event under the locked `timeout.*` codes — `timeout.wall_clock` and `timeout.step_silence`. `resume` continues the **same** agent session — context intact — with a follow-up message, which is usually better than `retry` for a timeout (retry re-runs the invocation from scratch).
+Both the wall-clock `timeout` and the step-silence `step_timeout` surface in the `failure` event under the locked `timeout.*` codes — `session/timed-out/wall-clock` and `session/timed-out/silence`. `resume` continues the **same** agent session — context intact — with a follow-up message, which is usually better than `retry` for a timeout (retry re-runs the invocation from scratch).
 
 ```yaml
 ---
@@ -2094,12 +2018,12 @@ prompt: "Refactor @src/engine.rs and make the test suite pass"
 timeout: 20m
 step_timeout: 5m
 failure:
-  - when: "err.category == 'timeout'"
+  - when: "err.type == 'session' && err.subtype == 'timed-out'"
     resume: "You were stopped by a timeout. Continue from where you left off and finish the task."
 ---
 ```
 
-`err.category == 'timeout'` matches both kinds; to distinguish them, match `err.code == 'timeout.wall_clock'` or `err.code == 'timeout.step_silence'`.
+`err.type == 'session' && err.subtype == 'timed-out'` matches both kinds; to distinguish them, match `err.code == 'session/timed-out/wall-clock'` or `err.code == 'session/timed-out/silence'`.
 
 `failure` is the natural home for this recovery, but it is not the only legal one: `resume` is valid in every event except `cancelled`, and needs only a live provider session (pre-launch it surfaces `ResumeWithoutSession`). A `success` event can resume the agent just as well when the run finished cleanly but left something undone. `resume` defaults to a single attempt (`max_attempts: 1`), and its short-form value binds to the required `message` parameter.
 

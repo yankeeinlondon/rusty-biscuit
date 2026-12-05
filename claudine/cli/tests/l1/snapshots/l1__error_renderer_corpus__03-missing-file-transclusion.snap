@@ -3,9 +3,13 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error (dm.reference.missing_transclusion)
-┃ file not found in `::file`
+■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
+  [TIME]
+┃ [ROOT]/cwd/doc.md:6:1: I/O error: File not found: ./missing.md
 ┃
+┃ Check the reference and inclusion options at the indicated source.
+┃
+┃ create missing.md, or correct the `::file` reference
 ┃ ::file ./missing.md
 ┃ resolved to missing.md
 ┃ failure: no-match
@@ -13,16 +17,18 @@ real entries:
 ┃ doc.md:6:1
 ┃ 6 │ ::file ./missing.md
 ┃   │ ^
-┃
-┃ hint: create missing.md, or correct the `::file` reference
 
 dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error (dm.reference.missing_transclusion)
-  ┃ file not found in `::file`
+  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
+    [TIME]
+  ┃ file not found
   ┃
+  ┃ Check the reference and inclusion options at the indicated source.
+  ┃
+  ┃ create missing.md, or correct the `::file` reference
   ┃ ::file ./missing.md
   ┃ resolved to missing.md
   ┃ failure: no-match
@@ -30,8 +36,6 @@ doc.md
   ┃ doc.md:6:1
   ┃ 6 │ ::file ./missing.md
   ┃   │ ^
-  ┃
-  ┃ hint: create missing.md, or correct the `::file` reference
 
 doc.md uses Goose model default (provider default)
 
@@ -49,30 +53,38 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.reference.missing_transclusion",
+      "code": "transclude/missing-file",
+      "type": "transclude",
+      "subtype": "missing-file",
       "severity": "error",
-      "message": "file not found in `::file`",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/cwd/doc.md",
         "line": 6,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": {
-        "start": 49,
-        "end": 68
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "file not found",
+        "reference": "./missing.md",
+        "property": "::file",
+        "failure": "no-match",
+        "certain": true,
+        "hint": "create missing.md, or correct the `::file` reference",
+        "reference_details": {
+          "reason": "file not found",
+          "construct": "::file",
+          "reference": "./missing.md",
+          "failure": "no-match",
+          "base": "[ROOT]/cwd",
+          "resolved": "[ROOT]/cwd/missing.md"
+        }
       },
-      "iteration_path": [],
-      "reason": "file not found",
-      "construct": "::file",
-      "reference": "./missing.md",
-      "failure": "no-match",
-      "included_via": [],
-      "base": "[ROOT]/cwd",
-      "resolved": "[ROOT]/cwd/missing.md",
-      "hint": "create missing.md, or correct the `::file` reference"
+      "title": "Missing File for Transclusion: ::file",
+      "message": "file not found\n\nCheck the reference and inclusion options at the indicated source."
     }
   ],
   "summary": {

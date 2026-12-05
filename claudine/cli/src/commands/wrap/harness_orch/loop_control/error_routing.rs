@@ -112,7 +112,7 @@ pub(super) fn render_catch_evaluation(
 /// failure (`Failure` once the provider launched, `Blocked` before). Unlike
 /// the legacy `emit_blocked_or_err`, this runs the typed stack and the
 /// `finalize` event so user-authored `blocked.stack`/`failure.stack`/`finalize.stack` fire with
-/// `err.kind`/`err.variant`/`err.msg` available. Used by the harness-loop
+/// `err.type`/`err.code`/`err.message` available. Used by the harness-loop
 /// setup-failure sites (materialize / target-lifecycle parse / harness-plan
 /// parse) that occur after the lifecycle has already started.
 ///
@@ -195,8 +195,8 @@ pub(super) fn emit_blocked_finalize_with_err(
 /// execution — propagate their errors with a bare `?`; without this routing
 /// only `LifecycleRunGuard::drop`'s legacy
 /// `emit_signal` path would run, which never executes the typed
-/// `failure.stack`/`finalize.stack` nor exposes `err.kind`/`err.variant`/
-/// `err.msg`. Used for the launch and attempt `?` sites.
+/// `failure.stack`/`finalize.stack` nor exposes `err.type`/`err.code`/
+/// `err.message`. Used for the launch and attempt `?` sites.
 ///
 /// Returns `Some(CompositionError::LifecycleEvaluationError)` when the
 /// `failure` stack or the `finalize` stack raised a late-binding evaluation
@@ -318,6 +318,7 @@ pub(super) fn route_unowned_handoff(
     error: CompositionError,
     loop_start: std::time::Instant,
 ) -> color_eyre::eyre::Report {
+    let error = error.capture_user_event();
     let info = LifecycleErrorInfo::from_composition_error(&error);
     route_refused_handoff(
         guard,
@@ -342,7 +343,7 @@ pub(super) fn route_unowned_handoff(
 /// hand-off route: the terminal slot was reset when the resume re-entered, so
 /// `failure` and `finalize` each fire exactly once with the incompatibility
 /// snapshot as `err.*`, and a `failure`/`finalize` stack authored for the
-/// active document can release its locks and branch on `err.variant`.
+/// active document can release its locks and branch on `err.code`.
 ///
 /// Refusing before the spawn is the whole point of the comparison, and routing
 /// does not weaken it: nothing here launches a provider, and the resume control
@@ -359,6 +360,7 @@ pub(super) fn route_incompatible_resume(
     error: CompositionError,
     loop_start: std::time::Instant,
 ) -> color_eyre::eyre::Report {
+    let error = error.capture_user_event();
     let info = LifecycleErrorInfo::from_composition_error(&error);
     let raised = emit_failure_finalize_with_err(
         guard,
@@ -580,6 +582,10 @@ pub(super) fn run_cancelled_prompt_cleanup(
     let cause = claudine::composition::lifecycle::cancellation::cause()
         .unwrap_or(claudine::composition::lifecycle::cancellation::CancellationCause::Interrupt);
     let err = cause.error();
+    if matches!(cause, claudine::composition::lifecycle::cancellation::CancellationCause::Interrupt) {
+        let event = err.event.occurrence().expect("interruption is classified");
+        if event.claim_terminal_delivery() { crate::log::message(&crate::output::format_user_interrupt_status(event)); }
+    }
     for signal in [LifecycleSignal::Cancelled, LifecycleSignal::Finalize] {
         let cleanup = run_lifecycle_event(
             guard, signal, materialized, source_path, repo_root,
@@ -587,12 +593,16 @@ pub(super) fn run_cancelled_prompt_cleanup(
         );
         // `run_lifecycle_event` already warned about an action error.
         for info in cleanup.evaluation_error.iter() {
-            guard.emitter().emit_warn(info.msg.as_str(), term);
+            if let Some(event) = info.event.occurrence() {
+                guard.emitter().emit_user_event(signal, &event.with_severity(darkmatter::user_events::EventSeverity::Warn), term);
+            } else { guard.emitter().emit_warn(info.msg.as_str(), term); }
         }
         if let Some(StackControl::Error { reason }) = &cleanup.control {
             let info = LifecycleErrorInfo::from_action_failure("error",
                 reason.clone().unwrap_or_else(|| "cancellation cleanup failed".into()));
-            guard.emitter().emit_warn(info.msg.as_str(), term);
+            if let Some(event) = info.event.occurrence() {
+                guard.emitter().emit_user_event(signal, &event.with_severity(darkmatter::user_events::EventSeverity::Warn), term);
+            } else { guard.emitter().emit_warn(info.msg.as_str(), term); }
         }
         if let Some(control) = &cleanup.control
             && let Some(action) = claudine::composition::lifecycle::policy::refused_recovery(
@@ -603,8 +613,11 @@ pub(super) fn run_cancelled_prompt_cleanup(
             let error = CompositionError::LifecycleCancellationRecovery {
                 source_path: source_path.to_path_buf(), action: action.into(),
             };
+            let error = error.capture_user_event();
             let info = LifecycleErrorInfo::from_composition_error(&error);
-            guard.emitter().emit_warn(info.msg.as_str(), term);
+            if let Some(event) = info.event.occurrence() {
+                guard.emitter().emit_user_event(signal, &event.with_severity(darkmatter::user_events::EventSeverity::Warn), term);
+            } else { guard.emitter().emit_warn(info.msg.as_str(), term); }
         }
     }
 }

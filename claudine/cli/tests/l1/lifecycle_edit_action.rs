@@ -469,7 +469,7 @@ fn a_side_effect_task_containing_edit_is_refused_without_launching_or_creating()
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        stderr(&output).contains("`edit` opens an editor and is not a task side effect"),
+        stderr(&output).replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("`edit` opens an editor and is not a task side effect"),
         "{}",
         stderr(&output)
     );
@@ -873,7 +873,7 @@ fn an_edit_refuses_a_configured_editor_that_cannot_wait() {
 
     let text = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
-    assert!(text.contains("cannot wait for the file to close"), "{text}");
+    assert!(text.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("cannot wait for the file to close"), "{text}");
     assert!(run.launches().is_empty(), "{text}");
     assert!(!run.cwd().join("a.md").exists(), "{text}");
 }
@@ -898,7 +898,7 @@ fn wrapper_edit_refuses_a_configured_editor_that_cannot_wait() {
     let captured = session.expect(expectrl::Eof).expect("claudine exits");
     let transcript = strip_ansi(&String::from_utf8_lossy(&[captured.before(), captured.as_bytes()].concat()));
 
-    assert!(transcript.contains("configured editor cannot wait"), "{transcript}");
+    assert!(transcript.contains("cannot wait for the file to close"), "{transcript}");
 
     assert!(run.launches().is_empty(), "the editor never ran: {transcript}");
     assert_eq!(run.provider_launches(), 0, "the provider never ran: {transcript}");

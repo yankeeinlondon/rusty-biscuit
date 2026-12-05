@@ -1,478 +1,131 @@
 # Error Architecture
 
-How a typed error reaches a lifecycle `when:` clause and how a document
-problem becomes a terminal report. Both preserve the cause, while each uses
-the code appropriate to its surface.
+Claudine reports a typed problem through one classified user event. The same
+finished record supplies a machine diagnostic, a lifecycle `err` value, and a
+human log entry. Its observation time, severity, location, cause and message
+are reused across these readers.
 
-The **taxonomy** (the facet enums and the locked code catalog) lives in code:
-the facets in `claudine::diagnostics` and every registered code, with its
-detail keys, in `claudine/lib/src/diagnostics/registry.rs`.
-This document is the **transport**: the seams, the selection rule, and what an
-author of a new error must do. For the `err.*` surface those facets reach, see
-[lifecycle.md](flow-control/lifecycle.md#err-fields).
-
-## The one-sentence version
-
-A failure is a chain of typed errors. `select_effective_diagnostic` chooses
-the typed identity used by `err.*`, diagnostic snapshots, and legacy blocks.
-Document-command terminal reports separately project that failure into shared
-finding records; a report can use a more specific Darkmatter code without
-changing the code a lifecycle handler matches.
-
-## Two traits, one chain
-
-| Trait | Where | Answers |
-|-------|-------|---------|
-| `BlockError` | biscuit-terminal | "how does a *human* read this?" — the rendered `StatusBlock` |
-| `Diagnostic` | `claudine::diagnostics` | "how does a *program* react to this?" — `category`, `code`, `disposition`, `origin`, `detail`, `severity` |
-
-`Diagnostic` is a **supertrait** of `BlockError`, so an implementor is both. That
-is deliberate: the same struct that supplies the "Did you mean `…`?" hint in a
-block supplies `err.detail.suggestions` to a handler. If a field is worth showing
-a human, it is worth exposing to a handler — one struct, both jobs.
-
-### Where diagnostic identity lives
-
-Claudine owns the facets; lower layers do not have any.
-Every Darkmatter, biscuit-file, or `std::io` error that crosses into Claudine is
-retained as a `#[source]` by a Claudine diagnostic wrapper. The cost is that
-every ingress must be wrapped; what it buys is a dependency direction that does
-not require a cross-area contract in biscuit-terminal.
-
-## The discovery seam
-
-Stable Rust cannot upcast an arbitrary `&dyn Error` to `&dyn Diagnostic`, so
-`claudine::diagnostics::as_diagnostic` is a **hand-authored downcast allowlist**
-over concrete types (`CompositionError`, `ClaudineError`, `HarnessError`, and
-`RestoredDiagnostic` today).
-It is `pub` because `claudine-cli` is a separate crate, and it is the CLI's *only*
-Claudine allowlist.
-
-Nothing in the language makes that list exhaustive. What does is
-`registry_lists_every_diagnostic_impl` (`cli/tests/l1/error_guards.rs`), which parses
-every production `impl Diagnostic for …` out of the sources and fails in both
-directions — an unregistered impl, or a downcast to a type no impl defines. A
-missing arm here *is* the incident this architecture was built to fix: a
-`Diagnostic` the walker cannot see renders as a bare `Error:` line.
-
-## Effective-diagnostic selection
-
-`select_effective_diagnostic` walks the chain **outer to inner**:
-
-1. The first `Semantic` diagnostic **wins and stops**.
-2. If the chain holds only `Transparent` wrappers (and lower-layer `BlockError`
-   causes), the **deepest** candidate wins.
-3. Nothing renderable → `None`, and the caller falls back to unstructured output.
-
-### The role contract
-
-`DiagnosticRole` is **data**, never inferred from an enum name or `Display` text:
-
-- **`Semantic`** — this boundary deliberately classifies the operation and owns
-  its facets. The default, because owning the classification is the norm and
-  delegating is the deliberate act.
-- **`Transparent`** — the wrapper delegates **both** facets *and* rendering to its
-  cause, so it has no identity of its own. Selection continues through it.
-
-The distinction that trips people: owning the identity does not mean rendering
-*locally*. `CompositionError::ShellExpansionFailed` builds its `status_block`
-from its cause's block while owning `composition.shell_expansion` — it is
-`Semantic`. A wrapper carrying a typed Darkmatter cause is **always** `Semantic`
-under Option A, because a Darkmatter cause supplies no facets, so delegating to
-it would leave the failure unclassified.
-
-> **Hazard.** A `Semantic` wrapper over a rich Darkmatter cause **must** delegate
-> `status_block` to that cause. It wins selection now, and a `status_block` that
-> falls through to the flat catch-all replaces Darkmatter's path/line/excerpt
-> block with one line of `Display` text. The L2 capture suites are the detectors.
-
-### `diagnostic_source` vs `Error::source`
-
-The two transparent wrappers hold `inner: Box<CompositionError>` with **no
-`#[source]`** — promoting it would make `color_eyre`'s cause-chain fallback print
-the same `Display` text twice. So `Error::source()` returns `None` and the walk
-would stop *at* the wrapper. `Diagnostic::diagnostic_source()` defaults to
-`Error::source` and those two override it. Use it when a wrapper's meaningful
-cause is not a `thiserror` source.
-
-### Traversal guards
-
-The walk terminates on **repeated error-object identity** and at
-`MAX_SELECTION_DEPTH` (64 — far above any real chain; the deepest today is ~6).
-Both guards **keep the best candidate already selected**: a malformed third-party
-`source()` still reports the best cause seen before the chain went wrong. Identity
-is the whole wide pointer (address *and* vtable), because a `#[from]` payload can
-share its parent's address and treating that as a revisit would truncate a healthy
-chain.
-
-## Findings: one record for a report
-
-An error is one failure that stops something. A **finding** is one coded
-record that can describe a failure, warning, or informational result. The
-`--dry-run` check and sequence preflight collect many findings; real
-`compose`, `inline-compose`, and `sequence` runs show the same records for
-their document failures and warnings. Claudine does not
-have its own type for findings. It pushes Darkmatter's
-`darkmatter::findings::Diagnostic` into a `FindingSink`, grouped under a
-subject (the root document, or a task by its place in the graph), and
-renders the finished `FindingReport`. The same record reaches
-`md --output json`, DMLS, and Claudine's `--json` envelope; its fields are
-documented in [Darkmatter's data contracts](darkmatter/docs/cli/data-contracts.md).
-
-Undefined-property and member warnings additionally retain Darkmatter's shared
-classified occurrence. Library callers read it with `ComposeWarning::user_event()`
-or the projected record's `user_event()`; repeated projections share the same
-observation time and prepared message. A denied warning remains severity `warn`
-in this view, including when carried into the lifecycle failure adapter. The
-existing JSON envelope and lifecycle `err.*` fields retain their legacy codes.
-
-Document validation also retains the typed source of a supplied value.
-`LayeredOverrides::apply_to` passes `Supplier` metadata into Darkmatter:
-command-line and runtime setters use `SupplySite::Setter`, while task,
-proxy, and retry `with:` values use `SupplySite::With`. A schema event reports
-this as `detail.via` and keeps a supplier's proven location. `Supplier::with_origin`
-separately retains `caller` for command-line setters and `author` for runtime
-setters and authored `with:` inputs; it does not borrow
-the line of the value the override replaced. The legacy report and lifecycle
-selection remain unchanged. See [classified document records](darkmatter/docs/errors/user-events.md)
-for schema, reference, list, and data evidence.
-
-Execution diagnostics also carry a classified occurrence alongside the legacy
-snapshot. `CompositionError::user_event_occurrence()` preserves the selected
-document finding; `diagnostics::user_events` projects typed provider and harness
-failures. A dropped optional input keeps its validation problem and reports
-`consequence: dropped`, with warning severity even when policy stops the run.
-Compatibility detail that a wrapper retains is available as structured
-`detail.context`; common authored fields such as `property` and `file` remain
-directly accessible.
-
-`ObservedSignal::user_event()` returns the event captured when the provider
-signal arrived. Clones and the final failure use the same occurrence. A short
-throttle is `agent/rate-limited`, an account window is `agent/plan-capped`
-(optionally `5-hour` or `weekly`), and typed billing exhaustion is
-`agent/out-of-credit`. Generic network and permission failures retain unknown
-causes or operations rather than guessing from error prose. These projections
-leave public diagnostic codes, report fields, stream routes, and lifecycle
-execution unchanged until the coordinated public switch.
-
-A live sequence task delivers ordinary composition warnings once, after its
-actual preparation and before provider dispatch. For example, a task body
-`Hello {{ nmae }}` reports the missing property and still launches its provider.
-The earlier validation probe does not deliver a duplicate warning. `--silent`
-suppresses these warnings on compose, inline-compose, and sequence routes;
-dry-run checks retain their existing warning verdict and do not launch providers.
-
-Who supplies a finding's code follows who owns the fact:
-
-| Fact | Code namespace | Examples |
-|------|----------------|----------|
-| true of a document whatever agent runs it | `dm.*`, from Darkmatter's catalog | `dm.reference.missing_document`, `dm.schema.removed_key`, `dm.compose.empty_body`, `dm.check.not_checked` |
-| needs the task tree, a provider, or the lifecycle | `composition.*`, from Claudine's registry | `composition.provider_unresolved`, `composition.selection_key_as_data`, `composition.no_executable`, `composition.model_required`, `composition.inline_interactive_unsupported`, `composition.interactive_timeout_conflict`, `composition.provider_tail_mismatch`, `composition.shell_approval`, `composition.missing_properties` |
-| an error no projector classifies | `internal.bug` | a defect in Claudine, never in the document |
-
-A finding's code is a **report code**, not an `err.code`. A lifecycle
-`when:` clause never sees findings; it sees the one typed error the run
-returns, described next. Each finding follows the
-[message standard](darkmatter/docs/errors/message-standard.md): what failed in
-the author's terms, where, the cause that actually applies, and a hint.
-Context such as the task travels as a trail frame
-(`{ "kind": "host", "host": "task", "label": "find", "property": "sequence[0].agent" }`),
-never as text glued onto the message.
-
-### Shared projection and terminal delivery
-
-`claudine::composition::report_diagnostics` owns the reusable mapping.
-`failure_diagnostics` follows presentation wrappers and reuses Darkmatter's
-specific records when its typed cause explains the failure. The warning
-helpers map composition warnings, invalid triggers, and optional values the
-schema rejected and the run dropped. The caller supplies retained source
-positions, supplied-value origin, and task context through `ReportContext`;
-it still chooses which checks run, which records to keep, and their order.
-Mapping does not select lifecycle errors or perform source reads.
-When preparation has a loaded source, it captures excerpts through
-`CompositionError::enrich_supplied_frontmatter_from_source` so each retained
-line keeps its document identity and primary property location. A parent
-cannot relabel a child's excerpt. If an outer wrapper holds the parent's
-text while the typed failure names the child, the mapper leaves that
-parent excerpt out. Terminal delivery preserves the legacy
-nearby-file suggestions by listing the failed reference's siblings; these
-suggestions are display evidence and do not alter the published data records.
-
-The CLI draws each record with Darkmatter's `DiagnosticEntry`, using stderr's
-width, color, and hyperlink capabilities. The rectangle and bar share the
-record's severity color. Plain output keeps the same layout. An excerpt is
-one authored source line retained when its location was proved, plus a caret
-only when its column is known. Supplied values and transformed positions do
-not borrow an excerpt from the document. Excerpts are display metadata, kept
-out of JSON, finding identity, and deduplication.
-
-For example, a wrapped expression failure can produce this terminal entry:
-
-```text
-■ Error (dm.expression.parse_failure)
-┃ interpolation of `upper(name` failed: parse error: Expected ')', found
-┃ '<EOF>' at position 10
-┃
-┃ doc.md:5:7
-┃ 5 │ Hello {{ upper(name }}.
-┃   │       ^
-┃
-┃ hint: review the expression and the values it references
+```mermaid
+flowchart LR
+    T[Typed producer] --> O[Capture occurrence]
+    O --> C[Prepare embedded template]
+    C --> R[Report record]
+    C --> E[Lifecycle err]
+    C --> L[Terminal or HTML entry]
 ```
 
-The report code does not introduce a new lifecycle selector. A handler for a
-missing model continues to match the existing typed code, for example:
+## Public records and internal snapshots
+
+Public codes have slash-separated segments: `agent/plan-capped/weekly` has
+`type: agent`, `subtype: plan-capped` and `kind: weekly`. A two-segment code
+omits `kind`. `severity` is `error`, `warn`, `info` or `debug`. The run's
+verdict is independent: making a warning blocking leaves its severity `warn`.
+
+The public shape is Darkmatter's `user_events::UserEvent`. It has `title`,
+Markdown `message`, UTC `at`, optional `origin`, `disposition`, `retry_at`,
+`location` and one immediate `cause`; `trail`, `related` and object `detail`
+are always present. Unknown optional values are omitted. The cause has its
+own classification and detail and cannot contain another cause.
+
+Each classification declares the fields that handlers can read in `err.detail`.
+For example, `agent/unsupported` can report the redacted forwarded `argument`,
+and `session/conflict` declares `interactive_origin` and `timeout_origin`.
+Each origin has either a `supplier` string or the document's `file`, `key`,
+`line`, and `column`. When a selected provider event includes a native excerpt,
+its declared `native_line` contains the redacted text. See the
+[user-event catalog](darkmatter/docs/errors/user-events.md) for more examples.
+
+`DiagnosticSnapshot` remains the internal persistence and existing wire
+boundary. Its legacy fields do not define public handler aliases. Typed
+`Diagnostic` implementations and effective-diagnostic selection remain useful
+for selecting a failure; they do not classify text. Document wrappers reuse
+the typed Darkmatter occurrence, and provider signals are captured once in
+`ObservedSignal` and retained through final reporting.
+
+A lifecycle failure with only a rate-limit label retains `warn` severity
+even when the run stops. When the provider supplied a captured occurrence,
+the handler reads the severity of that occurrence.
+
+## Handle an exact event or a family
+
+Use an exact code for one case. Ordinary string equality never matches a
+child code implicitly:
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.model_required'"
-    then:
-      - info: "Choose a model before retrying this task."
+  - when: "err.code == 'agent/plan-capped/weekly'"
+    warn: "The weekly window is exhausted. Retry after {{ err.retry_at }}."
+  - when: "err.type == 'agent' && err.subtype == 'plan-capped'"
+    warn: "An account usage window is exhausted."
 ```
 
-A document failure caught before `failure` or `finalize` is rendered there,
-then marked as already emitted; the outer renderer suppresses the duplicate
-while the original typed cause remains available to handlers and snapshots.
-Previously emitted warnings retain their order and appear once. A dry run's
-human report remains on stderr and its previews on stdout; `--dry-run --json`
-keeps its existing envelope on stdout and empty stderr.
+Narrow a cause independently of the outer event:
 
-Usage errors, application configuration, provider runtime failures, provider
-model requirements, interactive-session restrictions, approval prompts,
-progress, and lifecycle-authored output retain their existing rendering. An unreadable prompt is a document failure, even without a source
-position; a provider runtime failure does not become one merely by naming a
-prompt. Standalone provider wrappers keep their legacy blocks.
-
-## A preflight report around a typed error
-
-When a real `claudine sequence` run stops before its first task, the error it
-returns is the one the run has always returned at that point: the first
-failure in preflight order. On top of that, the run reports every other
-problem it can prove at the same point, so you can fix them all in one edit.
-`CompositionError::CheckFailed { report, cause }` carries both:
-
-- `cause` is the typed error, chosen exactly as before. Every `err.*` field a
-  lifecycle `when:` clause or a persisted record reads (`code`, `category`,
-  `disposition`, `origin`, `detail`, `msg`, `severity`, `variant`, and the
-  one-level `err.cause`) comes from the diagnostic the selector would pick for
-  `cause` alone. The wrapper adds no code, and `diagnostic_source` continues
-  *below* that diagnostic, so it never appears a second time as its own
-  `err.cause`.
-- `report` is a `darkmatter::findings::FindingReport`: the passive check of
-  `--dry-run`, taken in the state the run stopped in (the caller's values plus
-  every runtime write, the root's `initialize` included), with only its errors
-  and warnings kept.
-
-The wrapper is `Semantic`, so it wins selection, and its identity is its
-cause's. The CLI prints the report once at its delivery boundary, in place
-of the cause's error block, and names the failure that
-stopped the run on the last line, unless an entry already states it (the
-cause's own message, alone or after a wrapper's `…: ` prefix). Any other
-surface renders the cause's block.
-
-```text
-Sequence preflight found 2 errors and 0 warnings; no task ran
-
-task one (sequence[0])
-  ■ Error (composition.missing_properties)
-  ┃ `topic` (string) is required and has no value; a non-interactive run fails
-  ┃ here
-  ┃
-  ┃ needs.md
-  ┃
-  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
-  ┃ file
-
-task two (sequence[1])
-  ■ Error (dm.reference.missing_document)
-  ┃ the prompt file does not exist
-  ┃
-  ┃ prompt: ./missing.md
-  ┃ resolved to missing.md (relative to seq.yaml)
-  ┃ failure: no-match
-  ┃
-  ┃ seq.yaml:7:13
-  ┃
-  ┃ hint: create missing.md before a real run, or correct the `prompt:`
-  ┃ reference
-
-The run stopped at: <the message of the error the run returned>
+```yaml
+failure:
+  - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'"
+    warn: "The lifecycle command failed: {{ err.cause.message }}"
 ```
 
-The first entry need not be the failure: here a dry run groups task one's
-missing input first, but a real run meets task two's missing file in graph
-loading, before it collects inputs, and `err.code` is the file's.
+Darkmatter calls the equivalent event `failed`; Claudine calls it `failure`.
+Both expose the same record fields. Use explicit disposition equality for
+retry policy, such as `err.disposition == 'transient' || err.disposition ==
+'throttled'`. The producer's `retry_at` is a UTC bound; the retry directive
+still decides how long it may safely wait.
 
-A run whose passive check finds nothing, or whose error is not a typed
-`CompositionError`, returns its error unwrapped. The ordinary delivery path
-then shows document findings as entries and other failures in their existing
-format.
+## Preserve typed evidence at the producer
 
-## Sequence errors: authored sites and typed causes
+`composition::report_diagnostics` projects document checks in their existing
+order. It preserves supplier origin, schema pointers, original references,
+approvals and data locations in typed detail or display evidence. A wrapper
+must carry its typed cause rather than reconstruct it from prose. A supplied
+value without an authored position never borrows the displaced value's line.
 
-Every `CompositionError::Sequence…` variant says where the author wrote the
-problem. It carries a `site: Box<SequenceSite>` (`lib/src/composition/error/site.rs`),
-unless it already has `source_path` and `property` fields:
+An eager file refusal retains its validator problem through interactive
+preparation, so a missing supplied file remains `parameters/missing-file`.
+Dropped optional values keep their source, stage and dropped consequence.
+Completion failures show the authored schema statuses and every typed problem,
+including properties without an authored schema row. A Markdown row refusal
+exposes its action in `detail.property`, its known `detail.row` and `detail.name`,
+and the consuming document and contributing source. A list's contributing file
+is `detail.file`; `detail.document` names the document that reads it.
 
-| Field | Holds | Example |
-|-------|-------|---------|
-| `file` | the file that wrote the construct | `prompts/seq.md` |
-| `property` | the authored property path, zero-based as written | `sequence[1].prompt` |
-| `task` | the task's `name`, else its generated label | `review` |
+Lifecycle warning and container entries add the known event or container scope
+as display evidence, preserving the occurrence's original facts and time. A
+sequence step emits its captured failure when no document entry already reports
+it. Terminal delivery claims are shared, so final reporting does not print the
+same occurrence again.
 
-A part nobody knows stays `None` and is not rendered; a site never guesses a
-file or a line. A layer deep in loading often raises the error before it knows
-its file, so it raises an unlocated site and the first caller that knows the
-location fills it in with `CompositionError::locate_sequence`. The innermost
-location wins: a caller never overwrites what a lower layer proved.
+Caller option failures have no authored document location. A removed wrapper
+composition option is `parameters/removed`; an invalid `--timeout`,
+`--step-timeout` or `--stall-timeout` value is `command/invalid-value`, with
+`detail.option` and `detail.value`. These entries have `origin: caller`.
+A duration written in document frontmatter instead remains
+`parameters/invalid-value` with its authoring evidence.
 
-The library retains each variant's `BlockError` implementation in
-`render/sequence.rs` for legacy callers and typed diagnostic selection. The
-three document commands project it into report records instead. A real
-sequence stopped at preflight shows those records under their task headings;
-a failure later in a task uses the same entry renderer.
+Human delivery uses `user_events::presentation::LogEntry` with timestamps on
+Claudine entries. Existing dry-run, preview, silent and lifecycle stream routes
+remain in force. Raw provider output, tool calls and final session prose stay
+on their existing routes. A failed template uses a literal fallback with the
+original facts and verdict; it never dispatches another failure.
 
-- **What** names the construct the author wrote (`prompt file`, `task file`,
-  `sequence file`), taken from `ExecutableField::noun`, never "external
-  sequence file".
-- **Why** is the cause the code established. Loading a referenced file has
-  three variants, so a message never lists causes it has not proven:
-  `SequenceReferenceResolution` (the reference matched no file; an unresolved
-  reference also lists the candidates it tried), `SequenceSourceRead` (the file
-  exists but could not be read), and `SequenceSourceParse` (it was read but
-  did not parse, with the stage that failed: frontmatter, YAML, YAML
-  conversion, JSON5, a repeated key, or a JSON line).
-- **Fix** is one hint for that cause; an unknown task field gets the near
-  miss (`Did you mean when? Rename whem.`) or, near nothing, the field list.
-- Prose counts steps from one ("step 2", "sequence item 5 is null"); the
-  property path keeps the zero-based index the file uses.
+## Migrate a consumer
 
-The facets do not change with the wording: these variants keep the code,
-category, disposition, and origin they had, so an author who matches
-`err.code` sees the same failure (`cli/tests/l1/sequence_error_blocks.rs`
-pins each legacy block, its JSON projection, and its identity). A report
-record carries the same hint and the site's file as its source.
+Read `err.message` instead of `err.msg`, `err.location` instead of a legacy
+source object, and the explicit `err.disposition` instead of the removed
+boolean conveniences. `err.type`, `err.subtype` and optional `err.kind` are
+classification segments. There is no `category` or `variant` alias. Details
+come from the selected embedded template and can be optional; do not assume
+an all-null object containing every declared property.
 
-## The snapshot boundary
+Use the exact replacements in `darkmatter::user_events::migration::CROSSWALK`.
+A split selector must expand to every replacement. For example, an undefined
+property selector covers both `interpolate/undefined-untyped` and
+`condition/undefined-untyped`. Routine notices keep their existing contracts.
 
-Concrete Rust error values never cross a process, wire, or persistence boundary.
-At the last in-process boundary the selected diagnostic projects **once** into a
-`DiagnosticSnapshot`, and every downstream consumer reads that shape.
-
-Two rules make it survive version skew in both directions:
-
-- **Facets are owned strings**, not the closed in-process enums. A newer producer
-  may know a code an older consumer's enum cannot name; the older consumer must
-  still read, store, and forward it. Re-narrowing to an enum is the *consumer's*
-  choice, made where an unknown value can be handled — never a deserialization
-  failure.
-- **`detail` is an opaque value.** The catalog evolves additively, so a field
-  added after a consumer shipped round-trips through it untouched.
-
-`message` (and `cause.message`) is the diagnostic's complete text, normalized
-to one escape-free line and never shortened; a channel with a size limit fits
-it at delivery.
-
-`cause` is a **one-level** projection: `DiagnosticCause` carries no cause of its
-own, so `cause.cause` is unrepresentable in v1 rather than merely undocumented.
-Widening to recursion later is additive if it is ever ratified.
-
-`schema_version` moves only for a **non-additive** change (a removed or re-typed
-field). A new facet value, detail key, or code is additive by construction,
-because both sides already tolerate values they do not know.
-
-### Who owns what
-
-The snapshot is plain data, so Darkmatter owns it: `DiagnosticSnapshot`,
-`DiagnosticCause`, and the `err`/`timing` values built on them
-(`LifecycleErrorInfo`, `LifecycleTiming`) live in `darkmatter::lifecycle` and
-are re-exported at their Claudine paths. Everything that reads Claudine's
-catalog stays in Claudine as extension traits, so call sites keep their syntax
-once the trait is imported:
-
-```rust
-use claudine::composition::{CompositionError, LifecycleErrorInfo, LifecycleErrorInfoExt};
-use claudine::diagnostics::{DiagnosticSnapshot, DiagnosticSnapshotExt};
-
-let err = CompositionError::FileNotFound("missing.md".to_string());
-let snapshot = DiagnosticSnapshot::from_diagnostic(&err);
-let info = LifecycleErrorInfo::from_composition_error(&err);
-assert_eq!(info.snapshot.as_deref(), Some(&snapshot));
-```
-
-Darkmatter's own constructors take the catalog as a `DiagnosticCatalog`
-service; Claudine passes `ClaudineDiagnostics`, whose selection is
-`select_effective_diagnostic`. The frontmatter excerpt rides on the snapshot as
-an opaque, never-serialized `SourceExcerpt`, which Claudine's
-`FrontmatterExcerpt` renders.
-
-### Projecting from an erased boundary
-
-A boundary that holds a `color_eyre::eyre::Report` rather than a concrete type is
-**not** a boundary that lost its provenance. `Report` cannot be a `#[source]`
-(it does not implement `std::error::Error`), but it *boxes* its source rather
-than discarding it, so the typed diagnostic is still reachable by downcast.
-
-`DiagnosticSnapshot::select(report.as_ref())` (with `DiagnosticSnapshotExt`
-in scope) is the seam: it runs the same
-`select_effective_diagnostic` walk the CLI renders through and returns the
-projection, or `None` when the chain genuinely only ever held prose. A record at
-such a boundary stores that projection **beside** its existing prose field —
-never instead of it, because the prose is often load-bearing (`SequenceStepResult.error`
-is compared against the `interrupted by SIGINT` sentinel to select exit code 130).
-
-Storing the snapshot as data, rather than attaching a restored diagnostic as a
-`#[source]`, is deliberate: a source field would change what
-`next_registered_cause` finds and therefore make `err.cause.*` appear where it
-was previously absent — an authored-matching-surface change §D10 reserves for a
-versioned migration. It would also publish a `Box<RegisteredDiagnostic>` to the
-chain, which the boxed-diagnostic guard exists to reject.
-
-### Coming back the other way
-
-Some snapshots are taken *early* and acted on much later. `CompositionPrepContext`
-projects the launch-detection failure at prep time because the prep record is
-`Clone` and a concrete error is not; `--repo` decides whether that failure is
-fatal several stages further on. At that point the snapshot has to become an
-error again, and lifting `snapshot.message` into an `eyre!` string is a **second
-erasure** — at the one boundary that still held the code, category, disposition,
-origin, detail, and cause.
-
-`RestoredDiagnostic` is what such a boundary returns instead. Its facets are read
-from the catalog row for the snapshot's `code`, so the failure re-enters
-`select_effective_diagnostic` and renders a `StatusBlock` with the identity it
-was projected with. Restoration is a fixed point: projecting a `RestoredDiagnostic`
-yields the snapshot it was built from, cause included.
-
-Two rules go with it:
-
-- **Framing goes on `with_context`, not into the message.** "`--repo` requires
-  startup repo detection" is context the snapshot cannot know; it prefixes the
-  human message and leaves every facet untouched. Framing that deserves its own
-  classification deserves its own typed error, not a restored one.
-- **An unknown code degrades, it does not fail.** `Diagnostic::code` returns
-  `&'static str`, so a code this build's catalog cannot name falls back to
-  `internal.bug` while `detail` and `message` carry through. In-process
-  restoration cannot reach that path; it exists so the seam is total.
-
-### Evolving the machine surface
-
-Every field added to the snapshot and to `err.*` is **intentionally additive**,
-and that is the whole compatibility strategy:
-
-- **Adding** a code, a detail key, a facet value, or a snapshot field is
-  non-breaking. An older consumer round-trips what it does not recognize; an
-  existing `when:` clause keeps matching.
-- **Removing or renaming** one is breaking — it silently kills author `when:`
-  clauses that match it — and is **out of scope** for any change that is not
-  explicitly a versioned migration. `base_dir` and `fallback_dir` are retained
-  as compatibility projections for exactly this reason, even though `candidates`
-  supersedes them.
-
-A field that exists but is not yet knowable is `null`, not absent. That is what
-lets a producer declare the full shape before a resolver can fill it, which is
-how `composition.invalid_file_reference` reserves its file-resolution fields
-today.
+See [the shared event contract](darkmatter/docs/errors/user-events.md) for
+fields, templates, editor narrowing and the catalog verifier. The following
+sections describe the internal selection and persistence machinery.
 
 ## Rules for a typed wrapper
 
@@ -486,16 +139,19 @@ today.
    `CompositionError::InvalidFileReference` does — boxing the context costs
    nothing; boxing the source costs discoverability. The same trap applies to a
    `Box<E>` reaching `Report::from`/`.into()`: unbox at the boundary
-   (`Report::from(*error)`).
-3. **A registered code always projects a catalog-shaped `detail` object.** Seed
+   (`Report::from(*error)`). The recursive `Captured` wrapper is an explicit
+   exception: it retains its boxed error and records, delegates its diagnostic
+   identity, and exposes the original variant through `presented()`.
+3. **An internal snapshot projects a catalog-shaped `detail` object.** Seed
    from `null_detail_for(code)` so every declared key is a *present* key, then
    overwrite what you can populate. An unavailable optional is `null`; a
-   top-level `null` detail is a defect.
+   top-level `null` detail is a defect. Public user events instead omit
+   unavailable optional fields, as described above.
 4. **Never invent a field you cannot source.** A field the current resolver
    cannot supply is `null` — not parsed out of `Display`, not back-derived from a
    neighbouring facet. See the `failure` field below for the worked example.
 5. **One code per authoring mistake, not per surface.** `InvalidFileReference`
-   owns `composition.invalid_file_reference` for proxying, expressions, schemas,
+   owns `parameters/malformed-path`, `parameters/missing-file`, `system/file/not-readable` for proxying, expressions, schemas,
    and transclusion alike; `event` and `property` in structured detail tell the
    surfaces apart. That is what keeps one `when:` clause matching as new surfaces
    adopt it.
@@ -508,34 +164,49 @@ today.
 
    | Wrapper | Adds | Holds |
    |---------|------|-------|
-   | `SequenceTaskPromptLaunch` | the `prompt:` task that could not launch | snapshot |
-   | `LoopIterationFailed` | the loop pass whose pre-spawn wiring failed | snapshot |
-   | `LifecyclePrepFailed` | the `prep` call whose target failed | snapshot |
+   | `SequenceTaskPromptLaunch` | the `prompt:` task whose preparation or lifecycle failed | original occurrence and snapshot |
+   | `LoopIterationFailed` | the failed pass, exit code and provider kind | original occurrence and optional snapshot |
+   | `LifecyclePrepFailed` | the `prep` call whose target failed | original occurrence and snapshot |
    | `PreFlightShellAuditFailed` | the pre-flight shell audit | `HarnessError` |
    | `SequenceTaskTimeoutInvalid` | the task whose `timeout:` is not a duration | `HarnessError` |
    | `LoopEvaluationFailed` | the `loop:` key and pass that failed | `CompositionError` |
    | `SequenceShellFailed` | the `$( … )` task list whose command approval refused | `CompositionError` (`ShellCommandDenied` or `ShellApprovalUnavailable`) |
 
-   When the cause's code is registered and is not `composition.failed`, the
-   wrapper's `code`, `detail`, category, disposition, and origin are the
-   cause's, and only its message adds the location, so
-   `when: "err.code == 'composition.model_required'"` matches a task with no
-   model, or a `prep` target with none, exactly as it matches `compose`. A
-   held cause is not reported again as the wrapper's own `err.cause`. With no
-   cause, or one whose code is unregistered or the catch-all, the wrapper
-   stays `composition.failed`. `carried_identity` in
-   `claudine/lib/src/composition/error/render/mod.rs` is the one place that
-   lists them.
+   A retained occurrence keeps the cause's classification, original message,
+   observation time, disposition, origin and immediate cause. Wrapper context
+   goes in `trail` and supporting display evidence: for example, a failed
+   `prep @helper.md` adds a task frame naming that call and its authored
+   property. `when: "err.code == 'agent/missing'"` therefore handles a task or
+   `prep` target with no model exactly as it handles direct `compose`.
+   Supporting `related` locations, such as the child's `agent` setting,
+   survive that enclosing placement; newly proven supporting sites append
+   without duplication.
+   Inspect `err.trail` for the enclosing call instead of matching wrapper
+   prose in `err.message`. A held cause is not added again as `err.cause`.
+   When there is no original occurrence, the wrapper projects its own typed
+   failure or its retained native snapshot.
+
+   When a retry or proxy target fails during launch preparation, its lifecycle
+   handler and terminal entry read the same event. For example,
+   `agent/not-installed` identifies the provider and missing executable
+   and includes the provider's installation guidance.
+
+   Terminal reporting claims delivery once across those views. A loop adds
+   its known iteration and exit evidence before the first failure entry is
+   delivered; forwarding the same event at the outer boundary does not print
+   it twice. An unrecovered lifecycle `error()` retains its authored event
+   even when it turns a completed provider pass into a failed iteration.
 
 ### Reasons a new code is (and is not) justified
 
-`composition.shell_approval` is the worked example both ways. The approval family
+`shell/not-approved/non-interactive`, `shell/not-approved/rejected` is the worked example both ways. The approval family
 — a user declining, a blacklist hit, a missing handler, `--dry-run` — earns one
 code because every reason resolves the same way (change the document or the
 approval configuration), which keeps the disposition stable while
-`err.detail.reason` discriminates.
+declared facts identify the reason. For example, a wrapper that refuses a
+blacklisted command reports `err.detail.failure == 'blacklisted'`.
 
-`CompositionError::PreFlightFailed` keeps the `composition.failed` catch-all,
+`CompositionError::PreFlightFailed` keeps the the typed cause classification catch-all,
 because it is **prose** covering unrelated failures. Giving it the approval code
 would mean parsing its own `Display` to discover which failure it is — the exact
 defect this architecture removes. The fix for a prose error that deserves a code
@@ -543,24 +214,26 @@ is to *type it*, not to code the prose.
 
 ## Catalog additions
 
-Every row of the code catalog (`claudine/lib/src/diagnostics/registry/codes.rs`)
-is also published to the editor: the lifecycle artifact's `errors` lists each
-code with its `detail` field names, so DMLS completes the code in
-`when: "err.code == '…'"`, flags a code that is not in the catalog, and checks
-`err.detail.<field>` under a guard that proves the code. Adding a code or a
-detail field therefore changes the artifact: run `just shipped-schemas` from
-the repository root, or `host_catalog.rs`'s freshness test fails. See
+The editor reads the shared Darkmatter user-event catalog for code completions
+and guarded detail fields. It completes codes in `when: "err.code == '…'"`,
+flags unknown codes, and checks `err.detail.<field>` under a guard that proves
+the code. Update the event template when adding a detail field, then run
+`just shipped-schemas` from the repository root to refresh the indexed field
+names in the lifecycle artifact. Run `just user-event-catalog --check` from
+`darkmatter/` to verify declarations and examples. See
 [Host Lifecycle Artifacts → Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
 
 `composition.cancelled` describes a running group leg stopped by a sibling's
 failure. Its detail contains `group`, `leg`, and the original structured failure
 under `cause`. It is unrecoverable within that run and has warning severity;
 the originating failure remains the group's primary error. Ctrl-C retains
-`provider.interrupted`. Cancellation cleanup exposes this cause through `err`,
+`session/interrupted`. Cancellation cleanup exposes this cause through `err`,
 and cleanup failures do not replace it.
 
-The `composition.invalid_file_reference` payload was extended additively. The
-original five fields keep their names, order, and values:
+Public file-reference wrappers use `detail.reference` for the authored value
+and, when available, `detail.resolution.candidates` for the ordered paths and
+their provenance and disposition. The native compatibility snapshots keep
+their existing resolver fields:
 
 | Field | Supplied today | Notes |
 |-------|----------------|-------|
@@ -582,7 +255,7 @@ anchors the pre-`candidates` payload exposed, retained so an existing `when:`
 clause keeps matching. `candidates` supersedes them.
 
 **Two resolver paths today.** The shared `biscuit-file`/harness resolver reaches
-`composition.invalid_file_reference` through two arms.
+`parameters/malformed-path`, `parameters/missing-file`, `system/file/not-readable` through two arms.
 `HarnessError::PathResolutionFailed` ran a probe and retained its plan, so
 `failure`, `kind`, `effective_kind`, `repository_root`, and the ordered
 `candidates` all project from the typed probe record. An I/O form of
@@ -662,7 +335,10 @@ through `render/launch.rs` with a heading of its own, a row naming who
 supplied the setting (`SettingOrigin`: the document key at its line and
 column, or the caller), and `CompositionError::launch_remedy` as its hint,
 the same hint the dry run's row carries. A new refusal on that path joins
-that renderer rather than the allowlist:
+the launch renderer. The two examples below show this native library
+renderer's output. CLI entries use the prepared classification, such as
+`agent/unsupported` for the Claude argument and `agent/missing` for the
+OpenCode model.
 
 ```text
 ⤫ CompositionError: provider argument does not fit Claude
@@ -678,7 +354,7 @@ A sequence task (or a root step composing the document's body) that meets
 one of these refusals keeps its step-failure line, and the same block
 follows it, with two more rows: the task and its place under the root, and
 the prompt document whose keys the origin rows locate
-(`CompositionError::launch_block_in_task`):
+(`CompositionError::launch_block_in_task`). In this native renderer:
 
 ```text
 ⤫ step 1/1 failed: task `child.md` could not run prompt `/w/child.md`: No model specified! …
@@ -712,3 +388,18 @@ headless suite exercised a different route. The error entered a `Report` as a
 `Box`, and only a real terminal driving the second proxy route end-to-end found
 it. That is the argument for the L2 render captures
 (`cli/tests/level2/level2_typed_error_render_capture.rs`) existing at all.
+
+
+## Custom lifecycle delivery
+
+Library hosts can override `LifecycleEmitter::emit_user_event` to deliver a
+captured occurrence through their own output route. The default writes a timed
+`LogEntry` to stderr. An actual terminal emitter claims delivery on the shared
+occurrence, so a failure propagated after early reporting does not print twice.
+Passive formatting, JSON serialization, and editor rendering do not claim it.
+Authored lifecycle errors retain their selected occurrence through the command's
+return boundary, including initialize and finalize failures.
+
+Provider-owned stderr remains on its existing stream through the plain-output
+and redaction rules. Claudine does not rewrite a provider API-error line into a
+second error block before reporting the captured classified occurrence.

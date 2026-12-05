@@ -6,7 +6,45 @@
 //! name.
 
 use claudine::composition::{ARGV_KEY, OwnershipError, setter_key};
-use color_eyre::eyre::{Result, eyre};
+use color_eyre::eyre::Result;
+
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum CallerSetterError {
+    #[error("Invalid JSON/JSON5 in --set argument: {0}")]
+    MalformedSet(#[source] biscuit_file::Json5Error),
+    #[error("Invalid --set argument: expected a JSON object like {{\"name\":\"Alice\"}}")]
+    WrongSetType(&'static str),
+    #[error("Invalid setter: setter key must not be empty")]
+    EmptyKey,
+    #[error("missing file reference: expected exactly one file reference plus optional key=value setters")]
+    MissingFile,
+}
+
+impl CallerSetterError {
+    pub(crate) fn event_detail(&self) -> (&'static str, serde_json::Value) {
+        let mut detail = serde_json::json!({
+            "reason": claudine::secrets::mask_secrets(&self.to_string()).into_owned(),
+        });
+        let code = match self {
+            Self::MalformedSet(_) => {
+                detail["option"] = "--set".into();
+                "command/malformed"
+            }
+            Self::WrongSetType(actual) => {
+                detail["option"] = "--set".into();
+                detail["expected_type"] = "object".into();
+                detail["actual_type"] = (*actual).into();
+                "command/invalid-type"
+            }
+            Self::EmptyKey => "command/invalid-value",
+            Self::MissingFile => {
+                detail["property"] = "file".into();
+                "command/invalid-value"
+            }
+        };
+        (code, detail)
+    }
+}
 
 /// Refuse `argv` as a named parameter, from a setter or a `--set` key.
 fn reject_reserved_key(key: &str) -> Result<()> {
@@ -17,17 +55,14 @@ fn reject_reserved_key(key: &str) -> Result<()> {
 }
 
 /// Parse `--set` JSON/JSON5, validate it's an object, return as `serde_json::Value`.
-pub(crate) fn parse_set_json(raw: Option<&str>) -> Result<Option<serde_json::Value>> {
+fn parse_set_json(raw: Option<&str>) -> Result<Option<serde_json::Value>, CallerSetterError> {
     let Some(json_str) = raw else {
         return Ok(None);
     };
-    let parsed = biscuit_file::Json5::from_str(json_str)
-        .map_err(|e| eyre!("Invalid JSON/JSON5 in --set argument: {e}"))?;
+    let parsed = biscuit_file::Json5::from_str(json_str).map_err(CallerSetterError::MalformedSet)?;
     let value = parsed.value().clone();
     if !value.is_object() {
-        return Err(eyre!(
-            "Invalid --set argument: expected a JSON object like {{\"name\":\"Alice\"}}"
-        ));
+        return Err(CallerSetterError::WrongSetType(json_type_name(&value)));
     }
     Ok(Some(value))
 }
@@ -53,9 +88,9 @@ pub(crate) fn parse_shorthand_value(raw: &str) -> serde_json::Value {
 /// - `Some(Ok((key, value)))` — valid setter
 pub(crate) fn parse_compose_setter(
     token: &str,
-) -> Option<std::result::Result<(String, serde_json::Value), String>> {
+) -> Option<std::result::Result<(String, serde_json::Value), CallerSetterError>> {
     if token.starts_with('=') {
-        return Some(Err("setter key must not be empty".to_string()));
+        return Some(Err(CallerSetterError::EmptyKey));
     }
     let key = setter_key(token)?;
     let value = parse_shorthand_value(&token[key.len() + 1..]);
@@ -90,9 +125,7 @@ pub(crate) fn parse_composition_positionals(
                 reject_reserved_key(&key)?;
                 parsed.shorthand_setters.insert(key, value);
             }
-            Some(Err(e)) => {
-                return Err(eyre!("Invalid setter '{}': {}", token, e));
-            }
+            Some(Err(error)) => return Err(error.into()),
             None if parsed.file_ref.is_none() => parsed.file_ref = Some(token.clone()),
             None => parsed.positionals.push(token.clone()),
         }
@@ -177,10 +210,18 @@ pub(crate) fn project_caller_flags(
     for (key, flag, value) in &flags {
         if value.is_some() && values.contains_key(*key) {
             let message = format!("{flag} conflicts with the `{key}` setter. Supply {key} only once.");
-            let mut snapshot = DiagnosticSnapshot::from_code("usage.invalid_argument", message)
+            let mut snapshot = DiagnosticSnapshot::from_code("usage.invalid_argument", message.clone())
                 .expect("usage.invalid_argument is registered");
             snapshot.detail = serde_json::json!({"argument": flag, "expected": format!("one source for {key}")});
-            return Err(RestoredDiagnostic::new(snapshot).into());
+            let occurrence = crate::output::error_walker::capture_cli_error(
+                "command/invalid-value",
+                serde_json::json!({
+                    "reason": message, "option": flag, "property": key, "certain": true,
+                    "hint": "choose a flag or a setter for each selection input",
+                }),
+                darkmatter::user_events::EventOrigin::Caller,
+            );
+            return Err(RestoredDiagnostic::from_captured_snapshot(snapshot, Some(occurrence)).into());
         }
     }
     let flags: Map<String, Value> = flags.into_iter()

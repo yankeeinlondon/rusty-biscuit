@@ -389,5 +389,5 @@ fn a_standalone_roots_assignment_keeps_the_verdict_on_its_own_value() {
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(2), "{stdout}");
-    assert!(stdout.contains("composition.missing_properties"), "{stdout}");
+    assert!(stdout.contains("parameters/missing"), "{stdout}");
 }

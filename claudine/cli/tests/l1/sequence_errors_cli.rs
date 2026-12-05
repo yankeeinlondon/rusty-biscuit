@@ -671,8 +671,10 @@ fn the_removed_ledger_option_is_an_unknown_option() {
         .get_output()
         .clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let compact = stderr.replace('┃', "").split_whitespace().collect::<String>();
+    assert!(stderr.contains("(command/invalid-value)"), "a rejected caller argument has its own classification: {stderr}");
     assert!(
-        stderr.contains(&format!("'{removed_option}'")) && stderr.contains("Supported order"),
+        compact.contains(&format!("'{removed_option}'")) && flatten(&stderr).contains("Supported order"),
         "the removed option is refused as an unowned switch with usage guidance before anything runs; stderr:\n{stderr}"
     );
     assert!(

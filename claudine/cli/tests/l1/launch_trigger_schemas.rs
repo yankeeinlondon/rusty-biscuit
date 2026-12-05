@@ -127,9 +127,20 @@ fn goose_prompt(argv: &[String]) -> &str {
     argv[at + 1].as_str()
 }
 
-fn assert_schema_rejection(run: &Run, needles: &[&str], what: &str) {
+fn error_codes(stderr: &str) -> Vec<&str> {
+    stderr.split('■').filter_map(|entry| {
+        let entry = entry.trim_start().strip_prefix("Error: ")?;
+        let (header, _) = entry.split_once(')')?;
+        header.rsplit_once('(').map(|(_, code)| code)
+    }).collect()
+}
+
+fn assert_schema_rejection(run: &Run, expected_codes: &[&str], needles: &[&str], what: &str) {
     assert_eq!(run.code, Some(1), "{what} exits 1:\n{}", run.stderr);
-    assert!((run.stderr.contains("■ Error (dm.schema.") || run.stderr.contains("■ Error (composition.schema_validation)")), "{what} renders the schema verdict:\n{}", run.stderr);
+    let codes = error_codes(&run.stderr);
+    for code in expected_codes {
+        assert!(codes.contains(code), "{what} renders `{code}` from the schema verdict:\n{}", run.stderr);
+    }
     for needle in needles {
         assert!(run.stderr.contains(needle), "{what} names `{needle}`:\n{}", run.stderr);
     }
@@ -144,6 +155,8 @@ struct Row {
     name: &'static str,
     /// Frontmatter lines after `prompt:`.
     frontmatter: &'static str,
+    /// The typed validation verdicts, in report order.
+    codes: &'static [&'static str],
     /// What the diagnostic must name.
     needles: &'static [&'static str],
 }
@@ -151,21 +164,25 @@ struct Row {
 const ROWS: &[Row] = &[
     Row {
         name: "misspelled_long_form_key",
+        codes: &["parameters/unknown", "parameters/invalid-type"],
         frontmatter: "start:\n    - shell: { cmd: \"git status\" }\n",
         needles: &["/start/0/shell", "cmd"],
     },
     Row {
         name: "unknown_say_parameter",
+        codes: &["parameters/unknown", "parameters/invalid-type"],
         frontmatter: "success:\n    - say: {txet: hi}\n",
         needles: &["/success/0/say", "txet"],
     },
     Row {
         name: "empty_agent_list",
+        codes: &["parameters/invalid-value"],
         frontmatter: "agent: []\n",
         needles: &["/agent"],
     },
     Row {
         name: "numeric_loop",
+        codes: &["parameters/invalid-value"],
         frontmatter: "loop: 42\n",
         needles: &["/loop"],
     },
@@ -173,38 +190,45 @@ const ROWS: &[Row] = &[
     // literal operand, so only the schema verdict stops these before launch.
     Row {
         name: "generated_verb_wrong_type",
+        codes: &["parameters/invalid-value"],
         frontmatter: "start:\n    - pr_list: three\n",
         needles: &["/start/0/pr_list", "three"],
     },
     Row {
         name: "generated_verb_malformed_template",
+        codes: &["parameters/invalid-value"],
         frontmatter: "start:\n    - pr_list: \"{{ 1 + }}\"\n",
         needles: &["/start/0/pr_list", "{{ 1 + }}"],
     },
     // The operand's type accepts text, so only the template's syntax is wrong.
     Row {
         name: "generated_verb_malformed_string_template",
+        codes: &["parameters/invalid-value"],
         frontmatter: "start:\n    - ensure_file: \"{{ 1 + }}\"\n",
         needles: &["/start/0/ensure_file", "malformed template `{{ 1 + }}`"],
     },
     // A verb the parser owns itself reads the same strings as templates.
     Row {
         name: "handwritten_verb_malformed_template",
+        codes: &["parameters/invalid-value"],
         frontmatter: "start:\n    - say: \"{{ 1 + }}\"\n",
         needles: &["/start/0/say", "malformed template `{{ 1 + }}`"],
     },
     Row {
         name: "with_overlay_malformed_template",
+        codes: &["parameters/invalid-value"],
         frontmatter: "start:\n    - proxy: { target: next.md, with: { note: \"{{ 1 + }}\" } }\n",
         needles: &["/start/0/proxy/with/note", "malformed template `{{ 1 + }}`"],
     },
     Row {
         name: "generated_verb_bad_sibling_beside_deferred",
+        codes: &["parameters/invalid-type"],
         frontmatter: "x: 2\nstart:\n    - min: [three, \"{{ fm.x }}\"]\n",
         needles: &["/start/0/min/0", "three"],
     },
     Row {
         name: "optional_nonnullable_null",
+        codes: &["parameters/invalid-type"],
         frontmatter: "start:\n    - ping: [\"127.0.0.1\", null]\n",
         needles: &["/start/0/ping/1", "null"],
     },
@@ -225,7 +249,8 @@ fn assert_row_blocks_launch(row_name: &str, subcommand: &str) {
     let provider_flag = (row_name != "empty_agent_list").then_some("--goose");
     let result = run_with_provider_flag(&fixture, subcommand, &doc, provider_flag, &[]);
 
-    assert_schema_rejection(&result, row.needles, &format!("`{subcommand}`/`{row_name}`"));
+    assert_schema_rejection(&result, row.codes, row.needles, &format!("`{subcommand}`/`{row_name}`"));
+    assert_eq!(error_codes(&result.stderr), row.codes, "the validation report order: {}", result.stderr);
     assert!(
         !result.stderr.to_lowercase().contains("dropped"),
         "`{subcommand}`/`{row_name}` keeps the control key:\n{}",
@@ -299,12 +324,12 @@ fn authored_property_case(supplied: bool) {
     let setters = if supplied { &["topic=diffs"][..] } else { &[] };
     let result = run(&fixture, "compose", &doc, setters);
     if supplied {
-        assert_schema_rejection(&result, &["/timeout"], "the supplied run");
-        assert!(!result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
+        assert_schema_rejection(&result, &["parameters/invalid-type"], &["/timeout"], "the supplied run");
+        assert!(!error_codes(&result.stderr).contains(&"parameters/missing"), "{}", result.stderr);
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
-        assert!(result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
-        assert!(result.stderr.contains("`topic`"), "{}", result.stderr);
+        assert!(error_codes(&result.stderr).contains(&"parameters/missing"), "{}", result.stderr);
+        assert!(result.stderr.contains("Missing Parameter: topic") && result.stderr.contains("pass `topic=<value>`"), "{}", result.stderr);
     }
     assert!(!marker.exists(), "the rejected run launches no provider");
 }
@@ -337,8 +362,8 @@ fn inline_compose_deferral_does_not_suspend_the_payload() {
 
     let result = run(&fixture, "inline-compose", &doc, &[]);
 
-    assert_schema_rejection(&result, &["/model"], "inline-compose");
-    assert!(!result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
+    assert_schema_rejection(&result, &["parameters/invalid-value"], &["/model"], "inline-compose");
+    assert!(!error_codes(&result.stderr).contains(&"parameters/missing"), "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
 
@@ -354,8 +379,8 @@ fn inline_compose_rejects_a_missing_required_eager_property() {
     let result = run(&fixture, "inline-compose", &doc, &[]);
 
     assert_eq!(result.code, Some(1), "{}", result.stderr);
-    assert!(result.stderr.contains("composition.missing_properties"), "{}", result.stderr);
-    assert!(result.stderr.contains("`topic`"), "{}", result.stderr);
+    assert!(error_codes(&result.stderr).contains(&"parameters/missing"), "{}", result.stderr);
+    assert!(result.stderr.contains("Missing Parameter: topic") && result.stderr.contains("pass `topic=<value>`"), "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
 
@@ -428,7 +453,7 @@ fn compose_does_not_scrub_a_malformed_optional_control() {
 
     let result = run(&fixture, "compose", &doc, &[]);
 
-    assert_schema_rejection(&result, &["/timeout"], "compose");
+    assert_schema_rejection(&result, &["parameters/invalid-type"], &["/timeout"], "compose");
     assert!(!marker.exists(), "{}", result.stderr);
 }
 
@@ -439,7 +464,7 @@ fn inline_compose_does_not_scrub_a_malformed_optional_control() {
 
     let result = run(&fixture, "inline-compose", &doc, &[]);
 
-    assert_schema_rejection(&result, &["/timeout"], "inline-compose");
+    assert_schema_rejection(&result, &["parameters/invalid-type"], &["/timeout"], "inline-compose");
     assert!(!marker.exists(), "{}", result.stderr);
 }
 
@@ -477,7 +502,7 @@ fn assert_initialize_precedes_the_verdict(subcommand: &str, own_frontmatter: &st
 
     let result = run(&fixture, subcommand, &doc, &[]);
 
-    assert_schema_rejection(&result, &["/timeout"], subcommand);
+    assert_schema_rejection(&result, &["parameters/invalid-type"], &["/timeout"], subcommand);
     assert_eq!(events(&fixture), ["initialize"], "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
@@ -510,7 +535,7 @@ fn compose_runs_initialize_before_a_generated_verb_verdict() {
 
     let result = run(&fixture, "compose", &doc, &[]);
 
-    assert_schema_rejection(&result, &["/start/1/pr_list", "three"], "compose");
+    assert_schema_rejection(&result, &["parameters/invalid-value"], &["/start/1/pr_list", "three"], "compose");
     assert_eq!(events(&fixture), ["initialize"], "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
@@ -535,7 +560,7 @@ fn a_proxy_target_with_an_invalid_control_fails_before_its_provider() {
 
     let result = run(&fixture, "compose", &source, &[]);
 
-    assert_schema_rejection(&result, &["/timeout", "target.md"], "the proxy target");
+    assert_schema_rejection(&result, &["parameters/invalid-type"], &["/timeout", "target.md"], "the proxy target");
     assert_eq!(events(&fixture), ["source start", "target initialize"], "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
@@ -593,7 +618,7 @@ fn sequence_trigger_case(valid: bool) {
         assert_eq!(launch_recorder::launches(&launches).len(), 1, "{}", result.stderr);
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
-        assert!(result.stderr.contains("composition.sequence_shape") && result.stderr.contains("`sequence:`"), "{}", result.stderr);
+        assert!(error_codes(&result.stderr).contains(&"sequence/invalid-type") && result.stderr.contains("`sequence:`"), "{}", result.stderr);
         assert!(launch_recorder::launches(&launches).is_empty(), "the malformed sequence launches nothing:\n{}", result.stderr);
     }
 }
@@ -637,7 +662,7 @@ fn a_retried_attempt_rereads_the_document_through_the_verdict() {
 
     let result = run(&fixture, "compose", &doc, &[]);
 
-    assert_schema_rejection(&result, &["/timeout"], "the retried attempt");
+    assert_schema_rejection(&result, &["parameters/invalid-type"], &["/timeout"], "the retried attempt");
     assert_eq!(launch_recorder::launches(&launches).len(), 1, "{}", result.stderr);
 }
 
@@ -655,9 +680,10 @@ const COMPLETION_VERDICT: &str = "does not satisfy its schema at completion";
 /// does not claim the document has a `$schema` or a raw JSON Schema.
 #[cfg(unix)]
 fn assert_completion_names(stderr: &str, property: &str) {
+    assert!(error_codes(stderr).contains(&"output/invalid-value"), "{stderr}");
     assert!(stderr.contains(COMPLETION_VERDICT), "{stderr}");
     assert!(stderr.contains("Problems:"), "{stderr}");
-    assert!(stderr.contains(&format!("`{property}`:")), "names `{property}`:\n{stderr}");
+    assert!(stderr.contains(&format!("Problems: {property}:")), "names `{property}` in the problem list:\n{stderr}");
     assert!(!stderr.contains("raw JSON Schema"), "{stderr}");
     assert!(!stderr.contains("its `$schema`"), "{stderr}");
 }
@@ -701,10 +727,11 @@ fn inline_completion_lists_a_payload_problem_beside_the_authored_table() {
         .install(fixture.bin_dir(), "goose");
     let run = run(&fixture, "inline-compose", &doc, &[]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
+    assert!(error_codes(&run.stderr).contains(&"output/invalid-value"), "{}", run.stderr);
     assert!(run.stderr.contains(COMPLETION_VERDICT), "{}", run.stderr);
     assert!(run.stderr.contains("notes: string"), "the authored table is kept:\n{}", run.stderr);
     assert!(run.stderr.contains("Problems:"), "{}", run.stderr);
-    assert!(run.stderr.contains("`model`:"), "the payload problem is listed:\n{}", run.stderr);
+    assert!(run.stderr.contains("Problems: model:"), "the payload problem is listed:\n{}", run.stderr);
 }
 
 /// Make `dir` a repository by layout alone, so `{root}/schemas` is searched.
@@ -733,14 +760,15 @@ fn a_malformed_disk_trigger_is_skipped_with_a_warning_beside_the_registered_copy
 
     let result = run(&fixture, "compose", &doc, &[]);
 
-    assert_schema_rejection(&result, &["/failure/0", "three"], "the registered payload");
+    assert_schema_rejection(&result, &["parameters/invalid-value"], &["/failure/0", "three"], "the registered payload");
     assert_eq!(provider_launches(&marker), 0, "{}", result.stderr);
     assert_eq!(
-        result.stderr.matches("ignoring invalid schema trigger").count(),
+        result.stderr.matches("(schema/malformed)").count(),
         1,
         "the skipped trigger is reported once:\n{}",
         result.stderr
     );
+    assert!(result.stderr.contains("real run skips it"), "the skipped outcome is visible:\n{}", result.stderr);
     assert!(result.stderr.contains("composition.yaml"), "the skipped source is visible:\n{}", result.stderr);
     assert!(result.stderr.contains("match"), "the trigger grammar failure is visible:\n{}", result.stderr);
     assert!(!result.stderr.contains("schema load failed"), "never a schema-load error:\n{}", result.stderr);
@@ -810,7 +838,7 @@ fn templated_control_case(valid: bool) {
         assert_eq!(result.code, Some(0), "{}", result.stderr);
         assert!(marker.exists(), "{}", result.stderr);
     } else {
-        assert_schema_rejection(&result, &["/mode", "bogus"], "the composed value");
+        assert_schema_rejection(&result, &["parameters/invalid-value"], &["/mode", "bogus"], "the composed value");
         assert!(!marker.exists(), "{}", result.stderr);
     }
 }
@@ -869,12 +897,13 @@ fn cwd_entries(fixture: &CliProcessFixture) -> Vec<String> {
 /// other raising `start` expression (exit 1, nothing launched).
 fn assert_binding_failure(run: &Run, site: &str, needles: &[&str], what: &str) {
     assert_eq!(run.code, Some(1), "{what} exits 1:\n{}", run.stderr);
-    assert!(run.stderr.contains("■ Error (dm.expression."), "{what}:\n{}", run.stderr);
+    let codes = error_codes(&run.stderr);
+    assert!(codes.contains(&"expression/arguments/invalid-type"), "{what}:\n{}", run.stderr);
     assert!(run.stderr.contains(&format!("in `{site}`")), "{what} names `{site}`:\n{}", run.stderr);
     for needle in needles {
         assert!(run.stderr.contains(needle), "{what} names `{needle}`:\n{}", run.stderr);
     }
-    assert!(!(run.stderr.contains("■ Error (dm.schema.") || run.stderr.contains("■ Error (composition.schema_validation)")), "{what} passed the launch verdict:\n{}", run.stderr);
+    assert!(codes.iter().all(|code| !code.starts_with("parameters/") && !code.starts_with("schema/")), "{what} passed the launch verdict:\n{}", run.stderr);
 }
 
 const DEFERRED_SCALAR: &str = "start:\n    - ensure_file: \"{{ target }}\"\n";

@@ -38,7 +38,7 @@ Prepare the {{ seq.name }} notes for {{ seq.audience }}.
 A non-null document-level `prompt:` uses inline composition. A body,
 `prologue:`, or `epilogue:` supplies the compose prompt when `prompt:` is
 absent or null. An empty list still requires a prompt source. The code
-`composition.markdown_sequence_without_action` points to the `sequence:`
+`sequence/missing` points to the `sequence:`
 declaration when the source is missing. With an inline list, expression,
 shell source, or explicit data selection, Claudine can check for a declared
 prompt before `initialize`. For a whole-file reference, it checks when
@@ -47,7 +47,7 @@ or an unkinded file with a top-level `sequence:` keeps its executable tasks
 and can run without a Markdown prompt.
 
 Keep executable fields such as `shell:` and `prompt:` in YAML tasks.
-Claudine reports `composition.markdown_row_action` on every offending
+Claudine reports `sequence/not-allowed` on every offending
 Markdown row or template key it can observe, including a key set to null.
 A YAML task can call the Markdown document with either `prompt: ./review.md`
 or `sequence: ./review.md`. The child runs its own container lifecycle and
@@ -338,7 +338,7 @@ A `task:` reference is
 fixed where it is written: put `with:`, `default-values:`, and the other
 options inside the `kind: task` file, beside its executable.
 
-Any other option is refused with `composition.task_option_invalid`, located
+Any other option is refused with `sequence/not-allowed`, located
 at the option, before its value is judged. For example, this task file fails
 at `sequence[0].with`, not with a complaint that `5` is not a mapping:
 
@@ -347,7 +347,7 @@ kind: sequence
 sequence:
     - name: build
       task: ./build-task.yaml
-      with: 5          # composition.task_option_invalid: a `task:` takes `name` and `when`
+      with: 5          # sequence/not-allowed: a `task:` takes `name` and `when`
 ```
 
 An option is refused by presence, so `with: null` on a `task:` is refused
@@ -360,7 +360,7 @@ accepts the option. Omit it or write `default-values: {}` to supply no
 fallbacks. An entry such as `default-values: {model: null}` supplies no
 fallback for that key. A null or other non-mapping declaration, or a
 reserved key such as `seq`, `index`, or `template`, produces
-`composition.default_values_invalid`. See [Task inputs](#task-inputs-with)
+`sequence/invalid-type`, `sequence/not-allowed`. See [Task inputs](#task-inputs-with)
 for precedence and examples.
 
 ```yaml
@@ -393,12 +393,12 @@ authored frontmatter, never from values a caller passes; a key holding
 | Inline-compose document | Markdown with `prompt` and no `sequence` | refused | runs it inline | runs it inline | refused |
 | Compose sequence | Markdown with `sequence` and no `prompt` | refused | refused | calls the sequence | calls the sequence |
 | Inline sequence | Markdown with `sequence` and `prompt` | refused | refused | calls the sequence | calls the sequence |
-| Whole list document | YAML with `kind: list` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` | `composition.list_not_runnable` |
+| Whole list document | YAML with `kind: list` | `sequence/not-allowed` | `sequence/not-allowed` | `sequence/not-allowed` | `sequence/not-allowed` |
 | Data sequence | YAML (`.yaml`, `.yml`, or no extension), JSON, JSON5, JSONL, NDJSON | refused | refused | calls the sequence | calls the sequence |
 
 An unsupported file format is refused. The table describes whole-file calls.
 A `sequence:` offset or operator can select data out of a source. A refusal is
-`composition.operation_mismatch`, located at the executable, in the dry run
+`sequence/invalid-type`, located at the executable, in the dry run
 and in the real run's pre-flight alike:
 
 ```yaml
@@ -414,7 +414,7 @@ $ claudine sequence review.yaml --dry-run
 Dry run of review.yaml (no commands run)
 
 task review (sequence[0])
-  ■ Error (composition.operation_mismatch)
+  ■ Error (sequence/invalid-type)
   ┃ `compose:` cannot run `./notes.md`: it is an inline-compose document
   ┃
   ┃ review.yaml:5:16
@@ -424,7 +424,7 @@ task review (sequence[0])
   ℹ not checked: provider, inputs (the task could not be read)
 ```
 
-The `--json` report names the finding's code, `composition.operation_mismatch`,
+The `--json` report names the finding's code, `sequence/invalid-type`,
 and the error's `detail.class` names the class it found (`compose`,
 `inline-compose`, `compose-sequence`, `inline-sequence`, `data-sequence`, or
 `null` for an unsupported format).
@@ -436,7 +436,7 @@ prepared. A `sections:` key does not yet select inline-compose.
 
 The target of `compose:`, `inline-compose:`, and `prompt:` is a plain file
 reference. `sequence:`'s `-> offset` and `::operator` suffixes are refused
-there (`composition.task_target_invalid`), and so is a whole `$( … )`
+there (`sequence/not-allowed`), and so is a whole `$( … )`
 expansion; an `->` or `::` inside quotes or inside `{{ … }}` is ordinary text.
 
 A task target can come from a frontmatter expression. Claudine classifies a
@@ -515,13 +515,13 @@ sequence:
 Preflight refuses reserved keys in `with:`, including generated fields such
 as `index`, lexical bindings such as `seq`, and declarations such as
 `default-values`. For example, `with: {seq: review}` produces
-`composition.task_with_reserved` at `with.seq`. When handling the error in
+`sequence/not-allowed` at `with.seq`. When handling the error in
 a lifecycle stack that receives it, match the code and use `err.detail.key`
 to name the input to rename.
 
 ```yaml
 failure:
-  - when: "err.code == 'composition.task_with_reserved'"
+  - when: "err.code == 'sequence/not-allowed'"
     then:
       - say: "Rename the input {{ err.detail.key }}."
 ```
@@ -614,7 +614,7 @@ sequence:
   executable (`compose:`, `inline-compose:`, `prompt:`, `shell:`,
   `side_effect:`, `group:`, `sequence:`, or `task:`), beside that
   executable. A step without an executable, which runs the document body,
-  takes no guard (`composition.task_option_invalid`: "`when` guards a task
+  takes no guard (`sequence/not-allowed`: "`when` guards a task
   and goes beside its executable; a step that runs the document body takes no
   guard"). A `when:` at a sequence document's root, or on a group object, is
   also an error (`WhenMisplaced`); put it beside `group:` on the task.
@@ -917,7 +917,7 @@ The list document uses the referencing sequence’s prepared inputs.
   list.
 - **It is data, never a sequence document.** It brings no lifecycle events,
   no document values, and no `sequence:` of its own. A `sequence:` key in it
-  is an unknown root key (`dm.list.invalid_root`), and no Claudine schema
+  is an unknown root key (`list/invalid-type`, `list/missing`, `list/unknown`), and no Claudine schema
   selects a document that declares `kind: list`, whatever Claudine keys it
   writes.
 - **Its `$state` judges the same row `load_data` returns.** No run field
@@ -931,11 +931,11 @@ The list document uses the referencing sequence’s prepared inputs.
 - **Only YAML is a list document.** A Markdown or JSON file that declares
   `kind: list` is read as ordinary data.
 - **Direct dispatch is refused.** `claudine sequence ./roster.yaml` reports
-  `composition.list_not_runnable` at `kind:`. An executable task targeting
+  `sequence/not-allowed` at `kind:`. An executable task targeting
   the whole file reports the same code and identifies the calling property.
 
-A list that cannot be rendered fails the run with its `dm.list.*` code,
-unchanged; Claudine adds no code of its own. The error names the list file
+A list that cannot be rendered fails the run with the underlying classification, such as
+`list/invalid-type`. The error names the list file
 and the property, such as `list[1].id` for the pointer `/list/1/id`, and
 `err.detail` carries the fields Darkmatter documents for that code (see
 [List errors](darkmatter/docs/topics/loading-data.md#list-errors)).
@@ -946,22 +946,22 @@ A `{{ … }}` slot in the list's `$state` or `$schema` that reads a file or
 URL is decided like a document `$schema` slot. Under `permissions` that
 `ask` about the read, `claudine sequence` asks you once for the whole run,
 on a terminal that can prompt. A read nobody allowed fails the run with
-`composition.schema_slot_failed`, and `err.detail.slot_code` names the
+the typed cause classification, and `err.detail.slot_code` names the
 slot's own code. A dry run never asks; it reports the list as not checked.
 The same holds when a `{{ … }}` sequence source or a `::map`/`::template`
 operator reads the list with `load_data`
 (`sequence: "{{ map(load_data('./roster.yaml'), row => row.name) }}"`):
 the read is asked about once for the run, and a read nobody allowed is
-`composition.schema_slot_failed`.
+the typed cause classification.
 
 A list or sequence-source expression that runs out of the expression
-iteration budget fails with Darkmatter's `dm.iteration.visit_limit` or
-`dm.iteration.expansion_limit`, also when a callback such as `map(…)` met
+iteration budget fails with Darkmatter's `expression/runaway` or
+`expression/runaway`, also when a callback such as `map(…)` met
 the limit.
 
 ```yaml
 blocked:
-    - when: "err.code == 'composition.schema_slot_failed' && err.detail.slot_code == 'dm.schema.slot_approval_required'"
+    - when: "(err.code == 'data/ambiguous' || err.code == 'data/invalid-option' || err.code == 'data/invalid-type' || err.code == 'data/malformed' || err.code == 'data/not-allowed' || err.code == 'data/unsupported' || err.code == 'directive/invalid-option' || err.code == 'directive/not-allowed' || err.code == 'expression/arguments/ambiguous' || err.code == 'expression/arguments/invalid-type' || err.code == 'expression/arguments/invalid-value' || err.code == 'expression/arguments/missing' || err.code == 'expression/arguments/too-many' || err.code == 'expression/invalid-type' || err.code == 'expression/malformed' || err.code == 'expression/not-allowed' || err.code == 'expression/runaway' || err.code == 'expression/unknown' || err.code == 'internal/bug' || err.code == 'list/cycle' || err.code == 'list/empty' || err.code == 'list/invalid-type' || err.code == 'list/invalid-value' || err.code == 'list/malformed' || err.code == 'list/missing' || err.code == 'list/not-allowed' || err.code == 'list/runaway' || err.code == 'list/unknown' || err.code == 'schema/conflict' || err.code == 'schema/cycle' || err.code == 'schema/empty' || err.code == 'schema/invalid-type' || err.code == 'schema/malformed' || err.code == 'schema/malformed-path' || err.code == 'schema/missing-file' || err.code == 'schema/not-allowed' || err.code == 'schema/not-approved/non-interactive' || err.code == 'schema/not-approved/rejected' || err.code == 'schema/not-readable' || err.code == 'schema/unknown' || err.code == 'transclude/malformed-path' || err.code == 'transclude/malformed-url' || err.code == 'transclude/missing-file' || err.code == 'transclude/not-approved' || err.code == 'transclude/not-approved/non-interactive' || err.code == 'transclude/not-approved/rejected' || err.code == 'transclude/not-readable' || err.code == 'transclude/not-ready') && err.detail.slot_code == 'schema/not-approved/non-interactive'"
       then:
           - say: "The roster's schema needs a file read approved; run it on a terminal."
 ```
@@ -971,7 +971,7 @@ A list is rendered before any task starts, so its failure runs the root's
 
 ```yaml
 blocked:
-    - when: "err.code == 'dm.list.requirement'"
+    - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
       then:
           - say: "The roster needs {{ err.detail.key }}; set it with --set and try again."
 ```
@@ -979,7 +979,7 @@ blocked:
 #### Reading a whole file: list, sequence document, or data
 
 A Markdown sequence can read a whole `kind: list` file as states. YAML
-executables that target the whole list report `composition.list_not_runnable`
+executables that target the whole list report `sequence/not-allowed`
 at its `kind:` key and relate the calling property. A reference with an
 offset reads the selected data without the file's list declarations.
 
@@ -1009,12 +1009,12 @@ references it, and a sequence document reads its own.
   A rendered row keeps its executable and task options (`prompt`, `with`,
   …) as values and gets no run state: `sequence_id`, `run_id`, `previous`,
   `next`, and `outputs` exist only in a run, so a `$state` that requires
-  one fails the read with `dm.list.state` and `err.detail.reason`
+  one fails the read with `list/invalid-type`, `list/invalid-value` and `err.detail.reason`
   `execution_only`.
 
 Darkmatter's [List documents](darkmatter/docs/topics/list-documents.md)
 page is the full reference for authoring a list, its rendering rules, and
-every `dm.list.*` error.
+the available error classifications.
 
 ### String list formats
 
@@ -1032,17 +1032,17 @@ A `$( … )` list's command is approved like every other shell command, after
 the root's `initialize` and before any task. When approval refuses it, the
 command does not run, no task starts, and the run exits with status 1 after
 the root's `blocked` and `finalize` stacks. The error is
-`composition.shell_approval`, the code every approval refusal has, and
+`shell/not-approved/non-interactive`, `shell/not-approved/rejected`, the code every approval refusal has, and
 `err.detail.reason` says why: `blacklisted` (the built-in blacklist refuses
 the command whatever is approved), `denied` (you declined it when asked), or
 `no_handler` (it needed approval and nothing could ask, as in a run without
-a terminal). `err.detail.property` is `sequence`, and `err.msg` names the
+a terminal). `err.detail.property` is `sequence`, and `err.message` names the
 source:
 
 ```yaml
 sequence: "$(ls -1 tasks)"
 blocked:
-  - when: "err.code == 'composition.shell_approval' && err.detail.reason == 'no_handler'"
+  - when: "(err.code == 'shell/not-approved/non-interactive' || err.code == 'shell/not-approved/rejected') && err.detail.reason == 'no_handler'"
     then:
       - say: "The task list needs approval; run the sequence from a terminal."
 ```
@@ -1145,7 +1145,7 @@ fixed order:
 3. `template:` fills each step's missing keys **in the order the template
    lists them**. A default reads the step's own fields and every default
    filled before it, so a later default can build on an earlier one.
-4. The name is checked (a blank `name` fails with `dm.list.invalid_name`),
+4. The name is checked (a blank `name` fails with `list/empty`, `list/invalid-type`, `list/missing`),
    and the generated fields (`id`, `index`, `is_first`, …) are added.
 5. `$state` validates the finished state last.
 
@@ -1173,7 +1173,7 @@ holds for an inline list and a sequence document only. A `kind: list` file
 is data, so its `$state` is judged without `sequence_id`, exactly as
 `load_data` judges it (see [list documents](#reading-a-whole-file-list-sequence-document-or-data)).
 
-A `$state` failure is `dm.list.state`. It names the step's one-based row, its
+A `$state` failure is `list/invalid-type`, `list/invalid-value`. It names the step's one-based row, its
 id, the failing property as a JSON pointer, and the file that declares the
 list:
 
@@ -1203,9 +1203,9 @@ reads, lowest precedence first:
 A key the document's schema marks `isolated` is not passed to its templates,
 exactly as it is not passed to a list document it references. A template
 runs no shell commands and calls no function with an effect: a string
-template that writes `$( … )` fails with `dm.list.template_shell` before any
+template that writes `$( … )` fails with `list/not-allowed` before any
 step is filled, a call such as `has_alias()` fails the template, and a
-template expression that fails is `dm.list.template_expression`, naming the
+template expression that fails is `expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/unknown`, naming the
 row and the template key.
 
 ```yaml
@@ -1236,7 +1236,7 @@ the error names `data.json` as you wrote it.
 
 `$state` accepts every form `$schema` does: an inline mapping, a file
 reference, a named-type import, or a union of these. A malformed or
-unloadable declaration is `dm.list.invalid_declaration`, even when the list
+unloadable declaration is `list/malformed`, `schema/cycle`, `schema/malformed`, `schema/missing-file`, `schema/unknown`, even when the list
 is empty:
 
 ```text
@@ -1244,8 +1244,8 @@ is empty:
 (/work/d.yaml at `/$state`)
 ```
 
-These `dm.list.*` codes, and the `err.detail` each carries, are the ones a
-list document reports (see [List documents](#list-documents-kind-list)).
+These classifications and their `err.detail` fields also apply to list
+documents (see [List documents](#list-documents-kind-list)).
 
 #### Each sequence owns its own declarations
 
@@ -1482,7 +1482,7 @@ command approval.
 The retired `kind: sequence` + `list:` form is **gone**. Rename `list:` to
 `sequence:` to run the steps, or set `kind: list` to read the file as a
 data list. Every route says so at the `list:` key: `claudine sequence
-./roster.yaml` and its `--dry-run` with `dm.list.invalid_root` (reason
+./roster.yaml` and its `--dry-run` with `list/invalid-type`, `list/missing`, `list/unknown` (reason
 `wrong_rows_key`), as `load_data` and `md schema validate` do, and a
 `sequence: ./roster.yaml` reference with its own wrong-structure error.
 
@@ -1734,9 +1734,9 @@ step*: recorded in the summary and routed to the enclosing container
 
 A `prompt:` task whose provider refuses to start fails with the code of that
 refusal, not a generic one: an OpenCode task with no model is
-`composition.model_required`, an interactive task with a `timeout:` is
-`composition.interactive_timeout_conflict`. The message still names the task
-(`task 'child' could not run prompt …`); `err.code`, `err.category`, and
+`agent/missing`, an interactive task with a `timeout:` is
+`session/conflict`. The message still names the task
+(`task 'child' could not run prompt …`); `err.code`, `err.type`, and
 `err.detail` are the refusal's own, so a handler can pick out one cause:
 
 ```yaml
@@ -1745,7 +1745,7 @@ sequence:
   - name: child
     prompt: child.md   # child.md sets agent: opencode
 failure:
-  - when: "err.code == 'composition.model_required'"
+  - when: "err.code == 'agent/missing'"
     then:
       - append_line: [needs-model.txt, "{{ err.detail.provider }} needs a model"]
 ```
@@ -2207,10 +2207,10 @@ Nothing runs, even with `--yolo`:
 
 | Element | In a dry run |
 |---|---|
-| `shell:` task | Not run. Reported as not checked; its command is not approved. A command the built-in blacklist refuses, exact or templated, is an error entry under the task (`composition.shell_approval`), as the real run refuses it before any task starts. |
+| `shell:` task | Not run. Reported as not checked; its command is not approved. A command the built-in blacklist refuses, exact or templated, is an error entry under the task (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`), as the real run refuses it before any task starts. |
 | `side_effect:` task | Not run. Reported as not checked; no file is written and no runtime `set` is applied. |
-| `$( … )` value, `::shell` line, `::shell-block` | Not run. Left as written in the preview, marked `[not evaluated in a dry run]`, and reported as not checked, together with anything that reads its value. A `::shell` line or lifecycle `shell` action the built-in blacklist refuses is an error entry (`composition.shell_approval`); a frontmatter `$( … )` value it refuses is reported as `dm.shell.failure`. |
-| A list built by `$( … )` | Not run, so its tasks are reported as not checked. A command the built-in blacklist refuses is an error entry at the root (`composition.shell_approval`), as the real run refuses it before any task starts. |
+| `$( … )` value, `::shell` line, `::shell-block` | Not run. Left as written in the preview, marked `[not evaluated in a dry run]`, and reported as not checked, together with anything that reads its value. A `::shell` line or lifecycle `shell` action the built-in blacklist refuses is an error entry (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`); a frontmatter `$( … )` value it refuses is reported as `shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`. |
+| A list built by `$( … )` | Not run, so its tasks are reported as not checked. A command the built-in blacklist refuses is an error entry at the root (`shell/not-approved/non-interactive`, `shell/not-approved/rejected`), as the real run refuses it before any task starts. |
 | `loop:` | No pass runs and no gate, condition, or action is evaluated. The pre-run probe of a looping root binds no `loop`, so there `loop.count` reads as `null` and `loop.count + 1` is the error the real run stops at. |
 | Task `when:` | Not evaluated; the task is checked as if it runs. |
 | Inline container `$schema` | Its syntax is checked; the values it judges at its turn are not, and it is reported as not checked. The root's and referenced documents' `$schema`, every `$state`, and missing inputs are judged as in a live run. |
@@ -2218,7 +2218,7 @@ Nothing runs, even with `--yolo`:
 | Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). A schema check of a property the root's `initialize` assigns is `not checked` even when the value held before that stack passes. |
 | `prep` | Targets do not run. |
 | Remote `::file` or `::code` | Fetched when the configured `network` permission allows the host, with nothing cached; a denied host is the same refusal a real run reports. |
-| Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error entry under the task (`composition.provider_tail_mismatch`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
+| Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error entry under the task (`agent/unsupported`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
 | Provider | Chosen by the same rules as a real run, and never launched. The finding lists each source it read; see [claudine sequence — Choosing providers](claudine/docs/cli/sequence.md#choosing-providers). |
 | Launch environment | `env.AGENT` and `ctx.agent` name the chosen provider. `ctx.model` names the predicted model or displays `default`. The preview supplies `env.MODEL` for a predicted model from Tiers 1–5 and `env.YOLO` for `--yolo`. These bindings are available in passes whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
 | Files | Nothing is written: no configuration, cache, approval record, or `inline-compose` write-back. |
@@ -2499,8 +2499,8 @@ unchecked, so the exit status `2` never comes from a verdict on it:
 
 | Pass | What it composes | State it reads | Example it refuses |
 |---|---|---|---|
-| Shell approval discovery | every `prompt:` task's document: its frontmatter values, `::shell` directives, and the inline `prompt` | no `seq`, `loop`, or `group` yet: each reads as `null` | `ready: "{{ length(seq.outputs) > 0 ? 'yes' : 'no' }}"`: `length` of `null` (`dm.expression.evaluation_failure`) |
-| The pre-run probe of each root step | the invocation document, for every root step: its body (or its inline `prompt`), `prologue:`, and `epilogue:`; a step that names its own executable accepts an empty body | the step's position, no outputs yet, the root `initialize` writes, and nothing a task writes; no `loop`, so `loop.*` reads as `null` | a body wholly guarded by `::block when="length(seq.outputs) > 0"`, or by a key a prompt task's `success` writes: the empty body (`dm.compose.empty_body`) |
+| Shell approval discovery | every `prompt:` task's document: its frontmatter values, `::shell` directives, and the inline `prompt` | no `seq`, `loop`, or `group` yet: each reads as `null` | `ready: "{{ length(seq.outputs) > 0 ? 'yes' : 'no' }}"`: `length` of `null` (`expression/arguments/invalid-value`, `expression/invalid-type`, `expression/malformed`, `expression/not-allowed`, `expression/unknown`) |
+| The pre-run probe of each root step | the invocation document, for every root step: its body (or its inline `prompt`), `prologue:`, and `epilogue:`; a step that names its own executable accepts an empty body | the step's position, no outputs yet, the root `initialize` writes, and nothing a task writes; no `loop`, so `loop.*` reads as `null` | a body wholly guarded by `::block when="length(seq.outputs) > 0"`, or by a key a prompt task's `success` writes: the empty body (`body/empty`) |
 
 The probe composes the invocation document even when every task names its
 own `prompt:`, so what it proves there is an error entry under the document,
@@ -2584,7 +2584,7 @@ built from a value it does not evaluate as composition will is refused
 whatever that value turns out to be: a shell probe (`has_alias(…)`), a
 lazy `current.*` read, a frontmatter `$( … )` value, or a frontmatter
 value that reads one. The dry run reports that refusal as the run's error
-(`dm.shell.failure`, "dynamic command shape"), for a `prompt:` task, a root
+(`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`, "dynamic command shape"), for a `prompt:` task, a root
 step composing the root's body, and the probe at every other step's
 position alike. The refusal is about the shape, not what the composition
 evaluates, so a `{{ 10 / divisor }}` beside it is still composed and

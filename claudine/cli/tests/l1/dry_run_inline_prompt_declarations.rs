@@ -56,9 +56,9 @@ fn problems(report: &Value) -> Vec<&Value> {
 }
 
 fn located(row: &Value, file: &str, line: Option<u64>, column: Option<u64>) {
-    assert_eq!(row["source"]["file"].as_str().and_then(|path| Path::new(path).file_name()).and_then(|name| name.to_str()), Some(file), "{row}");
-    assert_eq!(row["source"]["line"].as_u64(), line, "{row}");
-    assert_eq!(row["source"]["column"].as_u64(), column, "{row}");
+    assert_eq!(row["location"]["file"].as_str().and_then(|path| Path::new(path).file_name()).and_then(|name| name.to_str()), Some(file), "{row}");
+    assert_eq!(row["location"]["line"].as_u64(), line, "{row}");
+    assert_eq!(row["location"]["column"].as_u64(), column, "{row}");
 }
 
 fn type_refusal(report: &Value, file: &str, line: u64, actual: &str) {
@@ -66,12 +66,12 @@ fn type_refusal(report: &Value, file: &str, line: u64, actual: &str) {
     assert_eq!(rows.len(), 1, "{report:#}");
     let row = rows[0];
     assert_eq!(row["severity"], "error", "{row}");
-    assert_eq!(row["code"], "dm.schema.type_mismatch", "{row}");
-    assert_eq!(row["expected_type"], "string", "{row}");
-    assert_eq!(row["actual_type"], actual, "{row}");
-    assert!(row["message"].as_str().unwrap().contains(&format!("`prompt` must be a string, got {actual}")), "{row}");
+    assert_eq!(row["code"], "parameters/invalid-type", "{row}");
+    assert_eq!(row["detail"]["expected_type"], "string", "{row}");
+    assert_eq!(row["detail"]["actual_type"], actual, "{row}");
+    assert!(row["detail"]["reason"].as_str().unwrap().contains(&format!("`prompt` must be a string, got {actual}")), "{row}");
     located(row, file, Some(line), Some(9));
-    assert_eq!(row["hint"], format!("write a string such as `{REPAIR}`"), "{row}");
+    assert_eq!(row["detail"]["hint"], format!("write a string such as `{REPAIR}`"), "{row}");
 }
 
 fn live_refused(fixture: &CliProcessFixture, command: &str, file: &str, message: &str) {
@@ -126,10 +126,10 @@ fn live_preflight_gives_a_bodyless_root_the_string_edit(#[case] file: &str, #[ca
 }
 
 #[rstest]
-#[case::formal_yaml("root.yaml", "", "composition.no_executable", "a YAML file has no body")]
-#[case::formal_yaml_null("root.yaml", "prompt: null\n", "composition.no_executable", "a YAML file has no body")]
-#[case::bodyless_markdown("root.md", "", "composition.markdown_sequence_without_action", "declares no prompt source")]
-#[case::bodyless_markdown_null("root.md", "prompt: null\n", "composition.markdown_sequence_without_action", "declares no prompt source")]
+#[case::formal_yaml("root.yaml", "", "sequence/missing", "a YAML file has no body")]
+#[case::formal_yaml_null("root.yaml", "prompt: null\n", "sequence/missing", "a YAML file has no body")]
+#[case::bodyless_markdown("root.md", "", "sequence/missing", "declares no prompt source")]
+#[case::bodyless_markdown_null("root.md", "prompt: null\n", "sequence/missing", "declares no prompt source")]
 fn a_bodyless_root_still_needs_an_action(#[case] file: &str, #[case] declaration: &str, #[case] code: &str, #[case] cause: &str) {
     let fixture = fixture(file, &bodyless_sequence(file, declaration));
     let report = dry(&fixture, "sequence", file, &[], 2);
@@ -198,7 +198,7 @@ fn sequence_prompt_refusal_keeps_the_live_lifecycle_code() {
     )));
     live_refused(&fixture, "sequence", "root.md", "frontmatter `prompt` must be a string, got array");
     let cause = fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
-    assert_eq!(cause.trim(), "composition.failed");
+    assert_eq!(cause.trim(), "parameters/invalid-type");
 }
 
 macro_rules! inline_type {
@@ -224,9 +224,21 @@ fn direct_inline_wrong_type_preserves_an_independent_schema_problem() {
     let report = dry(&fixture, "inline-compose", "doc.md", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
-    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("`prompt` must be a string, got array")), "{report:#}");
-    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("many") && row["source"]["line"] == 4), "{report:#}");
+    assert!(rows.iter().any(|row| row["detail"]["reason"].as_str().unwrap().contains("`prompt` must be a string, got array")), "{report:#}");
+    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("many") && row["location"]["line"] == 4), "{report:#}");
     assert!(rows.iter().all(|row| row["severity"] == "error"), "{report:#}");
+}
+
+#[test]
+fn schema_aggregate_events_locate_literal_input_keys_beside_prompt_refusal() {
+    let text = markdown("prompt: [review]\ncount: {bad: 4}\ncount.bad: many\n$schema: {prompt: string, 'count.bad': 'number(required)'}\n");
+    let fixture = fixture("doc.md", &text);
+    let report = dry(&fixture, "inline-compose", "doc.md", &[], 2);
+    let rows = problems(&report);
+    assert_eq!(rows.len(), 2, "{report:#}");
+    let input = rows.iter().find(|row| row["detail"]["property"] == "/count.bad").unwrap();
+    assert_eq!(input["code"], "parameters/invalid-type");
+    assert_eq!(input["location"]["line"], 5, "{report:#}");
 }
 
 #[test]
@@ -235,8 +247,8 @@ fn direct_inline_wrong_type_preserves_an_independent_section_refusal() {
     let report = dry(&fixture, "inline-compose", "doc.md", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
-    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("`prompt` must be a string, got array")), "{report:#}");
-    assert!(rows.iter().any(|row| row["code"] == "dm.reference.missing_transclusion" && row["source"]["line"] == 4), "{report:#}");
+    assert!(rows.iter().any(|row| row["detail"]["reason"].as_str().unwrap().contains("`prompt` must be a string, got array")), "{report:#}");
+    assert!(rows.iter().any(|row| row["code"] == "transclude/missing-file" && row["location"]["line"] == 4), "{report:#}");
 }
 
 #[test]
@@ -245,7 +257,8 @@ fn sequence_root_string_dropped_by_a_local_schema_uses_the_chained_body() {
     let report = dry(&fixture, "sequence", "root.md", &[], 1);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
-    assert_eq!(rows[0]["code"], "composition.optional_dropped", "{report:#}");
+    assert_eq!(rows[0]["code"], "parameters/invalid-value", "{report:#}");
+    assert_eq!(rows[0]["detail"]["consequence"], "dropped", "{report:#}");
     assert!(report["diagnostics"].as_array().unwrap().iter().any(|row| row["message"].as_str().unwrap().contains("so it composes the body")), "{report:#}");
     let live = run(&fixture, "sequence", "root.md", &["--silent"]);
     assert_eq!(live.status.code(), Some(0), "{live:?}");
@@ -259,10 +272,10 @@ fn direct_inline_missing_names_its_file_without_inventing_a_position() {
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
     let row = rows[0];
-    assert_eq!(row["code"], "dm.schema.missing_required", "{row}");
-    assert!(row["message"].as_str().unwrap().contains("missing a `prompt` property"), "{row}");
+    assert_eq!(row["code"], "parameters/missing", "{row}");
+    assert!(row["detail"]["reason"].as_str().unwrap().contains("missing a `prompt` property"), "{row}");
     located(row, "doc.md", None, None);
-    assert!(row["hint"].as_str().is_some_and(|hint| hint.contains("prompt:") && hint.contains("prompt=")), "{row}");
+    assert!(row["detail"]["hint"].as_str().is_some_and(|hint| hint.contains("prompt:") && hint.contains("prompt=")), "{row}");
 }
 
 #[test]
@@ -287,11 +300,11 @@ fn direct_inline_sequence_mismatch_takes_priority_over_prompt_type() {
     let report = dry(&fixture, "inline-compose", "doc.md", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
-    assert_eq!(rows[0]["code"], "composition.inline_sequence_mismatch", "{report:#}");
+    assert_eq!(rows[0]["code"], "command/invalid-value", "{report:#}");
     assert!(rows[0]["message"].as_str().unwrap().contains("configured as a sequence"), "{report:#}");
-    assert!(rows[0]["hint"].as_str().is_some_and(|hint| hint.contains("claudine sequence")), "{report:#}");
+    assert!(rows[0]["detail"]["hint"].as_str().is_some_and(|hint| hint.contains("claudine sequence")), "{report:#}");
     located(rows[0], "doc.md", Some(4), Some(11));
-    live_refused(&fixture, "inline-compose", "doc.md", "■ Error (composition.inline_sequence_mismatch)");
+    live_refused(&fixture, "inline-compose", "doc.md", "(command/invalid-value)");
 }
 
 #[test]
@@ -353,7 +366,7 @@ fn referenced_prompt_array_keeps_its_located_schema_verdict() {
     let report = dry(&fixture, "sequence", "root.yaml", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
-    assert_eq!(rows[0]["code"], "composition.schema_validation", "{report:#}");
+    assert_eq!(rows[0]["code"], "parameters/invalid-type", "{report:#}");
     located(rows[0], "child.md", Some(3), Some(9));
 }
 
@@ -364,6 +377,6 @@ fn nested_body_array_keeps_its_located_schema_verdict() {
     let report = dry(&fixture, "sequence", "root.yaml", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
-    assert_eq!(rows[0]["code"], "composition.schema_validation", "{report:#}");
+    assert_eq!(rows[0]["code"], "parameters/invalid-type", "{report:#}");
     located(rows[0], "child.md", Some(3), Some(9));
 }

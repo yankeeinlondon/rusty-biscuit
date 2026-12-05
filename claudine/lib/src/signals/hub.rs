@@ -140,6 +140,12 @@ impl SignalHub {
         self.lock().sink.emit(event, source);
     }
 
+    /// Reuse the classified occurrence captured when a matching signal was observed.
+    pub fn event_occurrence(&self, event: &SignalEvent) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
+        self.lock().sink.signals().iter().rev().find(|signal| &signal.event == event)
+            .and_then(|signal| signal.event_attachment.occurrence().cloned())
+    }
+
     /// The `resolved` ids of every [`SignalEvent::ModelResolved`]
     /// currently in the sink, without draining.
     ///
@@ -207,6 +213,18 @@ mod tests {
             retry_after: None,
             message: Some(message.to_string()),
         }
+    }
+
+    #[test]
+    fn live_and_final_readers_share_the_signal_occurrence() {
+        let hub = SignalHub::without_table();
+        let event = SignalEvent::Interrupted { message: Some("interrupted".into()) };
+        hub.emit_bespoke(event.clone(), SignalSource::Stream);
+        let live = hub.event_occurrence(&event).expect("the observed signal is classified").finished();
+        let final_signal = hub.drain().pop().expect("one observation");
+        assert!(std::sync::Arc::ptr_eq(&live, &final_signal.user_event().unwrap()));
+        assert_eq!(live.facts().classification.as_str(), "session/interrupted");
+        assert!(hub.event_occurrence(&event).is_none(), "draining removes only the hub's reference");
     }
 
     #[test]

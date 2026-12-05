@@ -6,11 +6,15 @@ expression: "normalize(&stderr, &fixture)"
 Sequence preflight found 1 error and 0 warnings; no task ran
 
 task step-1 (sequence[0])
-  ■ Error (composition.failed)
+  ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃ A required sequence declaration, name, or executable is missing.
+  ┃
   ┃ step 1 is missing its required `name` property
+  ┃
+  ┃ Supply the indicated key before running the sequence.
+  ┃
+  ┃ Add a `name:` to the step.
   ┃
   ┃ seq.yaml:3:5
   ┃ 3 │   - prompt: ./plan.md
   ┃   │     ^
-  ┃
-  ┃ hint: Add a `name:` to the step.

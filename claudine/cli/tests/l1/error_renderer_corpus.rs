@@ -150,7 +150,7 @@ fn join_aliased_paragraphs(text: &str) -> String {
 /// `stderr` as a snapshot holds it: LF line endings, the fixture's temporary
 /// paths written as placeholders with `/` separators.
 fn normalize(stderr: &str, fixture: &CliProcessFixture) -> String {
-    let replaced = replace_aliases(&stderr.replace("\r\n", "\n"), &aliases(fixture));
+    let replaced = crate::common::stable_entry_times(&replace_aliases(&stderr.replace("\r\n", "\n"), &aliases(fixture)));
     join_aliased_paragraphs(&replaced)
         .replace("[ROOT]/cwd\\\\", "[ROOT]/cwd/")
         .replace("[ROOT]/cwd\\", "[ROOT]/cwd/")
@@ -200,10 +200,10 @@ fn visible_entries(stderr: &str) -> String {
     let mut inside = false;
     for line in stderr.lines() {
         let trimmed = line.trim_start();
-        if trimmed.starts_with("■ Error (") || trimmed.starts_with("■ Warning (") || trimmed.starts_with("■ Info (") {
+        if trimmed.starts_with("■ Error") || trimmed.starts_with("■ Warning") || trimmed.starts_with("■ Info") {
             inside = true;
             lines.push(line);
-        } else if inside && (trimmed.starts_with('┃') || trimmed.is_empty()) {
+        } else if inside && (trimmed.starts_with('┃') || trimmed.is_empty() || crate::common::stable_entry_times(trimmed) == "[TIME]") {
             lines.push(line);
         } else {
             inside = false;
@@ -225,17 +225,25 @@ fn parity(records: &[Value], stderr: &str) {
     for row in records {
         let code = row["code"].as_str().unwrap();
         let severity = row["severity"].as_str().unwrap();
-        let label = match severity { "warning" => "Warning", "error" => "Error", "info" => "Info", _ => panic!("{row:#}") };
-        let heading = format!("■ {label} ({code})");
+        let label = match severity { "warn" | "warning" => "Warning", "error" => "Error", "info" => "Info", _ => panic!("{row:#}") };
+        let heading = match row["title"].as_str() {
+            Some(title) => format!("■ {label}: {title} ({code})"),
+            None => format!("■ {label} ({code})"),
+        };
         let at = rest.find(&heading).unwrap_or_else(|| panic!("missing {heading}: {stderr}"));
         rest = &rest[at + heading.len()..];
-        assert!(body.contains(&compact(row["message"].as_str().unwrap())), "{row:#}\n{stderr}");
+        let message = darkmatter::markdown::Markdown::from(row["message"].as_str().unwrap())
+            .as_terminal(darkmatter::markdown::output::TerminalOptions::default().with_output_options(
+                &renderable::OutputOptions::new(renderable::Width::Unlimited, renderable::TerminalProfile::plain()),
+            )).expect("finished event Markdown renders passively");
+        assert!(body.contains(&compact(&message)), "{row:#}\n{stderr}");
         assert!(row.get("display").is_none(), "display metadata never enters JSON");
-        if let Some(file) = row["source"]["file"].as_str() {
+        let source = row.get("location").unwrap_or(&row["source"]);
+        if let Some(file) = source["file"].as_str() {
             let filename = file.rsplit(['/', '\\']).next().unwrap();
             let mut location = filename.to_string();
-            if let Some(line) = row["source"]["line"].as_u64() { location.push_str(&format!(":{line}")); }
-            if let Some(column) = row["source"]["column"].as_u64() { location.push_str(&format!(":{column}")); }
+            if let Some(line) = source["line"].as_u64() { location.push_str(&format!(":{line}")); }
+            if let Some(column) = source["column"].as_u64() { location.push_str(&format!(":{column}")); }
             assert!(body.contains(&compact(&location)), "{row:#}\n{stderr}");
         }
         if let Some(hint) = row["hint"].as_str() {
@@ -248,7 +256,7 @@ fn normalized_value(value: &Value, fixture: &CliProcessFixture) -> Value {
     match value {
         Value::String(value) => Value::String(normalize_field(value, fixture)),
         Value::Array(values) => Value::Array(values.iter().map(|value| normalized_value(value, fixture)).collect()),
-        Value::Object(values) => Value::Object(values.iter().map(|(key, value)| (key.clone(), normalized_value(value, fixture))).collect()),
+        Value::Object(values) => Value::Object(values.iter().map(|(key, value)| (key.clone(), if key == "at" { Value::String("[TIME]".into()) } else { normalized_value(value, fixture) })).collect()),
         value => value.clone(),
     }
 }
@@ -283,7 +291,8 @@ fn assert_case(case: &str, files: &[(&str, &str)], expected_code: &str, succeeds
     }
     let envelope: Value = serde_json::from_slice(&machine.stdout).unwrap();
     let records = envelope["diagnostics"].as_array().unwrap();
-    assert!(records.iter().any(|row| row["code"] == expected_code), "{envelope:#}");
+    assert!(records.iter().any(|row| row["code"] == expected_code || darkmatter::user_events::migration::replacement(expected_code)
+        .is_some_and(|mapping| mapping.classifications.iter().any(|code| row["code"] == *code))), "{envelope:#}");
     parity(records, &text(&human.stderr));
     let live_entries = live.as_ref().map(|output| visible_entries(&text(&output.stderr))).unwrap_or_default();
     assert!(!live_entries.contains('\x1b'), "plain document entries: {live_entries}");
@@ -295,11 +304,11 @@ fn assert_case(case: &str, files: &[(&str, &str)], expected_code: &str, succeeds
     if case == "02-expression-parse-error" {
         let typed: Value = serde_json::from_str(typed.as_deref().expect("typed failure snapshot")).unwrap();
         assert_eq!(typed["code"], "composition.expression_invalid", "the lifecycle selector retains its existing code");
-        assert_eq!(records[0]["code"], "dm.expression.parse_failure");
+        assert_eq!(records[0]["code"], "expression/malformed");
         let real_entry = normalize(&live_entries, &fixture);
         let dry_entry = normalize(&visible_entries(&text(&human.stderr)), &fixture);
-        assert_eq!(real_entry.lines().map(str::trim_start).collect::<Vec<_>>(),
-            dry_entry.lines().map(str::trim_start).collect::<Vec<_>>(), "same facts draw the same entry");
+        assert_eq!(real_entry.lines().map(compact).collect::<Vec<_>>(),
+            dry_entry.lines().map(compact).collect::<Vec<_>>(), "same facts draw the same entry");
         insta::assert_snapshot!("shared_fact_typed_snapshot", serde_json::to_string_pretty(&normalized_value(&typed, &fixture)).unwrap());
     }
     if case == "10-sequence-missing-prompt" {
@@ -318,8 +327,9 @@ fn assert_sequence_live(case: &str, files: &[(&str, &str)], expected_code: &str)
     assert!(!fixture.audio_spool().exists());
     let entries = visible_entries(&stderr);
     assert!(!entries.contains('\x1b'));
-    assert_eq!(entries.matches("■ Error (").count(), 1, "{stderr}");
-    assert!(entries.contains(&format!("■ Error ({expected_code})")), "{stderr}");
+    assert_eq!(entries.matches("■ Error").count(), 1, "{stderr}");
+    let replacements = darkmatter::user_events::migration::replacement(expected_code).unwrap();
+    assert!(replacements.classifications.iter().any(|code| entries.contains(&format!("({code})"))), "{stderr}");
     if case == "10-sequence-missing-prompt" {
         assert!(stderr.contains("task build (sequence[1])"), "{stderr}");
         assert!(!stderr.contains("not checked:"), "real preflight retains only errors and warnings: {stderr}");
@@ -331,7 +341,7 @@ fn assert_sequence_live(case: &str, files: &[(&str, &str)], expected_code: &str)
 #[test]
 fn corpus_01_undeclared_property() {
     assert_case("01-undeclared-property", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/01-undeclared-property/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/01-undeclared-property/doc.md")),
     ], "dm.expression.undeclared_property", true);
 }
 
@@ -345,30 +355,30 @@ fn undeclared_property_dry_run_json_preserves_the_published_escapes() {
     let envelope: Value = serde_json::from_slice(&machine.stdout).unwrap();
     let diagnostics = envelope["diagnostics"].as_array().unwrap();
     let [warning] = diagnostics.as_slice() else { panic!("{envelope:#}") };
-    assert_eq!(warning["code"], "dm.expression.undeclared_property", "{warning:#}");
+    assert_eq!(warning["code"], "interpolate/undefined-untyped", "{warning:#}");
     let message = warning["message"].as_str().unwrap();
-    assert!(
-        message.ends_with(r"doc\_under.md:3 (frontmatter key 'name\_key') is an undeclared document property (unknown type; `null` unless supplied at runtime)"),
-        "{message}",
-    );
+    assert!(message.contains("no value at run time"), "{message}");
+    assert_eq!(warning["detail"]["name"], "nmae");
+    assert_eq!(warning["location"]["line"], 3);
+    assert_eq!(warning["detail"]["site"], "interpolation");
 }
 
 #[test]
 fn corpus_02_expression_parse_error() {
     assert_case("02-expression-parse-error", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/02-expression-parse-error/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/02-expression-parse-error/doc.md")),
     ], "dm.expression.parse_failure", false);
 }
 
 #[test]
 fn inline_warning_keeps_the_entry_launch_and_preview_contract() {
-    let source = include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/13-inline-undeclared-property/doc.md");
+    let source = include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/13-inline-undeclared-property/doc.md");
     let fixture = fixture(&[("doc.md", source)]);
     let live = invoke(&fixture, "inline-compose", "doc.md", &[]);
     let stderr = text(&live.stderr);
     assert_eq!(live.status.code(), Some(1), "the fake provider leaves the body unchanged: {stderr}");
     assert_eq!(launches(&fixture), 1, "the warning permits dispatch");
-    assert_eq!(stderr.matches("■ Warning (dm.expression.undeclared_property)").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)").count(), 1, "{stderr}");
     assert!(compact(&stderr).contains("doc.md:4"), "{stderr}");
     assert_eq!(fs::read_to_string(fixture.cwd().join("doc.md")).unwrap(), source);
 
@@ -380,9 +390,9 @@ fn inline_warning_keeps_the_entry_launch_and_preview_contract() {
     let envelope: Value = serde_json::from_slice(&machine.stdout).unwrap();
     let records = envelope["diagnostics"].as_array().unwrap();
     let [warning] = records.as_slice() else { panic!("{envelope:#}") };
-    assert_eq!(warning["code"], "dm.expression.undeclared_property");
-    assert_eq!(warning["severity"], "warning");
-    assert_eq!(warning["source"]["line"], 4);
+    assert_eq!(warning["code"], "interpolate/undefined-untyped");
+    assert_eq!(warning["severity"], "warn");
+    assert_eq!(warning["location"]["line"], 4);
     parity(records, &text(&human.stderr));
     let preview = text(&human.stdout);
     let sent = fs::read_to_string(fixture.cwd().join("launches/launch-1.txt")).unwrap();
@@ -396,73 +406,73 @@ fn inline_warning_keeps_the_entry_launch_and_preview_contract() {
 #[test]
 fn corpus_03_missing_file_transclusion() {
     assert_case("03-missing-file-transclusion", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/03-missing-file-transclusion/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/03-missing-file-transclusion/doc.md")),
     ], "dm.reference.missing_transclusion", false);
 }
 
 #[test]
 fn corpus_04_missing_prologue() {
     assert_case("04-missing-prologue", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/04-missing-prologue/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/04-missing-prologue/doc.md")),
     ], "dm.reference.missing_transclusion", false);
 }
 
 #[test]
 fn corpus_05_frontmatter_yaml_syntax() {
     assert_case("05-frontmatter-yaml-syntax", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/05-frontmatter-yaml-syntax/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/05-frontmatter-yaml-syntax/doc.md")),
     ], "dm.frontmatter.yaml_parse", false);
 }
 
 #[test]
 fn corpus_06_unterminated_block() {
     assert_case("06-unterminated-block", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/06-unterminated-block/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/06-unterminated-block/doc.md")),
     ], "dm.directive.parse_failure", false);
 }
 
 #[test]
 fn corpus_07_invalid_block_condition() {
     assert_case("07-invalid-block-condition", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/07-invalid-block-condition/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/07-invalid-block-condition/doc.md")),
     ], "dm.expression.parse_failure", false);
 }
 
 #[test]
 fn corpus_08_required_input_missing() {
     assert_case("08-required-input-missing", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/08-required-input-missing/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/08-required-input-missing/doc.md")),
     ], "composition.missing_properties", false);
 }
 
 #[test]
 fn corpus_09_schema_type_mismatch() {
     assert_case("09-schema-type-mismatch", &[
-        ("doc.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/09-schema-type-mismatch/doc.md")),
+        ("doc.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/09-schema-type-mismatch/doc.md")),
     ], "composition.optional_dropped", true);
 }
 
 #[test]
 fn corpus_10_sequence_missing_prompt() {
     assert_case("10-sequence-missing-prompt", &[
-        ("seq.yaml", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/10-sequence-missing-prompt/seq.yaml")),
-        ("plan.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/10-sequence-missing-prompt/plan.md")),
+        ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/10-sequence-missing-prompt/seq.yaml")),
+        ("plan.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/10-sequence-missing-prompt/plan.md")),
     ], "dm.reference.missing_document", false);
 }
 
 #[test]
 fn corpus_11_sequence_with_key_typo() {
     assert_case("11-sequence-with-key-typo", &[
-        ("seq.yaml", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/11-sequence-with-key-typo/seq.yaml")),
-        ("write.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/11-sequence-with-key-typo/write.md")),
+        ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/seq.yaml")),
+        ("write.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/write.md")),
     ], "composition.missing_properties", false);
 }
 
 #[test]
 fn corpus_12_sequence_step_missing_name() {
     assert_case("12-sequence-step-missing-name", &[
-        ("seq.yaml", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/12-sequence-step-missing-name/seq.yaml")),
-        ("plan.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/12-sequence-step-missing-name/plan.md")),
+        ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/12-sequence-step-missing-name/seq.yaml")),
+        ("plan.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/12-sequence-step-missing-name/plan.md")),
     ], "composition.failed", false);
 }
 
@@ -477,23 +487,23 @@ fn normalization_joins_wrapped_paths_without_changing_source_lines() {
 #[test]
 fn corpus_10_sequence_missing_prompt_live() {
     assert_sequence_live("10-sequence-missing-prompt", &[
-        ("seq.yaml", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/10-sequence-missing-prompt/seq.yaml")),
-        ("plan.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/10-sequence-missing-prompt/plan.md")),
+        ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/10-sequence-missing-prompt/seq.yaml")),
+        ("plan.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/10-sequence-missing-prompt/plan.md")),
     ], "dm.reference.missing_document");
 }
 
 #[test]
 fn corpus_11_sequence_with_key_typo_live() {
     assert_sequence_live("11-sequence-with-key-typo", &[
-        ("seq.yaml", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/11-sequence-with-key-typo/seq.yaml")),
-        ("write.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/11-sequence-with-key-typo/write.md")),
+        ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/seq.yaml")),
+        ("write.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/11-sequence-with-key-typo/write.md")),
     ], "dm.schema.missing_required");
 }
 
 #[test]
 fn corpus_12_sequence_step_missing_name_live() {
     assert_sequence_live("12-sequence-step-missing-name", &[
-        ("seq.yaml", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/12-sequence-step-missing-name/seq.yaml")),
-        ("plan.md", include_str!("../../../../darkmatter/features/2026-11-30-one-error-renderer/corpus/12-sequence-step-missing-name/plan.md")),
+        ("seq.yaml", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/12-sequence-step-missing-name/seq.yaml")),
+        ("plan.md", include_str!("../../../../darkmatter/lib/tests/fixtures/error_renderer_corpus/12-sequence-step-missing-name/plan.md")),
     ], "composition.failed");
 }

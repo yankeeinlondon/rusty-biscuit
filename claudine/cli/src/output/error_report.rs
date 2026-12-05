@@ -1,52 +1,15 @@
-use biscuit_terminal::components::compose::Compose;
-use biscuit_terminal::components::list::UnorderedList;
-use biscuit_terminal::components::prose::{LineBreaks, Prose};
 use biscuit_terminal::components::renderable::TerminalRenderable;
-use biscuit_terminal::components::status::{Status, StatusState};
-use biscuit_terminal::prelude::StatusBlock;
 use biscuit_terminal::terminal::Terminal;
-use biscuit_terminal::utils::color::{Color, Tailwind};
-use biscuit_terminal::utils::layout::{Length, TargetValue};
-use claudine::provider::Provider;
-
 use claudine::composition::ProviderTail;
 use claudine::harness::ProcessTermination;
+use claudine::provider::Provider;
 use claudine::secrets::Redactor;
-use claudine::stream::semantic::SemanticErrorKind;
+use darkmatter::user_events::catalog::EventOccurrence;
 
 use crate::commands::wrap::profile::ModelSource;
 use crate::commands::wrap::provider_tail_report::{tail_names_switch, tail_redactor, tail_summary};
 use crate::log;
 use crate::output::native_exit::NativeExit;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum AgentErrorCategory {
-    Configuration,
-    AgentNative,
-    ApiRemote,
-    Interrupted,
-}
-
-impl From<SemanticErrorKind> for AgentErrorCategory {
-    fn from(kind: SemanticErrorKind) -> Self {
-        match kind {
-            SemanticErrorKind::Configuration => AgentErrorCategory::Configuration,
-            SemanticErrorKind::AgentNative => AgentErrorCategory::AgentNative,
-            SemanticErrorKind::ApiRemote => AgentErrorCategory::ApiRemote,
-            SemanticErrorKind::Interrupted => AgentErrorCategory::Interrupted,
-            // Unknown maps to AgentNative since it has the broadest "something
-            // went wrong with the agent" framing without overclaiming a
-            // specific upstream cause.
-            SemanticErrorKind::Unknown => AgentErrorCategory::AgentNative,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SuggestionStyle {
-    BareList,
-    DidYouMean,
-}
 
 /// Typed cause distilled from a provider's native (non-stream) process exit.
 ///
@@ -237,325 +200,58 @@ fn classification_attributes_to_tail(
 pub(crate) struct NativeExitReport {
     pub(crate) report: AgentErrorReport,
     pub(crate) correlated: bool,
+    pub(crate) classified: bool,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct AgentErrorReport {
     pub(crate) event: darkmatter::user_events::catalog::EventAttachment,
-    pub(crate) provider: Provider,
-    pub(crate) exit_code: i32,
-    pub(crate) category: AgentErrorCategory,
-    pub(crate) summary: String,
-    pub(crate) body_list: Option<Vec<String>>,
-    pub(crate) footer: Option<String>,
-    pub(crate) detail: Option<String>,
-    pub(crate) hint: Option<String>,
-    pub(crate) suggestions: Option<Vec<String>>,
-    pub(crate) suggestion_style: SuggestionStyle,
-    #[allow(dead_code)]
-    pub(crate) location: Option<String>,
 }
 
 impl AgentErrorReport {
-    /// Build the report for a provider's terminal native failure.
-    ///
-    /// Both launch paths call this exactly once per terminal failure. The
-    /// report correlates the failure with `tail` only when the tail is
-    /// non-empty, the exit failed, the classifier found an argument
-    /// rejection, and any switch the rejection names belongs to the tail; a
-    /// rejection naming one of Claudine's own injected switches stays a
-    /// generic native error. Every other exit keeps its cause's category and
-    /// remediation.
-    ///
-    /// Provider text in the report is masked with [`tail_redactor`] (shared
-    /// secret recognizer plus echoes of the tail's sensitive values) and
-    /// escaped for the terminal. A line from a stream the user already saw
-    /// is never repeated.
-    pub(crate) fn for_native_exit(
-        provider: Provider,
-        exit: &NativeExit,
-        tail: &ProviderTail,
-        model_source: Option<&ModelSource>,
-    ) -> NativeExitReport {
+    /// Capture native exit classification, redacted evidence, and forwarded-argument attribution once.
+    pub(crate) fn for_native_exit(provider: Provider, exit: &NativeExit, tail: &ProviderTail, model_source: Option<&ModelSource>) -> NativeExitReport {
         let classification = classify_native_exit(exit);
         let redactor = tail_redactor(tail);
-        let correlated = classification
-            .as_ref()
-            .filter(|classified| classification_attributes_to_tail(exit, tail, classified));
-        // A matched line the user already saw, streamed live or as the
-        // failure headline, is not repeated.
-        let line_shown = |classification: &NativeClassification| {
-            classification.line_shown
-                || classification.line.as_deref().is_some_and(|line| {
-                    let masked = redactor.redact(line.trim()).to_string();
-                    exit.shown_headline
-                        .as_deref()
-                        .is_some_and(|headline| !masked.is_empty() && headline.contains(&masked))
-                })
-        };
-        let excerpt = |classification: &NativeClassification| {
-            classification
-                .line
-                .as_deref()
-                .filter(|_| !line_shown(classification))
-                .map(|line| display_safe(&redactor, line))
-        };
-        if let Some(classified) = correlated {
-            let provider_name = crate::output::capitalize_provider(provider);
-            let shown_note = if line_shown(classified) {
-                " Its own message is shown above."
-            } else {
-                ""
-            };
-            let report = Self {
-                event: native_occurrence(provider, exit, Some(classified), &redactor).into(),
-                provider,
-                exit_code: exit.exit_code,
-                category: AgentErrorCategory::AgentNative,
-                summary: format!(
-                    "{provider_name} rejected its arguments. This was likely caused by the \
-                     forwarded arguments: {}.",
-                    tail_summary(tail).phrase()
-                ),
-                body_list: None,
-                footer: None,
-                detail: excerpt(classified),
-                hint: Some(format!(
-                    "Check {provider_name}'s usage for the forwarded arguments.{shown_note}"
-                )),
-                suggestions: None,
-                suggestion_style: SuggestionStyle::DidYouMean,
-                location: None,
-            };
-            return NativeExitReport {
-                report,
-                correlated: true,
-            };
-        }
-
-        let event = native_occurrence(provider, exit, classification.as_ref(), &redactor);
-        let mut report = match classification {
-            Some(classified) => {
-                let detail = excerpt(&classified);
-                cause_report(provider, exit.exit_code, &classified.cause, detail, &redactor, model_source)
-            }
-            None => {
-                let provider_name = crate::output::capitalize_provider(provider);
-                let detail = exit
-                    .stderr
-                    .as_ref()
-                    .filter(|tail| !tail.shown)
-                    .and_then(|tail| tail.text.lines().find(|line| !line.trim().is_empty()))
-                    .map(|line| display_safe(&redactor, line));
-                Self::with_summary(
-                    provider,
-                    exit.exit_code,
-                    AgentErrorCategory::AgentNative,
-                    format!("{provider_name} exited with error code {}", exit.exit_code),
-                    detail,
-                )
-            }
-        };
-        report.event = event.into();
-        NativeExitReport {
-            report,
-            correlated: false,
-        }
-    }
-
-    fn with_summary(
-        provider: Provider,
-        exit_code: i32,
-        category: AgentErrorCategory,
-        summary: String,
-        detail: Option<String>,
-    ) -> Self {
-        Self {
-            event: Default::default(),
-            provider,
-            exit_code,
-            category,
-            summary,
-            body_list: None,
-            footer: None,
-            detail,
-            hint: None,
-            suggestions: None,
-            suggestion_style: SuggestionStyle::DidYouMean,
-            location: None,
-        }
+        let correlated = classification.as_ref().is_some_and(|classified| classification_attributes_to_tail(exit, tail, classified));
+        let event = native_occurrence(provider, exit, classification.as_ref(), &redactor, correlated.then_some(tail), model_source);
+        NativeExitReport { report: Self { event: event.into() }, correlated, classified: classification.is_some() }
     }
 
     pub(crate) fn no_model_provided(provider: Provider) -> Self {
-        let provider_name = crate::output::capitalize_provider(provider);
-        Self {
-            event: claudine::diagnostics::user_events::from_runtime_kind("model_missing",
-                serde_json::json!({"provider":provider.as_slug()}), chrono::Utc::now())
-                .expect("registered missing model").into(),
-            provider,
-            exit_code: 1,
-            category: AgentErrorCategory::Configuration,
-            summary: format!(
-                "No model specified! {provider_name} by default does not specify a model but you can\n\
-                 change this behavior by adding a <yellow>model</yellow> property to the <blue>~/.config/opencode/opencode.json</blue> file.\n\
-                 You can override/set the default model with any of the following methods:"
-            ),
-            body_list: Some(
-                claudine::provider::provider_info(provider)
-                    .model_env_vars
-                    .iter()
-                    .map(|var| format!("set <yellow>{var}</yellow> to a valid model name"))
-                    .chain(std::iter::once(
-                        "use the CLI switch <yellow>--model <model></yellow>".to_string(),
-                    ))
-                    .collect(),
-            ),
-            footer: Some(
-                "Running <yellow>opencode models</yellow> will give you a list of all valid models.\n\
-                 Model names follow the format <dim>[provider]</dim>/<dim>[model]</dim> for direct providers\n\
-                 like Google or Anthropic but take the form <dim>[aggregator]</dim>/<dim>[provider]</dim>/<dim>[model]</dim>\n\
-                 for aggregators like OpenRouter."
-                    .to_string(),
-            ),
-            detail: None,
-            hint: None,
-            suggestions: None,
-            suggestion_style: SuggestionStyle::BareList,
-            location: None,
-        }
+        let environment = claudine::provider::provider_info(provider).model_env_vars.join(", ");
+        Self { event: claudine::diagnostics::user_events::from_runtime_kind("model_missing", serde_json::json!({
+            "provider":provider.as_slug(), "property":"model",
+            "reason":format!("No model was specified. Set {environment}, pass --model <model>, or configure a default model. Run opencode models to list available models."),
+        }), chrono::Utc::now()).expect("registered missing model").into() }
     }
 
     #[allow(dead_code)]
-    pub(crate) fn invalid_model(
-        provider: Provider,
-        exit_code: i32,
-        location: String,
-        suggestions: Vec<String>,
-    ) -> Self {
-        Self {
-            event: claudine::diagnostics::user_events::from_runtime_kind("invalid_model",
-                serde_json::json!({"provider":provider.as_slug(), "property":location}), chrono::Utc::now())
-                .expect("registered invalid model").into(),
-            provider,
-            exit_code,
-            category: AgentErrorCategory::AgentNative,
-            summary: format!(
-                "Invalid model specified in {location}! Running <yellow>opencode models</yellow> will give you\n\
-                 a list of all valid models. Model names follow the format <dim>[provider]</dim>/<dim>[model]</dim>\n\
-                 for direct providers like Google or Anthropic but take the form\n\
-                 <dim>[aggregator]</dim>/<dim>[provider]</dim>/<dim>[model]</dim> for aggregators like OpenRouter."
-            ),
-            body_list: None,
-            footer: None,
-            detail: None,
-            hint: None,
-            suggestions: Some(suggestions),
-            suggestion_style: SuggestionStyle::DidYouMean,
-            location: Some(location),
-        }
+    pub(crate) fn invalid_model(provider: Provider, exit_code: i32, location: String, suggestions: Vec<String>) -> Self {
+        let reason = format!("The model selected by {location} is invalid. Run opencode models to list available models.");
+        let occurrence = claudine::diagnostics::user_events::from_runtime_kind("invalid_model", serde_json::json!({
+            "provider":provider.as_slug(), "exit_code":exit_code, "property":"model", "via":location, "reason":reason, "suggestions":suggestions,
+        }), chrono::Utc::now()).expect("registered invalid model");
+        Self { event: with_suggestions(occurrence, &suggestions).into() }
     }
 
-    /// Accessing the final report reuses the original native-exit observation.
     #[allow(dead_code)]
-    pub(crate) fn user_event(&self) -> Option<std::sync::Arc<darkmatter::user_events::UserEvent>> {
-        self.event.finished()
+    pub(crate) fn user_event(&self) -> Option<std::sync::Arc<darkmatter::user_events::UserEvent>> { self.event.finished() }
+
+    fn text(&self, term: &Terminal) -> String {
+        darkmatter::user_events::presentation::LogEntry::new(self.event.occurrence().expect("native reports retain their observation"), None)
+            .with_timestamps(true).render(term)
     }
 
     pub(crate) fn render(&self, term: &Terminal) {
+        if !self.event.occurrence().expect("native reports retain their occurrence").claim_terminal_delivery() { return; }
         log::message("");
-        log::message(&self.status_block(term).render(term));
+        log::message(&self.text(term));
         log::message("");
-    }
-
-    /// The report's block. Every part keeps the rows its text was written
-    /// with: the heading line, the summary, the list, then the footer, detail,
-    /// hint, and suggestions, each starting on a row of its own.
-    fn status_block(&self, term: &Terminal) -> StatusBlock {
-        let border_color = match self.category {
-            AgentErrorCategory::Configuration => Color::Tailwind(Tailwind::Orange700),
-            AgentErrorCategory::AgentNative => Color::Tailwind(Tailwind::Red700),
-            AgentErrorCategory::ApiRemote => Color::Tailwind(Tailwind::Red700),
-            AgentErrorCategory::Interrupted => Color::Tailwind(Tailwind::Yellow700),
-        };
-
-        let label = match self.category {
-            AgentErrorCategory::Configuration => "Configuration Error",
-            AgentErrorCategory::AgentNative => "Agent Error",
-            AgentErrorCategory::ApiRemote => "API Error",
-            AgentErrorCategory::Interrupted => "Interrupted",
-        };
-
-        let provider_name = crate::output::capitalize_provider(self.provider);
-
-        let mut compose = Compose::default();
-
-        compose.add_prose(rows(format!(
-            "<red><bold>{label}</bold></red> <dim>({provider_name}, exit {})</dim>\n{}",
-            self.exit_code, self.summary,
-        )));
-
-        // Compose concatenates its parts inline, and Prose trims edge
-        // newlines, so each part's leading row break is its own text part.
-        if let Some(ref items) = self.body_list {
-            compose.add_text("\n");
-            compose.add_unordered_list(UnorderedList::new(items.clone()));
-        }
-
-        if let Some(ref footer) = self.footer {
-            compose.add_text("\n");
-            compose.add_prose(rows(footer.as_str()));
-        }
-
-        if let Some(ref detail) = self.detail {
-            compose.add_text("\n");
-            compose.add_prose(rows(format!("<dim>{detail}</dim>")));
-        }
-
-        if let Some(ref hint) = self.hint {
-            compose.add_text("\n");
-            compose.add_prose(rows(format!("<blue>{hint}</blue>")));
-        }
-
-        if let Some(ref suggestions) = self.suggestions
-            && !suggestions.is_empty()
-        {
-            let suggestion_items: Vec<String> = suggestions
-                .iter()
-                .map(|s| format!("<yellow>{s}</yellow>"))
-                .collect();
-            let list = UnorderedList::new(suggestion_items);
-            match self.suggestion_style {
-                SuggestionStyle::DidYouMean => {
-                    let header =
-                        Status::from_prose("Did you mean:".to_string()).state(StatusState::Warning);
-                    compose.add_text("\n");
-                    compose.add_prose(Prose::new(header.render(term)));
-                    compose.add_unordered_list(list);
-                }
-                SuggestionStyle::BareList => {
-                    compose.add_text("\n");
-                    compose.add_unordered_list(list);
-                }
-            }
-        }
-
-        // The composed text is already rendered: its rows must survive the
-        // block's re-parse.
-        StatusBlock::new(StatusState::Error)
-            .body(rows(compose.render(term)))
-            .border_color(border_color)
-            .left_margin(TargetValue::universal(Length::ch(2)))
-            .right_margin(TargetValue::universal(Length::ch(2)))
     }
 }
 
-
-fn native_occurrence(
-    provider: Provider,
-    exit: &NativeExit,
-    classification: Option<&NativeClassification>,
-    redactor: &Redactor,
-) -> darkmatter::user_events::catalog::EventOccurrence {
+fn native_occurrence(provider: Provider, exit: &NativeExit, classification: Option<&NativeClassification>, redactor: &Redactor, correlated: Option<&ProviderTail>, model_source: Option<&ModelSource>) -> EventOccurrence {
     let kind = match classification.map(|classified| &classified.cause) {
         Some(NativeCliCause::Interrupted) => "interrupted",
         Some(NativeCliCause::TimedOut) => "timeout",
@@ -564,107 +260,57 @@ fn native_occurrence(
         Some(NativeCliCause::ModelNotFound { .. }) => "invalid_model",
         Some(NativeCliCause::ArgumentRejected { .. }) => "argument_rejected",
         Some(NativeCliCause::MissingArgument) => "missing_argument",
-        Some(NativeCliCause::ApiFailure) | None => "agent_failure",
+        Some(NativeCliCause::ApiFailure) => "api_failure",
+        None => "agent_failure",
     };
-    let reason = classification.and_then(|classified| classified.line.as_deref())
+    let line = classification.and_then(|classified| classified.line.as_deref())
         .or_else(|| exit.tails().find_map(|tail| tail.text.lines().find(|line| !line.trim().is_empty())))
-        .map(|line| redactor.redact(line).to_string());
-    let mut detail = serde_json::json!({"provider":provider.as_slug(), "exit_code":exit.exit_code});
-    if let Some(reason) = reason { detail["reason"] = reason.into(); }
-    claudine::diagnostics::user_events::from_runtime_kind(kind, detail, chrono::Utc::now())
-        .expect("native-exit classifier uses registered runtime kinds")
-}
-
-/// Prose whose single newlines are row breaks.
-fn rows(text: impl Into<String>) -> Prose {
-    Prose::new(text).with_line_breaks(LineBreaks::Hard)
-}
-
-/// The generic report for a classified cause. `detail` is the already
-/// masked and escaped diagnostic line, absent when the user saw it.
-fn cause_report(
-    provider: Provider,
-    exit_code: i32,
-    cause: &NativeCliCause,
-    detail: Option<String>,
-    redactor: &Redactor,
-    model_source: Option<&ModelSource>,
-) -> AgentErrorReport {
-    let provider_name = crate::output::capitalize_provider(provider);
-    let report = |category, summary: String| {
-        AgentErrorReport::with_summary(provider, exit_code, category, summary, detail.clone())
-    };
-    match cause {
-        NativeCliCause::Interrupted => AgentErrorReport::with_summary(
-            provider,
-            exit_code,
-            AgentErrorCategory::Interrupted,
-            format!("{provider_name} was interrupted by the user"),
-            None,
-        ),
-        NativeCliCause::TimedOut => report(
-            AgentErrorCategory::AgentNative,
-            format!("{provider_name} was stopped by a timeout"),
-        ),
-        NativeCliCause::MissingBinary => report(
-            AgentErrorCategory::Configuration,
-            "A required file or command was not found.".to_string(),
-        ),
-        NativeCliCause::AuthOrPermission => AgentErrorReport {
-            hint: Some("Check API keys and provider authentication configuration.".to_string()),
-            ..report(
-                AgentErrorCategory::Configuration,
-                "An authentication or permission error occurred.".to_string(),
-            )
-        },
-        NativeCliCause::ApiFailure => AgentErrorReport {
-            hint: Some("Check API key, rate limits, and service status.".to_string()),
-            ..report(
-                AgentErrorCategory::ApiRemote,
-                "The provider's API layer returned an error.".to_string(),
-            )
-        },
-        NativeCliCause::ModelNotFound { suggestions } => {
-            let location = model_source.map(ModelSource::location_string);
-            let loc = location.as_deref().unwrap_or("the command line");
-            AgentErrorReport {
-                suggestions: suggestions.clone(),
-                location: location.clone(),
-                detail: None,
-                ..report(
-                    AgentErrorCategory::AgentNative,
-                    format!(
-                        "Invalid model specified in {loc}! Running <yellow>opencode models</yellow> will give you\n\
-                         a list of all valid models. Model names follow the format <dim>[provider]</dim>/<dim>[model]</dim>\n\
-                         for direct providers like Google or Anthropic but take the form\n\
-                         <dim>[aggregator]</dim>/<dim>[provider]</dim>/<dim>[model]</dim> for aggregators like OpenRouter."
-                    ),
-                )
+        .map(|line| claudine::harness::concise_message(&redactor.redact(line).to_string()));
+    let shown = classification.is_some_and(|classified| classified.line_shown)
+        || (classification.is_none() && exit.tails().any(|tail| tail.shown));
+    let reason = if let Some(tail) = correlated {
+        format!("The provider rejected forwarded arguments: {}.{}", tail_summary(tail).phrase(), if shown { " Its own message is shown above." } else { "" })
+    } else if shown { "The provider reported this problem in its output above.".into() }
+    else { line.clone().unwrap_or_else(|| format!("The provider exited with code {}.", exit.exit_code)) };
+    let mut detail = serde_json::json!({"provider":provider.as_slug(), "exit_code":exit.exit_code, "reason":reason});
+    if let Some(line) = &line { detail["native_line"] = line.clone().into(); }
+    if kind == "api_failure" { detail["operation"] = "provider-request".into(); }
+    let mut suggestions = Vec::new();
+    if let Some(classified) = classification {
+        match &classified.cause {
+            NativeCliCause::ModelNotFound { suggestions: offered } => {
+                suggestions = offered.clone().unwrap_or_default().into_iter().map(|value| redactor.redact(&value).to_string()).collect();
+                detail["property"] = "model".into();
+                detail["via"] = model_source.map_or_else(|| "the command line".to_string(), ModelSource::location_string).into();
+                if !suggestions.is_empty() { detail["suggestions"] = serde_json::json!(suggestions); }
             }
+            NativeCliCause::ArgumentRejected { switch: Some(switch) } => detail["option"] = redactor.redact(switch).to_string().into(),
+            _ => {}
         }
-        NativeCliCause::ArgumentRejected { switch } => {
-            let suffix = switch
-                .as_deref()
-                .map(|switch| format!(" (`{}`)", display_safe(redactor, switch)))
-                .unwrap_or_default();
-            report(
-                AgentErrorCategory::AgentNative,
-                format!("{provider_name} did not recognize a flag{suffix}"),
-            )
-        }
-        NativeCliCause::MissingArgument => report(
-            AgentErrorCategory::AgentNative,
-            "A required argument was missing from the command.".to_string(),
-        ),
     }
+    let mut occurrence = claudine::diagnostics::user_events::from_runtime_kind(kind, detail, chrono::Utc::now())
+        .expect("native-exit classifier uses registered runtime kinds");
+    let mut evidence = occurrence.evidence().clone();
+    evidence.notes.push(format!("Provider: {}; exit code: {}", crate::output::capitalize_provider(provider), exit.exit_code));
+    occurrence = occurrence.with_evidence(evidence);
+    if correlated.is_some() && !shown && let Some(line) = line {
+        let mut evidence = occurrence.evidence().clone();
+        evidence.notes.push(line);
+        occurrence = occurrence.with_evidence(evidence);
+    }
+    if let Some(via) = occurrence.facts().detail().get("via").and_then(serde_json::Value::as_str) {
+        let mut evidence = occurrence.evidence().clone();
+        evidence.notes.push(format!("Model source: {via}."));
+        occurrence = occurrence.with_evidence(evidence);
+    }
+    with_suggestions(occurrence, &suggestions)
 }
 
-/// Provider text made safe to place in report markup: recognized and
-/// tail-known secrets masked, control characters removed, markup escaped.
-fn display_safe(redactor: &Redactor, text: &str) -> String {
-    let masked = redactor.redact(text);
-    let printable: String = masked.as_str().chars().filter(|c| !c.is_control()).collect();
-    Prose::escape_text(printable.trim())
+fn with_suggestions(occurrence: EventOccurrence, suggestions: &[String]) -> EventOccurrence {
+    if suggestions.is_empty() { return occurrence; }
+    let mut evidence = occurrence.evidence().clone();
+    evidence.notes.push(format!("Did you mean: {}", suggestions.join(", ")));
+    occurrence.with_evidence(evidence)
 }
 
 fn parse_model_suggestions(stderr: &str) -> Option<Vec<String>> {

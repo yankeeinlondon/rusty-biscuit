@@ -242,7 +242,7 @@ too, and it requires `sequence`:
 | `sequence: "42"` | applies | valid: quoted text is a file reference |
 | `sequence: null`, or no `sequence` | — | no sequence trigger |
 | `kind: sequence` with no `sequence` | applies | invalid: `sequence` is required |
-| `fail_fast: true` beside `sequence:` | applies | invalid: `dm.schema.removed_key` on the root naming `fail_fast`, hint `set fail_fast on a group object` |
+| `fail_fast: true` beside `sequence:` | applies | invalid: `parameters/removed` on the root naming `fail_fast`, hint `set fail_fast on a group object` |
 | `fail_fast: null` beside `sequence:` | applies | invalid, the same: a removed key is refused whatever its value |
 
 Only `sequence-document.yaml` declares `sequence`. A non-null `sequence` also
@@ -713,7 +713,7 @@ else, as the task parser reads a leg.
 A **sequence step is open**: a key Claudine does not reserve, such as `params`
 or `owner`, is authored step data, never a schema error. Because a typo would
 also be kept as data, a step key close to a single declared field gets a
-`dm.schema.near_miss_key` **warning** in the CLI and editor when the
+`parameters/unknown` **warning** in the CLI and editor when the
 selected task accepts the corrected key. For example, `wth` on a prompt
 step can become `with`.
 An inline list's `template:` participates in that decision. A template
@@ -728,7 +728,7 @@ The step still runs with its authored data. Claudine reports step-level
 Schema key advice uses the task's authored executable and form. Claudine
 checks `prompt:` again after resolving its target. A prompt that calls a
 child sequence refuses explicit `operation` and `flow` with
-`composition.task_option_invalid`. See
+`sequence/not-allowed`. See
 [Task options by executable](flow-control/sequences.md#task-options-by-executable).
 
 A whole-file reference gives the same key advice as an inline list. For
@@ -1367,9 +1367,9 @@ code's detail:
 
 ```yaml
 failure:
-    - when: "err.code == 'composition.unknown_current_member'"
+    - when: "err.code == 'expression/unknown'"
       then:
-          - append_line: [events.log, "{{ err.detail.path }}"]    # `err.detail.pathh` is flagged
+          - append_line: [events.log, "{{ err.detail.name }}"]    # `err.detail.namme` is flagged
     - when: "err.code == 'composition.unknown_current_membr'"     # flagged: no such code
       then: [stop]
 ```
@@ -1379,9 +1379,9 @@ from the repository root after changing a namespace file, the event
 registry, the sound-effect catalog, or a diagnostic code or its detail. The generator writes the new artifact
 only after loading it as a reader would, against the namespace files'
 current hash, so a candidate built over other namespace bytes replaces
-nothing. `host_catalog.rs` fails while it is stale, and DMLS reports a stale
-or missing one as `dm.lifecycle.incomplete_analysis`, analyzing the document
-as the `md` host's until it is regenerated. The format and the editor's
+nothing. `host_catalog.rs` fails while it is stale, and DMLS reports a registration failure when the artifact is missing or stale
+and analyzes the document with the `md` host while the registration is
+unavailable. The format and the editor's
 behavior are described in Darkmatter's
 [Host Lifecycle Artifacts](../../../darkmatter/docs/topics/lifecycle/host-artifact.md).
 
@@ -1670,7 +1670,7 @@ CLI skips that one trigger, applies the valid ones as usual, and prints one
 warning for it before the provider starts:
 
 ```text
-■ Warning (dm.schema.invalid_trigger)
+■ Warning (schema/malformed)
 ┃ ignoring invalid schema trigger /home/me/schemas/memory.yaml: invalid schema-trigger: found unknown keys: title, notes
 ┃
 ┃ /home/me/schemas/memory.yaml
@@ -1803,7 +1803,7 @@ catalog; the authored file never contains it:
 | `rows-property` | `sequence` |
 | `execution-keys` | every executable and task option except `name`: `compose`, `inline-compose`, `prompt`, `shell`, `side_effect`, `group`, `task`, `sequence`, `with`, `default-values`, `timeout`, `operation`, `flow`, `when`, `loop`, the seven lifecycle events (`initialize`, `start`, `success`, `failure`, `blocked`, `cancelled`, `finalize`), `$schema`, `$state`, and `template`. These are the keys the task parser takes as the task: a rendered row keeps them, and `$state` never sees them |
 | `reserved-keys` | the generated step fields (`id`, `sequence_id`, `is_first`, `is_last`, `index`, `count`, `run_id`, `previous`, `next`, `outputs`), `seq`, and the retired task keys (`setup`, `teardown`, `execution`, `fail_fast`): no row or template may write them |
-| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs`. A data read has none, so a `$state` that requires one fails `load_data` with `dm.list.state` and `err.detail.reason` `execution_only` |
+| `execution-only-keys` | the generated fields only a run supplies: `sequence_id`, `run_id`, `previous`, `next`, `outputs`. A data read has none, so a `$state` that requires one fails `load_data` with `list/invalid-type`, `list/invalid-value` and `err.detail.reason` `execution_only` |
 | `reserved-template-keys` | `group`, `loop`, `$state`, `template`, `default-values`, `$schema`: what a `template` may not supply beyond the reserved keys |
 
 Format 4 also publishes a `markdown-sequence-states` descriptor in the
@@ -1967,7 +1967,7 @@ failure path.
 **The publisher owns the published files.** Do not edit them. `md` and DMLS
 check every file against the digest the manifest records, so an edited,
 missing, or half-written file makes them refuse Claudine's whole
-registration with a `dm.host.registration` warning that names the file;
+registration with a `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown` warning that names the file;
 they never use some files of one publish and some of another. Until it is
 fixed, Claudine documents get no Claudine schemas in `md` or the editor.
 `claudine` runs are unaffected, because they use the compiled-in copy.

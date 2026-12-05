@@ -52,9 +52,9 @@ struct Side {
     launched: usize,
 }
 
-const MISSING: &str = "dm.reference.missing_transclusion";
-const EVALUATION: &str = "dm.expression.evaluation_failure";
-const PARSE: &str = "dm.directive.parse_failure";
+const MISSING: &str = "transclude/missing-file";
+const EVALUATION: &str = "expression/arguments/invalid-value";
+const PARSE: &str = "directive/unclosed";
 
 const fn clean() -> Side {
     Side { dry: Dry::Clean, real: 0, launched: 1 }
@@ -149,13 +149,13 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
             assert_eq!(code, Some(2), "{rows:#?}");
             let found: Vec<(String, Option<usize>)> = errors
                 .iter()
-                .map(|row| (text(row, "code"), row["source"]["line"].as_u64().map(|line| line as usize)))
+                .map(|row| (text(row, "code"), row["location"]["line"].as_u64().map(|line| line as usize)))
                 .collect();
             let wanted: Vec<(String, Option<usize>)> =
                 expected.iter().map(|(code, line)| ((*code).to_string(), *line)).collect();
             assert_eq!(found, wanted, "{rows:#?}");
             for row in &errors {
-                assert!(text(&row["source"], "file").ends_with(file), "located in {file}: {rows:#?}");
+                assert!(text(&row["location"], "file").ends_with(file), "located in {file}: {rows:#?}");
             }
         }
     }
@@ -304,7 +304,7 @@ fn sourced_body_step(body: &str) -> Vec<(&'static str, String)> {
 // R6-F4.S1: a root step without an executable needs a prompt from the
 // invocation document. The structural refusal belongs to the authored row.
 cases! {
-    sourced_body_step_empty_root: sourced_body_step(""), refused_in("sub.md", &[("composition.no_executable", Some(4))]);
+    sourced_body_step_empty_root: sourced_body_step(""), refused_in("sub.md", &[("sequence/missing", Some(4))]);
     sourced_body_step_root_with_body: sourced_body_step("Root.\n"), clean();
 }
 
@@ -414,7 +414,7 @@ fn paired(name: &str, files: &[(&str, String)]) -> Paired {
         .iter()
         .filter(|row| row["severity"] == "error")
         .map(|row| {
-            let file = row["source"]["file"].as_str().unwrap_or_default();
+            let file = row["location"]["file"].as_str().unwrap_or_default();
             let in_task = row.get("trail").and_then(Value::as_array).is_some_and(|trail| !trail.is_empty());
             (file.rsplit(['/', '\\']).next().unwrap_or_default().to_string(), in_task)
         })
@@ -475,7 +475,8 @@ macro_rules! interactive_root {
                 assert_eq!(dry, Some(2), "{rows:#?}");
                 let errors: Vec<&Value> = rows.iter().filter(|row| row["severity"] == "error").collect();
                 let [row] = errors.as_slice() else { panic!("one error row: {rows:#?}") };
-                let hint = row["hint"].as_str().unwrap_or_default();
+                assert_eq!(row["code"], "sequence/not-allowed", "{row:#?}");
+                let hint = row["detail"]["hint"].as_str().unwrap_or_default();
                 assert!(hint.starts_with("remove `interactive` from the sequence document; then"), "{row:#?}");
                 assert_eq!((real, launched), (Some(1), 0), "{stderr}");
                 // The block gives the same remedy, whatever the line wraps.

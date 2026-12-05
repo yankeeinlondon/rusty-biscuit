@@ -1,7 +1,8 @@
 //! Typed execution verdicts beside Claudine's compatibility diagnostics.
 
-use darkmatter::findings::{Diagnostic as Record, DiagnosticSource, Severity};
+use darkmatter::findings::{Diagnostic as Record, DiagnosticSource};
 use darkmatter::user_events::catalog::EventOccurrence;
+use darkmatter::user_events::document_schema::ValidationProblemSite;
 use darkmatter::user_events::{EventDisposition, EventOrigin};
 use serde_json::json;
 
@@ -14,15 +15,23 @@ impl CompositionError {
     /// retain the occurrence already observed by their original producer.
     pub fn user_event_occurrence(&self) -> Option<EventOccurrence> {
         match self {
-            Self::SequenceTaskPromptLaunch { event, .. } | Self::LifecyclePrepFailed { event, .. }
-            | Self::LoopIterationFailed { event, .. } if event.occurrence().is_some() => return event.occurrence().cloned(),
+            Self::Captured { records, .. } => return records.iter().find_map(|record| record.event.occurrence().cloned()),
+            Self::LifecycleActionFailed { info, .. } => return info.event.occurrence().cloned(),
             Self::CheckFailed { report, cause } => {
-                let records = report.diagnostics();
-                return records.iter().find(|record| record.severity == Severity::Error)
-                    .and_then(|record| record.event.occurrence().cloned())
-                    .or_else(|| cause.user_event_occurrence());
+                let selected = cause.user_event_occurrence()?;
+                return report.diagnostics().iter().filter_map(|record| record.event.occurrence())
+                    .find(|occurrence| occurrence.facts().classification == selected.facts().classification
+                        && occurrence.facts().detail() == selected.facts().detail()
+                        && occurrence.facts().location == selected.facts().location)
+                    .cloned().or(Some(selected));
             }
-            Self::WithFrontmatter { inner, .. } | Self::LifecycleEvaluationAlreadyEmitted { inner } => return inner.user_event_occurrence(),
+            Self::WithFrontmatter { inner, .. }
+                if !matches!(self.presented(), Self::SchemaValidation { violations, .. } if violations.len() > 1)
+                || inner.captured_records().is_some() =>
+            {
+                return inner.user_event_occurrence();
+            }
+            Self::LifecycleEvaluationAlreadyEmitted { inner } => return inner.user_event_occurrence(),
             _ => {}
         }
         failure_diagnostics(self, &ReportContext::default()).into_iter()
@@ -35,17 +44,61 @@ impl CompositionError {
         if matches!(error, Self::InlineBaselineUnstampable { .. } | Self::AtomicWriteFailed { .. } | Self::InlineRollbackFailed { .. }) {
             record.event = Default::default();
         } else if record.event.occurrence().is_some() { return; }
+        if let Self::InlineBaselineUnstampable { path, .. } = error
+            && record.source.as_ref().is_none_or(|source| source.file.is_none())
+        {
+            record.source = Some(DiagnosticSource::file_only(Some(path.clone())));
+        }
+        if let Self::InlineAgentFrontmatterRejected { path, rejection } = error {
+            let mut source = DiagnosticSource::file_only(Some(path.clone()));
+            source.line = rejection.line;
+            record.source = Some(source);
+        }
         match error {
+            Self::SchemaValidation { source_path, violations, .. } if !violations.is_empty() => {
+                record.detail.get_or_insert_with(|| error.detail());
+                let excerpt = self.frontmatter_excerpt()
+                    .filter(|excerpt| excerpt.document() == Some(source_path.as_path()));
+                let problems_with_sites = violations.iter().enumerate().map(|(index, problem)| {
+                    let source = if index == 0 && record.source.is_some() {
+                        record.source.clone()
+                    } else {
+                        let mut source = DiagnosticSource::file_only(Some(source_path.clone()));
+                        if problem.default.is_none() && problem.caller_file.is_none() {
+                            source.line = excerpt.and_then(|excerpt| excerpt.property_line(&problem.path));
+                        }
+                        Some(source)
+                    };
+                    (problem, ValidationProblemSite { source, ..Default::default() })
+                }).collect::<Vec<_>>();
+                darkmatter::user_events::document_schema::validation_problems(record, problems_with_sites, true);
+                return;
+            }
+            Self::UnresolvedFileReference { problem, .. } => {
+                darkmatter::user_events::document_schema::validation_problem(record, problem, true);
+                return;
+            }
+            Self::LifecycleActionFailed { info, .. } if info.event.occurrence().is_some() => {
+                record.event = info.event.clone();
+                darkmatter::user_events::document::refresh(record);
+                return;
+            }
             Self::SequenceTaskPromptLaunch { event, snapshot, .. } | Self::LifecyclePrepFailed { event, snapshot, .. }
             | Self::LoopIterationFailed { event, snapshot, .. } => {
-                if let Some(occurrence) = event.occurrence().cloned().or_else(|| snapshot.as_deref().and_then(crate::diagnostics::user_events::from_snapshot)) {
-                    record.event = occurrence.into();
-                    darkmatter::user_events::document::refresh(record);
-                    return;
-                }
-                if let Self::LoopIterationFailed { exit_reason: Some(kind), reason, .. } = error
-                    && let Some(occurrence) = crate::diagnostics::user_events::from_runtime_kind(kind, json!({"reason":reason}), chrono::Utc::now())
-                {
+                let occurrence = event.occurrence().cloned().or_else(|| {
+                    let runtime = match error {
+                        Self::LoopIterationFailed { exit_reason: Some(kind), reason, .. } => {
+                            crate::diagnostics::user_events::from_runtime_kind(kind, json!({"reason":reason}), chrono::Utc::now())
+                        }
+                        _ => None,
+                    };
+                    let restored = runtime.or_else(|| snapshot.as_deref().and_then(crate::diagnostics::user_events::from_snapshot))?;
+                    Some(event.get_or_init(|| restored).clone())
+                });
+                if let Some(occurrence) = occurrence {
+                    for note in &occurrence.evidence().notes {
+                        if !record.display.notes.contains(note) && !record.notes.contains(note) { record.display.notes.push(note.clone()); }
+                    }
                     record.event = occurrence.into();
                     darkmatter::user_events::document::refresh(record);
                     return;
@@ -95,36 +148,98 @@ impl CompositionError {
             Self::ComposeFailed(source) | Self::PreFlightDiscoveryFailed(source)
             | Self::FrontmatterParse(source) | Self::InlineArtifactEditFailed(source)
             | Self::InlineHashMalformed(source) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source),
+            Self::InlineBaselineUnstampable { source, .. } if !matches!(source.as_ref(), darkmatter::markdown::MarkdownError::FileLoad(_)) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::InlinePromptDirectiveFailed { cause: Some(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::ShellExpansionFailed { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref()),
             Self::SequenceList { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error),
             Self::LifecycleCallRejected { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::SequenceDeclarationLoad { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
+            Self::MarkdownLoad { source: MarkdownLoadCause::Parse(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::SequenceShellLateValue { source, .. } | Self::SequenceShellResolution { source: Some(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
-            Self::LifecycleEvaluationError { .. } | Self::LoopExpressionInvalid { .. }
-            | Self::LoopActionExpressionInvalid { .. } | Self::SequenceExpressionFailed { .. }
-            | Self::TaskWhenEvaluationFailed { .. } | Self::LoopEvaluationFailed { .. }
+            Self::LoopExpressionInvalid { source, .. } | Self::LoopActionExpressionInvalid { source, .. }
+            | Self::LoopMaxTemplateInvalid { source, .. } => match source {
+                super::LoopExpressionCause::Evaluate(error) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref()),
+                super::LoopExpressionCause::Parse(error) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&darkmatter::markdown::compose::expression::ExpressionError::from(error.clone())),
+            },
+            Self::TaskWhenEvaluationFailed { cause, .. } => match cause {
+                super::TaskGuardFailure::Parse(error) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&darkmatter::markdown::compose::expression::ExpressionError::from(error.clone())),
+                super::TaskGuardFailure::Evaluate(cause) => match cause.expression_error() {
+                    Some(error) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error),
+                    None => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(cause.error()),
+                },
+            },
+            Self::LoopEvaluationFailed { source, .. } => failure_diagnostics(source.as_ref(), &ReportContext::default()),
+            Self::LifecycleEvaluationError { .. } | Self::SequenceExpressionFailed { .. }
             | Self::SequenceTaskValueResolution { .. } | Self::ResolutionContext(_) => {
                 darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error)
             }
             _ => Vec::new(),
         };
-        if let Some(occurrence) = typed.iter().find_map(|record| record.event.occurrence()) {
-            record.event = occurrence.clone().into();
+        if let Some(projected) = typed.iter().find(|record| record.event.occurrence().is_some()) {
+            // A semantic wrapper can add context, but cannot discard its leaf's captured evidence.
+            if record.source.as_ref().is_none_or(|source| source.file.is_none()) {
+                record.source = projected.source.clone();
+            }
+            if record.display.excerpt.is_none() { record.display.excerpt = projected.display.excerpt.clone(); }
+            record.event = projected.event.clone();
             darkmatter::user_events::document::refresh(record);
             return;
         }
-        let mut detail = json!({"reason": error.to_string(), "context": error.detail()});
-        if let Some(context) = detail["context"].as_object_mut() { context.retain(|_, value| !value.is_null()); }
+        let mut detail = json!({"reason": record.message});
+        wrapper_facts(error, &mut detail);
         if let Some(property) = error.sequence_site().and_then(|site| site.property.clone()) { detail["property"] = property.into(); }
         if let Some(file) = record.source.as_ref().and_then(|source| source.file.as_deref()) {
             detail["file"] = biscuit_file::to_forward_slash_string(file).into();
         }
+        if let Self::CompletionSchemaFailed { problems, .. } = error {
+            detail["stage"] = "completion".into();
+            detail["problems"] = serde_json::Value::Array(problems.iter().map(|problem| json!({
+                "property": problem.property, "message": problem.message, "kind": problem.kind.as_str(),
+            })).collect());
+        }
         match error {
+            Self::LifecycleProxyWithoutOwningCoordinator { source_path, property, target, command } => {
+                detail["property"] = property.clone().into();
+                detail["target"] = target.clone().into();
+                detail["command"] = command.clone().into();
+                detail["file"] = biscuit_file::to_forward_slash_string(source_path).into();
+                if record.source.is_none() { record.source = Some(DiagnosticSource::file_only(Some(source_path.clone()))); }
+            }
+            Self::MarkdownRowAction { document, source_path, property, row, name, .. } => {
+                detail["document"] = biscuit_file::to_forward_slash_string(document).into();
+                detail["source"] = biscuit_file::to_forward_slash_string(source_path).into();
+                detail["property"] = property.clone().into();
+                if let Some(row) = row { detail["row"] = (*row).into(); }
+                if let Some(name) = name { detail["name"] = name.clone().into(); }
+            }
+            Self::ListNotRunnable { site, related } => {
+                if let Some(source) = &site.file {
+                    detail["source"] = biscuit_file::to_forward_slash_string(source).into();
+                }
+                if let Some(related) = related {
+                    if let Some(document) = &related.file {
+                        detail["document"] = biscuit_file::to_forward_slash_string(document).into();
+                    }
+                    if site.property.is_none() && let Some(property) = &related.property {
+                        detail["property"] = property.clone().into();
+                    }
+                }
+            }
+            Self::MarkdownSequenceWithoutAction { site } => {
+                detail["key"] = "sequence".into();
+                detail["property"] = "sequence".into();
+                if let Some(document) = &site.file {
+                    detail["document"] = biscuit_file::to_forward_slash_string(document).into();
+                }
+            }
             Self::SequenceStepNameMissing { .. } | Self::SequenceOperatorEmptyName { .. } => detail["key"] = "name".into(),
             Self::SequenceStepNotExecutable { .. } => detail["key"] = "executable".into(),
-            Self::SequenceUndefined { .. } | Self::MarkdownSequenceWithoutAction { .. } => detail["key"] = "sequence".into(),
+            Self::SequenceUndefined { .. } => detail["key"] = "sequence".into(),
             Self::PromptPropertyMissing | Self::PromptPropertyWrongType(_) => detail["property"] = "prompt".into(),
+            Self::LifecycleEditFailed { target, property, .. } => {
+                detail["target"] = biscuit_file::to_forward_slash_string(target).into();
+                detail["property"] = property.clone().into();
+            }
             Self::AtomicWriteFailed { path, .. } | Self::InlineRollbackFailed { path, .. } => {
                 detail["file"] = biscuit_file::to_forward_slash_string(path).into();
                 detail["operation"] = "write".into();
@@ -156,6 +271,10 @@ impl CompositionError {
             | Self::ShellApprovalUnavailable { command, source_file, line, property, .. } => {
                 detail["command"] = command.clone().into();
                 detail["file"] = biscuit_file::to_forward_slash_string(source_file).into();
+                detail["failure"] = match error {
+                    Self::ShellApprovalUnavailable { failure, .. } => failure.as_str(),
+                    _ => "denied",
+                }.into();
                 if let Some(property) = property { detail["property"] = property.clone().into(); }
                 if record.source.is_none() {
                     record.source = Some(if *line == 0 { DiagnosticSource::file_only(Some(source_file.clone())) }
@@ -163,6 +282,35 @@ impl CompositionError {
                 }
             }
             _ => {}
+        }
+        if let Self::ProviderTailMismatch(mismatch) = error {
+            let spelling = mismatch.value.as_ref().map_or_else(|| mismatch.switch.clone(), |value| format!("{} {value}", mismatch.switch));
+            let spelling = crate::secrets::mask_secrets(&spelling).into_owned();
+            let note = format!("argument: `{spelling}` supplied by the command line, before `--`");
+            if !record.display.notes.contains(&note) { record.display.notes.push(note); }
+            detail["argument"] = spelling.into();
+        }
+        let origins: Vec<_> = match error {
+            Self::InteractiveTimeoutConflict { interactive_origin, timeout_origin, .. } => interactive_origin.as_deref().map(|origin| ("interactive", origin))
+                .into_iter().chain(timeout_origin.as_deref().map(|origin| ("timeout", origin))).collect(),
+            Self::InlineInteractiveUnsupported { origin, .. } => origin.as_deref().map(|origin| ("interactive", origin)).into_iter().collect(),
+            Self::ModelRequired { provider_origin, .. } => provider_origin.as_deref().map(|origin| ("provider", origin)).into_iter().collect(),
+            _ => Vec::new(),
+        };
+        for (label, origin) in origins {
+            let (note, facts) = match origin {
+                super::SettingOrigin::Document { file, key, line, column } => {
+                    let related = darkmatter::findings::DiagnosticRelated {
+                        message: format!("{label}: from `{key}`"),
+                        source: DiagnosticSource::at(Some(file.clone()), *line, *column),
+                    };
+                    if !record.related.contains(&related) { record.related.push(related); }
+                    (None, json!({"file":biscuit_file::to_forward_slash_string(file),"key":key,"line":line,"column":column}))
+                }
+                super::SettingOrigin::Supplied { supplier } => (Some(format!("{label}: supplied by {supplier}")), json!({"supplier":supplier})),
+            };
+            if let Some(note) = note && !record.display.notes.contains(&note) { record.display.notes.push(note); }
+            detail[format!("{label}_origin")] = facts;
         }
         let code = classification(error);
         darkmatter::user_events::document::attach(record, code, detail, true);
@@ -193,14 +341,149 @@ impl CompositionError {
             _ => EventDisposition::Correctable,
         });
         if let Self::LoopRateLimited { reset_at, .. } = error { facts.retry_at = *reset_at; }
-        record.event = EventOccurrence::new(facts).expect("execution facts have action metadata")
-            .with_evidence(occurrence.evidence().clone()).into();
+        let mut event = EventOccurrence::new(facts).expect("execution facts have action metadata")
+            .with_evidence(occurrence.evidence().clone());
+        if let Some(cause) = std::error::Error::source(error).and_then(crate::diagnostics::user_events::selected) {
+            event = event.with_cause(cause);
+        }
+        record.event = event.into();
     }
+}
+
+/// Project the wrapper's own facts. Compatibility snapshot detail is owned by
+/// the native diagnostic and can include a different field vocabulary.
+fn wrapper_facts(error: &CompositionError, detail: &mut serde_json::Value) {
+    use CompositionError as E;
+    use crate::harness::HarnessError;
+
+    match error {
+        E::SequenceSourceShape { actual_type, .. } => detail["actual_type"] = (*actual_type).into(),
+        E::SequenceTaskOptionInvalid { option, executable, .. } => {
+            detail["option"] = option.clone().into();
+            if let Some(field) = executable { detail["executable"] = field.key().into(); }
+        }
+        E::SequenceOperationMismatch { executable, target, class, .. } => {
+            detail["executable"] = executable.key().into();
+            detail["target"] = biscuit_file::to_forward_slash_string(target).into();
+            if let Some(class) = class { detail["class"] = super::render::document_class_name(*class).into(); }
+        }
+        E::SequenceDefaultValuesInvalid { key: Some(key), .. }
+        | E::SequenceTaskWithReserved { key, .. } => detail["key"] = key.clone().into(),
+        E::SequenceTaskTargetInvalid { executable, authored, .. } => {
+            detail["executable"] = executable.key().into();
+            detail["reference"] = authored.clone().into();
+        }
+        E::InvalidReference { reference, .. } | E::FileNotFound(reference) => {
+            detail["reference"] = reference.clone().into();
+        }
+        E::FileReferenceNoMatch { reference, resolution, suggestions } => {
+            detail["reference"] = reference.clone().into();
+            detail["failure"] = "no_match".into();
+            detail["suggestions"] = json!(suggestions);
+            reference_probe(detail, Some(resolution), None);
+        }
+        E::InvalidFileReference { context, source } => {
+            detail["reference"] = context.reference.clone().into();
+            detail["property"] = context.property.clone().into();
+            if let Some(event) = &context.event { detail["event"] = event.clone().into(); }
+            match source {
+                HarnessError::PathResolutionFailed { failure, resolution, resolved, .. } => {
+                    detail["failure"] = failure.as_str().into();
+                    reference_probe(detail, resolution.as_deref(), resolved.as_deref());
+                }
+                HarnessError::FileReferenceUnresolvable { source, resolution, .. } => {
+                    detail["failure"] = crate::harness::error::file_reference_failure_slug(source).into();
+                    reference_probe(detail, resolution.as_deref(), None);
+                }
+                _ => {}
+            }
+        }
+        E::InlineInteractiveUnsupported { provider, source_kind, .. } => {
+            detail["provider"] = provider.clone().into();
+            detail["source"] = source_kind.to_string().into();
+        }
+        E::InteractiveTimeoutConflict { source_kind, flag, .. } => {
+            detail["source"] = source_kind.to_string().into();
+            detail["option"] = (*flag).into();
+        }
+        E::ProviderTailMismatch(mismatch) => {
+            detail["provider"] = mismatch.provider.to_string().into();
+            detail["option"] = crate::secrets::mask_secrets(&mismatch.switch).into_owned().into();
+            detail["failure"] = mismatch.kind.as_str().into();
+        }
+        E::ModelRequired { provider, .. } => detail["provider"] = provider.clone().into(),
+        E::SchemaParse { property: Some(property), .. } | E::InlinePromptDirectiveFailed { property, .. } => {
+            detail["property"] = property.clone().into();
+        }
+        E::InlineAgentFrontmatterRejected { rejection, .. } => {
+            if let Some(property) = &rejection.property {
+                detail["property"] = property.clone().into();
+            }
+            if rejection.agent_edit {
+                detail["source"] = "agent".into();
+            }
+        }
+        E::LifecycleInvalid { property, .. }
+        | E::LifecycleStackInvalidShape { property, .. }
+        | E::LifecycleWhenExpressionInvalid { property, .. }
+        | E::LifecycleActionInvalidShortForm { property, .. }
+        | E::LifecycleActionInvalidLongForm { property, .. }
+        | E::LifecycleWrongArity { property, .. }
+        | E::LifecycleInvalidArgs { property, .. }
+        | E::LifecycleUnknownVerb { property, .. }
+        | E::LifecycleActionPlacement { property, .. }
+        | E::LifecycleErrNotAvailable { property, .. }
+        | E::LifecycleWithUnsupported { property, .. }
+        | E::LifecycleSayConflict(property)
+        | E::LifecycleUnknownEffect(property, _)
+        | E::LifecycleNestedSpanInLiteral { property, .. }
+        | E::LifecycleCallRejected { property, .. }
+        | E::LifecycleActionOrder { property, .. }
+        | E::LifecycleMultipleLifecycleActions { property, .. } => {
+            detail["property"] = property.clone().into();
+        }
+        E::LifecycleWithNotMapping { property, path, .. }
+        | E::LifecycleWithWholeMapping { property, path, .. }
+        | E::LifecycleWithDynamicKey { property, path, .. }
+        | E::LifecycleWithEvaluationFailed { property, path, .. } => {
+            detail["property"] = super::with_property_path(property, path).into();
+        }
+        E::LifecycleSetPositionalRemoved { property, path, .. }
+        | E::LifecycleSetInvalidKey { property, path, .. }
+        | E::LifecycleSetNotMapping { property, path, .. } => {
+            detail["property"] = format!("{property}.{path}").into();
+        }
+        E::LifecycleRenamedEvent { authored, .. } | E::RemovedGrammar { path: authored, .. } => {
+            detail["property"] = authored.clone().into();
+        }
+        E::LifecycleEvaluationError { property, event, .. } => {
+            detail["property"] = property.as_ref().unwrap_or(event).clone().into();
+        }
+        _ => {}
+    }
+}
+
+fn reference_probe(
+    detail: &mut serde_json::Value,
+    resolution: Option<&crate::harness::ResolutionDetail>,
+    resolved: Option<&std::path::Path>,
+) {
+    if resolution.is_none() && resolved.is_none() { return; }
+    let mut probe = json!({});
+    if let Some(resolution) = resolution {
+        resolution.apply_to_diagnostic(&mut probe);
+        let fields = probe.as_object_mut().expect("resolver facts form an object");
+        fields.remove("reference");
+        fields.retain(|_, value| !value.is_null());
+    }
+    if let Some(path) = resolved { probe["resolved"] = biscuit_file::to_forward_slash_string(path).into(); }
+    detail["resolution"] = probe;
 }
 
 fn classification(error: &CompositionError) -> &'static str {
     use CompositionError as E;
     match error {
+        E::LifecycleActionFailed { .. } => "lifecycle/failed",
         E::ShellApprovalUnavailable { failure: ShellApprovalFailure::Blacklisted(_), .. } => "shell/not-approved/rejected",
         E::MarkdownLoad { source: MarkdownLoadCause::Read(_), .. } => "system/file/not-readable",
         E::MarkdownLoad { source: MarkdownLoadCause::Yaml(_), .. } => "frontmatter/malformed",
@@ -350,6 +633,7 @@ fn classification(error: &CompositionError) -> &'static str {
         | E::LifecycleDeferNotImplemented { .. }
         | E::LifecycleBreakWithoutLoop { .. }
         | E::LifecyclePrepUnavailable { .. }
+        | E::LifecycleProxyWithoutOwningCoordinator { .. }
         | E::WhenMisplaced { .. }
         | E::LoopActionWriteRefused { .. }
         | E::LifecycleExpressionFunctionKeyValueUnsupported { .. } => "lifecycle/not-allowed",
@@ -363,8 +647,8 @@ fn classification(error: &CompositionError) -> &'static str {
         | E::SequenceWriteBackCollision { .. }
         | E::SequenceReferenceCycle { .. }
         | E::LifecyclePrepCycle { .. }
-        | E::LifecycleProxyCycle { .. }
-        | E::SequenceOperationMismatch { .. } => "sequence/conflict",
+        | E::LifecycleProxyCycle { .. } => "sequence/conflict",
+        E::SequenceOperationMismatch { .. } => "sequence/invalid-type",
         E::SequenceSourceShape { .. }
         | E::SequenceExternalWrongType { .. }
         | E::SequenceStepNameWrongType { .. }
@@ -422,7 +706,7 @@ fn classification(error: &CompositionError) -> &'static str {
         | E::LoopEvaluationFailed { .. }
         | E::LifecycleEvaluationError { .. }
         | E::SequenceTaskValueResolution { .. } => "expression/invalid-type",
-        E::LifecycleNestedSpanInLiteral { .. } => "interpolate/not-allowed",
+        E::LifecycleNestedSpanInLiteral { .. } => "expression/not-allowed",
         E::ShellApprovalUnavailable { .. }
         | E::SequenceShellApprovalChanged { .. } => "shell/not-approved/non-interactive",
         E::ShellCommandDenied { .. } => "shell/not-approved/rejected",
@@ -449,7 +733,6 @@ fn classification(error: &CompositionError) -> &'static str {
 
         | E::SequenceShellLateValue { .. }
         | E::LifecycleTransitionUnownedAtStage { .. }
-        | E::LifecycleProxyWithoutOwningCoordinator { .. }
         | E::ComposeFailed(..)
         | E::PreFlightDiscoveryFailed(..)
         | E::PreFlightShellAuditFailed { .. }
@@ -458,7 +741,7 @@ fn classification(error: &CompositionError) -> &'static str {
 
 
         | E::LifecycleEvaluationAlreadyEmitted { .. }
-        | E::WithFrontmatter { .. }
+        | E::Captured { .. } | E::WithFrontmatter { .. }
         | E::CheckFailed { .. } => "internal/bug",
     }
 }

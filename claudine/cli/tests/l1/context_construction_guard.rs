@@ -24,13 +24,6 @@ const COMMAND_REPOSITORY: &str =
 
 const ALLOWLIST: &[Allowance] = &[
     Allowance {
-        gate: Gate::Construction,
-        path: "output/error_walker.rs",
-        identifier: "FileResolutionContext::from_snapshot",
-        count: 1,
-        reason: "terminal-only sibling suggestions use the failed reference's captured authoring directory, with no ambient discovery",
-    },
-    Allowance {
         gate: Gate::AmbientState,
         path: "commands/wrap/exec/completion_fixture.rs",
         identifier: "std::env::var_os",

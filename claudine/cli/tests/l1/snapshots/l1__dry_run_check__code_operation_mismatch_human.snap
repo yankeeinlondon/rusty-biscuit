@@ -5,14 +5,18 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
-  ■ Error (composition.operation_mismatch)
+  ■ Error: Invalid Sequence Value Type (sequence/invalid-type)   [TIME]
+  ┃ A sequence declaration or target has the wrong shape or kind.
+  ┃
   ┃ `compose:` cannot run `./notes.md`: it is an inline-compose document
+  ┃
+  ┃ Correct the sequence list, step, or referenced document kind.
+  ┃
+  ┃ Run it with `inline-compose:`, or `prompt:` to dispatch by class.
   ┃
   ┃ seq.yaml:4:14
   ┃ 4 │     compose: ./notes.md
   ┃   │              ^
-  ┃
-  ┃ hint: Run it with `inline-compose:`, or `prompt:` to dispatch by class.
 
   ℹ not checked: provider, inputs (the task could not be read)
 

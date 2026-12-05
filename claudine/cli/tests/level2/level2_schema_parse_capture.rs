@@ -121,7 +121,7 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
         )
         .expect("send claudine command");
 
-    let frame = wait_for_pane_marker(harness, "composition.schema_parse", Duration::from_secs(15));
+    let frame = wait_for_pane_marker(harness, "3 │     spec: file(required, match(**/*spec*.md))", Duration::from_secs(15));
     let _ = biscuit_test_harness::wait_for_prompt(harness);
     frame
 }
@@ -136,7 +136,7 @@ fn level2_schema_parse_renders_authored_line_in_tmux() {
     let frame = capture_command(&mut harness, &staged);
 
     for needle in [
-        "schema parse failed",
+        "expected `;` or `)` between",
         "spec",
         "spec: file(required, match(**/*spec*.md))",
     ] {
@@ -147,7 +147,7 @@ fn level2_schema_parse_renders_authored_line_in_tmux() {
         );
     }
 
-    assert!(frame.plain.contains("■ Error (composition.schema_parse)"), "{}", frame.plain);
+    assert!(frame.plain.contains("■ Error: Malformed Schema: spec (schema/malformed)"), "{}", frame.plain);
     assert!(frame.plain.contains("3 │     spec: file(required, match(**/*spec*.md))"), "{}", frame.plain);
     assert!(!frame.plain.contains("4 │ spec:"), "one authored line: {}", frame.plain);
     assert_row_is_styled(&frame.raw, "■ Error", "schema-parse marker");

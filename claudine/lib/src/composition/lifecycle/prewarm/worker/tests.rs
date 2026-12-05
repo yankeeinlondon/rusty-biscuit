@@ -237,7 +237,7 @@ async fn submission_returns_while_preparation_is_blocked_and_runs_serially() {
     let frontmatter = json!({
         "title": "Widget",
         "success": [{ "say": "{{ title }} is done" }],
-        "failure": [{ "say": "{{ title }} failed: {{ err.msg }}" }],
+        "failure": [{ "say": "{{ title }} failed: {{ err.message }}" }],
         "finalize": [{ "say": "bye" }],
     });
 

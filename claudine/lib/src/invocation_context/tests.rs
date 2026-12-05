@@ -859,7 +859,19 @@ fn retained_launch_failure_projects_without_retry() {
 
     assert_eq!(second.failure().unwrap().to_string(), first_message);
     assert!(second.diagnostic().is_some());
+    let event = first.captured_diagnostic().unwrap().occurrence().unwrap().finished();
+    assert_eq!(event.facts().classification.as_str(), "system/file/not-readable");
+    assert_eq!(event.facts().detail()["operation"], "discover-repository");
+    assert!(Arc::ptr_eq(&event, &second.captured_diagnostic().unwrap().occurrence().unwrap().finished()));
     assert_eq!(invocation.work_snapshot().git_root_discoveries, 1);
+
+    let fallback = LaunchContext::from_cwd(fixture.path()).expect_err("invalid repository config also refuses the uncached launcher");
+    let fallback = RestoredDiagnostic::capture(&fallback);
+    let fallback = crate::diagnostics::user_events::selected(&fallback).unwrap().finished();
+    assert_eq!(fallback.facts().classification, event.facts().classification);
+    assert_eq!(fallback.facts().detail()["operation"], "discover-repository");
+    assert!(fallback.facts().detail()["reason"].as_str().unwrap().contains("configuration"));
+    assert!(!Arc::ptr_eq(&event, &fallback), "an independent observation has its own event");
 }
 
 #[test]

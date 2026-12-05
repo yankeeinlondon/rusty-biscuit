@@ -210,13 +210,22 @@ pub(super) fn unresolved_caller_file(
     target: FileTarget,
     origin: &FileResolutionContext,
 ) -> CompositionError {
+    // This early caller check has no validator report, but its no-match verdict is already proven.
+    let mut problem = simplified_schema::yaml_documents::locating_problem(&[property.to_string()]);
+    problem.message = caller_no_match_reason(provided, origin);
+    problem.code = simplified_schema::ValidationProblemCode::InvalidFileReference;
+    problem.file_reference = Some(simplified_schema::FileReferenceDiagnostic::NoMatch {
+        raw: provided.to_string(), resolved_from: Some(origin.request_cwd().to_path_buf()),
+    });
+    problem.caller_file = Some(simplified_schema::CallerFileReferenceProvenance { origin: origin.clone(), candidate: None });
     CompositionError::UnresolvedFileReference {
         source_path: source_path.to_path_buf(),
         property: property.to_string(),
         provided: provided.to_string(),
         alternatives: target.alternatives,
         is_array: target.is_array,
-        reason: caller_no_match_reason(provided, origin),
+        reason: problem.message.clone(),
+        problem: Box::new(problem),
     }
 }
 

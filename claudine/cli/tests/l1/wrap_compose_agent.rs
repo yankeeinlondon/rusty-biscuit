@@ -11,10 +11,9 @@ use common::{CliProcessFixture, strip_ansi, write_executable};
 #[cfg(unix)]
 #[test]
 #[serial_test::serial]
-fn repo_scoped_config_favorite_selects_provider() {
-    // Verifies that a repo-level .claudine/config.yaml with a linking
-    // preference is consulted during composition selection so the
-    // favorite provider wins over interactive selection.
+fn repo_scoped_config_favorite_does_not_choose_a_provider_without_a_terminal() {
+    // A linking preference does not authorize choosing a composition provider
+    // when the caller cannot answer the interactive selection.
     let fixture = CliProcessFixture::named("compose-repo-favorite");
     let args_file = fixture.cwd().join("goose-args.txt");
     fixture.seed_user_config();
@@ -62,9 +61,10 @@ exit 99
     // Non-TTY with no agent hint aborts with the no-agent message;
     // the config favorite is no longer used as a non-TTY fallback.
     assert!(
-        plain.contains("didn't specify the Agent"),
+        plain.contains("agent/missing") && plain.contains("NoAgent"),
         "non-TTY no-agent should abort with the no-agent message; stderr was: {plain}"
     );
+    assert!(!args_file.exists(), "the linking preference must not launch its provider: {plain}");
 }
 
 #[cfg(unix)]
@@ -174,7 +174,7 @@ fn compose_dry_run_list_one_installed_selects_that_provider() {
 
     let (code, codes, envelope) = compose_dry_run_report("agent: [opencode, gemini]\n", &["opencode"]);
     assert_eq!(code, Some(2), "{envelope}");
-    assert_eq!(codes, ["composition.model_required"], "{envelope}");
+    assert_eq!(codes, ["agent/missing"], "{envelope}");
 }
 
 /// End-to-end (Finding 2): a single-entry all-invalid `agent` list
@@ -185,8 +185,8 @@ fn compose_dry_run_list_one_installed_selects_that_provider() {
 fn compose_dry_run_single_entry_invalid_list_is_zero_installed() {
     let (code, codes, envelope) = compose_dry_run_report("agent: [not-real]\n", &["goose"]);
     assert_eq!(code, Some(2), "{envelope}");
-    assert!(codes.iter().any(|code| code == "composition.provider_not_installed"), "{envelope}");
-    assert!(!codes.iter().any(|code| code == "composition.provider_unknown"), "{envelope}");
+    assert!(codes.iter().any(|code| code == "agent/not-installed"), "{envelope}");
+    assert!(!codes.iter().any(|code| code == "agent/unknown"), "{envelope}");
     assert!(envelope.to_string().contains("not-real"), "the listed suggestion is named: {envelope}");
 }
 
@@ -217,7 +217,7 @@ fn compose_silent_does_not_suppress_agent_resolution_report() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(
-        stderr.contains("didn't specify the Agent"),
+        stderr.contains("agent/missing") && stderr.contains("NoAgent"),
         "--silent must not suppress the agent-resolution report; stderr was:\n{stderr}"
     );
 }

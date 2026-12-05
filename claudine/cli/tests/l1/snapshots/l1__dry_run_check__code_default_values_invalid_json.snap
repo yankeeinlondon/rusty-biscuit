@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,33 +8,35 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.default_values_invalid",
+      "code": "sequence/invalid-type",
+      "type": "sequence",
+      "subtype": "invalid-type",
       "severity": "error",
-      "message": "invalid `default-values`: `default-values` must be a mapping, got number",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/seq.yaml",
         "line": 6,
-        "column": 21,
-        "inserted": false
+        "column": 21
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
-      "detail": {
-        "source_path": "/work/seq.yaml",
-        "property": "sequence[0].default-values",
-        "key": null
-      },
-      "hint": "Write `default-values` as a mapping of property names to values.",
       "trail": [
         {
-          "kind": "host",
-          "host": "task",
+          "frame": "task",
           "label": "review",
           "property": "sequence[0].default-values"
         }
-      ]
+      ],
+      "related": [],
+      "detail": {
+        "reason": "invalid `default-values`: `default-values` must be a mapping, got number",
+        "property": "sequence[0].default-values",
+        "file": "/work/seq.yaml",
+        "certain": true,
+        "hint": "Write `default-values` as a mapping of property names to values."
+      },
+      "title": "Invalid Sequence Value Type",
+      "message": "A sequence declaration or target has the wrong shape or kind.\n\ninvalid \\`default-values\\`: \\`default-values\\` must be a mapping, got number\n\nCorrect the sequence list, step, or referenced document kind."
     },
     {
       "code": "dm.check.not_checked",

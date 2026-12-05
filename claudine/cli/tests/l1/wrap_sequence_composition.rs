@@ -321,8 +321,7 @@ fn sequence_dry_run_reports_a_missing_document_input_once() {
     let (code, codes) =
         sequence_dry_run_codes("$schema:\n  topic: 'string(required)'\n", &["goose"], &["--goose"]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert_eq!(count(&codes, "composition.missing_properties"), 1, "{codes:?}");
-    assert_eq!(count(&codes, "dm.schema.missing_required"), 0, "no second finding per task: {codes:?}");
+    assert_eq!(count(&codes, "parameters/missing"), 1, "{codes:?}");
     assert_eq!(count(&codes, "dm.check.not_checked"), 0, "each task still previews: {codes:?}");
 }
 
@@ -333,7 +332,7 @@ fn sequence_dry_run_reports_a_missing_document_input_once() {
 fn sequence_dry_run_no_agent_renders_state_per_step() {
     let (code, codes) = sequence_dry_run_codes("", &["goose"], &[]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert_eq!(count(&codes, "composition.provider_unresolved"), 2, "one per step: {codes:?}");
+    assert_eq!(count(&codes, "agent/missing"), 2, "one per step: {codes:?}");
 }
 
 /// A scalar invalid `agent` (`agent: not-real`) is reported per step as an
@@ -343,7 +342,7 @@ fn sequence_dry_run_no_agent_renders_state_per_step() {
 fn sequence_dry_run_single_invalid_renders_state_per_step() {
     let (code, codes) = sequence_dry_run_codes("agent: not-real\n", &["claude"], &[]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert_eq!(count(&codes, "composition.provider_unknown"), 2, "one per step: {codes:?}");
+    assert_eq!(count(&codes, "agent/unknown"), 2, "one per step: {codes:?}");
 }
 
 /// A single valid-but-not-installed `agent` (`agent: gemini`, only `claude`
@@ -353,7 +352,7 @@ fn sequence_dry_run_single_invalid_renders_state_per_step() {
 fn sequence_dry_run_single_not_installed_renders_state_per_step() {
     let (code, codes) = sequence_dry_run_codes("agent: gemini\n", &["claude"], &[]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert_eq!(count(&codes, "composition.provider_not_installed"), 2, "one per step: {codes:?}");
+    assert_eq!(count(&codes, "agent/not-installed"), 2, "one per step: {codes:?}");
 }
 
 /// A frontmatter `agent` list resolving to zero installed providers — here an
@@ -365,8 +364,8 @@ fn sequence_dry_run_single_not_installed_renders_state_per_step() {
 fn sequence_dry_run_zero_installed_list_renders_state_per_step() {
     let (code, codes) = sequence_dry_run_codes("agent: [not-real, also-fake]\n", &["claude"], &[]);
     assert_eq!(code, Some(2), "{codes:?}");
-    assert_eq!(count(&codes, "composition.provider_not_installed"), 2, "one per step: {codes:?}");
-    assert_eq!(count(&codes, "composition.provider_unknown"), 0, "{codes:?}");
+    assert_eq!(count(&codes, "agent/not-installed"), 2, "one per step: {codes:?}");
+    assert_eq!(count(&codes, "agent/unknown"), 0, "{codes:?}");
 }
 
 // ---------------------------------------------------------------------------

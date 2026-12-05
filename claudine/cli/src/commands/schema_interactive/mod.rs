@@ -280,14 +280,15 @@ fn resolve_unresolved_file_reference(
 /// interactive glob+substring resolution. When that resolution is unavailable
 /// (non-interactive) or unsuccessful (zero matches / declined), the user must
 /// see exactly the schema-validation surface they saw before this feature — the
-/// reconstruction mirrors the lib's `build_schema_validation_error` for a single
-/// problem (`"/{property}: {reason}"`).
+/// conversion retains the validator's original problem as well as the native
+/// summary and pointer (`"/{property}: {reason}"`).
 fn downgrade_to_schema_validation(err: CompositionError) -> CompositionError {
     match err {
         CompositionError::UnresolvedFileReference {
             source_path,
             property,
             reason,
+            problem,
             ..
         } => {
             let pointer = format!("/{property}");
@@ -295,7 +296,7 @@ fn downgrade_to_schema_validation(err: CompositionError) -> CompositionError {
                 source_path,
                 message: format!("{pointer}: {reason}"),
                 problems: vec![pointer],
-                violations: Vec::new(),
+                violations: vec![*problem],
                 // Only a reference no file matched becomes an unresolved
                 // partial.
                 failures: vec![biscuit_file::ResolutionFailure::NoMatch],

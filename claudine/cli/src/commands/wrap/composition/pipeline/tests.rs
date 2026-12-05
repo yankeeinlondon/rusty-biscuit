@@ -39,6 +39,9 @@ impl claudine::composition::lifecycle::LifecycleEmitter for CancellingInitialize
     fn emit_warn(&self, text: &str, _: &Terminal) {
         self.warnings.lock().unwrap().push(text.into());
     }
+    fn emit_user_event(&self, _: LifecycleSignal, occurrence: &darkmatter::user_events::catalog::EventOccurrence, _: &biscuit_terminal::terminal::Terminal) {
+        self.warnings.lock().unwrap().push(occurrence.finished().message().to_string());
+    }
 }
 
 fn cancelled_initialize_route(control: serde_json::Value, cleanup: serde_json::Value) {

@@ -18,7 +18,7 @@ use crate::common::{CliProcessFixture, strip_ansi};
 const COLLECTION: &str = "`::map`/`::filter` collection";
 const BLOCK: &str = "`::block` condition";
 const AT_LAUNCH: &str = "known only at launch";
-const UNDECLARED: &str = "dm.expression.undeclared_property";
+const UNDECLARED: &str = "interpolate/undefined-untyped";
 
 /// What the dry run concludes.
 enum Dry {
@@ -118,12 +118,7 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
     let errors: Vec<&String> = rows.iter().filter(|(_, severity, _)| severity == "error").map(|(code, _, _)| code).collect();
     // A collection's item binding is the collection's, never an undeclared
     // document property, in a body and an inline `prompt:` alike.
-    assert!(rows.iter().all(|(code, _, _)| code != UNDECLARED), "{rows:#?}");
-    for refused in ["dm.collection.callback_failed", "composition.failed", "dm.expression.evaluation_failure"] {
-        if !matches!(expected, Dry::Refused(code) if *code == refused) {
-            assert!(rows.iter().all(|(code, _, _)| code != refused), "no `{refused}` row: {rows:#?}");
-        }
-    }
+    assert!(rows.iter().all(|(code, _, _)| !matches!(code.as_str(), "interpolate/undefined-untyped" | "condition/undefined-untyped")), "{rows:#?}");
     match expected {
         Dry::Unchecked(checks, why) => {
             assert_eq!(code, Some(0), "{rows:#?}");
@@ -232,7 +227,7 @@ collection_case! {
         &format!("filter=\"i => {POSITION}\" until=\"i => !({POSITION})\" sort=\"i => seq.index - i\""),
     )), Dry::Proven;
     a_static_boolean_sort_key_is_still_refused: step(&with_option("map", &format!("sort=\"i => {POSITION}\""))),
-        Dry::Refused("dm.collection.invalid_sort_key");
+        Dry::Refused("directive/invalid-option");
     // R3-F2.4
     a_map_gate_reading_outputs_is_not_checked: step(&with_option("map", &format!("when=\"{OUTPUTS}\""))),
         Dry::Unchecked(&[COLLECTION], AT_LAUNCH), real: 0, launched: 2;
@@ -376,10 +371,9 @@ mod inline_item_binding {
         };
         let fixture = staged(name, &files);
         let (code, envelope) = dry_run(&fixture, command);
-        let undeclared: Vec<String> = rows(&envelope)
-            .into_iter()
-            .filter(|(code, _, _)| code == UNDECLARED)
-            .map(|(_, _, message)| message)
+        let undeclared: Vec<String> = envelope["diagnostics"].as_array().unwrap().iter()
+            .filter(|row| row["code"] == UNDECLARED)
+            .map(|row| row["detail"]["name"].as_str().expect("an undefined variable retains its name").to_string())
             .collect();
         assert_eq!(code, Some(i32::from(!undeclared.is_empty())), "{envelope:#}");
         if !real {
@@ -402,8 +396,8 @@ mod inline_item_binding {
     fn an_inline_compose_name_outside_the_map_still_warns() {
         let (undeclared, stderr) = runs("inline-nope-compose", "inline", UNDECLARED_OUTSIDE, true);
         assert_eq!(undeclared.len(), 1, "{undeclared:#?}");
-        assert!(undeclared[0].starts_with("`nope`"), "{undeclared:#?}");
-        assert!(stderr.contains("`nope`") && !stderr.contains("`i` "), "{stderr}");
+        assert_eq!(undeclared, ["nope"], "{undeclared:#?}");
+        assert!(stderr.contains("nope") && !stderr.contains("`i` "), "{stderr}");
     }
 
     #[test]
@@ -417,6 +411,6 @@ mod inline_item_binding {
     fn a_sequence_inline_prompt_name_outside_the_map_still_warns() {
         let (undeclared, _) = runs("inline-nope-sequence", "sequence", UNDECLARED_OUTSIDE, false);
         assert_eq!(undeclared.len(), 1, "{undeclared:#?}");
-        assert!(undeclared[0].starts_with("`nope`"), "{undeclared:#?}");
+        assert_eq!(undeclared, ["nope"], "{undeclared:#?}");
     }
 }

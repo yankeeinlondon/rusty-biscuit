@@ -5,17 +5,21 @@ expression: human.stderr
 Dry run of seq.yaml (no commands run)
 
 task metadata (sequence[0])
-  ■ Error (composition.no_executable)
+  ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
+  ┃ A required sequence declaration, name, or executable is missing.
+  ┃
   ┃ this task has no executable, so it would compose the body of seq.yaml, and
   ┃ a YAML file has no body
+  ┃
+  ┃ Supply the indicated key before running the sequence.
+  ┃
+  ┃ add an executable that names a document: a compose file (`compose:
+  ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),
+  ┃ or a prompt file (`prompt: ./metadata.md`)
   ┃
   ┃ seq.yaml:2:5
   ┃ 2 │   - name: metadata
   ┃   │     ^
-  ┃
-  ┃ hint: add an executable that names a document: a compose file (`compose:
-  ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),
-  ┃ or a prompt file (`prompt: ./metadata.md`)
 
   ℹ not checked: provider, inputs (no executable)
 

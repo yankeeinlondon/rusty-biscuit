@@ -393,7 +393,7 @@ impl CliProcessFixture {
     /// Linking an immutable fixture binary avoids repeated first-run scans by
     /// Windows Defender. The temporary directory can live on another volume.
     #[cfg(feature = "test-fixtures")]
-    fn install_fixture_executable(&self, source: &Path, name: &str) {
+    pub fn install_fixture_executable(&self, source: &Path, name: &str) {
         let target = self.bin_dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
         if fs::hard_link(source, &target).is_err() {
             fs::copy(source, &target)
@@ -1142,6 +1142,28 @@ pub fn report_words(text: &str) -> String {
         .map(|line| line.trim_start().strip_prefix('┃').unwrap_or(line))
         .collect::<Vec<_>>().join(" ")
         .split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Normalize only occurrence times for snapshots; other record facts stay visible.
+pub fn stable_entry_times(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    let mut start = 0;
+    let mut index = 0;
+    while index + 15 <= bytes.len() {
+        let candidate = &bytes[index..index + 15];
+        if [0, 1, 3, 4, 6, 7, 10, 11, 13, 14].iter().all(|&at| candidate[at].is_ascii_digit())
+            && candidate[2] == b':' && candidate[5] == b':' && candidate[8] == b' '
+            && matches!(candidate[9], b'+' | b'-') && candidate[12] == b':'
+        {
+            out.push_str(&text[start..index]);
+            out.push_str("[TIME]");
+            index += 15;
+            start = index;
+        } else { index += 1; }
+    }
+    out.push_str(&text[start..]);
+    out
 }
 
 pub fn strip_ansi(input: &str) -> String {

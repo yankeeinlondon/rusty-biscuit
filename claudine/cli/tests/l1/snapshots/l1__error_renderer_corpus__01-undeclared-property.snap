@@ -3,8 +3,14 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Warning (dm.expression.undeclared_property)
-┃ `nmae` at [ROOT]/cwd/doc.md:5 is an undeclared document property (unknown type; `null` unless supplied at runtime)
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
+  [TIME]
+┃ While substituting values into the document, Darkmatter found a variable with
+┃ no value at run time and no type in the document's schema.
+┃
+┃ - Check the spelling.
+┃ - If the variable is optional, declare it in the document's `$schema` so
+┃   Darkmatter knows an empty value is allowed.
 ┃
 ┃ doc.md:5
 ┃ 5 │ Hello {{ nmae }}.
@@ -13,8 +19,14 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Warning (dm.expression.undeclared_property)
-  ┃ `nmae` at [ROOT]/cwd/doc.md:5 is an undeclared document property (unknown type; `null` unless supplied at runtime)
+  ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
+    [TIME]
+  ┃ While substituting values into the document, Darkmatter found a variable
+  ┃ with no value at run time and no type in the document's schema.
+  ┃
+  ┃ - Check the spelling.
+  ┃ - If the variable is optional, declare it in the document's `$schema` so
+  ┃   Darkmatter knows an empty value is allowed.
   ┃
   ┃ doc.md:5
   ┃ 5 │ Hello {{ nmae }}.
@@ -34,19 +46,27 @@ dry JSON:
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "dm.expression.undeclared_property",
-      "severity": "warning",
-      "message": "`nmae` at [ROOT]/cwd/doc.md:5 is an undeclared document property (unknown type; `null` unless supplied at runtime)",
-      "source": {
+      "code": "interpolate/undefined-untyped",
+      "type": "interpolate",
+      "subtype": "undefined-untyped",
+      "severity": "warn",
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "[ROOT]/cwd/doc.md",
-        "line": 5,
-        "column": null,
-        "inserted": false
+        "line": 5
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": []
+      "trail": [],
+      "related": [],
+      "detail": {
+        "name": "nmae",
+        "site": "interpolation",
+        "consequence": "null",
+        "certain": true
+      },
+      "title": "Undefined Variable: nmae",
+      "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
     }
   ],
   "summary": {

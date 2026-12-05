@@ -72,6 +72,12 @@ pub(crate) use claudine::composition::report_diagnostics::{BUG_HINT, INTERNAL_BU
 #[cfg(test)]
 pub(crate) use claudine::composition::report_diagnostics::OPTIONAL_DROPPED;
 
+fn classified(mut finding: Diagnostic, code: &str, mut detail: Value) -> Diagnostic {
+    detail.as_object_mut().expect("typed check detail").entry("reason").or_insert_with(|| finding.message.clone().into());
+    darkmatter::user_events::document::attach(&mut finding, code, detail, false);
+    finding
+}
+
 /// Which report the passive check writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Format {
@@ -144,12 +150,12 @@ pub(crate) fn run_unprepared(mode: Mode, shared: &SharedComposeArgs, error: &(dy
     let subject = check.root_subject();
     check.sink.push(
         subject,
-        Diagnostic::actionable(
+        classified(Diagnostic::actionable(
             "io.read_failed",
             Severity::Error,
             error.to_string(),
             "run the command from a directory that exists and can be read",
-        ),
+        ), "system/file/not-readable", serde_json::json!({"operation":"capture launch directory"})),
     );
     emit(check, format, stderr_is_tty)
 }
@@ -887,11 +893,22 @@ impl Check {
 
     /// Records the caller's arguments as unreadable and every document
     /// check as `not checked`, since each one reads the caller's values.
-    fn invalid_arguments(&mut self, message: String, hint: &str) {
-        self.refuse_arguments(Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, message, hint));
+    fn invalid_arguments(&mut self, error: &color_eyre::eyre::Report, hint: &str) {
+        let mut finding = Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, error.to_string(), hint);
+        if let Some(error) = error.downcast_ref::<super::compose::CallerSetterError>() {
+            let (code, detail) = error.event_detail();
+            // The template gives both readers the same remedy.
+            finding.hint = None;
+            darkmatter::user_events::document::attach_with_origin(&mut finding, code, detail, true,
+                Some(darkmatter::user_events::EventOrigin::Caller));
+        }
+        self.refuse_arguments(finding);
     }
 
-    fn refuse_arguments(&mut self, finding: Diagnostic) {
+    fn refuse_arguments(&mut self, mut finding: Diagnostic) {
+        let detail = serde_json::json!({"reason":finding.message});
+        darkmatter::user_events::document::attach_with_origin(&mut finding, "command/invalid-value", detail, true,
+            Some(darkmatter::user_events::EventOrigin::Caller));
         let subject = self.root_subject();
         let blocker = self.sink.push(subject, finding);
         self.not_checked(subject, "document", "the caller's arguments could not be read", Some(blocker));
@@ -901,7 +918,7 @@ impl Check {
         let parsed = match super::compose::parse_composition_positionals(args) {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.invalid_arguments(error.to_string(), "write each setter as `key=value` after the file");
+                self.invalid_arguments(&error, "write each setter as `key=value` after the file");
                 return;
             }
         };
@@ -909,12 +926,12 @@ impl Check {
             let subject = self.root_subject();
             self.sink.push(
                 subject,
-                Diagnostic::actionable(
+                classified(Diagnostic::actionable(
                     INVALID_ARGUMENTS,
                     Severity::Error,
                     "no file reference was given",
                     "name the document to check, such as `claudine sequence plan.md --dry-run`",
-                ),
+                ), "command/invalid-value", serde_json::json!({})),
             );
             return;
         };
@@ -953,7 +970,7 @@ impl Check {
         {
             Ok(parsed) => parsed,
             Err(error) => {
-                self.invalid_arguments(error.to_string(), "write each setter as `key=value`");
+                self.invalid_arguments(&error, "write each setter as `key=value`");
                 return;
             }
         };
@@ -968,9 +985,12 @@ impl Check {
                         "choose a flag or a setter for each selection input",
                     );
                     finding.detail = Some(snapshot.detail.clone());
+                    if let Some(occurrence) = conflict.occurrence() {
+                        finding.event = occurrence.clone().into();
+                    }
                     self.refuse_arguments(finding);
                 } else {
-                    self.invalid_arguments(error.to_string(), "pass a JSON object to --set and write setters as key=value");
+                    self.invalid_arguments(&error, "pass a JSON object to --set and write setters as key=value");
                 }
                 return;
             }
@@ -1098,8 +1118,9 @@ impl Check {
             let code = claudine::diagnostics::as_diagnostic(error).map_or(INTERNAL_BUG, |known| known.code());
             let source = self.authored_read_source(site);
             let hint = error.downcast_ref::<CompositionError>().and_then(CompositionError::remedy);
-            let row = Diagnostic::projected(code, Severity::Error, error.to_string(), hint)
+            let mut row = Diagnostic::projected(code, Severity::Error, error.to_string(), hint)
                 .with_source(source).with_trail(trail);
+            error.downcast_ref::<CompositionError>().expect("the removed grammar error was matched").attach_user_event(&mut row);
             let id = self.push_row(subject, row);
             self.retired_read_rows.push(RetiredReadRow { subject, site: *site.clone(), removed: removed.clone(), id });
             return Some(id);
@@ -1145,7 +1166,8 @@ impl Check {
                 }
                 None => DiagnosticSource::file_only(Some(source_file.clone())),
             };
-            let diagnostic = report_diagnostics::blacklisted_shell_diagnostic(command, reason, source);
+            let mut diagnostic = report_diagnostics::blacklisted_shell_diagnostic(command, reason, source);
+            error.downcast_ref::<CompositionError>().expect("typed shell refusal").attach_user_event(&mut diagnostic);
             let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
             return Some(self.push_row(subject, diagnostic));
         }
@@ -1154,8 +1176,15 @@ impl Check {
         // speaks for an error it types, and an error neither crate types is
         // `internal.bug`.
         if let Some(projected) = report_diagnostics::darkmatter_diagnostics(error, document) {
+            let authored = error.downcast_ref::<CompositionError>().and_then(|error| self.task_error_source(error, task));
             let mut first = None;
-            for diagnostic in projected {
+            for mut diagnostic in projected {
+                if let Some(source) = authored.as_ref().filter(|source| source.line.is_some())
+                    && diagnostic.source.as_ref().is_none_or(|inner| inner.line.is_none() && (inner.file.is_none() || inner.file == source.file))
+                {
+                    diagnostic.source = Some(source.clone());
+                    darkmatter::user_events::document::refresh(&mut diagnostic);
+                }
                 // The invocation's configuration is reported once, under the
                 // root; a task meeting it again is that finding.
                 if let Some(held) = self.held_config_row(&diagnostic) {
@@ -1510,7 +1539,7 @@ impl Check {
         if let Some(error) = self.config_error.take() {
             let subject = self.root_subject();
             let source = config_source(&error);
-            let finding = match claudine::diagnostics::as_diagnostic(&error) {
+            let mut finding = match claudine::diagnostics::as_diagnostic(&error) {
                 Some(known) => Diagnostic::actionable(
                     known.code(),
                     Severity::Error,
@@ -1525,6 +1554,7 @@ impl Check {
                 self.claudine_config_files
                     .extend(problems.iter().filter_map(|problem| problem.file.as_deref().map(biscuit_file::PathIdentity::new)));
             }
+            finding.event = claudine::diagnostics::user_events::from_claudine_error(&error).into();
             let id = self.sink.push(subject, finding.with_source(source.clone()));
             self.config_rows.push(((source.file, source.line, source.column), id));
         }
@@ -1547,7 +1577,10 @@ impl Check {
             };
             let diagnostics = darkmatter::markdown::compose::report_diagnostics::config_error_diagnostics(&error);
             for (problem, mut diagnostic) in error.problems().iter().zip(diagnostics) {
-                diagnostic.hint.get_or_insert_with(|| hint.to_string());
+                let hint = diagnostic.hint.get_or_insert_with(|| hint.to_string()).clone();
+                if let Some(event) = diagnostic.event.occurrence() {
+                    diagnostic.event = event.with_detail_fields(serde_json::json!({"hint":hint}).as_object().expect("typed configuration remedy").clone()).into();
+                }
                 // A problem in Claudine's own file, or a reference to it,
                 // is what Claudine's load, judging that file by the same
                 // schema, already reported.
@@ -1582,7 +1615,9 @@ impl Check {
             && let Some(error) = self.shared.invalid_duration_flag()
         {
             let subject = self.root_subject();
-            self.push_error(subject, &error, Trail::default());
+            let mut row = Diagnostic::projected("composition.lifecycle_invalid", Severity::Error, error.to_string(), None);
+            row.event = crate::output::error_walker::selected_occurrence(&error).expect("a typed caller duration refusal").into();
+            self.sink.push(subject, row);
         }
     }
 
@@ -1733,7 +1768,7 @@ pub(crate) fn render_preflight_report(
         None => format!("Sequence preflight found {found}; the sequence runs"),
     };
     let mut out = format!("{title}\n\n");
-    let body = report.render_human(term, &layout);
+    let body = report.render_human_with_timestamps(term, &layout, true);
     if !body.is_empty() {
         out.push_str(&body);
         out.push('\n');

@@ -756,7 +756,7 @@ fn help_after_the_separator_is_not_claudines() {
 }
 
 /// A fixture whose user configuration cannot be converted, so any run that
-/// gets as far as loading configuration fails with `config.invalid` instead
+/// gets as far as loading configuration fails with `config/invalid-value` instead
 /// of succeeding quietly.
 fn unconvertible_config(name: &str) -> CliProcessFixture {
     let cli = CliProcessFixture::named(name);
@@ -812,7 +812,7 @@ fn an_option_missing_its_value_is_a_usage_error() {
         let output = cli.command().args(&args).output().unwrap();
         let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
         assert_eq!(output.status.code(), Some(2), "{args:?}: {stderr}");
-        assert!(!stderr.contains("config.invalid"), "{args:?}: {stderr}");
+        assert!(!stderr.contains("(config/"), "{args:?}: {stderr}");
         assert!(output.stdout.is_empty(), "{args:?}");
     }
 }
@@ -831,7 +831,7 @@ fn help_neither_loads_nor_converts_configuration() {
     let refused = cli.command().args(["claude", "--dry-run", "hi"]).output().unwrap();
     assert_ne!(refused.status.code(), Some(0), "fixture check: this configuration stops a run");
     assert!(
-        strip_ansi(&String::from_utf8_lossy(&refused.stderr)).contains("config.invalid"),
+        strip_ansi(&String::from_utf8_lossy(&refused.stderr)).contains("(config/invalid-value)"),
         "fixture check: {}",
         String::from_utf8_lossy(&refused.stderr)
     );

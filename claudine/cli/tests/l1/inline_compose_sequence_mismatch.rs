@@ -295,7 +295,7 @@ fn malformed_frontmatter_keeps_parse_precedence_not_mismatch() {
     // Positive identity: the existing frontmatter-parse diagnostic must be the
     // one surfaced (criterion 9), not merely the mismatch's absence.
     assert!(
-        plain.contains("■ Error (dm.frontmatter.yaml_parse)"),
+        plain.contains("■ Error:") && plain.contains("(frontmatter/malformed)"),
         "expected the frontmatter-parse diagnostic to be retained; stderr:\n{plain}"
     );
 }

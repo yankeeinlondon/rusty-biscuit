@@ -856,7 +856,10 @@ fn a_repository_escape_is_rejected_before_any_file_or_provider_effect() {
     let (success, output) = accept.run(&["compose", doc.to_str().unwrap(), "-y", "--claude"]);
 
     assert!(!success, "{output}");
-    assert!(output.contains("lifecycle initialize failed"), "{output}");
+    assert!(output.contains("(lifecycle/failed)"), "{output}");
+    assert!(output.contains("lifecycle initialize failed"), "the failed phase remains visible: {output}");
+    assert!(output.contains("&../outside.md") && output.contains("escapes repository root"), "{output}");
+    assert_eq!(output.matches("(lifecycle/failed)").count(), 1, "{output}");
     assert_eq!(accept.count("provider-ran"), 0, "{output}");
     assert!(!accept.fixture.workspace_path().join("outside.md").exists());
 }

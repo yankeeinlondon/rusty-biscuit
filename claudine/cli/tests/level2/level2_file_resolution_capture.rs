@@ -184,7 +184,8 @@ fn wait_for_exit_marker(harness: &mut TmuxHarness, deadline: Duration) -> Captur
 /// Run `claudine compose --claude <router>` from the worktree root in a real
 /// pane and capture the result.
 fn run_in_pane(harness: &mut TmuxHarness, staged: &Staged) -> Capture {
-    let _ = harness.resize(120, 200);
+    // The ordered-candidate check reads whole absolute paths, including macOS temp paths.
+    let _ = harness.resize(200, 200);
 
     // This fixture runs under `FORCE_COLOR=1`, which an ambient `NO_COLOR` would
     // out-vote — see `common::clear_no_color`.
@@ -222,9 +223,10 @@ fn run_in_pane(harness: &mut TmuxHarness, staged: &Staged) -> Capture {
     capture
 }
 
-fn has_status_block(frame: &CapturedFrame) -> bool {
-    // The `Unresolvable file reference` headline is the resolution-failure block.
-    frame.plain.contains("Unresolvable file reference")
+fn reports_missing_sequence_target(frame: &CapturedFrame) -> bool {
+    frame.plain.lines().any(|line| {
+        line.trim_start().starts_with("■ Error: Sequence Target Is Missing (sequence/missing-file)")
+    })
 }
 
 /// The repository-scoped reference reaches the repository-root target and
@@ -242,7 +244,7 @@ fn level2_repository_scoped_reference_resolves_from_repository_in_tmux() {
     let capture = run_in_pane(&mut harness, &staged);
 
     assert!(
-        !has_status_block(&capture.frame),
+        !reports_missing_sequence_target(&capture.frame),
         "the repository-scoped reference must resolve from the repository, not fail \
          resolution.\nplain:\n{}",
         capture.frame.plain
@@ -279,7 +281,7 @@ fn level2_explicit_reference_stays_source_relative_and_fails_in_tmux() {
     let capture = run_in_pane(&mut harness, &staged);
 
     assert!(
-        has_status_block(&capture.frame),
+        reports_missing_sequence_target(&capture.frame),
         "an explicit `./` reference must fail when its source-relative candidate \
          is absent — it must NOT fall back to the repository root.\nplain:\n{}",
         capture.frame.plain
@@ -329,35 +331,19 @@ fn level2_implicit_no_match_lists_two_ordered_candidates_in_tmux() {
     let capture = run_in_pane(&mut harness, &staged);
 
     assert!(
-        has_status_block(&capture.frame),
+        reports_missing_sequence_target(&capture.frame),
         "an implicit no-match must render the typed resolution block.\nplain:\n{}",
         capture.frame.plain
     );
 
     let plain = &capture.frame.plain;
-    assert!(
-        plain.contains("Tried:"),
-        "the report must enumerate the ordered candidate plan.\nplain:\n{plain}"
-    );
-
-    // Anchor the ordering check inside the "Tried:" list so the earlier
-    // reference/`does not exist` lines (which also name the bare path) cannot
-    // satisfy it. Within the list, the `prompts/`-nested source candidate must
-    // precede the bare repository candidate.
-    let tried = plain
-        .split("Tried:")
-        .nth(1)
-        .expect("the report must contain a Tried section");
-    let source_idx = tried
-        .find("prompts/missing/target.md")
-        .expect("the source candidate must be listed");
-    let repo_idx = tried
-        .rfind("missing/target.md")
-        .expect("the repository candidate must be listed");
-    assert!(
-        source_idx < repo_idx,
-        "candidates must be listed source-then-repository.\nplain:\n{plain}"
-    );
+    let tried: Vec<_> = plain.lines().filter_map(|line| line.trim_start().strip_prefix("┃ tried: ")).collect();
+    let [source, repository] = tried.as_slice() else {
+        panic!("expected exactly two attempted candidates, got {tried:?}:\n{plain}");
+    };
+    let root = repository.strip_suffix("/missing/target.md").expect("repository candidate");
+    assert_eq!(source.strip_suffix("/prompts/missing/target.md"), Some(root),
+        "candidates must be listed source-then-repository:\n{plain}");
 
     assert!(
         !staged.launch_count.exists(),

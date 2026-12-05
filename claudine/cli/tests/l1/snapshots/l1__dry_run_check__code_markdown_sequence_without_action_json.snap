@@ -1,5 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
+assertion_line: 836
 expression: envelope
 ---
 {
@@ -7,24 +8,31 @@ expression: envelope
   "outcome": "failure",
   "diagnostics": [
     {
-      "code": "composition.markdown_sequence_without_action",
+      "code": "sequence/missing",
+      "type": "sequence",
+      "subtype": "missing",
       "severity": "error",
-      "message": "Markdown sequence declares no prompt source",
-      "source": {
+      "at": "[TIME]",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
         "file": "/work/review.md",
         "line": 3,
-        "column": 1,
-        "inserted": false
+        "column": 1
       },
-      "expected_type": null,
-      "actual_type": null,
-      "span": null,
-      "iteration_path": [],
+      "trail": [],
+      "related": [],
       "detail": {
+        "reason": "Markdown sequence declares no prompt source",
+        "property": "sequence",
+        "file": "/work/review.md",
+        "key": "sequence",
         "document": "/work/review.md",
-        "property": "sequence"
+        "certain": true,
+        "hint": "Add a body, prologue, epilogue, or an inline prompt to run for each row."
       },
-      "hint": "Add a body, prologue, epilogue, or an inline prompt to run for each row."
+      "title": "Required Sequence Value Is Missing",
+      "message": "A required sequence declaration, name, or executable is missing.\n\nMarkdown sequence declares no prompt source\n\nSupply the indicated key before running the sequence."
     },
     {
       "code": "dm.check.not_checked",

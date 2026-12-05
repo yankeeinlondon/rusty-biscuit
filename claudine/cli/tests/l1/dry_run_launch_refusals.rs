@@ -2,9 +2,9 @@
 //! anything, each paired with the dry run that must prove the same:
 //!
 //! - a forwarded provider argument the resolved provider's researched
-//!   switch types refuse (`composition.provider_tail_mismatch`);
+//!   switch types refuse (`agent/unsupported`);
 //! - a command the built-in shell blacklist refuses, which no approval can
-//!   grant (`composition.shell_approval`, reason `blacklisted`): a task
+//!   grant (`shell/not-approved/rejected`): a task
 //!   `shell:` command, a later task's templated command, a root or prompt
 //!   lifecycle `shell` action, a `compose` document's `start` action, a
 //!   body `::shell` line, and a `$( … )` task list;
@@ -28,9 +28,9 @@ use serde_json::Value;
 
 use crate::common::CliProcessFixture;
 
-const TAIL: &str = "composition.provider_tail_mismatch";
-const SHELL: &str = "composition.shell_approval";
-const EVALUATION: &str = "dm.expression.evaluation_failure";
+const TAIL: &str = "agent/unsupported";
+const SHELL: &str = "shell/not-approved/rejected";
+const EVALUATION: &str = "expression/invalid-type";
 
 /// What the dry run reports and what the real run does.
 enum Expect {
@@ -322,7 +322,7 @@ fn launch_failure(document: &str, code: &str) -> Vec<(&'static str, String)> {
         (
             "seq.yaml",
             format!(
-                "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\nfailure:\n  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.category }}}}\"]\n"
+                "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\nfailure:\n  - when: \"err.code == '{code}'\"\n    then:\n      - append_line: [handled.txt, \"{{{{ err.code }}}} {{{{ err.type }}}}\"]\n"
             ),
         ),
         ("child.md", document.to_string()),
@@ -342,25 +342,25 @@ const INTERACTIVE_TIMEOUT: &str = "---\nagent: goose\ninteractive: true\ntimeout
 
 #[test]
 fn a_task_without_a_model_reaches_failure_as_model_required() {
-    let launch = launch_failure(NO_MODEL, "composition.model_required");
+    let launch = launch_failure(NO_MODEL, "agent/missing");
     assert_eq!(
         handled("launch-model", launch),
-        (Some(1), 0, Some("composition.model_required composition\n".to_string()))
+        (Some(1), 0, Some("agent/missing agent\n".to_string()))
     );
 }
 
 #[test]
 fn a_task_with_an_interactive_timeout_reaches_failure_with_its_code() {
-    let launch = launch_failure(INTERACTIVE_TIMEOUT, "composition.interactive_timeout_conflict");
+    let launch = launch_failure(INTERACTIVE_TIMEOUT, "session/conflict");
     assert_eq!(
         handled("launch-timeout", launch),
-        (Some(1), 0, Some("composition.interactive_timeout_conflict composition\n".to_string()))
+        (Some(1), 0, Some("session/conflict session\n".to_string()))
     );
 }
 
-/// The catch-all no longer names a launch failure that carried its own code.
+/// An internal-error handler does not catch an author-correctable launch refusal.
 #[test]
-fn a_handler_for_the_catch_all_does_not_see_a_typed_launch_failure() {
-    let launch = launch_failure(NO_MODEL, "composition.failed");
+fn a_handler_for_an_internal_error_does_not_see_a_typed_launch_failure() {
+    let launch = launch_failure(NO_MODEL, "internal/bug");
     assert_eq!(handled("launch-catch-all", launch), (Some(1), 0, None));
 }
