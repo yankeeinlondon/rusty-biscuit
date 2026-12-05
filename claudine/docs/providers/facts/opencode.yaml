@@ -287,7 +287,7 @@ unmapped_native_events:
 # the cascade order; the message bucket's `providermodelnotfound` needle was
 # empirically hardened. The repeated api_remote bucket is the "late ApiRemote"
 # second pass after Interrupted.
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/subagents/opencode.md`.
 # `OPENCODE_CONFIG_DIR` is ADDITIVE — loaded after the global config and
 # `.opencode` directories, so it overrides settings without masking the user's
 # agents, commands, and plugins. No `OPENCODE_DISABLE_*` variable closes the

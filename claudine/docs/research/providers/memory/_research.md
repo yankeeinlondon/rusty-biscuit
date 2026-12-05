@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Memory** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Memory research on **{{seq.name}}** failed to complete!"
-    warn: "The Memory research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Memory research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Memory Research on {{seq.name}}
 

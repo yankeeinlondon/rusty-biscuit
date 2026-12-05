@@ -37,7 +37,7 @@ success:
     - message: "🎉  the **Local Runners** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Local Runners research on **{{seq.name}}** failed to complete!"
-    warn: "The Local Runners research on **{{seq.name}}** failed to complete! (err: {{err.code}}: {{err.msg}})"
+    warn: "The Local Runners research on **{{seq.name}}** failed to complete! (err: {{err.code}}: {{err.message}})"
 ---
 
 ## Skills

@@ -18,7 +18,7 @@ success:
           command: "claudine providers steering check '{{seq.slug}}'"
     - stderr: "Steering schema and relationship checks completed for **{{seq.name}}**; source review and live activation gates remain separate."
 failure:
-    warn: "Steering research failed for **{{seq.name}}**: {{ err.msg }}"
+    warn: "Steering research failed for **{{seq.name}}**: {{ err.message }}"
 ---
 # Steering Research: {{seq.name}}
 

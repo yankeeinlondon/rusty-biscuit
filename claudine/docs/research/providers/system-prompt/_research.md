@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **System Prompt** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the System Prompt research on **{{seq.name}}** failed to complete!"
-    warn: "The System Prompt research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The System Prompt research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # System Prompt Research on {{seq.name}}
 

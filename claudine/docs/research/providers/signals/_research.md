@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Signals** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Signals research on **{{seq.name}}** failed to complete!"
-    warn: "The Signals research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Signals research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Signal Detection Research on {{seq.name}}
 

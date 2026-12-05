@@ -34,7 +34,7 @@ success:
           - message: "🎉  the **Agent Models** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Agent Models research on **{{seq.name}}** failed to complete!"
-    warn: "The Agent Models research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Agent Models research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Agent Model Research on {{seq.name}}
 

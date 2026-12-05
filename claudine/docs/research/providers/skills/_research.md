@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **Agent Skills** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the Agent Skills research on **{{seq.name}}** failed to complete!"
-    warn: "The Agent Skills research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The Agent Skills research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # Agent Skills Research on {{seq.name}}
 

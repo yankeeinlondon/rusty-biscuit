@@ -1,6 +1,6 @@
 # Codex Pilot — live telemetry and retrospective checkpoint
 
-Increment **B2** of spec `2026-07-11-provider-errors-as-data`. This records the
+This records the
 real Codex research execution, deterministic-gate outcome, collision review,
 and Ken's accepted retrospective checkpoint.
 

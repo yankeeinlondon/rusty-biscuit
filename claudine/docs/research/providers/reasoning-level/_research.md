@@ -80,17 +80,17 @@ success:
     - success: "{{topic}} research for **{{seq.name}}** satisfies its contract: {{ link(file) }}"
     - message: "✅ {{topic}} research for **{{seq.name}}** completed and validated"
 failure:
-    - warn: "{{topic}} research for **{{seq.name}}** failed: {{ err.msg }}"
-    - message: "💥 {{topic}} research for **{{seq.name}}** failed: {{ err.msg }}"
+    - warn: "{{topic}} research for **{{seq.name}}** failed: {{ err.message }}"
+    - message: "💥 {{topic}} research for **{{seq.name}}** failed: {{ err.message }}"
 finalize:
     # A usage limit is not cured by trying again. The provider stays
     # unresearched until the limit resets.
-    - when: "err && err.category == 'cap'"
+    - when: "err && (err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
       then:
           - warn: "{{env.AGENT}} has reached a usage limit, so **{{seq.name}}** was not researched"
     # Anything else gets one more attempt. The retried run reads what the
     # gates rejected, so the researcher sees what to correct.
-    - when: "err && err.category != 'cap'"
+    - when: "err && !(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
       then:
           - retry: 1
 ---

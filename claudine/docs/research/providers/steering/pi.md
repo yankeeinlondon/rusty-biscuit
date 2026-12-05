@@ -33,7 +33,7 @@ evidence:
   - claim: RPC abort removes the marked built-in bash external process; killing Pi leaves it running until fixture cleanup. Context, skill, and template discovery remain enabled.
     id: live-rpc-bash-cleanup-0844
     limitations: Real Pi 0.84.4/macOS with deterministic local model and built-in bash executing one marked external process. Checked after a 750 ms delay; provider abort removed it, provider SIGKILL did not, and fixture cleanup then removed it. No additional descendants, native Windows/Linux, arbitrary extensions, or cloud inference tested. Not production activation.
-    location: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-bash-cleanup.json
+    location: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-bash-cleanup.json
     method: disposable_test
     observed_on: 2026-09-08
     version: Pi 0.84.4 macOS
@@ -41,7 +41,7 @@ evidence:
   - claim: Steering accepted during a gated session switch disappears without transcript persistence or model consumption; steering accepted after the switch reaches the new session. Abrupt provider termination after acknowledgment loses queued steering before history or model consumption.
     id: live-rpc-switch-crash-0844
     limitations: Real Pi 0.84.4/macOS with deterministic local model and fixture extensions. Controlled idle switch interleaving and kill after acknowledged steering during cooperative tool waits; no exhaustive scheduling, cloud inference, host crash, filesystem durability, or restart. Passing loss assertions do not activate delivery support.
-    location: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-switch-crash.json
+    location: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-switch-crash.json
     method: disposable_test
     observed_on: 2026-09-08
     version: Pi 0.84.4 macOS
@@ -49,14 +49,14 @@ evidence:
   - claim: Abort preserves queued steering as saved user history without immediate model consumption; explicit next prompt consumes it. clear_queue before abort removes it. stdin EOF while tools are held loses even acknowledged steering without saved user history despite exit code zero.
     id: live-rpc-failures-0844
     limitations: Real Pi with local deterministic model and cooperative in-process tools on macOS only. EOF tests close stdin while retaining stdout observation; no cloud provider, OS subprocess cleanup, full-duplex loss, host crash, or concurrent target race. Expected failure behavior is a passing regression assertion, not successful message delivery.
-    location: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-failures.json
+    location: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-failures.json
     method: disposable_test
     observed_on: 2026-09-08
     version: Pi 0.84.4 macOS
   - claim: Real Pi RPC with deterministic local model passed correlated admission, full two-tool batch delivery, same-session continuity, duplicate request IDs, resource expansion, extension-handled input, mutable session identity, and unanswered UI checks.
     id: live-rpc-fixture-0844
     limitations: Isolated fixture resources and local deterministic model; no cloud backend, production Claudine adapter, concurrent targeting race, disconnect, abort cleanup, Linux or Windows verification.
-    location: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4.json
+    location: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4.json
     method: disposable_test
     observed_on: 2026-09-08
     version: Pi 0.84.4 macOS
@@ -112,7 +112,7 @@ verification:
   - fixture context, skill, and template discovery remain enabled
   evidence_ids:
   - live-rpc-bash-cleanup-0844
-  fixture: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-bash-cleanup.json
+  fixture: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-bash-cleanup.json
   launch_mode: non_interactive
   limitations: Real Pi 0.84.4/macOS with deterministic local model and built-in bash executing one marked external process. Checked after a 750 ms delay; provider abort removed it, provider SIGKILL did not, and fixture cleanup then removed it. No additional descendants, native Windows/Linux, arbitrary extensions, or cloud inference tested. Not production activation.
   mechanism_id: rpc-abort-submit
@@ -134,7 +134,7 @@ verification:
   - steering queued after switch reaches the new session once
   evidence_ids:
   - live-rpc-switch-crash-0844
-  fixture: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-switch-crash.json
+  fixture: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-switch-crash.json
   launch_mode: non_interactive
   limitations: Real Pi 0.84.4/macOS with deterministic local model and fixture extensions. Controlled idle switch interleaving and kill after acknowledged steering during cooperative tool waits; no exhaustive scheduling, cloud inference, host crash, filesystem durability, or restart. Passing loss assertions do not activate delivery support.
   mechanism_id: rpc-steer
@@ -153,7 +153,7 @@ verification:
   - queued steering neither saved in transcript nor consumed by model before abrupt termination
   evidence_ids:
   - live-rpc-switch-crash-0844
-  fixture: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-switch-crash.json
+  fixture: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-switch-crash.json
   launch_mode: non_interactive
   limitations: Real Pi 0.84.4/macOS with deterministic local model and fixture extensions. Controlled idle switch interleaving and kill after acknowledged steering during cooperative tool waits; no exhaustive scheduling, cloud inference, host crash, filesystem durability, or restart. Passing loss assertions do not activate delivery support.
   mechanism_id: rpc-steer
@@ -178,7 +178,7 @@ verification:
   - malformed replacement rejected independently after abort
   evidence_ids:
   - live-rpc-failures-0844
-  fixture: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-failures.json
+  fixture: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-failures.json
   launch_mode: non_interactive
   limitations: Real Pi with local deterministic model and cooperative in-process tools on macOS only. EOF tests close stdin while retaining stdout observation; no cloud provider, OS subprocess cleanup, full-duplex loss, host crash, or concurrent target race. Expected failure behavior is a passing regression assertion, not successful message delivery.
   mechanism_id: rpc-abort-submit
@@ -198,7 +198,7 @@ verification:
   - no automatic replay after unobserved acknowledgment
   evidence_ids:
   - live-rpc-failures-0844
-  fixture: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4-failures.json
+  fixture: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4-failures.json
   launch_mode: non_interactive
   limitations: Real Pi with local deterministic model and cooperative in-process tools on macOS only. EOF tests close stdin while retaining stdout observation; no cloud provider, OS subprocess cleanup, full-duplex loss, host crash, or concurrent target race. Expected failure behavior is a passing regression assertion, not successful message delivery.
   mechanism_id: rpc-steer
@@ -225,7 +225,7 @@ verification:
   - duplicate request ID creates two user messages
   evidence_ids:
   - live-rpc-fixture-0844
-  fixture: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4.json
+  fixture: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4.json
   launch_mode: non_interactive
   limitations: Isolated fixture resources and local deterministic model; no cloud backend, production Claudine adapter, concurrent targeting race, disconnect, abort cleanup, Linux or Windows verification.
   mechanism_id: rpc-steer
@@ -249,7 +249,7 @@ verification:
   - extension confirmation remains pending without an answer
   evidence_ids:
   - live-rpc-fixture-0844
-  fixture: claudine/features/2026-09-08-steering/verification/pi-macos-0.84.4.json
+  fixture: claudine/docs/research/providers/steering/fixtures/pi-macos-0.84.4.json
   launch_mode: non_interactive
   limitations: Isolated fixture resources and local deterministic model; no cloud backend, production Claudine adapter, concurrent targeting race, disconnect, abort cleanup, Linux or Windows verification.
   mechanism_id: rpc-idle-prompt
@@ -443,7 +443,7 @@ On 2026-09-08, real Pi 0.84.4 RPC passed the opt-in Rust harness on native macOS
 using a deterministic local model registered by an extension. The test retained
 normal resource discovery in an isolated project; it passed context, skill, and
 template sentinels without resource-disabling flags. Full assertions and sanitized
-event ordering are in [the verification artifact](../../../../features/2026-09-08-steering/verification/pi-macos-0.84.4.json).
+event ordering are in [the verification artifact](./fixtures/pi-macos-0.84.4.json).
 
 Steering was acknowledged while a tool remained blocked and reached the next
 model request only after both tools completed. Duplicate correlation IDs did not
@@ -460,7 +460,7 @@ No production adapter or fallback was enabled.
 
 ## Abort and Input-Disconnect Verification
 
-The [second disposable pass](../../../../features/2026-09-08-steering/verification/pi-macos-0.84.4-failures.json)
+The [second disposable pass](./fixtures/pi-macos-0.84.4-failures.json)
 passed four failure scenarios on Pi 0.84.4/macOS using the same local model and
 cooperative tool fixture. Abort canceled both waiting tools. Without prior queue
 clearing, the steering text was saved once in conversation history but was not
@@ -482,7 +482,7 @@ regression results do not enable a production adapter.
 
 ## Controlled Switch and Provider-Kill Verification
 
-The [third disposable pass](../../../../features/2026-09-08-steering/verification/pi-macos-0.84.4-switch-crash.json)
+The [third disposable pass](./fixtures/pi-macos-0.84.4-switch-crash.json)
 held a session switch in a fixture extension. The old session remained observable,
 and steering was acknowledged while the switch was pending. Completing the
 switch discarded that steering without saving it or sending it to the model.
@@ -499,7 +499,7 @@ activated by these additional records.
 
 ## Built-In Bash Cleanup Verification
 
-The [external-process experiment](../../../../features/2026-09-08-steering/verification/pi-macos-0.84.4-bash-cleanup.json)
+The [external-process experiment](./fixtures/pi-macos-0.84.4-bash-cleanup.json)
 uses the real built-in bash tool with a marked external process and a deterministic
 local model. After a 750 ms observation delay, normal RPC abort had removed the
 process, while SIGKILL of Pi had left it alive. The fixture then removed and

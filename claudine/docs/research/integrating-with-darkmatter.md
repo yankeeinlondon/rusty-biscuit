@@ -1,6 +1,9 @@
 # Integrating with Darkmatter's Shell Expansion API
 
-This document records how Claudine's harness shell validator was updated to track the [Better Shell Command Parsing](../../darkmatter/features/2026-05-07-better-shell-cmd-parsing/spec.md) work in Darkmatter, and the architectural reasoning behind the chosen integration boundary.
+Claudine's harness uses Darkmatter's shell parser to validate the command
+shape before applying harness-specific policy. Darkmatter's
+[shell expansion guide](darkmatter/docs/inline/shell-expansion.md) describes
+the supported command syntax.
 
 ## Background
 

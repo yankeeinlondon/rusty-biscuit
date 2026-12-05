@@ -294,7 +294,7 @@ unmapped_native_events:
 # OpenCode's current table (Phase B researches the copy independently; the
 # shared parser selects vocabulary by the wrapped provider's identity, not the
 # parser module name — so Kilo consumes Kilo data, not OpenCode's).
-# Provider-overlay redirection surface (fixes/2026-09-12-shadow-home audit).
+# Provider overlay evidence in `claudine/docs/research/providers/subagents/kilo.md`.
 # `KILO_CONFIG_DIR` is ADDITIVE — loaded after the global config and `.kilo`
 # directories so it can override their settings, but the user's global tree
 # still contributes agents, commands, skills, and plugins. No `KILO_DISABLE_*`

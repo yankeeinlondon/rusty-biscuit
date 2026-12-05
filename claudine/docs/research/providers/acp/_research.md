@@ -27,7 +27,7 @@ success:
           - message: "🎉  the **ACP** research on **{{seq.name}}** completed successfully"
 failure:
     message: "💥 the ACP research on **{{seq.name}}** failed to complete!"
-    warn: "The ACP research on **{{seq.name}}** failed to complete! (err: {{ err.msg }})"
+    warn: "The ACP research on **{{seq.name}}** failed to complete! (err: {{ err.message }})"
 ---
 # ACP Research on {{seq.name}}
 
