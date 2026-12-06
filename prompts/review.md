@@ -11,20 +11,28 @@ description: |-
     1. **Spec Review**
 
         - pass in a `spec` parameter to a valid specification file
-        - the spec file will be evaluated and if the `review` Frontmatter property is _not_ **true** then we will run the spec review
+        - the spec review runs when the spec's `implemented` property is **false**, or when the spec has no `implemented` property and its `reviewed` property is not **true**
+        - a spec that was already reviewed but is not yet implemented is reviewed again
         - a spec review will make _inline_ changes to the spec file (versus writing a separate review file)
     
     2. **Review of the Implementation of a Spec**
 
         - pass in a `spec` parameter after implementing the spec to have the implementation reviewed relative to what the _spec_ specified
-        - **Note:** the spec's `reviewed` or `implemented` property must be set to **true**
+        - **Note:** the spec's `implemented` property must be set to **true**; a spec with no `implemented` property qualifies when `reviewed` is **true**
+        - a spec with both `implemented` and `ready` set to **true** is not reviewed again: the run reports that and fails with `review-of-production-ready-spec`
     
     3. **Review of the Implementation of Review Findings**
 
         - pass in a `review` file reference to a review who's findings you have now implemented
         - the review will create a review _iteration_ with findings focused on what left to be done the original review finding and/or any additional new findings
 initialize:
-    - when: "spec && ( frontmatter(spec, 'reviewed') == true || frontmatter(spec, 'implemented') == true )"
+    - when: "spec && frontmatter(spec, 'implemented') == true && frontmatter(spec, 'ready') == true"
+      then:
+          - info: "`{{parent_dir(spec)}}` is already implemented and its last review found it ready for production; there is nothing left to review"
+          - error: "review-of-production-ready-spec"
+    # `reviewed` alone says the spec was reviewed, not that code exists; it
+    # stands in for `implemented` only on older specs that lack the property.
+    - when: "spec && ( frontmatter(spec, 'implemented') == true || ( is_null(frontmatter(spec, 'implemented')) && frontmatter(spec, 'reviewed') == true ) )"
       then:
           - proxy: "./_reviews/feature-review.md"
     - when: "spec"
