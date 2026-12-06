@@ -8,7 +8,7 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.1-sol
 reviewed-on: 2026-12-05
-review-iterations: 0
+review-iterations: 1
 implemented: false
 $schema:
   status: |-
@@ -38,6 +38,7 @@ related:
 - 2026-12-05-event-templates-own-their-messages
 ready: false
 human-review: false
+open-rulings: []
 ---
 
 # Register Darkmatter's built-in schemas and type lifecycle errors
