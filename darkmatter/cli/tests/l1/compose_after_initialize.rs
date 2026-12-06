@@ -233,7 +233,7 @@ fn an_assigned_section_is_cited_as_the_set_in_every_report() {
                 .filter(|row| row["code"] == "transclude/missing-file")
                 .collect();
             let [row] = rows.as_slice() else { panic!("{key} {name}: {envelope}") };
-            assert!(row["detail"]["via"].as_str().is_some_and(|via| via.contains(SUPPLIER)), "{key} {name}: {row}");
+            assert!(row["detail"]["supplier"].as_str().is_some_and(|supplier| supplier.contains(SUPPLIER)), "{key} {name}: {row}");
             assert!(row["location"]["line"].is_null() && row["span"].is_null(), "{key} {name}: {row}");
         }
     }

@@ -186,7 +186,7 @@ fn occurrence_clones_share_the_finished_message_and_observation() {
     assert!(Arc::ptr_eq(&event, &cloned.finished()));
     assert_eq!(event.title(), "Undefined Variable: nmae");
     assert_eq!(event.facts().at, occurrence.facts().at);
-    assert!(event.message().contains("or try name"));
+    assert!(event.message().contains("Did you mean") && event.message().contains("name"), "{}", event.message());
 }
 
 #[test]
@@ -220,9 +220,9 @@ fn untemplated_classification_uses_an_independent_literal_fallback() {
 
 #[test]
 fn immediate_cause_uses_its_own_template_and_has_no_nested_cause() {
-    let deepest = EventOccurrence::new(facts("body/empty", json!({"reason":"The document has no body."}))).unwrap();
-    let cause = EventOccurrence::new(facts("condition/undefined-untyped", json!({"name":"enabled"}))).unwrap().with_cause(deepest);
-    let parent = EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"title"}))).unwrap().with_cause(cause);
+    let deepest = EventOccurrence::new(facts("body/empty", json!({"reason":"authored_empty"}))).unwrap();
+    let cause = EventOccurrence::new(facts("condition/undefined-untyped", json!({"name":"enabled","site":"condition"}))).unwrap().with_cause(deepest);
+    let parent = EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"title","site":"interpolation"}))).unwrap().with_cause(cause);
     let serialized = serde_json::to_value(parent.finished().as_ref()).unwrap();
     assert_eq!(serialized["cause"]["title"], "Undefined Condition Variable: enabled");
     assert_eq!(serialized["cause"]["code"], "condition/undefined-untyped");
@@ -354,7 +354,7 @@ fn producer_override_preserves_warning_text_and_severity() {
 
 #[test]
 fn recovery_severity_keeps_observation_cause_and_evidence() {
-    let cause = EventOccurrence::new(facts("body/empty", json!({"reason":"No body was supplied."}))).unwrap();
+    let cause = EventOccurrence::new(facts("body/empty", json!({"reason":"authored_empty"}))).unwrap();
     let occurrence = EventOccurrence::new(facts("schema/malformed", json!({"reason":"trigger_match"}))).unwrap()
         .with_cause(cause).with_evidence(darkmatter::findings::DiagnosticDisplay {
             notes: vec!["The trigger was skipped.".into()], ..Default::default()
@@ -450,7 +450,7 @@ fn explicit_preparation_checks_the_supplied_cause_detail() {
         Some(EventSeverity::Warn), "Unvalidated cause", "Message",
     ).unwrap().into();
     let error = embedded_catalog().unwrap().finish(
-        &facts("interpolate/undefined-untyped", json!({"name":"title"})), Some(&cause),
+        &facts("interpolate/undefined-untyped", json!({"name":"title","site":"interpolation"})), Some(&cause),
     ).unwrap_err();
     assert_eq!(error.path, "cause.detail.name");
     assert_eq!(error.classification.as_str(), "schema/malformed");
@@ -506,7 +506,7 @@ fn evidence_refinements_share_the_unfinished_message_cell() {
 
 #[test]
 fn wrapper_detail_keeps_the_original_cause_observation_and_delivery_claim() {
-    let cause = EventOccurrence::new(facts("body/empty", json!({"reason":"No body was supplied."}))).unwrap();
+    let cause = EventOccurrence::new(facts("body/empty", json!({"reason":"authored_empty"}))).unwrap();
     let occurrence = EventOccurrence::new(facts("lifecycle/failed", json!({"action":"error", "reason":"Authored refusal."}))).unwrap()
         .with_cause(cause).with_evidence(darkmatter::findings::DiagnosticDisplay {
             notes: vec!["Original evidence.".into()], ..Default::default()

@@ -310,9 +310,8 @@ fn level2_invalid_file_reference_with_schema_reports_file_path() {
 fn assert_invalid_path_excerpt(frame: &CapturedFrame, canonical: &std::path::Path, location: &str, line: usize) {
     for expected in [
         "(transclude/missing-file)",
-        "invalid file path:",
+        "No file exists at",
         "does-not-exist-spec.md",
-        "failure: no-match",
         &format!("{line} │ iteration:"),
         "│             ^",
     ] {
@@ -338,7 +337,7 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion() {
     };
 
     assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
-    assert!(frame.plain.contains("invalid file path: spec.md"), "{}", frame.plain);
+    assert!(frame.plain.contains("No file exists at `spec.md`"), "{}", frame.plain);
     assert!(frame.plain.contains(&format!("did you mean: {SIBLING_CANDIDATE_NAME}")), "{}", frame.plain);
 
     assert!(
@@ -370,7 +369,7 @@ fn level2_stale_directory_reference_renders_did_you_mean_suggestion() {
     };
 
     assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
-    assert!(frame.plain.contains("invalid file path:"), "{}", frame.plain);
+    assert!(frame.plain.contains("No file exists at"), "{}", frame.plain);
     assert!(frame.plain.contains(&format!("did you mean: {STALE_DIRECTORY_SUGGESTION}")), "{}", frame.plain);
 
     assert!(

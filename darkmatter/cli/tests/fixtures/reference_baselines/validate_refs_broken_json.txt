@@ -84,23 +84,16 @@ exit: 1
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "file not found",
+        "reason": "missing_local_target",
         "reference": "./gone.md",
-        "property": "hyperlink",
+        "construct": "hyperlink",
         "failure": "no-match",
-        "certain": true,
-        "hint": "create gone.md, or correct the hyperlink reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "hyperlink",
-          "reference": "./gone.md",
-          "failure": "no-match",
-          "base": "<WS>/cwd/docs",
-          "resolved": "<WS>/cwd/docs/gone.md"
-        }
+        "base": "<WS>/cwd/docs",
+        "resolved": "<WS>/cwd/docs/gone.md",
+        "certain": true
       },
-      "title": "Missing File for Link: hyperlink",
-      "message": "file not found\n\nCorrect the link target or the heading it names."
+      "title": "Missing File for Link: ./gone.md",
+      "message": "No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link."
     },
     {
       "code": "link/missing-file",
@@ -126,23 +119,16 @@ exit: 1
       ],
       "related": [],
       "detail": {
-        "reason": "file not found",
+        "reason": "missing_local_target",
         "reference": "./child-gone.md",
-        "property": "hyperlink",
+        "construct": "hyperlink",
         "failure": "no-match",
-        "certain": true,
-        "hint": "create child-gone.md, or correct the hyperlink reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "hyperlink",
-          "reference": "./child-gone.md",
-          "failure": "no-match",
-          "base": "<WS>/cwd/docs",
-          "resolved": "<WS>/cwd/docs/child-gone.md"
-        }
+        "base": "<WS>/cwd/docs",
+        "resolved": "<WS>/cwd/docs/child-gone.md",
+        "certain": true
       },
-      "title": "Missing File for Link: hyperlink",
-      "message": "file not found\n\nCorrect the link target or the heading it names."
+      "title": "Missing File for Link: ./child-gone.md",
+      "message": "No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link."
     },
     {
       "code": "image/missing-file",
@@ -162,23 +148,16 @@ exit: 1
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "file not found",
+        "reason": "missing_local_target",
         "reference": "./image.png",
-        "property": "image",
+        "construct": "image",
         "failure": "no-match",
-        "certain": true,
-        "hint": "create image.png, or correct the image reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "image",
-          "reference": "./image.png",
-          "failure": "no-match",
-          "base": "<WS>/cwd/docs",
-          "resolved": "<WS>/cwd/docs/image.png"
-        }
+        "base": "<WS>/cwd/docs",
+        "resolved": "<WS>/cwd/docs/image.png",
+        "certain": true
       },
-      "title": "Missing File for Image: image",
-      "message": "file not found\n\nCorrect the image target or provide a supported image file."
+      "title": "Missing File for Image: ./image.png",
+      "message": "No file exists at the image source `./image.png`. Add the image file, or correct the source."
     }
   ]
 }

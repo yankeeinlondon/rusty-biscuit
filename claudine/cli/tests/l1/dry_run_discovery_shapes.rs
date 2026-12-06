@@ -263,8 +263,10 @@ fn assert_section_dependency(
     let pending: Vec<_> = rows.iter().filter(|row| row["code"] == SECTION_SHAPE).collect();
     let [row] = pending.as_slice() else { panic!("{rows:#?}") };
     assert_eq!(row["severity"], "error", "{rows:#?}");
-    assert!(row["detail"]["reason"].as_str().unwrap().contains(&format!("`{key}:`")), "{row:#?}");
-    assert!(row["detail"]["hint"].as_str().unwrap().contains("static file reference"), "{row:#?}");
+    assert_eq!(row["detail"]["reason"], "pending_section_target", "{row:#?}");
+    assert_eq!(row["detail"]["property"], key, "{row:#?}");
+    let message = row["message"].as_str().unwrap();
+    assert!(message.contains(&format!("`{key}:`")) && message.contains("static file reference"), "{row:#?}");
     assert!(row["location"]["file"].as_str().unwrap().ends_with(source_file), "{row:#?}");
     assert_eq!(row["location"]["line"].as_u64(), expected_line, "{row:#?}");
     if task {

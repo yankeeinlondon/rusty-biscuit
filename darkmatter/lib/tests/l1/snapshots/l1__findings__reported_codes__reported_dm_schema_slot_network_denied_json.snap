@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -22,13 +22,14 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "`permissions.network` is `deny`; allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`",
+        "reason": "network_denied",
         "name": "load_data",
         "reference": "http://127.0.0.1:9/os.yaml",
+        "remedy": "per_run_host",
         "certain": true
       },
-      "title": "Approval Required for Schema: load_data",
-      "message": "\\`permissions.network\\` is \\`deny\\`; allow the host for this run (\\`--allow host=HOST\\`), or set \\`permissions.network\\` to \\`ask\\` or \\`allow\\`\n\nCorrect the schema declaration or its referenced source before retrying validation."
+      "title": "Schema Read Not Approved: http://127.0.0.1:9/os.yaml",
+      "message": "Building this schema needs a read of http://127.0.0.1:9/os.yaml, and `permissions.network` is `deny`. Allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`, or change the schema so it does not need the read.\n\nThe read was requested by `load_data`."
     }
   ],
   "counts": {

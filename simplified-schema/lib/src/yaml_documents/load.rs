@@ -164,7 +164,7 @@ pub fn first_tag_start(text: &str, loaded: &LoadedYaml) -> Option<usize> {
 }
 
 fn load_error(path: &Path, message: String, span: Option<Range<usize>>) -> SchemaError {
-    SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span }
+    SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span, parser_message: None }
 }
 
 /// The path of the mapping holding the first key, in document order, that is

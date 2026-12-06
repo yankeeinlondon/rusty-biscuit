@@ -1,73 +1,18 @@
 ---
-title: 'Missing Transclusion{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Missing Transclusion Target{{ err.detail.reference ? ": " + err.detail.reference : err.detail.name ? ": " + err.detail.name : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(empty_target, nullable_target; required) -> why no target is named, as a token a lifecycle handler can match
+        reference: string -> the reference as written
+        construct: string -> the construct that wrote the reference, such as `::file` or `prologue:`
+        name: string -> the parameter whose value may be null
+        directive: string -> the directive whose target may be null, such as `file`
+        supplier: string -> who supplied the value, when the document did not write it
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: transclude/missing
     origin: author
@@ -77,9 +22,22 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Transclusion failed its missing check.
+        reason: nullable_target
+        name: chapter
+        directive: file
+        certain: false
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'empty_target'"
+The {{ err.detail.construct ? err.detail.construct + " " : "" }}reference names no file. Write the path of the file to include, or remove the reference.
+::end-block
 
-Check the reference and inclusion options at the indicated source.
+::block when="err.detail.reason == 'nullable_target'"
+The `::{{ err.detail.directive }}` target `{{ err.detail.name }}` may be null when the document runs, and a null target includes nothing. Guard the directive with `::block when="file_exists({{ err.detail.name }})"`, give `{{ err.detail.name }}` a value that cannot be null, or make the parameter required.
+::end-block
+
+::block when="err.detail.supplier"
+The reference came from {{ err.detail.supplier }}, not from the document.
+::end-block
+
+::code {{ err.location }}

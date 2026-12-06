@@ -961,7 +961,7 @@ fn unknown_directive_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic
                     let found = diagnostic(range, DiagnosticSeverity::WARNING, code::DIRECTIVE_UNKNOWN, source::COMPOSE,
                         format!("unknown directive `{keyword}`"));
                     out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/unknown", serde_json::json!({
-                        "reason": "the directive catalog does not declare this keyword", "name": keyword,
+                        "reason": "unknown_directive", "name": keyword,
                     })));
                 }
             }
@@ -974,12 +974,16 @@ fn unknown_directive_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic
 /// options whose value composition would reject.
 fn malformed_option_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
     for directive in directives::directives(ctx.text) {
-        for (span, reason) in directives::invalid_interpolate_options(ctx.text, &directive) {
+        for (span, reason, value) in directives::invalid_interpolate_options(ctx.text, &directive) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
-                let found = diagnostic(range, DiagnosticSeverity::ERROR, code::DIRECTIVE_INVALID_OPTION_VALUE, source::COMPOSE, reason.clone());
-                out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/invalid-option", serde_json::json!({
-                    "reason": reason, "option": "interpolate",
-                })));
+                let found = diagnostic(range, DiagnosticSeverity::ERROR, code::DIRECTIVE_INVALID_OPTION_VALUE, source::COMPOSE, reason);
+                let mut detail = serde_json::json!({"reason": "missing_value", "option": "interpolate"});
+                if let Some(value) = value {
+                    detail["reason"] = "invalid_value".into();
+                    detail["value"] = value.into();
+                }
+                if let Some(info) = directives::info_for(directive.kind) { detail["directive"] = info.keyword.into(); }
+                out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/invalid-option", detail));
             }
         }
         for option in &directive.options {
@@ -991,7 +995,7 @@ fn malformed_option_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>
                 let found = diagnostic(range, DiagnosticSeverity::WARNING, code::DIRECTIVE_MALFORMED_OPTION, source::COMPOSE,
                     format!("`{}` is not a recognized option for `{keyword}`", option.key.value));
                 out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/invalid-option", serde_json::json!({
-                    "reason": "the directive does not recognize this option", "option": option.key.value, "directive": keyword,
+                    "reason": "unknown_option", "option": option.key.value, "directive": keyword,
                 })));
             }
         }
@@ -1004,10 +1008,12 @@ fn block_pairing_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
     let Err(error) = directives::blocks(ctx.text) else {
         return;
     };
-    let classification = match &error {
-        BlockScanError::UnmatchedEnd { .. } => "directive/unopened",
-        BlockScanError::UnterminatedBlock { .. } => "directive/unclosed",
-        BlockScanError::TrailingContent { .. } => "directive/malformed",
+    let (classification, mut detail) = match &error {
+        BlockScanError::UnmatchedEnd { .. } => ("directive/unopened", serde_json::json!({"reason": "unmatched_end", "directive": "end-block"})),
+        BlockScanError::UnterminatedBlock { opening_text, .. } => ("directive/unclosed",
+            serde_json::json!({"reason": "unterminated_block", "directive": "block", "opening": opening_text})),
+        BlockScanError::TrailingContent { content, .. } => ("directive/malformed",
+            serde_json::json!({"reason": "trailing_content", "directive": "end-block", "value": content})),
     };
     let (line, message, code_value) = match error {
         BlockScanError::UnmatchedEnd { line } => {
@@ -1024,10 +1030,11 @@ fn block_pairing_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             code::DIRECTIVE_UNMATCHED_END,
         ),
     };
-    let found = diagnostic(line_range(line), DiagnosticSeverity::ERROR, code_value, source::COMPOSE, message.clone());
-    out.push(crate::diagnostics::document_events::attach(ctx, found, classification, serde_json::json!({
-        "reason": message, "directive": "block",
-    })));
+    let found = diagnostic(line_range(line), DiagnosticSeverity::ERROR, code_value, source::COMPOSE, message);
+    if detail["directive"] == "block" && detail["opening"].as_str().is_some_and(|opening| opening.trim_start().starts_with("::shell-block")) {
+        detail["directive"] = "shell-block".into();
+    }
+    out.push(crate::diagnostics::document_events::attach(ctx, found, classification, detail));
 }
 
 /// Structurally malformed `::disclosure` triples.
@@ -1038,8 +1045,10 @@ fn disclosure_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
     {
         let found = diagnostic(lsp_range, DiagnosticSeverity::ERROR, code::DIRECTIVE_MALFORMED_DISCLOSURE, source::COMPOSE,
             format!("malformed disclosure: {reason}"));
+        // The disclosure scanner's sentence is the only account of which
+        // rule the region broke, so it is quoted as the parser's words.
         out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/malformed", serde_json::json!({
-            "reason": reason, "directive": "disclosure",
+            "reason": "malformed_disclosure", "directive": "disclosure", "parser_message": reason,
         })));
     }
 }
@@ -1072,7 +1081,7 @@ fn transclusion_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             let found = diagnostic(range, DiagnosticSeverity::WARNING, code::TRANSCLUSION_NULLABLE_TARGET, source::COMPOSE,
                 format!("`{}` may be null here; a null `{keyword}` target transcludes nothing. Guard with `::block when=\"file_exists({})\"`, bind a non-null value, or make the parameter required.", root.as_str(), root.as_str()));
             out.push(crate::diagnostics::document_events::attach(ctx, found, "transclude/missing", serde_json::json!({
-                "reason": "the target may be null at runtime", "name": root.as_str(), "expression": root.as_str(), "directive": keyword,
+                "reason": "nullable_target", "name": root.as_str(), "directive": keyword.trim_start_matches("::"),
             })));
         }
     }
@@ -1122,10 +1131,12 @@ fn transclusion_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
                 biscuit_file::ResolutionFailure::Io => "transclude/not-readable",
                 biscuit_file::ResolutionFailure::UnsupportedRemote => "transclude/not-approved/non-interactive",
             };
-            out.push(crate::diagnostics::document_events::attach(ctx, broken, classification, serde_json::json!({
-                "reason": "the directive target did not resolve", "reference": target.value, "targets": alternatives,
-                "failure": darkmatter::markdown::errors::resolution_failure_name(failure),
-            })));
+            let mut detail = serde_json::json!({
+                "reason": "unresolved_target", "reference": target.value, "targets": alternatives,
+                "failure": darkmatter::markdown::errors::resolution_failure_name(failure), "directive": directive.kind.keyword().trim_start_matches("::"),
+            });
+            if failure.glob_hint(alternatives.first().map_or("", String::as_str)).is_some() { detail["literal_glob"] = true.into(); }
+            out.push(crate::diagnostics::document_events::attach(ctx, broken, classification, detail));
         }
     }
 
@@ -1157,8 +1168,10 @@ fn transclusion_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             related_information: Some(related),
             ..Default::default()
         };
+        let chain = darkmatter::user_events::document_reference::cycle_chain(
+            cycle.iter().filter_map(|&doc| ctx.graph.document(doc)).map(|record| record.path.as_path()));
         out.push(crate::diagnostics::document_events::attach(ctx, found, "transclude/cycle", serde_json::json!({
-            "reason": "the transclusion graph returns to a document already included",
+            "reason": "cycle_detected", "chain": chain,
         })));
     }
 }
@@ -1249,7 +1262,7 @@ fn expression_diagnostics(
                         format!("malformed expression: {}", error.message),
                     );
                     out.push(crate::diagnostics::document_events::attach(ctx, found, "expression/malformed", serde_json::json!({
-                        "reason": error.message, "expression": interpolation.text,
+                        "reason": "parse", "parser_message": error.message, "expression": interpolation.text,
                     })));
                 }
             }
@@ -1264,9 +1277,7 @@ fn expression_diagnostics(
                             range, DiagnosticSeverity::ERROR, code::EXPRESSION_UNKNOWN_FUNCTION, source::COMPOSE,
                             expressions::unknown_function_message(&name),
                         );
-                        out.push(crate::diagnostics::document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
-                            "reason": "the function catalog does not declare this function", "name": name, "what": "function",
-                        })));
+                        out.push(crate::diagnostics::document_events::unknown_function(ctx, found, &name));
                     }
                 }
                 let (Some(known_roots), Some(view)) = (&known_roots, &view) else {
@@ -1522,13 +1533,14 @@ fn fence_language_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) 
                 let span = token_offset..token_offset + token.len();
                 if let Some(range) = ctx.source_map.byte_range_to_lsp(span) {
                     let mut message = format!("unknown fenced-code language `{token}`");
-                    if let Some(suggestion) = nearest_language(token) {
+                    let suggestion = nearest_language(token);
+                    if let Some(suggestion) = &suggestion {
                         message.push_str(&format!(" — did you mean `{suggestion}`?"));
                     }
-                    let found = diagnostic(range, DiagnosticSeverity::WARNING, code::FENCE_UNKNOWN_LANGUAGE, source::COMPOSE, message.clone());
-                    out.push(crate::diagnostics::document_events::attach(ctx, found, "code-block/unknown", serde_json::json!({
-                        "reason": message, "name": token,
-                    })));
+                    let found = diagnostic(range, DiagnosticSeverity::WARNING, code::FENCE_UNKNOWN_LANGUAGE, source::COMPOSE, message);
+                    let mut detail = serde_json::json!({"reason": "unknown_language", "name": token});
+                    if let Some(suggestion) = suggestion { detail["suggestions"] = serde_json::json!([suggestion]); }
+                    out.push(crate::diagnostics::document_events::attach(ctx, found, "code-block/unknown", detail));
                 }
             }
         }

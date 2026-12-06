@@ -998,6 +998,7 @@ impl OverlayState {
                             message: malformed.to_string(),
                             source: None,
                             span: None,
+                            parser_message: None,
                         })
                     }
                     Ok(Some(_)) => unreachable!("handled above"),
@@ -2327,7 +2328,10 @@ mod tests {
         let text = template.replace(
             template.lines().find(|line| line.starts_with("title:")).unwrap(),
             r#"title: "{{ load_data('missing.yaml') }}""#,
-        ).replace("name: string(required)", "name: 'Missing@./unread.yaml'");
+        ).replace(
+            template.lines().find(|line| line.trim_start().starts_with("name: string(required)")).unwrap(),
+            "        name: 'Missing@./unread.yaml'",
+        );
         assert!(!properties::sites_to_observe(&text).is_empty(), "the control must be eligible outside template authoring");
         let imports = frontmatter_named_types(&text, &path, &[root.join("schemas")], resolution.context().unwrap());
         assert_eq!(imports.externals().len(), 1, "the declaration would otherwise read the fixture schema");

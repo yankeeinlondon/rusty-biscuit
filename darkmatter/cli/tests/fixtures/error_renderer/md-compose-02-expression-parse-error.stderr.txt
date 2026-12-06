@@ -1,10 +1,9 @@
 ■ Error: Malformed Expression (expression/malformed)
-┃ Expression: `upper(name`
+┃ The expression `upper(name` is not valid expression syntax, so it cannot be
+┃ evaluated. Check for an unbalanced bracket or quote, a missing operand, or a
+┃ stray pair of double braces inside the expression.
 ┃
-┃ parse error: Expected ')', found '<EOF>' at position 10
-┃
-┃ Correct the expression at the indicated position using the available values
-┃ and functions.
+┃ The expression parser reported: `Expected ')', found '<EOF>' at position 10`
 ┃
 ┃ review the expression and the values it references
 ┃

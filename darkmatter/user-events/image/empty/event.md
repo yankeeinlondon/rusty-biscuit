@@ -1,73 +1,16 @@
 ---
-title: 'Empty Image{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Empty Image{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(empty_target; required) -> what is empty, as a token a lifecycle handler can match
+        construct: string -> the construct that wrote the image, such as `image` or `<video>`
+        reference: string -> the source as written
+        certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: image/empty
     origin: author
@@ -77,9 +20,12 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Image failed its empty check.
+        reason: empty_target
+        construct: image
+        reference: ''
+        certain: true
 ---
 
-{{ err.detail.reason }}
+The {{ err.detail.construct ? err.detail.construct : "image" }} names no source. Write the path or URL of the image file, or remove the image.
 
-Correct the image target or provide a supported image file.
+::code {{ err.location }}

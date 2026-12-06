@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -21,17 +21,16 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "key `promt` is not a declared field, so it is kept as data",
+        "reason": "near_miss_key",
         "property": "/promt",
         "via": "frontmatter",
         "suggestions": [
           "prompt"
         ],
-        "certain": true,
-        "hint": "did you mean `prompt`?"
+        "certain": true
       },
       "title": "Unknown Parameter: /promt",
-      "message": "key \\`promt\\` is not a declared field, so it is kept as data\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`/promt` is not a declared key, so its value is kept as plain data. If you meant a declared key, rename it.\n\nDid you mean:\n\n- `prompt`\n\nThe value comes from the document's frontmatter."
     }
   ],
   "counts": {

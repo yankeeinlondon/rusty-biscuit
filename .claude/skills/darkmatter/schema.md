@@ -486,7 +486,11 @@ evaluates in `request.for_source(defining_file)` over the command's
 `env.NAME`, whole `env`). A failure is a `SlotFailure` wrapping the
 `ExpressionError` (`host::failure_code`); `compose::report_diagnostics::slot_resolution_diagnostics`
 positions it at the slot in its defining file and keeps `detail.data_location`
-and `detail.reference_details` when available. Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
+and, for a code whose template declares it, `detail.reference_details` when
+available. A refused slot is a `schema/*` event whose `reason` is a `slot_*`
+token (`document_schema.rs::admission_reason`), except that an `expression/*`
+slot refusal still sends the host sentence until that family migrates
+(`admission_detail_reason`). Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
 Positions come only from text the resolution kept, never a re-read: every
 inline `$schema` resolution passes its authored text
 (`simplified_schema::resolve::AuthoredSchemaValue`) through
@@ -1385,7 +1389,12 @@ option's scalar). Registration's text path keeps them on
 `InvalidFact.overloads` instead; `HostCatalogError::span()/related()` are
 located in the catalog source. A standalone file's payload failure is a
 `SchemaError::SchemaDocument` whose message repeats the cause and which keeps
-the typed cause (`source`) and its byte `span` in that file. Callable-catalog
+the typed cause (`source`) and its byte `span` in that file; when the text
+does not parse, its `parser_message` quotes the parser alone, which
+`user_events/document_schema.rs` sends as `schema/malformed`
+(`schema_document`) `detail.parser_message`. A `SchemaError::Convert` with
+`cause: Some(ConvertCause::FunctionType)` sends `cause: function_type`; read
+these typed fields, never the message. Callable-catalog
 conflicts use `SchemaError::CallableCatalog` with both authored spans, including
 when comparison resolves local helper types. DMLS locates other standalone
 payload failures with secondary locations while assembling

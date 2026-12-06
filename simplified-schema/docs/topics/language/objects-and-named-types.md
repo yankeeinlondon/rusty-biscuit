@@ -650,7 +650,9 @@ are the same on every run, and never contain a file path.
   [JSON Schema Baseline Restrictions](../../../../darkmatter/docs/topics/schemas/definition.md#json-schema-baseline-restrictions).
 - **Function types** are still not allowed anywhere a document schema can
   reach: a `function(...)` property inside a recursive definition is a
-  `SchemaError::Convert` at the use-site path, such as `root.f`.
+  `SchemaError::Convert` at the use-site path, such as `root.f`, whose
+  `cause` is `Some(ConvertCause::FunctionType)` (Darkmatter reports it as
+  `schema/malformed` with `detail.cause: function_type`).
 - **Editors.** Completion and hover descend through a recursive type one level
   at a time, following the cursor's path, and never expand recursive branches
   the cursor is not in. A whole-type display names the back-reference

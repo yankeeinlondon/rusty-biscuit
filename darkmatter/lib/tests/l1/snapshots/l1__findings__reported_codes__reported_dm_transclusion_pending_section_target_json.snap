@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -21,14 +21,13 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "[ROOT]/work/doc.md:2:11: the `prologue:` target depends on `prologue`, whose command output is unavailable before approval",
+        "reason": "pending_section_target",
         "property": "prologue",
         "name": "prologue",
-        "certain": true,
-        "hint": "write a static file reference in `prologue:` so pre-flight can check its contents"
+        "certain": true
       },
-      "title": "Not Ready Transclusion: prologue",
-      "message": "[ROOT]/work/doc.md:2:11: the \\`prologue:\\` target depends on \\`prologue\\`, whose command output is unavailable before approval\n\nCheck the reference and inclusion options at the indicated source."
+      "title": "Transclusion Not Ready: prologue",
+      "message": "The `prologue:` target depends on `prologue`, whose command output is not available before approval, so its contents cannot be checked in advance. Write a static file reference in `prologue:`."
     }
   ],
   "counts": {

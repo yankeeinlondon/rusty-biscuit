@@ -184,7 +184,7 @@ matrix! {
     max_env_unparsable_is_rejected:
         CONTROL,
         Invocation { env: &[("CLAUDINE_MAX_ITERATIONS", "ten")], ..Invocation::default() }
-        => Expect::RejectsWith("invalid `CLAUDINE_MAX_ITERATIONS` value `ten`");
+        => Expect::RejectsWith("`CLAUDINE_MAX_ITERATIONS` is set to `ten`, which is not a whole number");
     // The flag outranks the variable, so a mistyped variable it overrides is
     // never read.
     max_env_unparsable_is_unread_under_the_flag:
@@ -194,5 +194,5 @@ matrix! {
     max_env_zero_is_rejected:
         CONTROL,
         Invocation { env: &[("CLAUDINE_MAX_ITERATIONS", "0")], ..Invocation::default() }
-        => Expect::RejectsWith("the cap must be greater than zero");
+        => Expect::RejectsWith("`CLAUDINE_MAX_ITERATIONS` is set to `0`, which is zero; it must be a positive integer");
 }

@@ -153,7 +153,7 @@ fn a_typed_failure_reports_location_and_iteration_path() {
     assert!(stderr.contains("doc.md"), "{stderr}");
     assert!(stderr.contains("doc.md:8:12"), "{stderr}");
     assert!(stderr.contains("data[0]"), "the iteration path: {stderr}");
-    assert!(stderr.contains("Multiplication requires numeric operands"), "the cause is kept: {stderr}");
+    assert!(stderr.contains("Multiplication needs number operands"), "the cause is kept: {stderr}");
     assert!(document.exists());
     assert!(recorder.runs().is_empty());
 }
@@ -188,9 +188,9 @@ fn json_output_agrees_with_the_terminal_on_the_failure() {
     assert!(terminal.contains(&format!("doc.md:{}:{}", source["line"], source["column"])), "{terminal}");
     assert_eq!(source["line"], 8);
     assert_eq!(source["column"], 12);
-    let reason = diagnostic["detail"]["reason"].as_str().unwrap();
-    assert!(reason.contains("Multiplication requires numeric operands"), "{reason}");
-    assert!(terminal.contains("Multiplication requires numeric operands"), "{terminal}");
+    assert_eq!(diagnostic["detail"]["reason"], "arithmetic", "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["name"], "Multiplication", "{diagnostic:#}");
+    assert!(terminal.contains("Multiplication needs number operands"), "{terminal}");
     // The trail retains the original item index.
     assert!(diagnostic.get("iteration_path").is_none(), "the trail is the public iteration path: {diagnostic:#}");
     assert_eq!(

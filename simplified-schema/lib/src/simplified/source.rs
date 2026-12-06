@@ -244,6 +244,7 @@ impl LocatedDefinitionFailure {
             message: format!("{context}: {}", self.error),
             span: self.authored_span.or(self.value_span),
             source: Some(self.error),
+            parser_message: None,
         }
     }
 }

@@ -30,8 +30,8 @@ fn an_in_memory_document_omits_unproved_location() {
     assert_eq!(value["code"], "link/malformed-url", "{value:#}");
     assert!(value.get("location").is_none(), "{value:#}");
     assert!(value.get("source").is_none() && value.get("span").is_none(), "{value:#}");
-    assert_eq!(value["detail"]["reason"], "invalid IPv6 address", "{value:#}");
-    assert_eq!(value["detail"]["reference_details"]["reason"], "malformed URL", "{value:#}");
+    assert_eq!(value["detail"]["reason"], "invalid_url", "{value:#}");
+    assert_eq!(value["detail"]["parser_message"], "invalid IPv6 address", "{value:#}");
     assert_eq!(value["detail"]["reference"], "http://[", "{value:#}");
 }
 

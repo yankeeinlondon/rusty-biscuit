@@ -174,12 +174,15 @@ pub fn load_style_file(argument: &OsStr, request: &MdRequest) -> Result<LoadedSt
                         biscuit_file::to_forward_slash_string(&path),
                         kind_name(other)
                     );
-                    return Err(located_failure(text, &path, message));
+                    let facts = serde_json::json!({"reason": "offset_not_a_mapping", "name": offset.to_string(),
+                        "actual_type": kind_name(other).trim_start_matches("an ").trim_start_matches("a ")});
+                    return Err(located_failure(text, &path, message, facts));
                 }
                 None => {
                     let message =
                         format!("the style file `{}` has no `{offset}`", biscuit_file::to_forward_slash_string(&path));
-                    return Err(located_failure(text, &path, message));
+                    let facts = serde_json::json!({"reason": "offset_missing", "name": offset.to_string()});
+                    return Err(located_failure(text, &path, message, facts));
                 }
             }
         }
@@ -206,8 +209,11 @@ pub fn setter_layer(setters: &[RawStyleSetter], request: &MdRequest) -> Result<S
             Err(error) => {
                 let mut record = output_diagnostic(STYLE_INVALID_SETTER_CODE, Severity::Error,
                     &format!("the style setter `{}` does not name a property path: {error}", setter.argument));
+                // The property-path parser's words are the only account of
+                // which rule the key broke.
                 darkmatter::user_events::document::attach_with_origin(&mut record, "style/invalid-value", serde_json::json!({
-                    "reason": error.to_string(), "property": setter.key, "value": setter.value, "via": "caller",
+                    "reason": "setter_path", "property": setter.key, "value": setter.value, "via": "caller",
+                    "parser_message": error.to_string(),
                 }), true, Some(darkmatter::user_events::EventOrigin::Caller));
                 failures.push(record);
             },
@@ -673,16 +679,21 @@ fn unsupported(argument: &str, file: &str) -> Report {
     let message = format!(
         "`--style {argument}`: `{file}` is not a style file; a style file is JSON, JSON5, YAML (`.yaml`, `.yml`), or TOML"
     );
-    refusal_as(argument, message, "style/invalid-value")
+    let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, &message);
+    record.reference_details = Some(ReferenceDetails { reference: Some(argument.to_string()), ..ReferenceDetails::default() });
+    darkmatter::user_events::document::attach(&mut record, "style/invalid-value",
+        serde_json::json!({"reason": "unsupported_format", "reference": argument, "file": file}), true);
+    ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
 /// A file whose selected value is missing or not a mapping:
 /// `dm.style.invalid_root`, in that file.
-fn located_failure(argument: &str, path: &Path, message: String) -> Report {
+fn located_failure(argument: &str, path: &Path, message: String, mut facts: serde_json::Value) -> Report {
     let mut record = output_diagnostic(STYLE_INVALID_ROOT_CODE, Severity::Error, &message);
     record.source = Some(DiagnosticSource::file_only(Some(PathBuf::from(biscuit_file::to_forward_slash_string(path)))));
     record.reference_details = Some(ReferenceDetails { reference: Some(argument.to_string()), ..ReferenceDetails::default() });
-    darkmatter::user_events::document::attach(&mut record, "style/invalid-type", serde_json::json!({"reason": message, "reference": argument}), true);
+    facts["reference"] = argument.into();
+    darkmatter::user_events::document::attach(&mut record, "style/invalid-type", facts, true);
     ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
@@ -691,7 +702,7 @@ fn located_failure(argument: &str, path: &Path, message: String) -> Report {
 fn malformed(argument: &str, path: &Path, error: &DataError) -> Report {
     let file = biscuit_file::to_forward_slash_string(path);
     let (message, location) = match error {
-        DataError::Malformed { message, location, .. } => (message.clone(), Some(location.clone())),
+        DataError::Malformed { message, location, .. } => (message.clone(), Some((**location).clone())),
         other => (other.to_string(), None),
     };
     let message = format!("`--style {argument}`: `{file}` is not a valid style file: {message}");
@@ -770,5 +781,43 @@ mod tests {
         let error = classify_style_argument(OsStr::from_bytes(b"style\xFF.yaml")).expect_err("refused");
         let argument = error.chain().find_map(|cause| cause.downcast_ref::<DocumentArgumentError>()).expect("typed");
         assert_eq!(argument.resolution_failure(), ResolutionFailure::InvalidReference);
+    }
+
+    /// The one classified record of a style input failure, proven against
+    /// the `darkmatter_cli.style_inputs` producer claim.
+    fn proven(error: &Report, code: &str, reason: &str) -> serde_json::Value {
+        let records = crate::output::report::failure_diagnostics(error);
+        let [record] = records.as_slice() else { panic!("one record: {records:#?}") };
+        let occurrence = record.event.occurrence().expect("a classified style input failure");
+        assert_eq!(occurrence.facts().classification.as_str(), code);
+        assert_eq!(occurrence.facts().detail()["reason"], reason);
+        darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.style_inputs", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the template did not prepare: {:#?}", event.facts());
+        assert!(!event.message().contains(&record.message), "the native message is quoted: {}", event.message());
+        occurrence.facts().detail().clone()
+    }
+
+    #[test]
+    fn style_input_failures_send_typed_facts() {
+        let directory = tempfile::tempdir().unwrap();
+        let request = MdRequest::new(darkmatter::markdown::compose::RequestSnapshot::new(directory.path()));
+        std::fs::write(directory.path().join("style.yaml"), "page: 2
+").unwrap();
+        std::fs::write(directory.path().join("style.txt"), "page: {}\n").unwrap();
+
+        let Err(error) = load_style_file(OsStr::new("page@style.yaml"), &request) else { panic!("a scalar offset is refused") };
+        let detail = proven(&error, "style/invalid-type", "offset_not_a_mapping");
+        assert_eq!((detail["name"].as_str(), detail["actual_type"].as_str()), (Some("page"), Some("number")));
+        let Err(error) = load_style_file(OsStr::new("theme@style.yaml"), &request) else { panic!("a missing offset is refused") };
+        assert_eq!(proven(&error, "style/invalid-type", "offset_missing")["reference"], "theme@style.yaml");
+        let Err(error) = load_style_file(OsStr::new("style.txt"), &request) else { panic!("a text file is refused") };
+        assert_eq!(proven(&error, "style/invalid-value", "unsupported_format")["reference"], "style.txt");
+
+        let setter = RawStyleSetter { argument: "style..x=1".into(), key: "style..x".into(), value: "1".into() };
+        let Err(error) = setter_layer(std::slice::from_ref(&setter), &request) else { panic!("an empty segment is refused") };
+        let detail = proven(&error, "style/invalid-value", "setter_path");
+        assert_eq!((detail["property"].as_str(), detail["via"].as_str()), (Some("style..x"), Some("caller")));
     }
 }

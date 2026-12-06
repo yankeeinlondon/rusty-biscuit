@@ -29,7 +29,7 @@ pub(in crate::composition) fn schema_error_to_composition_error(
             message: message.clone(),
             span: Some(span.clone()),
         },
-        Some(SchemaError::Convert { property, message }) => CompositionError::SchemaParse {
+        Some(SchemaError::Convert { property, message, .. }) => CompositionError::SchemaParse {
             diagnostics: diagnostics.clone(),
             source_path: source_path.to_path_buf(),
             property: real_property(property),

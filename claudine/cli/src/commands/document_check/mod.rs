@@ -1223,7 +1223,17 @@ impl Check {
             selected_task: task.is_some_and(|task| task.site.row.is_some() || task.template_source.is_some()),
             ..report_diagnostics::ReportContext::default()
         };
-        let diagnostic = report_diagnostics::typed_failure_diagnostic(error, &context);
+        let mut diagnostic = report_diagnostics::typed_failure_diagnostic(error, &context);
+        // A selected task's guard carries its effective path, which the author
+        // never wrote; the message names the trail's authored address instead.
+        if context.selected_task
+            && matches!(composition.map(CompositionError::presented), Some(CompositionError::TaskWhenInvalid { .. }))
+            && let Some(darkmatter::findings::TrailFrame::Host { property, .. }) = trail.frames().last()
+            && let Some(occurrence) = diagnostic.event.occurrence()
+        {
+            let authored = Map::from_iter([("property".to_string(), Value::from(property.clone()))]);
+            diagnostic.event = occurrence.with_detail_fields(authored).into();
+        }
         let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
         let id = self.push_row(subject, diagnostic);
         if let Some(identity) = state_identity {

@@ -35,12 +35,12 @@ fn json_output_locates_both_warnings_and_succeeds() {
 
     let legacy = diagnostic(&report, LEGACY);
     assert_eq!(legacy["severity"], "warn");
-    assert!(legacy["detail"]["reason"].as_str().unwrap().contains("[Docs](https://example.com/a)"), "{legacy:#}");
-    assert!(legacy["detail"]["reason"].as_str().unwrap().contains("md clean"), "{legacy:#}");
+    assert_eq!((legacy["detail"]["reason"].as_str(), legacy["detail"]["reference"].as_str()), (Some("legacy_title"), Some("https://example.com/a")), "{legacy:#}");
+    assert!(legacy["message"].as_str().unwrap().contains("md clean"), "{legacy:#}");
     assert_eq!((&legacy["location"]["line"], &legacy["location"]["column"]), (&Value::from(5), &Value::from(1)), "{legacy:#}");
 
     let malformed = diagnostic(&report, MALFORMED);
-    assert!(malformed["detail"]["reason"].as_str().unwrap().contains("[Bad](https://example.com/b)"), "{malformed:#}");
+    assert_eq!((malformed["detail"]["reason"].as_str(), malformed["detail"]["reference"].as_str()), (Some("malformed_title"), Some("https://example.com/b")), "{malformed:#}");
     assert_eq!((&malformed["location"]["line"], &malformed["location"]["column"]), (&Value::from(7), &Value::from(6)), "{malformed:#}");
 }
 
@@ -66,7 +66,7 @@ fn render_human_link_title_warnings_keep_both_locations() {
     assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({MALFORMED})"))).count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:5:1\n┃ 5 │ [Docs]").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:7:6\n┃ 7 │ Then [Bad]").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("Run `md clean`").count(), 1, "{stderr}");
 }
 
 fn human_link_title_warnings(command: &str) {
@@ -81,9 +81,9 @@ fn human_link_title_warnings(command: &str) {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("┃ doc.md:5:1\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:7:6\n").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("legacy `key=value` title").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("malformed structured title").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("removed `key=value` form").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("is not a JSON5 object").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("Run `md clean`").count(), 1, "{stderr}");
 }
 
 #[test]
@@ -137,9 +137,11 @@ fn render_denied_link_title_warning(code: &str) {
     for location in ["doc.md:5:1", "doc.md:7:6"] {
         assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
     }
-    assert_eq!(stderr.matches("[Docs](https://example.com/a)").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("[Bad](https://example.com/b)").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
+    // Each entry's title names its link's destination.
+    for destination in ["https://example.com/a", "https://example.com/b"] {
+        assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.contains(destination)).count(), 1, "{raw}");
+    }
+    assert_eq!(stderr.matches("Run `md clean`").count(), 1, "{stderr}");
 }
 
 /// `md compose --deny <code>` stops before the document with the failure's
@@ -162,9 +164,11 @@ fn denied_link_title_warning(command: &str, code: &str) {
     for location in ["doc.md:5:1", "doc.md:7:6"] {
         assert_eq!(stderr.matches(location).count(), 1, "{stderr}");
     }
-    assert_eq!(stderr.matches("[Docs](https://example.com/a)").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("[Bad](https://example.com/b)").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("run `md clean` to migrate it").count(), 1, "{stderr}");
+    // Each entry's title names its link's destination.
+    for destination in ["https://example.com/a", "https://example.com/b"] {
+        assert_eq!(raw.lines().filter(|line| line.starts_with("■ Warning: ") && line.contains(destination)).count(), 1, "{raw}");
+    }
+    assert_eq!(stderr.matches("Run `md clean`").count(), 1, "{stderr}");
 }
 
 #[test]

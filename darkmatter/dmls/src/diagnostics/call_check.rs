@@ -86,6 +86,7 @@ pub(crate) fn lsp_diagnostic(
     site: darkmatter::user_events::interpolation::ValueSite,
 ) -> Diagnostic {
     let CallDiagnostic { diagnostic: found, undefined, check, current_member } = found;
+    let argument = found.argument;
     let record = Diagnostic {
         range,
         severity: Some(lsp_severity(found.severity)),
@@ -105,11 +106,16 @@ pub(crate) fn lsp_diagnostic(
         }
         None => match (check, current_member) {
             (Some(check), _) => super::document_events::project(ctx, record, |finding| {
-                darkmatter::markdown::compose::report_diagnostics::document_events::call(finding, &check, false);
+                darkmatter::markdown::compose::report_diagnostics::document_events::call(finding, &check, argument, false);
             }),
-            (_, Some(name)) => super::document_events::attach(ctx, record, "expression/unknown", serde_json::json!({
-                "reason": "the selected host does not declare this current member", "name": name, "what": "member",
-            })),
+            (_, Some(name)) => {
+                let error = darkmatter::markdown::compose::expression::ExpressionError::ReservedRootPathUnknown {
+                    root: darkmatter::markdown::schemas::catalog::CURRENT_ROOT, path: name,
+                };
+                super::document_events::project(ctx, record, |finding| {
+                    darkmatter::markdown::compose::report_diagnostics::document_events::expression(finding, &error, false);
+                })
+            }
             _ => record,
         },
     }

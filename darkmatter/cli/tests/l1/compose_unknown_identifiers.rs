@@ -112,7 +112,7 @@ fn compose_renders_an_underscored_path_literally() {
 
     assert_eq!(run.code, Some(0), "stderr: {}", run.stderr);
     assert!(run.stderr.contains("Undefined Variable: some_root"), "{}", run.stderr);
-    assert!(common::unwrapped(&run.stderr).contains("found a variable with no value at run time"), "{}", run.stderr);
+    assert!(common::unwrapped(&run.stderr).contains("A substitution reads `some_root`, which has no value at run time"), "{}", run.stderr);
     assert!(run.stderr.lines().any(|line| line.ends_with("_part.md:1") && !line.contains(r"\_part.md:1")), "{}", run.stderr);
 }
 

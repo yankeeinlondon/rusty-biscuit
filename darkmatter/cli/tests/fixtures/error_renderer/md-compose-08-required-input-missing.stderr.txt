@@ -1,8 +1,8 @@
 ■ Error: Missing Parameter: /topic (parameters/missing)
-┃ "topic" is a required property
+┃ The schema requires `/topic`, but no value was given for it. Supply a value,
+┃ or give its declaration a default.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied
-┃ the value.
+┃ The value was expected from the document's frontmatter.
 ┃
 ┃ property: topic
 ┃ correct the frontmatter so it satisfies the declared `$schema` (or baseline

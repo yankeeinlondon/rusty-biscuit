@@ -1,9 +1,9 @@
 //! `md compose`'s report of an inclusion whose target composition could not
 //! open, through the binary, for each cause: a target proven missing names
-//! its construct, the resolved path, and the file to create, under the
-//! missing-transclusion code; an unreadable target keeps its read failure and
-//! the permissions advice; an unparseable one keeps its parse failure in its
-//! own file. Plain text and JSON are checked for each.
+//! its reference and construct under the missing-transclusion code, with the
+//! resolved path among its facts; an unreadable target keeps its read failure
+//! and the permissions advice; an unparseable one keeps its parse failure in
+//! its own file. Plain text and JSON are checked for each.
 
 use crate::common;
 
@@ -38,6 +38,13 @@ fn error_record(stdout: &str) -> Value {
     errors[0].clone()
 }
 
+/// Whether the terminal entries in `stderr` say `phrase`, however the bar and
+/// the width wrapped it.
+fn says(stderr: &str, phrase: &str) -> bool {
+    let squash = |text: &str| text.replace('┃', "").split_whitespace().collect::<String>();
+    squash(stderr).contains(&squash(phrase))
+}
+
 /// `path` with `/` separators, so it compares on every host.
 fn forward(path: &str) -> String {
     path.replace('\\', "/")
@@ -53,12 +60,12 @@ fn a_missing_file_reference_record_names_the_resolved_path_and_the_fix() {
     assert!(stderr.is_empty(), "{stderr}");
     let record = error_record(&stdout);
     assert_eq!(record["code"], "transclude/missing-file", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["construct"], "::file", "{record:#}");
+    assert_eq!(record["detail"]["construct"], "::file", "{record:#}");
     assert_eq!(record["detail"]["reference"], "./missing.md", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["failure"], "no-match", "{record:#}");
-    assert_eq!(record["detail"]["hint"], "create missing.md, or correct the `::file` reference", "{record:#}");
-    assert!(forward(record["detail"]["reference_details"]["resolved"].as_str().unwrap()).ends_with("/cwd/notes/missing.md"), "{record:#}");
-    assert!(forward(record["detail"]["reference_details"]["base"].as_str().unwrap()).ends_with("/cwd/notes"), "{record:#}");
+    assert_eq!(record["detail"]["failure"], "no-match", "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains("Create the file, or correct the reference."), "{record:#}");
+    assert!(forward(record["detail"]["resolved"].as_str().unwrap()).ends_with("/cwd/notes/missing.md"), "{record:#}");
+    assert!(forward(record["detail"]["base"].as_str().unwrap()).ends_with("/cwd/notes"), "{record:#}");
     assert_eq!((record["location"]["line"].as_u64(), record["location"]["column"].as_u64()), (Some(5), Some(1)));
 }
 
@@ -79,7 +86,7 @@ fn an_included_missing_link_publishes_its_inclusion_trail_on_both_commands() {
     assert_eq!(frame["frame"], "included", "{record:#}");
     assert!(frame["file"].as_str().is_some_and(|file| Path::new(file).file_name().and_then(|name| name.to_str()) == Some("root.md")), "{record:#}");
     assert_eq!(frame["line"], 3, "{record:#}");
-    assert_eq!(record["detail"]["hint"], "create child-gone.md, or correct the hyperlink reference", "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains("Create the file, or correct the link."), "{record:#}");
 
     let output = fixture
         .command_builder()
@@ -122,17 +129,17 @@ fn a_missing_target_the_reference_check_cannot_see_fails_with_its_fix() {
     let plain = run(&[]);
     let stderr = String::from_utf8_lossy(&plain.stderr);
     assert_eq!(plain.status.code(), Some(1), "{stderr}");
-    assert!(stderr.lines().any(|line| line.starts_with("■ Error: ") && line.ends_with("(transclude/missing-file)")) && stderr.contains("File not found:"), "{stderr}");
-    assert!(stderr.contains("┃ resolved to nope.md"), "{stderr}");
-    assert!(stderr.contains("┃ create nope.md, or correct the `::file` reference"), "{stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("■ Error: ") && line.ends_with("(transclude/missing-file)")) && says(&stderr, "No file exists at"), "{stderr}");
+    assert!(says(&stderr, "Create the file, or correct the reference."), "{stderr}");
     assert!(!stderr.contains("permissions"), "{stderr}");
 
     let json = run(&["--output", "json"]);
     let record = error_record(&String::from_utf8_lossy(&json.stdout));
     assert_eq!(record["code"], "transclude/missing-file", "{record:#}");
-    assert!(record["detail"]["reason"].as_str().is_some_and(|reason| reason.contains("File not found:") && reason.contains("nope.md")), "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["construct"], "::file", "{record:#}");
-    assert_eq!(record["detail"]["hint"], "create nope.md, or correct the `::file` reference", "{record:#}");
+    assert_eq!(record["detail"]["reason"], "target_not_found", "{record:#}");
+    assert!(record["detail"]["reference"].as_str().is_some_and(|reference| reference.ends_with("nope.md")), "{record:#}");
+    assert_eq!(record["detail"]["construct"], "::file", "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains("Create the file, or correct the reference."), "{record:#}");
 }
 
 #[test]
@@ -175,11 +182,11 @@ fn an_unreadable_target_keeps_its_read_failure_and_hint() {
 
     assert_eq!(status, Some(1), "{stderr}");
     assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(transclude/not-readable)")), "{stderr}");
-    assert!(stderr.contains("┃ check that the `::file` target exists and can be read"), "{stderr}");
+    assert!(says(&stderr, "could not be read. Check its permissions"), "{stderr}");
     assert!(!stderr.contains("correct the reference"), "{stderr}");
     let record = error_record(&stdout);
     assert_eq!(record["code"], "transclude/not-readable", "{record:#}");
-    assert_eq!(record["detail"]["hint"], "check that the `::file` target exists and can be read", "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains("could not be read. Check its permissions"), "{record:#}");
     assert_eq!((record["location"]["line"].as_u64(), record["location"]["column"].as_u64()), (Some(3), Some(1)));
 }
 
@@ -196,8 +203,8 @@ fn a_target_built_from_a_supplied_value_is_reported_at_its_authored_directive() 
     let record = error_record(&stdout);
     assert_eq!(record["code"], "transclude/missing-file", "{record:#}");
     assert_eq!(record["detail"]["reference"], "./absent.md", "{record:#}");
-    assert!(forward(record["detail"]["reference_details"]["resolved"].as_str().unwrap()).ends_with("/cwd/absent.md"), "{record:#}");
-    assert_eq!(record["detail"]["hint"], "create absent.md, or correct the `::file` reference", "{record:#}");
+    assert!(forward(record["detail"]["resolved"].as_str().unwrap()).ends_with("/cwd/absent.md"), "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains("Create the file, or correct the reference."), "{record:#}");
     assert_eq!((record["location"]["line"].as_u64(), record["location"]["column"].as_u64()), (Some(5), Some(1)));
     assert!(record["location"].get("inserted").is_none(), "{record:#}");
 }

@@ -1,85 +1,31 @@
 ---
-title: 'Empty Style{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Empty Style File'
 severity: error
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
+    property: report
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(empty_file; required) -> the failure, as a token a lifecycle handler can match
+        property: string(required) -> the style value judged, `style` for the whole file
+        via: enum(file) -> where the style was written
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: style/empty
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: themes/print.yaml
     detail:
-        reason: Style failed its empty check.
+        reason: empty_file
+        property: style
+        via: file
+        certain: true
 ---
 
-{{ err.detail.reason }}
+This style file{{ err.detail.via == 'file' ? ", passed with --style," : "" }} sets no style value once unknown keys and `null` values are removed, so it changes nothing. Add the style keys it is meant to set, or stop passing it.
 
-Correct the style property or choose a supported value.
+::code {{ err.location }}

@@ -373,7 +373,11 @@ output fails the build.
   testing for `*`/`?`/`[` yourself. Build the message with
   `errors::with_glob_hint(message, failure, reference)` (or push
   `failure.glob_hint(reference)` as a `hint:` row in a block); the hint is
-  biscuit-file's and appears only for `NoMatch`.
+  biscuit-file's and appears only for `NoMatch`. On the strict
+  `parameters/missing-file` and `schema/missing-file` templates the hint is
+  the boolean fact `detail.literal_glob` (set from `glob_hint(..).is_some()`
+  in `user_events/document_schema.rs`, `findings/reference.rs`, and the CLI's
+  `io/mod.rs` file-argument event), and the template writes the sentence.
 - ❌ Adding ad-hoc fenced code in error bodies — use
   `SourceContext::excerpt_prose` or `frontmatter_prose` so the gutter and
   frontmatter framing stay consistent.
@@ -388,7 +392,11 @@ output fails the build.
   canonical trail and display evidence for enclosing call identity.
 - `document_schema::validation_problems` retains every remaining validator
   problem in an aggregate entry. The first problem selects its code/property;
-  narrowing to a subset must retain that subset's typed verdicts.
+  narrowing to a subset must retain that subset's typed verdicts. Each entry's
+  `reason` is a problem-kind token (`missing_required`, `type_mismatch`,
+  `unknown_key`, `near_miss_key`, …) with typed operands and, where no operand
+  fits, a quoted `validator_message`; entries carry no `hint` or `message`,
+  and `description` is report-only.
 
 ## See Also
 

@@ -1820,7 +1820,7 @@ fn inline_preparation_refuses_an_indented_baseline_before_composing() {
             panic!("{entry}: expected an unstampable baseline, got {error:?}");
         };
         assert_eq!(path, &source.resolved_path, "{entry}");
-        let MarkdownError::FrontmatterTextEdit { reason } = cause.as_ref() else {
+        let MarkdownError::FrontmatterTextEdit { reason, .. } = cause.as_ref() else {
             panic!("{entry}: expected a refused frontmatter edit, got {cause:?}");
         };
         assert!(reason.contains("indented by 4 spaces"), "{entry}: {reason}");

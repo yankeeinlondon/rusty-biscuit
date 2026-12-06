@@ -636,7 +636,7 @@ fn compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning(co
 }
 compose_output_cases! {
     compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning;
-    missing_value: ("echo {{ nope }}", "reads 'nope', which is missing"),
+    missing_value: ("echo {{ nope }}", "A shell command reads `nope`, which has no value when the command runs"),
     approval_required: ("echo lifecycle-shell-ran", "Approval required"),
 }
 

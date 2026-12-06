@@ -75,15 +75,15 @@ fn plain_rows(stderr: &str) -> usize {
 }
 
 /// Asserts `row` is the reference check's error for a supplied `key` value:
-/// its file with no line, and the section's own edit.
+/// its file with no line, and a message naming the section.
 fn assert_supplied_row(row: &Value, key: &str, shape: &str) {
     assert_eq!(row["severity"], "error", "{shape}: {row}");
     assert_eq!(row["detail"]["reference"], "./clip.md", "{shape}: {row}");
     assert!(row["location"]["file"].as_str().unwrap().ends_with("doc.md"), "{shape}: {row}");
     assert_eq!(row["location"]["line"], Value::Null, "{shape}: {row}");
     assert_eq!(row["location"]["column"], Value::Null, "{shape}: {row}");
-    let hint = row["detail"]["hint"].as_str().unwrap_or_default();
-    assert!(hint.contains(&format!("`{key}:`")), "{shape}: {row}");
+    let message = row["message"].as_str().unwrap_or_default();
+    assert!(message.contains(&format!("`{key}:`")), "{shape}: {row}");
 }
 
 fn recovered_once(name: &str, lifecycle: bool) {
@@ -106,7 +106,7 @@ fn recovered_once(name: &str, lifecycle: bool) {
             assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
             assert!(plain.stdout.contains("Visible body."), "{shape}: {}", plain.stdout);
             assert_eq!(plain_rows(&plain.stderr), 1, "{shape}: {}", plain.stderr);
-            assert_eq!(plain.stderr.matches(&format!("{key}: ./clip.md")).count(), 1, "{shape}: {}", plain.stderr);
+            assert_eq!(plain.stderr.matches(&format!("No file exists at `./clip.md`, which `{key}:` names.")).count(), 1, "{shape}: {}", plain.stderr);
             assert!(plain.stderr.contains("0 ok, 1 broken"), "{shape}: {}", plain.stderr);
 
             // An empty `--set` list clears it, and so does the target under
@@ -189,7 +189,7 @@ fn repeated(name: &str, lifecycle: bool) {
         assert_eq!(code, Some(0), "{shape}: {report:#}");
         let rows = reference_rows(&report);
         assert_eq!(rows.len(), expected, "{shape}: {report:#}");
-        assert!(rows.iter().all(|row| row["severity"] == "error" && row["detail"]["hint"].is_string()), "{shape}: {report:#}");
+        assert!(rows.iter().all(|row| row["severity"] == "error" && row["message"].as_str().is_some_and(|message| message.contains("Create the file"))), "{shape}: {report:#}");
         assert_eq!(report["summary"]["broken"], expected, "{shape}: {report:#}");
         let plain = case.run(&args);
         assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);

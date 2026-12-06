@@ -1655,7 +1655,7 @@ $ claudine compose review.md count=abc --dry-run --json
 "code": "parameters/invalid-type",
 "origin": "caller",
 "location": { "file": "/work/review.md" },
-"detail": { "via": "setter", "property": "/count" }
+"detail": { "reason": "type_mismatch", "via": "setter", "property": "/count" }
 ```
 
 The supplier is the one that won the key: after

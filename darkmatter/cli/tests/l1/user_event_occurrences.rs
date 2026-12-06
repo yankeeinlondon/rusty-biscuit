@@ -539,8 +539,8 @@ fn missing_expression_files_offer_live_terminal_candidates_only() {
     let rows = report["diagnostics"].as_array().unwrap();
     assert_eq!(rows.len(), 1, "{report:#}");
     assert_eq!(rows[0]["code"], "transclude/missing-file");
-    assert_eq!(rows[0]["detail"]["reference_details"]["failure"], "no-match");
-    assert!(rows[0]["detail"]["reference_details"].get("suggestions").is_none(), "{report:#}");
+    assert_eq!(rows[0]["detail"]["failure"], "no-match");
+    assert!(rows[0]["detail"].get("suggestions").is_none(), "{report:#}");
     assert!(!data.stdout.windows(b"specs.md".len()).any(|window| window == b"specs.md"), "{report:#}");
 }
 

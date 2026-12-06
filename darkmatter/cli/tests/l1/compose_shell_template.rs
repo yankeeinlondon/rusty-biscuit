@@ -164,10 +164,10 @@ before
 #[test]
 fn a_refused_value_runs_nothing_and_never_appears_in_the_error() {
     let cases = [
-        (r#"v=["sekrit-array"]"#, Some("sekrit-array"), "is an array or object"),
-        (r#"v={"sekrit-key":1}"#, Some("sekrit-key"), "is an array or object"),
-        (r#"v="sekrit\u0000nul""#, Some("sekrit"), "contains a NUL byte"),
-        ("v=null", None, "reads 'v', which is missing"),
+        (r#"v=["sekrit-array"]"#, Some("sekrit-array"), "with a list or a mapping"),
+        (r#"v={"sekrit-key":1}"#, Some("sekrit-key"), "with a list or a mapping"),
+        (r#"v="sekrit\u0000nul""#, Some("sekrit"), "holds a NUL character"),
+        ("v=null", None, "reads `v`, which has no value"),
     ];
     for (setter, marker, expected) in cases {
         let recorder = Recorder::new("template_refused_value");
@@ -286,7 +286,7 @@ fn template_input_failures_are_never_suppressed() {
     recorder.write("doc.md", "::shell --when-error fallback argv-recorder {{ v }}\n");
     recorder.allow(&template_rule("argv-recorder {{ v }}"));
     let assert = recorder.compose(&["v=[1]", "--allow", "shell-timeout"]).failure();
-    assert!(mentions(&stderr_of(&assert), "is an array or object"), "{}", stderr_of(&assert));
+    assert!(mentions(&stderr_of(&assert), "with a list or a mapping"), "{}", stderr_of(&assert));
     assert!(!String::from_utf8_lossy(&assert.get_output().stdout).contains("fallback"));
 
     let recorder = Recorder::new("template_unsuppressed_transclusion");
@@ -294,7 +294,7 @@ fn template_input_failures_are_never_suppressed() {
     recorder.write("child.md", "---\nv: [1, 2]\n---\n::shell argv-recorder {{ v }}\n");
     recorder.allow(&template_rule("argv-recorder {{ v }}"));
     let assert = recorder.compose(&[]).failure();
-    assert!(mentions(&stderr_of(&assert), "is an array or object"), "{}", stderr_of(&assert));
+    assert!(mentions(&stderr_of(&assert), "with a list or a mapping"), "{}", stderr_of(&assert));
     assert!(recorder.runs().is_empty());
 }
 

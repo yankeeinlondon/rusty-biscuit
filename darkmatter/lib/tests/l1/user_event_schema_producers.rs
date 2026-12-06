@@ -61,7 +61,7 @@ fn schema_definition_failures_send_a_token_and_their_operands() {
     let io = |kind| SchemaError::Io { path: "schemas/task.yaml".into(), source: std::io::Error::new(kind, "access denied") };
     let cases: Vec<(SchemaError, &str, &str)> = vec![
         (SchemaError::Grammar { property: "count".into(), message: "unknown type `integr`".into(), span: 0..6, related: vec![] }, "schema/malformed", "grammar"),
-        (SchemaError::Convert { property: "count".into(), message: "integer on a string".into() }, "schema/malformed", "convert"),
+        (SchemaError::Convert { property: "count".into(), message: "integer on a string".into(), cause: None }, "schema/malformed", "convert"),
         (SchemaError::NoMatch { reference: "./missing.yaml".into(), bare_name: false, site: None }, "schema/missing-file", "no_match"),
         (io(std::io::ErrorKind::NotFound), "schema/missing-file", "io"),
         (io(std::io::ErrorKind::PermissionDenied), "schema/not-readable", "io"),
@@ -228,6 +228,76 @@ fn an_indented_frontmatter_root_names_its_indent_and_the_clean_command() {
 }
 
 #[test]
+fn a_refused_hash_edit_names_the_key_it_could_not_place() {
+    use darkmatter::markdown::MdHashOptions;
+    let options = MdHashOptions::default();
+    for (text, cause, key) in [
+        (
+            "---\nearlier: &h before\nhash: &h aaaa111111111111-bbbb222222222222\nmirror: *h\nlast_updated: 2026-01-01\n---\nChanged body.\n",
+            "unmanaged_value_changed",
+            "mirror",
+        ),
+        (
+            "---\nhash: aaaa111111111111-bbbb222222222222\nlast_updated: &lu 2026-01-01\nreviewed: *lu\n---\nChanged body.\n",
+            "unsupported_value_form",
+            "last_updated",
+        ),
+    ] {
+        // The stale stored hash makes the save rewrite it and bump `last_updated`.
+        let markdown = Markdown::from(text);
+        let stored = markdown.stored_hash(&options).unwrap();
+        let decision = markdown.plan_hash_save(stored.as_ref(), &options).unwrap();
+        let error = darkmatter::markdown::hash::apply_hash_save_text(text, &decision, &options, "2026-12-05").unwrap_err();
+
+        let (occurrence, event) = proven("darkmatter.document_events", &error, "frontmatter/malformed", "unsafe_text_edit");
+
+        assert_eq!(occurrence.facts().detail()["cause"], cause, "{text}");
+        assert_eq!(occurrence.facts().detail()["key"], key, "{text}");
+        assert!(event.title().contains(key) && event.message().contains(&format!("`{key}`")), "{}", event.message());
+    }
+}
+
+#[test]
+fn a_json_schema_that_does_not_parse_quotes_the_json_parser() {
+    let error = compose_error(&[
+        ("schema.json", r#"{"$schema":"https://json-schema.org/draft/2020-12/schema","type":"object","type":"array"}"#),
+        ("doc.md", "---\n$schema: ./schema.json\n---\nbody\n"),
+    ]);
+
+    let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/malformed", "schema_document");
+
+    let parser = occurrence.facts().detail()["parser_message"].as_str().unwrap().to_string();
+    assert!(parser.contains("duplicate key \"type\""), "{parser}");
+    assert!(event.message().contains("The parser reported:") && event.message().contains(&parser), "{}", event.message());
+}
+
+#[test]
+fn a_function_type_in_a_value_position_names_its_cause() {
+    let error = compose_error(&[(
+        "doc.md",
+        "---\n$schema:\n  run: function(parameters(void); returns(string))\n---\nbody\n",
+    )]);
+
+    let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/malformed", "convert");
+
+    assert_eq!(occurrence.facts().detail()["cause"], "function_type");
+    assert!(event.message().contains("cannot type a value in a document schema"), "{}", event.message());
+}
+
+#[test]
+fn a_schema_reference_that_looks_like_a_glob_says_it_is_read_literally() {
+    let error = SchemaError::NoMatch { reference: "./docs/*.yaml".into(), bare_name: false, site: None };
+
+    let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/missing-file", "no_match");
+
+    assert_eq!(occurrence.facts().detail()["literal_glob"], true);
+    assert!(event.message().contains("::file-links"), "{}", event.message());
+    let plain = SchemaError::NoMatch { reference: "./docs/missing.yaml".into(), bare_name: false, site: None };
+    let (occurrence, _) = proven("darkmatter.schema_error", &plain, "schema/missing-file", "no_match");
+    assert!(occurrence.facts().detail().get("literal_glob").is_none());
+}
+
+#[test]
 fn a_refused_schema_slot_read_names_its_gate_token() {
     let target = |location: &str| Box::new(ReadTarget {
         function: "load_data".into(),
@@ -244,6 +314,13 @@ fn a_refused_schema_slot_read_names_its_gate_token() {
         let (occurrence, event) = proven("darkmatter.document_events", &error, code, reason);
         assert_eq!(occurrence.facts().detail()["reference"], "data/states.yaml");
         assert!(event.message().contains("data/states.yaml"), "{}", event.message());
+        // `md`'s remedy: no host installed another.
+        if reason == "network_denied" {
+            assert_eq!(occurrence.facts().detail()["remedy"], "per_run_host");
+            assert!(event.message().contains("--allow host=HOST"), "{}", event.message());
+        } else {
+            assert!(occurrence.facts().detail().get("remedy").is_none());
+        }
     }
 }
 

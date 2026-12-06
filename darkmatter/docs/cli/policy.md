@@ -69,8 +69,8 @@ broken in any other way always fails the command, whatever is allowed:
 
 | Target | Reported as | With the matching `--allow` |
 |---|---|---|
-| `[Guide](./gone.md)`, `![Logo](./gone.png)`, `::file ./gone.md` | `link/missing-file`, `image/missing-file`, or `transclude/missing-file`, with `detail.reference_details.failure: no-match` | recovered |
-| `prologue: ./gone.md`, or `./gone.md` as one entry of an `epilogue` list | `transclude/missing`, `transclude/missing-file`, `failure: no-match` | recovered: the entry is left out and the other entries are still included |
+| `[Guide](./gone.md)`, `![Logo](./gone.png)`, `::file ./gone.md` | `link/missing-file`, `image/missing-file`, or `transclude/missing-file`, with `detail.failure: no-match` | recovered |
+| `prologue: ./gone.md`, or `./gone.md` as one entry of an `epilogue` list | `transclude/missing`, `transclude/missing-file`, `detail.failure: no-match` | recovered: the entry is left out and the other entries are still included |
 | `prologue: ./notes.txt` (the file exists but cannot be transcluded) | the typed cause classification | fails, status 1 |
 | `[Guide](@)`, `[Guide](<@>)`, `![Logo](@)`, the same in a `prologue` or `epilogue` | the typed cause classification, `failure: invalid-reference` | fails, status 1 |
 | a path under a directory `md` cannot read | the typed cause classification, `failure: io` | fails, status 1 |
@@ -387,8 +387,9 @@ command rules either:
   for the run, unless the read was denied for this run. (The configured
   `network: allow` allows every such read the same way; under
   `network: deny` any other URL read is refused with
-  `schema/not-approved/rejected` without asking, and only under
-  `network: ask` is it asked about.) No other `--allow`,
+  `schema/not-approved/rejected` without asking, with
+  `detail.remedy: per_run_host` because `md` offers this flag, and only
+  under `network: ask` is it asked about.) No other `--allow`,
   `--deny`, or `--disable` identifier governs a slot, and no
   recovery applies to a slot failure. A schema read refusal is already
   blocking, and `--allow all` cannot grant a read.

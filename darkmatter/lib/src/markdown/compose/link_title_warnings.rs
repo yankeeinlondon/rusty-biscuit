@@ -40,7 +40,7 @@ pub(crate) fn link_title_warnings(markdown: &Markdown, origin: Option<&BodyOrigi
                 let written_title = finding.title.as_ref().and_then(|title| locator.produced_location(title));
                 written_title.or_else(|| locator.body_location(&finding.span))
             }));
-            ComposeWarning::from_link_title(&finding.notice, &finding.name, start, location)
+            ComposeWarning::from_link_title(&finding.notice, &finding.name, &finding.destination, start, location)
         })
         .collect()
 }

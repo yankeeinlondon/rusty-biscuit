@@ -143,6 +143,8 @@ when the problem was found:
 
 - The lines have no line-number gutter; `▶` flags every line of the site,
   and the location above the lines is the only place a line number appears.
+  When the event's location has a column, that location shows it too
+  (`doc.md:2:1`); a site known only by its lines shows `doc.md:2`.
 - `context=N` on the directive sets how many lines show above and below the
   site; it defaults to 2. The lines stay inside the authored region: a
   frontmatter site shows the `---` fences, as above, a body site never shows

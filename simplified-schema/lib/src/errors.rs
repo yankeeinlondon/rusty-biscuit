@@ -180,6 +180,14 @@ impl fmt::Display for KindSelectionCause {
 /// `.json` schema file may declare.
 pub const DRAFT_2020_12_DIALECT: &str = "https://json-schema.org/draft/2020-12/schema";
 
+/// The typed cause of a [`SchemaError::Convert`], where one is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConvertCause {
+    /// A description-only `function` type in a position that types a value.
+    FunctionType,
+}
+
 /// Why a referenced file is not a schema definition
 /// ([`SchemaError::NotASchemaDocument`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -610,9 +618,10 @@ pub enum SchemaError {
     /// Raised for constraint/type mismatches (e.g. `integer` on a `string`
     /// atom), conflicting hoisted defaults across union arms, and root-union
     /// arms that are still `FileRef` at conversion time (resolution is a
-    /// Phase 3 concern).
+    /// Phase 3 concern). `cause` names the refusal as a typed fact where
+    /// one is known; `None` otherwise.
     #[error("cannot convert SimplifiedSchema for `{property}` to JSON Schema: {message}")]
-    Convert { property: String, message: String },
+    Convert { property: String, message: String, cause: Option<ConvertCause> },
 
     /// The schema is a template: it holds `{{ … }}` slots, so it cannot be
     /// lowered to JSON Schema, prepared for validation, or layered until an
@@ -737,6 +746,9 @@ pub enum SchemaError {
     /// including its frontmatter fence; line endings, CRLF included, counted
     /// as written): the rejected token when it can be projected, otherwise the
     /// whole rejected value. Either is `None` when unavailable.
+    /// `parser_message` is the JSON or YAML parser's own words when the text
+    /// does not parse (`message` then repeats them after its own opening),
+    /// `None` for every other rejection.
     #[error("invalid standalone schema document `{path}`: {message}")]
     SchemaDocument {
         path: PathBuf,
@@ -744,6 +756,7 @@ pub enum SchemaError {
         #[source]
         source: Option<Box<SchemaError>>,
         span: Option<Range<usize>>,
+        parser_message: Option<String>,
     },
 
     /// A callable catalog (`kind: expression-schema` or
@@ -1547,7 +1560,7 @@ impl biscuit_terminal::errors::BlockError for SchemaError {
                 ])
                 .hint("Grant the read the returned type definition needs, or change the data it reads."),
 
-            SchemaError::Convert { property, message } => StatusBlock::new(StatusState::Error)
+            SchemaError::Convert { property, message, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
                     "SchemaError",
                     "JSON Schema conversion failed",
@@ -2487,6 +2500,7 @@ mod tests {
         let err = SchemaError::Convert {
             property: "age".into(),
             message: "min constraint not valid for string".into(),
+            cause: None,
         };
         let out = render(&err);
         assert!(out.contains("SchemaError"), "missing header type: {out}");
@@ -2533,7 +2547,7 @@ mod tests {
 
         let member = SchemaError::ComposedMember {
             site: definition,
-            source: Box::new(SchemaError::Convert { property: "order.f".into(), message: "a function".into() }),
+            source: Box::new(SchemaError::Convert { property: "order.f".into(), message: "a function".into(), cause: None }),
         };
         assert!(member.to_string().contains("declared at types.rows"), "{member}");
         assert!(render(&member).contains("Declared at"), "{}", render(&member));

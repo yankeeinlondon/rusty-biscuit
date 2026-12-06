@@ -15,18 +15,14 @@ exit: 1
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "Failed to load file: \"<WS>/cwd/docs/missing.md\"",
+        "reason": "document_argument",
         "reference": "<WS>/cwd/docs/missing.md",
         "failure": "no-match",
         "via": "caller",
-        "certain": true,
-        "reference_details": {
-          "reference": "<WS>/cwd/docs/missing.md",
-          "failure": "no-match"
-        }
+        "certain": true
       },
       "title": "Missing File for Parameter: <WS>/cwd/docs/missing.md",
-      "message": "Failed to load file: \"<WS>/cwd/docs/missing.md\"\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "No file exists at `<WS>/cwd/docs/missing.md`. Pass the path of an existing file.\n\nThe value comes from the caller."
     }
   ],
   "value": null

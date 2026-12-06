@@ -66,6 +66,10 @@ scope accepts:
 
 A form a scope does not accept is a configuration error
 (`config/invalid-value`), located at the entry; it is never silently ignored.
+Its `detail.reason` names the form as a token, such as `absolute_pattern`,
+`search_or_remote_root`, `home_in_repository`, `leaves_repository`, or
+`undeclared_portable_variable`, and `detail.value` holds the entry as
+written.
 
 An entry is judged for the **document doing the read**: `./*.yaml` means
 YAML files beside that document (for a schema slot, beside the schema file
@@ -144,6 +148,20 @@ let _ = install_network_remedy(NetworkRemedy::Setting);
 
 The first install wins for the process; a program that installs nothing gets
 `md`'s wording.
+
+A schema read that `permissions.network: deny` refuses
+(`schema/not-approved/rejected` with `detail.reason` `network_denied` or
+`slot_network_denied`) also carries the installed remedy as a token in
+`detail.remedy`: `per_run_host` under `md`, where the message offers
+`--allow host=HOST`, or `setting` under a host such as Claudine, where it
+names only `permissions.network`. A `failure` handler can word its own advice
+from it:
+
+```yaml
+failure:
+    - when: "err.detail.reason == 'slot_network_denied' && err.detail.remedy == 'setting'"
+      warn: "Set permissions.network to ask or allow for this schema's read."
+```
 
 ## Defaults and overrides
 

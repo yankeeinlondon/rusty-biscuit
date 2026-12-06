@@ -52,7 +52,7 @@ fn an_expression_default_calling_an_unknown_function_lowers() {
     assert_eq!(schema["properties"]["when"]["default"], json!("unknown_fn(1)"));
 
     match lower_when("expression(default('unknown_fn('))") {
-        Err(SchemaError::Convert { property, message }) => {
+        Err(SchemaError::Convert { property, message, .. }) => {
             assert_eq!(property, "when");
             assert!(message.contains("is not a valid Darkmatter expression"), "{message}");
         }

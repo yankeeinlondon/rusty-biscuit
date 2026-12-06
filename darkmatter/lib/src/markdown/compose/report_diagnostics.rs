@@ -1198,7 +1198,7 @@ fn data_records(record: Diagnostic, error: &DataError) -> Vec<Diagnostic> {
     let record = Diagnostic { code: code.to_string(), ..record };
     match error {
         DataError::Malformed { identity, location, .. } => {
-            let DataSourceLocation { byte_offset, pointer, line, column } = location.clone();
+            let DataSourceLocation { byte_offset, pointer, line, column } = (**location).clone();
             let data_location = DataLocation { file: identity.read_set_entry(), pointer, line, column, byte_offset };
             vec![Diagnostic { data_location: Some(data_location), ..record }]
         }

@@ -309,7 +309,7 @@ fn a_prompt_documents_invalid_late_value_fails_before_prompt_launch() {
     sequence.whitelist("prefix argv-recorder\n");
     let outcome = sequence.run(&[]);
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.stderr.contains("array or object"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("with a list or a mapping"), "{}", outcome.stderr);
     assert_eq!(sequence.runs(), vec![argv(&["first"])]);
 }
 
@@ -395,7 +395,7 @@ fn an_invalid_late_primary_value_prevents_the_step_commands() {
     sequence.whitelist("prefix argv-recorder\n");
     let outcome = sequence.run(&[]);
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.stderr.contains("array or object"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("with a list or a mapping"), "{}", outcome.stderr);
     assert_eq!(sequence.runs(), vec![argv(&["first"])]);
 }
 
@@ -681,8 +681,8 @@ macro_rules! referenced_lifecycle_barrier {
 }
 referenced_lifecycle_barrier!(referenced_shell_missing_barrier, "start", "shell", "last(seq.outputs).missing", "missing");
 referenced_lifecycle_barrier!(referenced_set_missing_barrier, "start", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_shell_array_barrier, "start", "shell", "seq.outputs", "array or object");
-referenced_lifecycle_barrier!(referenced_set_array_barrier, "start", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_shell_array_barrier, "start", "shell", "seq.outputs", "with a list or a mapping");
+referenced_lifecycle_barrier!(referenced_set_array_barrier, "start", "set", "seq.outputs", "with a list or a mapping");
 
 macro_rules! referenced_group_lifecycle {
     ($name:ident, $form:literal, $read:literal, $success:literal) => {
@@ -750,25 +750,25 @@ fn referenced_lifecycle_parameter_overrides_the_child_default() {
 }
 
 referenced_lifecycle_barrier!(referenced_success_shell_missing_barrier, "success", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_success_shell_array_barrier, "success", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_success_shell_array_barrier, "success", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_success_set_missing_barrier, "success", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_success_set_array_barrier, "success", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_success_set_array_barrier, "success", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_finalize_shell_missing_barrier, "finalize", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_finalize_shell_array_barrier, "finalize", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_finalize_shell_array_barrier, "finalize", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_finalize_set_missing_barrier, "finalize", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_finalize_set_array_barrier, "finalize", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_finalize_set_array_barrier, "finalize", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_blocked_shell_missing_barrier, "blocked", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_blocked_shell_array_barrier, "blocked", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_blocked_shell_array_barrier, "blocked", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_blocked_set_missing_barrier, "blocked", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_blocked_set_array_barrier, "blocked", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_blocked_set_array_barrier, "blocked", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_failure_shell_missing_barrier, "failure", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_failure_shell_array_barrier, "failure", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_failure_shell_array_barrier, "failure", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_failure_set_missing_barrier, "failure", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_failure_set_array_barrier, "failure", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_failure_set_array_barrier, "failure", "set", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_loop_shell_missing_barrier, "loop", "shell", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_loop_shell_array_barrier, "loop", "shell", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_loop_shell_array_barrier, "loop", "shell", "seq.outputs", "with a list or a mapping");
 referenced_lifecycle_barrier!(referenced_loop_set_missing_barrier, "loop", "set", "last(seq.outputs).missing", "missing");
-referenced_lifecycle_barrier!(referenced_loop_set_array_barrier, "loop", "set", "seq.outputs", "array or object");
+referenced_lifecycle_barrier!(referenced_loop_set_array_barrier, "loop", "set", "seq.outputs", "with a list or a mapping");
 
 referenced_lifecycle_known_refusal!(referenced_shell_group_outside, "shell", "group.label", "");
 referenced_lifecycle_known_refusal!(referenced_set_group_outside, "set", "group.label", "");
@@ -831,9 +831,9 @@ macro_rules! group_barrier_case {
             #[test]
             fn parallel_missing() { assert_group_entry_barrier("parallel", $surface, "group.missing", "missing"); }
             #[test]
-            fn serial_execution_with_array_input_is_rejected() { assert_group_entry_barrier("serial", $surface, "seq.outputs", "array or object"); }
+            fn serial_execution_with_array_input_is_rejected() { assert_group_entry_barrier("serial", $surface, "seq.outputs", "with a list or a mapping"); }
             #[test]
-            fn parallel_array() { assert_group_entry_barrier("parallel", $surface, "seq.outputs", "array or object"); }
+            fn parallel_array() { assert_group_entry_barrier("parallel", $surface, "seq.outputs", "with a list or a mapping"); }
         }
     };
 }

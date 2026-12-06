@@ -120,7 +120,7 @@ fn member_evidence_and_proved_column_survive_the_report_projection() {
     assert_eq!(event.facts().detail()["member"], "nmae");
     assert_eq!(event.facts().detail()["name"], "server");
     assert_eq!(event.title(), "Undefined Member: nmae of server");
-    assert!(event.message().contains("a member that its object's known type does not declare"));
+    assert!(event.message().contains("which has no such member"), "{}", event.message());
     assert!(event.facts().detail()["declared_type"].as_str().unwrap().contains("name"));
     let location = event.facts().location.as_ref().unwrap();
     assert_eq!(location.line.unwrap().get(), 6);
@@ -423,10 +423,12 @@ fn refreshing_display_evidence_retains_the_finished_public_occurrence() {
     let mut record = Diagnostic::projected("test.adapter", Severity::Warning, "original", None);
     record.source = Some(DiagnosticSource::file_only(Some(dir.path().join("doc.md"))));
     record.hint = Some("Use the optional reference allowance".into());
-    darkmatter::user_events::document::attach(&mut record, "transclude/missing-file", json!({"reason":"missing", "reference":"missing.md"}), true);
+    // A family whose template still declares the record's display evidence;
+    // a reference template states its own evidence from typed facts.
+    darkmatter::user_events::document::attach(&mut record, "changes/missing", json!({"reason":"missing", "reference":"missing.md"}), true);
     let before = record.user_event().unwrap();
     assert_eq!(serde_json::to_value(before.as_ref()).unwrap()["detail"]["hint"], "Use the optional reference allowance");
-    record.reference_details = Some(ReferenceDetails { reference: Some("missing.md".into()), failure: Some("no-match".into()), ..Default::default() });
+    record.reference_details = Some(ReferenceDetails { construct: Some("::file".into()), reference: Some("missing.md".into()), failure: Some("no-match".into()), ..Default::default() });
     darkmatter::user_events::document::refresh(&mut record);
     assert!(Arc::ptr_eq(&before, &record.user_event().unwrap()), "display evidence does not re-evaluate the public message");
     let entry = darkmatter::user_events::presentation::LogEntry::new(record.event.occurrence().unwrap(), Some(dir.path()));

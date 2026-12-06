@@ -114,7 +114,7 @@ fn missing_link_inside_inserted_text_warns() {
         .assert()
         .success()
         .stderr(predicate::str::is_match(r"(?m)^■ Warning: [^\n]+ \(link/missing-file\)$").unwrap())
-        .stderr(predicate::str::contains("hyperlink ./nope.md"))
+        .stderr(predicate::str::contains("hyperlink destination `./nope.md`"))
         .stderr(predicate::str::contains("┃ data-link.md:4:5"))
         // Inserted text is not the document's: no authored line is shown.
         .stderr(predicate::str::contains(" │ ").not());
@@ -346,8 +346,9 @@ fn malformed_literal_token_fails_with_its_location() {
     assert!(!output.status.success(), "expected a failure exit status");
     // Off a terminal the reason's code span keeps its backticks.
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("malformed literal token"), "stderr: {stderr}");
-    assert!(stderr.contains("unsupported literal token version `v2`"), "stderr: {stderr}");
+    assert!(stderr.contains("(expression/malformed)"), "stderr: {stderr}");
+    assert!(stderr.contains("literal token in the frontmatter is malformed"), "stderr: {stderr}");
+    assert!(stderr.contains("its version `v2` is not one this build reads"), "stderr: {stderr}");
     assert!(stderr.contains("┃ bad.md:3:8"), "stderr: {stderr}");
     assert!(!stderr.contains("parse error"), "stderr: {stderr}");
 }

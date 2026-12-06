@@ -147,12 +147,13 @@ fn assert_prompt_failure_names_the_prompt(name: &str, prompt: &str) {
     let (code, stderr) = run_inline(&fixture, &document);
 
     assert_ne!(code, Some(0), "{stderr}");
+    // The run's header names the file and `prompt` too; the failure itself
+    // must name both (`unwrapped` removed the spaces).
     let flat = unwrapped(&stderr);
-    assert!(flat.contains("doc.md"), "the failure names the real file:\n{stderr}");
-    // The run's header names `prompt` too; the failure itself must name it
-    // (`unwrapped` removed the spaces).
+    let failure = flat.find('■').map_or("", |start| &flat[start..]);
+    assert!(failure.contains("doc.md"), "the failure names the real file:\n{stderr}");
     assert!(
-        flat.contains("doc.md(frontmatter`prompt`)") || flat.contains("Origin:frontmatter.prompt") || flat.contains("atfrontmatter.prompt"),
+        failure.contains("frontmatterproperty`prompt`") || failure.contains("Origin:frontmatter.prompt") || failure.contains("atfrontmatter.prompt"),
         "the failure names the prompt property:\n{stderr}"
     );
     assert!(!stderr.contains("unknown"), "no unknown source:\n{stderr}");

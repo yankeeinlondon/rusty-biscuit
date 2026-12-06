@@ -1,73 +1,17 @@
 ---
-title: 'Malformed URL for Link{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Malformed URL for Link{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(invalid_url, unsupported_scheme, invalid_reference, broken_path; required) -> what was wrong with the URL, as a token a lifecycle handler can match
+        reference: string -> the link's destination as written
+        construct: string -> the construct that wrote the link, such as `hyperlink` or `<iframe>`
+        failure: string -> the resolver's class of failure, such as `unsupported-remote`
+        parser_message: string -> the URL parser's own words, quoted
+        certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: link/malformed-url
     origin: author
@@ -77,9 +21,29 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Link failed its malformed-url check.
+        reason: invalid_url
+        reference: 'https://exa mple.com'
+        construct: hyperlink
+        parser_message: invalid domain character
+        certain: true
 ---
 
-{{ err.detail.reason }}
+The {{ err.detail.construct ? err.detail.construct : "link" }} destination `{{ err.detail.reference }}` {{ err.detail.reason == "unsupported_scheme" ? "uses a scheme that cannot be checked" : err.detail.reason == "invalid_url" ? "is not a valid URL" : "is a remote address that cannot be resolved as a file" }}.
 
-Correct the link target or the heading it names.
+::block when="err.detail.reason == 'invalid_url'"
+Correct the URL's spelling.
+::end-block
+
+::block when="err.detail.reason == 'unsupported_scheme'"
+Use an `http` or `https` URL, or a local path, if the link should be checked.
+::end-block
+
+::block when="err.detail.reason == 'invalid_reference' || err.detail.reason == 'broken_path'"
+Link to the file by a local path, or write a complete `http` or `https` URL{{ err.detail.failure ? " (the resolver reported " + err.detail.failure + ")" : "" }}.
+::end-block
+
+::block when="err.detail.parser_message"
+The URL parser reported: {{ err.detail.parser_message }}
+::end-block
+
+::code {{ err.location }}

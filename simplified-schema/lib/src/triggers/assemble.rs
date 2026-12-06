@@ -985,6 +985,7 @@ pub(super) fn resolve_embedded_payload(
                 message: format!("embedded `$schema` `{}`: {reason}", reference.trim()),
                 source: None,
                 span: None,
+                parser_message: None,
             })?;
             let claims_trigger = crate::embedded::find(documents, &target)
                 .is_some_and(|document| matches!(parse_trigger_envelope_from_str(document.text), Ok(Some(_))));

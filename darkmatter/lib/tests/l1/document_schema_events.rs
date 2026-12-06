@@ -292,7 +292,7 @@ fn slot_evaluation_keeps_the_typed_expression_failure() {
     let event = records[0].user_event().unwrap();
     assert_eq!(event.facts().classification.as_str(), "expression/unknown");
     assert_eq!(event.facts().detail()["name"], "unknown");
-    assert_eq!(event.facts().detail()["what"], "function");
+    assert_eq!(event.facts().detail()["reason"], "unknown_function");
 }
 
 #[test]
@@ -445,7 +445,8 @@ fn a_list_template_keeps_its_typed_expression_category_and_row() {
     assert_eq!(event.facts().classification.as_str(), "expression/unknown");
     assert_eq!(event.facts().detail()["name"], "label");
     assert_eq!(event.facts().detail()["property"], "/template/label");
-    assert_eq!(event.facts().detail()["row"], 2);
+    assert_eq!(event.facts().detail()["list"]["row"], 2);
+    assert_eq!(event.facts().detail()["list"]["key"], "label");
     assert_ne!(event.message(), "The message for this event could not be prepared.");
     assert_eq!(record.code, "dm.list.template_expression");
 }

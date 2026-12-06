@@ -3,16 +3,10 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
+■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
   [TIME]
-┃ [ROOT]/cwd/doc.md:6:1: I/O error: File not found: ./missing.md
-┃
-┃ Check the reference and inclusion options at the indicated source.
-┃
-┃ create missing.md, or correct the `::file` reference
-┃ ::file ./missing.md
-┃ resolved to missing.md
-┃ failure: no-match
+┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
+┃ correct the reference.
 ┃
 ┃ doc.md:6:1
 ┃ 6 │ ::file ./missing.md
@@ -22,16 +16,10 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
     [TIME]
-  ┃ file not found
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ create missing.md, or correct the `::file` reference
-  ┃ ::file ./missing.md
-  ┃ resolved to missing.md
-  ┃ failure: no-match
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
+  ┃ correct the reference.
   ┃
   ┃ doc.md:6:1
   ┃ 6 │ ::file ./missing.md
@@ -69,23 +57,16 @@ dry JSON:
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "file not found",
+        "reason": "missing_local_target",
         "reference": "./missing.md",
-        "property": "::file",
+        "construct": "::file",
         "failure": "no-match",
-        "certain": true,
-        "hint": "create missing.md, or correct the `::file` reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "::file",
-          "reference": "./missing.md",
-          "failure": "no-match",
-          "base": "[ROOT]/cwd",
-          "resolved": "[ROOT]/cwd/missing.md"
-        }
+        "base": "[ROOT]/cwd",
+        "resolved": "[ROOT]/cwd/missing.md",
+        "certain": true
       },
-      "title": "Missing File for Transclusion: ::file",
-      "message": "file not found\n\nCheck the reference and inclusion options at the indicated source."
+      "title": "Missing File for Transclusion: ./missing.md",
+      "message": "No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference."
     }
   ],
   "summary": {

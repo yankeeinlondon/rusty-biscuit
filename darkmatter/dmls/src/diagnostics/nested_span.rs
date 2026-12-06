@@ -225,7 +225,7 @@ fn push_first(ctx: &DocumentContext, lints: Vec<ProjectedNestedSpan>, out: &mut 
         ..Default::default()
     };
     out.push(super::document_events::attach(ctx, found, "expression/not-allowed", serde_json::json!({
-        "reason": "a single-pass expression does not interpolate spans nested in a quoted string", "expression": lint.nested,
+        "reason": "nested_span_in_literal", "expression": lint.nested,
     })));
 }
 

@@ -231,13 +231,13 @@ fn settle_overlaps(setters: impl IntoIterator<Item = RawSetter>) -> Vec<RawSette
 /// Reads one surviving value, given the shorter setters already planned.
 fn plan_setter(setter: RawSetter, planned: &[PlannedSetter]) -> MarkdownResult<PlannedSetter> {
     let value = SetterValue::parse(&setter.raw).map_err(|error| {
-        setter_error(&setter.argument, &setter.path, error.to_string(), SetterFailure::Value(error))
+        setter_error(&setter.argument, &setter.path, error.to_string(), SetterFailure::Value(error), None)
     })?;
     if let Some(ancestor) = planned.iter().find(|ancestor| {
         is_proper_prefix(ancestor.path.segments(), setter.path.segments()) && !matches!(ancestor.value, SetterValue::Container(_))
     }) {
         let reason = format!("`{}` replaces `{}` with a value that cannot hold it", ancestor.argument, ancestor.path);
-        return Err(setter_error(&setter.argument, &setter.path, reason, SetterFailure::Ancestor));
+        return Err(setter_error(&setter.argument, &setter.path, reason, SetterFailure::Ancestor, None));
     }
     Ok(PlannedSetter {
         argument: setter.argument,
@@ -255,12 +255,13 @@ fn is_proper_prefix(ancestor: &[String], descendant: &[String]) -> bool {
     ancestor.len() < descendant.len() && descendant.starts_with(ancestor)
 }
 
-fn setter_error(argument: &str, path: &PropertyPath, reason: String, failure: SetterFailure) -> MarkdownError {
+fn setter_error(argument: &str, path: &PropertyPath, reason: String, failure: SetterFailure, document: Option<String>) -> MarkdownError {
     MarkdownError::Setter {
         argument: argument.to_string(),
         path: path.to_string(),
         reason,
-        failure,
+        failure: Box::new(failure),
+        document,
     }
 }
 
@@ -317,11 +318,12 @@ pub(crate) fn apply_setter_plan(
         return Ok(SetterBindings::default());
     }
     let located_failure = |setter: &PlannedSetter, error: PathEditError| {
-        let reason = match document_name(markdown) {
+        let document = document_name(markdown);
+        let reason = match &document {
             Some(document) => format!("{error} in `{document}`"),
             None => error.to_string(),
         };
-        setter_error(&setter.argument, &setter.path, reason, SetterFailure::Path(error))
+        setter_error(&setter.argument, &setter.path, reason, SetterFailure::Path(error), document)
     };
 
     let mut overlay = markdown.clone();

@@ -127,5 +127,5 @@ The schema is `cli/schemas/output/init.yaml`.
 | Status | When |
 |---|---|
 | 0 | every file was created, completed, or already complete |
-| 1 | nothing was written: `--repo` outside a repository, no home directory (`system/file/not-writable`), an invalid existing file, or a failed write |
+| 1 | nothing was written: `--repo` outside a repository (`config/invalid-value`, `detail.reason: not_in_repository`), no home directory (`config/invalid-value`, `detail.reason: no_home_directory`), an invalid existing file, or a failed write (`system/file/not-writable`) |
 | 2 | a usage error |

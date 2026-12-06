@@ -63,7 +63,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "schema/not-approved/non-interactive", "schema/not-approved/rejected", "schema/not-readable", "schema/unknown"],
         supplies: &["reason", "property", "name", "reference", "file", "expression", "expected_type", "actual_type",
             "schema_path", "field", "constraint", "chain", "limit", "suggestion", "value", "cause", "parser_message",
-            "validator_message", "os_error", "grants_needed", "grants_needed[].kind", "grants_needed[].target",
+            "validator_message", "os_error", "remedy", "literal_glob", "grants_needed", "grants_needed[].kind", "grants_needed[].target",
             "grants_needed[].scope", "triggers[].file", "triggers[].name", "certain"],
     },
     ProducerContract {
@@ -75,7 +75,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "schema/unknown"],
         supplies: &["reason", "property", "file", "key", "row", "id", "document", "trail", "limit", "position", "name",
             "reference", "expression", "schema_path", "chain", "suggestion", "value", "cause", "parser_message",
-            "validator_message", "os_error", "triggers[].file", "triggers[].name", "data_location.file",
+            "validator_message", "os_error", "literal_glob", "triggers[].file", "triggers[].name", "data_location.file",
             "data_location.pointer", "data_location.line", "data_location.column", "data_location.byte_offset", "certain"],
     },
     ProducerContract {
@@ -83,7 +83,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{markdown_placement,expression_placement,file_placement}",
         codes: &["frontmatter/malformed", "schema/malformed-path", "schema/missing-file", "schema/not-readable",
             "schema/not-approved", "schema/not-approved/non-interactive", "schema/not-approved/rejected"],
-        supplies: &["reason", "parser_message", "value", "indent", "reference", "name", "property", "grants_needed",
+        supplies: &["reason", "parser_message", "value", "indent", "cause", "key", "remedy", "reference", "name", "property", "grants_needed",
             "grants_needed[].kind", "grants_needed[].target", "grants_needed[].scope", "certain"],
     },
     ProducerContract {
@@ -147,7 +147,8 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["reason", "property", "via", "schema_path", "suggestions", "minimum_items", "minimum", "pattern",
             "missing_key", "offending_properties", "replacement", "validator_message", "reference", "failure", "certain",
             "resolution.base_dir", "schema_default.path", "schema_default.schema_location", "schema_default.schema_file",
-            "validation_problems[].code", "validation_problems[].reason", "validation_problems[].property",
+            "data_location.file", "data_location.pointer", "data_location.line", "data_location.column",
+            "data_location.byte_offset", "validation_problems[].code", "validation_problems[].reason", "validation_problems[].property",
             "validation_problems[].via", "validation_problems[].origin", "validation_problems[].schema_path",
             "validation_problems[].location.file", "validation_problems[].location.line",
             "validation_problems[].location.column", "validation_problems[].location.section",
@@ -167,27 +168,27 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{markdown_placement,transclusion_placement,reference_placement,attach_warning,style_problem}",
         codes: &["parameters/ambiguous", "parameters/invalid-type", "parameters/invalid-value", "parameters/missing",
             "parameters/unknown", "parameters/removed", "parameters/malformed-path"],
-        supplies: &["reason", "property", "value", "via", "expected_type", "actual_type", "consequence", "validator_message",
-            "certain"],
+        supplies: &["reason", "property", "value", "via", "expected_type", "actual_type", "consequence", "validator_message", "length",
+            "file", "parent", "suggestions", "certain"],
     },
     ProducerContract {
         id: "darkmatter.execution",
         owner: "darkmatter/lib/src/user_events/execution.rs::{attach_error,effect_error,shell_error}",
         codes: &["parameters/invalid-type", "parameters/invalid-value", "parameters/malformed-path", "parameters/missing"],
         supplies: &["reason", "property", "actual_type", "expected_type", "operation", "reference", "name", "command",
-            "via", "certain"],
+            "via", "validator_message", "certain"],
     },
     ProducerContract {
         id: "darkmatter.missing_document",
         owner: "darkmatter/lib/src/findings/reference.rs::missing_document_admitted",
         codes: &["parameters/missing-file"],
-        supplies: &["reason", "reference", "property", "failure", "certain"],
+        supplies: &["reason", "reference", "property", "failure", "literal_glob", "certain"],
     },
     ProducerContract {
         id: "darkmatter.document_argument",
         owner: "darkmatter/cli/src/io/mod.rs::DocumentArgumentError::diagnostic",
         codes: &["parameters/missing-file", "parameters/malformed-path"],
-        supplies: &["reason", "reference", "failure", "via", "certain"],
+        supplies: &["reason", "reference", "failure", "via", "setter", "literal_glob", "certain"],
     },
     ProducerContract {
         id: "claudine.parameter_facts",
@@ -205,7 +206,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["parameters/invalid-type", "parameters/invalid-value", "parameters/malformed-path", "parameters/missing",
             "parameters/missing-file"],
         supplies: &["reason", "property", "value", "expected_type", "reference", "via", "failure", "file", "provider",
-            "exit_code", "native_line", "option", "suggestions"],
+            "exit_code", "native_line", "option", "suggestions", "variable", "line_shown", "forwarded"],
     },
     ProducerContract {
         id: "claudine.report_diagnostics",
@@ -268,7 +269,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         id: "claudine.config_problem",
         owner: "claudine/lib/src/diagnostics/user_events.rs::from_config_problem",
         codes: &["config/invalid-value", "config/malformed"],
-        supplies: &["reason", "property", "name"],
+        supplies: &["reason", "property", "name", "parser_message"],
     },
     ProducerContract {
         id: "claudine.document_check_config",
@@ -283,7 +284,261 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["config/invalid-value"],
         supplies: &["reason", "name", "value", "certain"],
     },
+    // phase-3:expressions (entries for expression/*, interpolate/*, condition/*, collection/* go below this line)
+    ProducerContract {
+        id: "darkmatter.expression_events",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{expression,call,collection,defer_expression,defer_call,defer_unknown_context_variable,attach_warning}",
+        codes: EXPRESSION_CODES,
+        supplies: EXPRESSION_FACTS,
+    },
+    ProducerContract {
+        id: "darkmatter.expression_lifecycle",
+        owner: "darkmatter/lib/src/user_events/execution.rs::{lifecycle_error,error_diagnostics}",
+        codes: &["expression/malformed", "expression/not-allowed", "expression/arguments/invalid-value"],
+        supplies: &["reason", "property", "name", "literal", "expression", "suggestion", "parser_message", "action", "description", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.icmp_refusal",
+        owner: "darkmatter/lib/src/markdown/compose/icmp.rs::IcmpAuthority::run",
+        codes: &["expression/not-allowed"],
+        supplies: &["reason", "name", "reference", "permission", "consequence"],
+    },
+    ProducerContract {
+        id: "darkmatter.slot_admission",
+        owner: "darkmatter/lib/src/user_events/document_schema.rs::slot_record",
+        codes: &["expression/malformed", "expression/not-allowed"],
+        supplies: &["reason", "expression", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.list_template_expression",
+        owner: "darkmatter/lib/src/user_events/document_schema.rs::list_error",
+        codes: EXPRESSION_CODES,
+        supplies: LIST_EXPRESSION_FACTS,
+    },
+    ProducerContract {
+        id: "darkmatter.undefined_value",
+        owner: "darkmatter/lib/src/user_events/interpolation.rs::UndefinedValue::occurrence",
+        codes: &["interpolate/undefined-untyped", "condition/undefined-untyped"],
+        supplies: &["name", "suggestion", "member", "declared_type", "site", "consequence", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.collection_recovered",
+        owner: "darkmatter/lib/src/markdown/compose/call_precheck.rs::advisory_warnings",
+        codes: &["collection/untyped-source"],
+        supplies: &["reason", "reference", "directive", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.expression_events",
+        owner: "darkmatter/dmls/src/{providers/dsl.rs,providers/collections.rs,diagnostics/frontmatter.rs,diagnostics/nested_span.rs,diagnostics/call_check.rs,diagnostics/document_events.rs}",
+        codes: EXPRESSION_CODES,
+        supplies: DMLS_EXPRESSION_FACTS,
+    },
+    ProducerContract {
+        id: "dmls.undefined_value",
+        owner: "darkmatter/dmls/src/diagnostics/user_events.rs::attach",
+        codes: &["interpolate/undefined-untyped", "condition/undefined-untyped"],
+        supplies: &["name", "suggestion", "member", "declared_type", "site", "certain"],
+    },
+    ProducerContract {
+        id: "claudine.expression_facts",
+        owner: "claudine/lib/src/composition/error/user_events.rs::expression_facts",
+        codes: &["expression/malformed", "expression/not-allowed", "expression/invalid-type", "expression/arguments/invalid-value"],
+        supplies: &["reason", "property", "name", "literal", "expression", "suggestion", "parser_message", "action", "description", "event",
+            "command", "task", "actual_type", "certain"],
+    },
+    // phase-3:references (entries for transclude/*, link/*, image/* go below this line)
+    ProducerContract {
+        id: "darkmatter.document_reference",
+        owner: "darkmatter/lib/src/user_events/document_reference.rs::{attach,facts}",
+        codes: &["transclude/missing-file", "transclude/malformed-path", "transclude/malformed-url", "transclude/missing",
+            "transclude/not-readable", "transclude/not-approved/non-interactive", "link/missing-file", "link/malformed",
+            "link/malformed-url", "link/missing-anchor", "link/empty", "image/missing-file", "image/malformed-url", "image/empty",
+            "image/unsupported"],
+        supplies: &["reason", "reference", "construct", "failure", "literal_glob", "parser_message", "anchor", "supplier", "base",
+            "resolved", "searched", "suggestions", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.document_events.references",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{file_placement,transclusion_placement,toc_placement,file_links_placement,reference_placement,glob_placement,reference_failure_placement,markdown_placement,expression_placement}",
+        codes: &["transclude/malformed-path", "transclude/malformed-url", "transclude/missing-file", "transclude/not-ready",
+            "transclude/not-readable", "transclude/invalid-option", "transclude/cycle", "transclude/conflict", "transclude/not-approved",
+            "transclude/not-approved/non-interactive", "transclude/not-approved/rejected"],
+        supplies: &["reason", "reference", "construct", "name", "directive", "option", "value", "file", "binary", "property", "failure",
+            "targets", "chain", "variable", "scheme", "os_error", "parser_message", "provider_message", "host", "permission", "literal_glob",
+            "supplier", "base", "resolved", "searched", "suggestions", "expression", "via", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.link_title",
+        owner: "darkmatter/lib/src/markdown/compose/context/report.rs::ComposeWarning::from_link_title",
+        codes: &["link/malformed", "link/deprecated"],
+        supplies: &["reason", "reference", "ignored", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.execution.references",
+        owner: "darkmatter/lib/src/user_events/execution.rs::{attach_error,effect_error}",
+        codes: &["link/malformed", "transclude/missing-file", "transclude/not-approved/rejected"],
+        supplies: &["reason", "reference", "file", "directive", "host", "operation", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.link_normalization.links",
+        owner: "darkmatter/lib/src/markdown/compose/link_normalization.rs::{preserved_destination_warning,normalization_failure_warning}",
+        codes: &["link/not-portable", "link/malformed"],
+        supplies: &["reason", "reference", "consequence", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.list_template_references",
+        owner: "darkmatter/lib/src/user_events/document_schema.rs::list_error",
+        codes: &["transclude/missing-file", "transclude/not-readable", "transclude/malformed-path", "transclude/malformed-url",
+            "transclude/not-ready", "transclude/not-approved/non-interactive"],
+        supplies: &["reason", "reference", "name", "failure", "os_error", "provider_message", "parser_message", "host", "permission",
+            "scheme", "variable", "literal_glob", "base", "resolved", "searched", "suggestions", "expression", "via", "property",
+            "list.key", "list.row", "list.id", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.dsl_transclusions",
+        owner: "darkmatter/dmls/src/providers/dsl.rs::transclusion_diagnostics",
+        codes: &["transclude/missing", "transclude/missing-file", "transclude/malformed-path", "transclude/not-ready",
+            "transclude/not-readable", "transclude/not-approved/non-interactive", "transclude/cycle"],
+        supplies: &["reason", "name", "directive", "reference", "targets", "failure", "literal_glob", "chain", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.wiki_links",
+        owner: "darkmatter/dmls/src/providers/wiki.rs::{push_resolution_diagnostic,push_info_diagnostic,push_portability_diagnostic}",
+        codes: &["link/missing-file", "link/malformed", "link/missing-anchor", "link/empty"],
+        supplies: &["reason", "reference", "construct", "anchor", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.link_diagnostics",
+        owner: "darkmatter/dmls/src/providers/diagnostics.rs::link_diagnostics",
+        codes: &["link/missing-file", "link/malformed", "link/malformed-url", "link/missing-anchor"],
+        supplies: &["reason", "reference", "failure", "literal_glob", "certain"],
+    },
+    // phase-3:documents (entries for data/*, directive/*, code-block/*, heading/*, style/*, body/* go below this line)
+    ProducerContract {
+        id: "darkmatter.document_events.data",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{data_placement,data_problem_placement,data_facts}",
+        codes: &["data/ambiguous", "data/invalid-option", "data/invalid-type", "data/malformed", "data/not-allowed", "data/unsupported"],
+        supplies: &["reason", "contract", "name", "object_arm", "list_arm", "element", "arm", "type_name", "file", "extension",
+            "format", "parser_error", "names", "fields", "line", "columns[].column", "columns[].name", "columns[].collides_with",
+            "columns[].key", "expected_type", "actual_type", "option", "value", "item", "expression", "via", "property", "data_location.file",
+            "data_location.pointer", "data_location.line", "data_location.column", "data_location.byte_offset", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.document_events.directives",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{markdown_placement,collection_placement,transclusion_placement,toc_placement,file_links_placement,reference_placement,directive_glob_placement}",
+        codes: &["directive/unclosed", "directive/unopened", "directive/malformed", "directive/invalid-option", "directive/not-allowed"],
+        supplies: &["reason", "directive", "opening", "parser_message", "text", "option", "value", "reference", "actual_type",
+            "expected_type", "base_dir", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.execution.directives",
+        owner: "darkmatter/lib/src/user_events/execution.rs::error_diagnostics",
+        codes: &["directive/unclosed", "directive/invalid-option"],
+        supplies: &["reason", "directive", "opening", "option", "reference", "parser_message", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.document_events.headings",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{transclusion_placement,defer_heading_overflow,attach_warning}",
+        codes: &["heading/invalid-value"],
+        supplies: &["reason", "name", "would_become", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.normalization_records",
+        owner: "darkmatter/lib/src/user_events/document_schema.rs::normalization_records",
+        codes: &["heading/conflict", "heading/invalid-value"],
+        supplies: &["reason", "name", "position", "level", "root_level", "previous_level", "count", "target", "would_become", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter.document_events.styles",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{style_warning,style_problem,style_kind_placement,markdown_placement}",
+        codes: &["style/conflict", "style/deprecated", "style/empty", "style/invalid-type", "style/invalid-value", "style/unknown"],
+        supplies: &["reason", "property", "via", "argument", "suggestions", "actual_type", "expected_type", "value",
+            "validator_message", "parser_message", "first", "second", "name", "key", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter_cli.style_inputs",
+        owner: "darkmatter/cli/src/render_style.rs::{setter_layer,unsupported,located_failure}",
+        codes: &["style/invalid-type", "style/invalid-value"],
+        supplies: &["reason", "property", "value", "via", "parser_message", "reference", "file", "name", "actual_type", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter_cli.inline_rule",
+        owner: "darkmatter/cli/src/commands/render.rs::inline_rule_record",
+        codes: &["style/deprecated"],
+        supplies: &["reason", "property", "via", "suggestions", "certain"],
+    },
+    ProducerContract {
+        id: "darkmatter_cli.empty_body",
+        owner: "darkmatter/cli/src/commands/compose/combined.rs::empty_body_finding",
+        codes: &["body/empty"],
+        supplies: &["reason", "blocks[].line", "blocks[].authored_column", "blocks[].condition", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.directives",
+        owner: "darkmatter/dmls/src/providers/{dsl.rs::{unknown_directive_diagnostics,malformed_option_diagnostics,block_pairing_diagnostics,disclosure_diagnostics,fence_language_diagnostics},collections.rs::diagnostics}",
+        codes: &["directive/unknown", "directive/invalid-option", "directive/unopened", "directive/unclosed", "directive/malformed",
+            "code-block/unknown"],
+        supplies: &["reason", "name", "option", "value", "directive", "opening", "parser_message", "suggestions", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.template_directives",
+        owner: "darkmatter/dmls/src/diagnostics/frontmatter.rs::user_event_template_diagnostics",
+        codes: &["directive/unknown", "directive/invalid-option", "directive/unopened", "directive/unclosed", "directive/not-allowed"],
+        supplies: &["reason", "property", "name", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.heading_slugs",
+        owner: "darkmatter/dmls/src/providers/diagnostics.rs::duplicate_heading_diagnostics",
+        codes: &["heading/conflict"],
+        supplies: &["reason", "name", "slug", "certain"],
+    },
+    ProducerContract {
+        id: "dmls.style_keys",
+        owner: "darkmatter/dmls/src/diagnostics/frontmatter.rs::style_diagnostics",
+        codes: &["style/unknown", "style/deprecated"],
+        supplies: &["reason", "property", "via", "suggestions", "certain"],
+    },
+    ProducerContract {
+        id: "claudine.composition_error_documents",
+        owner: "claudine/lib/src/composition/error/user_events.rs::attach_user_event",
+        codes: &["body/empty", "directive/malformed"],
+        supplies: &["reason", "blocks[].line", "blocks[].authored_column", "blocks[].condition", "input", "overrides", "property",
+            "parser_message", "certain"],
+    },
+    ProducerContract {
+        id: "claudine_cli.document_check_body",
+        owner: "claudine/cli/src/commands/document_check/preview.rs::push_empty_body",
+        codes: &["body/empty"],
+        supplies: &["reason", "blocks[].line", "blocks[].authored_column", "blocks[].condition", "input", "certain"],
+    },
 ];
+
+/// Every code an expression, call, or collection producer can raise.
+const EXPRESSION_CODES: &[&str] = &["expression/malformed", "expression/unknown", "expression/not-allowed", "expression/invalid-type",
+    "expression/runaway", "expression/arguments/ambiguous", "expression/arguments/invalid-type", "expression/arguments/invalid-value",
+    "expression/arguments/missing", "expression/arguments/too-many", "collection/untyped-source", "collection/not-iterable",
+    "collection/invalid-type"];
+
+/// The facts Darkmatter's expression placements send, across their codes.
+const EXPRESSION_FACTS: &[&str] = &["reason", "parser_message", "failure", "value", "name", "suggestion", "root", "expected_type",
+    "actual_type", "description", "signatures", "arguments[].signature", "arguments[].parameter", "arguments[].position",
+    "arguments[].expected_type", "arguments[].actual_type", "arguments[].problem", "argument_count", "minimum", "maximum", "exact",
+    "limit", "used", "requested", "limit_kind", "group", "os_error", "scope", "expression", "via", "directive", "reference", "property",
+    "certain"];
+
+/// [`EXPRESSION_FACTS`] plus the list place a failed list template adds.
+const LIST_EXPRESSION_FACTS: &[&str] = &["reason", "parser_message", "failure", "value", "name", "suggestion", "root", "expected_type",
+    "actual_type", "description", "signatures", "arguments[].signature", "arguments[].parameter", "arguments[].position",
+    "arguments[].expected_type", "arguments[].actual_type", "arguments[].problem", "argument_count", "minimum", "maximum", "exact",
+    "limit", "used", "requested", "limit_kind", "group", "os_error", "scope", "expression", "via", "directive", "reference", "certain",
+    "property", "list.key", "list.row", "list.id"];
+
+/// [`EXPRESSION_FACTS`] plus the editor-only facts DMLS sends.
+const DMLS_EXPRESSION_FACTS: &[&str] = &["reason", "parser_message", "failure", "value", "name", "suggestion", "root", "expected_type",
+    "actual_type", "description", "signatures", "arguments[].signature", "arguments[].parameter", "arguments[].position",
+    "arguments[].expected_type", "arguments[].actual_type", "arguments[].problem", "argument_count", "minimum", "maximum", "exact",
+    "limit", "used", "requested", "limit_kind", "group", "os_error", "scope", "expression", "via", "directive", "reference", "certain",
+    "property", "host_registered"];
 
 /// Leaf paths every indexed producer of exactly `code` may supply.
 pub fn supported_paths(code: &str) -> impl Iterator<Item = &'static str> + '_ {

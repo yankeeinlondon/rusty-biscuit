@@ -319,8 +319,11 @@ fn missing_document_admitted(
     // The caller's argument names the typed miss; the sequence template still
     // reads the record's own sentence.
     let reason = if caller_argument { "missing_document".to_owned() } else { finding.message.clone() };
-    let detail = serde_json::json!({"reason": reason, "reference": resolution.raw(),
+    let mut detail = serde_json::json!({"reason": reason, "reference": resolution.raw(),
         "property": construct.host.property, "failure": "no-match"});
+    if caller_argument && resolution.glob_hint().is_some() {
+        detail["literal_glob"] = true.into();
+    }
     crate::user_events::document::attach_with_origin(&mut finding,
         if caller_argument { "parameters/missing-file" } else { "sequence/missing-file" }, detail, false,
         Some(if caller_argument { crate::user_events::EventOrigin::Caller } else { crate::user_events::EventOrigin::Author }));

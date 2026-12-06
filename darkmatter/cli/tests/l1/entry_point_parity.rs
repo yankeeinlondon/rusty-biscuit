@@ -9,7 +9,9 @@
 //! every OS. Every run passes the matrix's configured extra `@` root as
 //! `--magic-root`, so `@configured-doc.md` resolves through the flag. A
 //! failure's class is read only from the stable `failure: <name>` row `md`
-//! renders for a failed file reference, never from message text.
+//! renders for a tolerated failure or, when a classified error's message
+//! states no such row, from its `detail.failure` in the same run repeated
+//! with `--output json`; never from message text.
 //!
 //! Glob rows: `md compose` lists `::file-links` and `find_files()` and, with
 //! `md schema validate`, validates `match()` for a frontmatter value; the
@@ -38,7 +40,23 @@ fn failure_row(text: &str) -> Option<ResolutionFailure> {
         .chars()
         .take_while(|c| c.is_ascii_lowercase() || *c == '-')
         .collect();
-    match name.as_str() {
+    failure_named(&name)
+}
+
+/// The class a JSON report names in the first diagnostic's `detail.failure`.
+/// A classified error's template words its message itself, so the class is
+/// read from the typed fact rather than from a display row.
+fn json_failure(output: &Output) -> Option<ResolutionFailure> {
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    report["diagnostics"]
+        .as_array()?
+        .iter()
+        .find_map(|diagnostic| diagnostic["detail"]["failure"].as_str())
+        .and_then(failure_named)
+}
+
+fn failure_named(name: &str) -> Option<ResolutionFailure> {
+    match name {
         "invalid-reference" => Some(ResolutionFailure::InvalidReference),
         "missing-context" => Some(ResolutionFailure::MissingContext),
         "no-match" => Some(ResolutionFailure::NoMatch),
@@ -50,15 +68,25 @@ fn failure_row(text: &str) -> Option<ResolutionFailure> {
 
 /// The result of one `md` run. A run whose output names a failure reports
 /// its class, whatever the exit status: a tolerated failure renders a notice
-/// in the document and its warning on stderr.
-fn observe(fixture: &ParityFixture, consumer: Consumer, tree_root: &Path, output: &Output) -> Observed {
+/// in the document and its warning on stderr. A failed run without that row
+/// is repeated through `json` to read its class from the typed report.
+fn observe(
+    fixture: &ParityFixture,
+    consumer: Consumer,
+    tree_root: &Path,
+    output: &Output,
+    json: impl FnOnce() -> Output,
+) -> Observed {
     let stdout = strip_escape_codes(String::from_utf8_lossy(&output.stdout).as_ref());
     let stderr = strip_escape_codes(String::from_utf8_lossy(&output.stderr).as_ref());
     if let Some(failure) = failure_row(&stderr).or_else(|| failure_row(&stdout)) {
         return Observed::Failure(failure);
     }
     if !output.status.success() {
-        return Observed::Unexpected(format!("{} without a failure row: {stderr}", output.status));
+        return json_failure(&json()).map_or_else(
+            || Observed::Unexpected(format!("{} without a failure row: {stderr}", output.status)),
+            Observed::Failure,
+        );
     }
     let targets = match consumer {
         Consumer::SchemaFile => stdout
@@ -85,32 +113,16 @@ fn document_argument(fixture: &ParityFixture, document: &Path) -> String {
 
 fn md_compose(cli: &CliProcessFixture, fixture: &ParityFixture, cell: &DocumentCell) -> Observed {
     let document = fixture.write_document(cell);
-    let output = cli
-        .command_builder()
-        .ambient_context(&fixture.repo())
-        .build()
-        .arg("--magic-root")
-        .arg(fixture.configured_magic_root())
-        .arg("compose")
-        .arg(document_argument(fixture, &document))
-        .output()
-        .expect("run md compose");
-    observe(fixture, cell.consumer, &fixture.tree_root(cell), &output)
+    let output = md_on(cli, fixture, &["compose"], &document);
+    let json = || md_on(cli, fixture, &["compose", "--output", "json"], &document);
+    observe(fixture, cell.consumer, &fixture.tree_root(cell), &output, json)
 }
 
 fn md_schema_validate(cli: &CliProcessFixture, fixture: &ParityFixture, cell: &DocumentCell) -> Observed {
     let document = fixture.write_document(cell);
-    let output = cli
-        .command_builder()
-        .ambient_context(&fixture.repo())
-        .build()
-        .arg("--magic-root")
-        .arg(fixture.configured_magic_root())
-        .args(["schema", "validate"])
-        .arg(document_argument(fixture, &document))
-        .output()
-        .expect("run md schema validate");
-    match observe(fixture, cell.consumer, &fixture.tree_root(cell), &output) {
+    let output = md_on(cli, fixture, &["schema", "validate"], &document);
+    let json = || md_on(cli, fixture, &["schema", "validate", "--output", "json"], &document);
+    match observe(fixture, cell.consumer, &fixture.tree_root(cell), &output, json) {
         // Validation is read-only: it accepts a value without naming its file.
         Observed::Unexpected(_) if output.status.success() => Observed::Accepted,
         observed => observed,
@@ -228,7 +240,23 @@ fn md_argument(cli: &CliProcessFixture, fixture: &ParityFixture, route: MdRoute,
         return Observed::Failure(failure);
     }
     if !output.status.success() && route != MdRoute::Edit {
-        return Observed::Unexpected(format!("{} without a failure row: {stderr}", output.status));
+        // A classified compose error words its own message; its class is
+        // the typed `detail.failure` of the same run's JSON report.
+        let json = (route == MdRoute::Compose).then(|| {
+            cli.command_builder()
+                .ambient_context(&fixture.launch_dir(cell.launch))
+                .build()
+                .arg("--magic-root")
+                .arg(fixture.configured_magic_root())
+                .args(&args)
+                .args(["--output", "json"])
+                .output()
+                .expect("run md")
+        });
+        return json.as_ref().and_then(json_failure).map_or_else(
+            || Observed::Unexpected(format!("{} without a failure row: {stderr}", output.status)),
+            Observed::Failure,
+        );
     }
     let one = |files: Vec<std::path::PathBuf>| match files.as_slice() {
         [path] => Observed::File(path.clone()),

@@ -32,7 +32,9 @@ fn a_category_3_call_composes_with_one_warning_per_argument() {
 
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "Body 5", "stderr: {stderr}");
-    assert_eq!(stderr.matches("category 3").count(), 2, "{stderr}");
+    assert_eq!(stderr.matches("might not have a type the function accepts").count(), 2, "{stderr}");
+    assert_eq!(stderr.matches("Wrong Argument Type: min").count(), 2, "each warning names the call: {stderr}");
+    assert_eq!(stderr.matches("argument 1 (`a`) expects number but is string").count(), 2, "{stderr}");
     assert_eq!(stderr.lines().filter(|line| line.trim() == "┃ doc.md:6:15").count(), 1, "the lifecycle call's argument: {stderr}");
     assert_eq!(stderr.lines().filter(|line| line.trim() == "┃ doc.md:10:13").count(), 1, "the body call's argument: {stderr}");
     assert_eq!(stderr.matches("(expression/arguments/invalid-type)").count(), 2, "one entry per argument: {stderr}");
@@ -44,9 +46,10 @@ fn a_category_3_call_composes_with_one_warning_per_argument() {
     let warnings = report["diagnostics"].as_array().unwrap();
     assert_eq!(warnings.len(), 2, "{report:#}");
     for warning in warnings {
-        let reason = warning["detail"]["reason"].as_str().unwrap();
-        assert!(reason.contains("argument 1 (`a`)"), "{reason}");
-        assert!(!reason.contains("\\(") && !reason.contains("\\`"), "typed reason stays unescaped: {reason}");
+        assert_eq!(warning["detail"]["reason"], "uncertain", "{warning:#}");
+        assert_eq!(warning["detail"]["name"], "min", "{warning:#}");
+        assert_eq!(warning["detail"]["arguments"][0]["position"], 1, "{warning:#}");
+        assert_eq!(warning["detail"]["arguments"][0]["parameter"], "a", "typed operands stay unescaped: {warning:#}");
     }
 }
 
@@ -60,7 +63,7 @@ fn a_category_5_call_fails_with_no_document() {
 
     assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
-    assert!(stderr.contains("min") && stderr.contains("expected number"), "{stderr}");
+    assert!(stderr.contains("Wrong Argument Type: min") && stderr.contains("expects number but is boolean"), "{stderr}");
 }
 
 #[test]
@@ -78,7 +81,7 @@ fn deny_all_fails_the_category_3_document() {
         // A denied warning keeps its grade; the status says the run failed.
         assert_eq!(stderr.matches("(expression/arguments/invalid-type)").count(), 1, "{stderr}");
         assert!(!stderr.contains("■ Error"), "{stderr}");
-        assert!(stderr.contains("category 3"), "the severity and message are unchanged: {stderr}");
+        assert!(stderr.contains("might not have a type the function accepts"), "the severity and message are unchanged: {stderr}");
     }
 }
 

@@ -54,6 +54,9 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                 let leaf = super::innermost(markdown);
                 if let Some(placement) = markdown_placement(leaf, record) {
                     if matches!(leaf, MarkdownError::Setter { .. }) {
+                        // A `parameters/*` template states the setter's
+                        // remedy, so the native hint would repeat it.
+                        if placement.code.starts_with("parameters/") { record.hint = None; }
                         crate::user_events::document::attach_with_origin(record, placement.code, placement.detail, true,
                             Some(crate::user_events::EventOrigin::Caller));
                     } else { placement.apply(record, true); }
@@ -118,9 +121,11 @@ pub fn expression(record: &mut Diagnostic, error: &ExpressionError, certain: boo
     }
 }
 
-/// A call's typed arity, argument, or overload verdict, also used by the editor.
-pub fn call(record: &mut Diagnostic, check: &CallCheck, certain: bool) {
-    call_placement(check, record).apply(record, certain);
+/// A call's typed arity, argument, or overload verdict, also used by the
+/// editor. `argument` is the argument the finding is ranged at, `None` for a
+/// finding ranged at the whole call.
+pub fn call(record: &mut Diagnostic, check: &CallCheck, argument: Option<usize>, certain: bool) {
+    call_placement(check, record, argument).apply(record, certain);
 }
 
 fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Placement> {
@@ -130,10 +135,17 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
             .field("parser_message", source.to_string()),
         MarkdownError::FrontmatterFenceMismatch { found, .. } => Placement::token("frontmatter/malformed", "fence_mismatch").field("value", found.clone()),
         MarkdownError::FrontmatterMerge(_) => Placement::token("frontmatter/malformed", "merge_conflict"),
-        MarkdownError::FrontmatterTextEdit { .. } => match error.frontmatter_root_indent() {
-            Some(indent) => Placement::token("frontmatter/malformed", "unsafe_text_edit").field("indent", indent),
-            None => Placement::token("frontmatter/malformed", "unsafe_text_edit"),
-        },
+        MarkdownError::FrontmatterTextEdit { refusal, .. } => {
+            use crate::markdown::TextEditRefusal;
+            let placement = Placement::token("frontmatter/malformed", "unsafe_text_edit");
+            match refusal {
+                Some(TextEditRefusal::IndentedRoot { indent }) => placement.field("indent", *indent),
+                Some(TextEditRefusal::UnmanagedValueChanged { key }) => placement.field("cause", "unmanaged_value_changed").field("key", key.clone()),
+                Some(TextEditRefusal::UnsupportedValueForm { key }) => placement.field("cause", "unsupported_value_form").field("key", key.clone()),
+                Some(TextEditRefusal::RepeatedKey { key }) => placement.field("cause", "repeated_key").field("key", key.clone()),
+                None => placement,
+            }
+        }
         MarkdownError::Interpolation { key, expression, cause, .. } => {
             let mut placement = expression_placement(cause, record)?.field("expression", expression.clone());
             placement.detail["via"] = key.as_ref().map_or_else(|| Value::from("body"), |_| Value::from("frontmatter"));
@@ -144,36 +156,49 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
             .field("property", property.clone()).field("value", provided.clone()).field("via", "caller"),
         MarkdownError::CallerFileClassificationChanged { property } => Placement::token("parameters/invalid-type", "caller_file_classification_changed")
             .field("property", property.clone()).field("via", "caller"),
-        MarkdownError::Setter { argument, path, reason, failure } => {
+        MarkdownError::Setter { argument, path, reason, failure, document } => {
             use crate::markdown::compose::setters::SetterFailure;
             use simplified_schema::PathEditError;
-            let placement = match failure {
+            let placement = match failure.as_ref() {
                 SetterFailure::Value(simplified_schema::SetterValueError::DuplicateKey { .. }) => Placement::new("command/malformed", reason),
                 SetterFailure::Value(simplified_schema::SetterValueError::Number { .. }) => Placement::token("parameters/invalid-value", "setter_number"),
                 SetterFailure::Ancestor => Placement::token("parameters/invalid-type", "ancestor_not_container"),
-                SetterFailure::Path(PathEditError::ParentNotContainer { .. }) => Placement::token("parameters/invalid-type", "parent_not_container"),
+                SetterFailure::Path(PathEditError::ParentNotContainer { path, found }) => Placement::token("parameters/invalid-type", "parent_not_container")
+                    .field("parent", path.clone()).field("actual_type", found.to_string()),
                 SetterFailure::Path(PathEditError::NumberUnderMissingParent { .. }) => Placement::token("parameters/ambiguous", "number_under_missing_parent"),
-                SetterFailure::Path(PathEditError::IndexOutOfRange { .. }) => Placement::token("parameters/invalid-value", "index_out_of_range"),
+                SetterFailure::Path(PathEditError::IndexOutOfRange { len, .. }) => Placement::token("parameters/invalid-value", "index_out_of_range").field("length", *len),
                 SetterFailure::Path(PathEditError::Missing { .. }) => Placement::token("parameters/invalid-value", "path_missing"),
                 SetterFailure::Path(PathEditError::RemovalConflict { .. }) => Placement::token("parameters/invalid-value", "removal_conflict"),
             };
-            placement.field("property", path.clone()).field("value", argument.clone()).field("via", "setter")
+            let placement = placement.field("property", path.clone()).field("value", argument.clone()).field("via", "setter");
+            match document {
+                Some(document) => placement.field("file", biscuit_file::to_forward_slash_string(std::path::Path::new(document))),
+                None => placement,
+            }
         }
         MarkdownError::Transclusion(error) => transclusion_placement(error, record)?,
         MarkdownError::Reference(error) => reference_placement(error, record)?,
         MarkdownError::PageBlock(error) => match error.as_ref() {
-            PageBlockError::UnterminatedBlock { opening_text, .. } => Placement::new("directive/unclosed", error).field("directive", opening_text.clone()),
-            PageBlockError::UnmatchedEnd { .. } => Placement::new("directive/unopened", error).field("directive", "end-block"),
-            PageBlockError::ParseDirective { .. } => Placement::new("directive/malformed", error).field("directive", "block"),
+            // The pairing scan also closes `::shell-block`, so the opening names the directive.
+            PageBlockError::UnterminatedBlock { opening_text, .. } => Placement::token("directive/unclosed", "unterminated_block")
+                .field("directive", if opening_text.trim_start().starts_with("::shell-block") { "shell-block" } else { "block" })
+                .field("opening", opening_text.clone()),
+            PageBlockError::UnmatchedEnd { .. } => Placement::token("directive/unopened", "unmatched_end").field("directive", "end-block"),
+            // A directive parser's sentence is the only account of which rule
+            // the line broke, so it is quoted as the parser's words.
+            PageBlockError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive")
+                .field("directive", "block").field("parser_message", message.clone()),
             PageBlockError::Condition(error) => condition_placement(error, record)?,
         },
         MarkdownError::Collection(error) => collection_placement(error, record)?,
         MarkdownError::TocLinking(error) => toc_placement(error),
         MarkdownError::FileLinks(error) => file_links_placement(error),
-        MarkdownError::MalformedDisclosure { .. } => Placement::new("directive/malformed", error).field("directive", "disclosure"),
-        MarkdownError::InvalidLineRange(_) => Placement::new("transclude/invalid-option", error).field("option", "lines"),
-        MarkdownError::AstParse(_) => Placement::new("directive/malformed", error),
-        MarkdownError::ThemeLoad(_) => Placement::new("style/invalid-value", error).field("property", "theme"),
+        MarkdownError::MalformedDisclosure { reason, .. } => Placement::token("directive/malformed", "malformed_disclosure")
+            .field("directive", "disclosure").field("parser_message", reason.clone()),
+        MarkdownError::InvalidLineRange(_) => Placement::token("transclude/invalid-option", "invalid_line_range").field("option", "lines"),
+        MarkdownError::AstParse(message) => Placement::token("directive/malformed", "ast_parse").field("parser_message", message.clone()),
+        MarkdownError::ThemeLoad(message) => Placement::token("style/invalid-value", "highlight_failed").field("property", "theme")
+            .field("parser_message", message.clone()),
         // These are compatibility or execution boundaries, rather than a
         // document check owned by this projector.
         MarkdownError::BlockedDiagnostics { .. } | MarkdownError::InIteration(_)
@@ -190,25 +215,49 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
 
 fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<Placement> {
     let placement = match error.without_callbacks() {
-        ExpressionError::Parse(_) | ExpressionError::MalformedLiteralToken(_) => Placement::new("expression/malformed", error),
-        ExpressionError::UnknownFunction { name } => Placement::new("expression/unknown", error).field("name", name.clone()).field("what", "function"),
-        ExpressionError::Arithmetic { op } => Placement::new("expression/invalid-type", error).field("name", *op).field("expected_type", "number"),
-        ExpressionError::InvalidSpreadOperand { found, .. } => Placement::new("expression/invalid-type", error).field("name", "...").field("expected_type", "object | null").field("actual_type", *found),
-        ExpressionError::InvalidCallback { .. } => Placement::new("expression/malformed", error).field("what", "callback"),
-        ExpressionError::ReservedRootPathUnknown { path, .. } => Placement::new("expression/unknown", error).field("name", path.clone()).field("what", "member"),
+        // The expression parser's own wording is the quotation.
+        ExpressionError::Parse(message) => Placement::token("expression/malformed", "parse").field("parser_message", message.clone()),
+        ExpressionError::MalformedLiteralToken(token) => literal_token_placement(token),
+        ExpressionError::UnknownFunction { name } => {
+            // The native name carries a did-you-mean block after its first
+            // line; the template lists the suggestion from its own field.
+            let name = name.lines().next().unwrap_or(name).trim();
+            let placement = Placement::token("expression/unknown", "unknown_function").field("name", name);
+            match crate::catalog::suggest(crate::markdown::compose::expression::catalog::expression_function_descriptors(), name, 1).first() {
+                Some(suggestion) => placement.field("suggestion", crate::catalog::Described::key(*suggestion).split('(').next().unwrap_or_default().trim()),
+                None => placement,
+            }
+        }
+        ExpressionError::Arithmetic { op } => Placement::token("expression/invalid-type", "arithmetic").field("name", *op).field("expected_type", "number"),
+        ExpressionError::InvalidSpreadOperand { found, .. } => Placement::token("expression/invalid-type", "invalid_spread_operand").field("expected_type", "object | null").field("actual_type", *found),
+        ExpressionError::InvalidCallback { message, .. } => Placement::token("expression/malformed", "invalid_callback").field("description", message.clone()),
+        ExpressionError::ReservedRootPathUnknown { root, path } => Placement::token("expression/unknown", "reserved_root_path_unknown").field("name", path.clone()).field("root", *root),
         ExpressionError::Call(error) => binding_placement(error),
-        ExpressionError::CallCheck(check) => call_placement(check, record),
-        ExpressionError::ContractViolation { function, .. } | ExpressionError::Other { function, .. } => Placement::new("expression/arguments/invalid-value", error).field("name", function.clone()),
-        ExpressionError::IterationLimit(error) => Placement::new("expression/runaway", error)
-            .field("limit", error.limit).field("used", error.used).field("requested", error.requested)
-            .field("what", match error.kind { crate::markdown::compose::expression::iteration::IterationLimitKind::Visits => "visits", crate::markdown::compose::expression::iteration::IterationLimitKind::ExpansionBytes => "expansion-bytes" }),
-        ExpressionError::FileReference(file) => file_placement(file, false, &record.message),
+        ExpressionError::CallCheck(check) => {
+            let argument = check.findings().into_iter()
+                .find(|finding| finding.category == crate::markdown::compose::expression::call_check::ArgumentCategory::Incompatible)
+                .and_then(|finding| finding.argument);
+            call_placement(check, record, argument)
+        }
+        // Builtins report these as untyped text, which the template quotes.
+        ExpressionError::ContractViolation { function, message } => Placement::token("expression/arguments/invalid-value", "contract_violation")
+            .field("name", function.clone()).field("description", message.clone()),
+        ExpressionError::Other { function, message } => Placement::token("expression/arguments/invalid-value", "function_error")
+            .field("name", function.clone()).field("description", message.clone()),
+        ExpressionError::IterationLimit(error) => iteration_placement(error),
+        ExpressionError::FileReference(file) => file_placement(file, false, record),
         ExpressionError::GlobReference { function, source } => glob_placement(source, false).field("name", *function),
-        ExpressionError::SchemaFileRead { file, .. } => file_placement(file, true, &record.message),
-        ExpressionError::RemoteRead { function, reference, kind, .. } => {
+        ExpressionError::SchemaFileRead { file, .. } => file_placement(file, true, record),
+        ExpressionError::RemoteRead { function, reference, kind, message } => {
             use crate::markdown::compose::expression::RemoteReadKind;
-            let code = match kind { RemoteReadKind::Transport | RemoteReadKind::Infrastructure => "transclude/not-readable", RemoteReadKind::Policy => "transclude/not-approved", RemoteReadKind::InvalidReference => "transclude/malformed-url" };
-            Placement::new(code, error).field("name", *function).field("reference", reference.clone())
+            let (code, token) = match kind {
+                RemoteReadKind::Transport => ("transclude/not-readable", "transport"),
+                RemoteReadKind::Infrastructure => ("transclude/not-readable", "infrastructure"),
+                RemoteReadKind::Policy => ("transclude/not-approved", "policy"),
+                RemoteReadKind::InvalidReference => ("transclude/malformed-url", "invalid_reference"),
+            };
+            // The remote runtime's own description is the quotation.
+            Placement::token(code, token).field("name", *function).field("reference", reference.clone()).field("provider_message", message.clone())
         }
         ExpressionError::Data(data) | ExpressionError::NestedData(data) => data_placement(data, record)?,
         ExpressionError::SlotReadRefused { target, refusal } => {
@@ -220,20 +269,22 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
                 GateRefusal::ApprovalFailed { .. } => ("schema/not-approved", "approval_failed"),
                 GateRefusal::InvalidPermissions(_) => return None,
             };
-            Placement::token(code, reason).field("name", target.function.clone()).field("reference", target.location.to_string())
-        }
-        ExpressionError::ContextProjectionInvariant { .. } => Placement::new("internal/bug", error),
-        ExpressionError::ContextNotCaptured { .. } | ExpressionError::FunctionContextNotCaptured { .. } => Placement::new("expression/not-allowed", error),
-        ExpressionError::ExecutionNonceUnavailable { key, .. } => Placement::new("expression/not-allowed", error).field("name", key.clone()),
-        ExpressionError::Binding(error) => {
-            use crate::markdown::compose::expression::binding::BindingError;
-            match error.as_ref() {
-                BindingError::Unavailable(read) => Placement::new("expression/not-allowed", error).field("name", read.path.clone()),
-                BindingError::ReservedName { .. } | BindingError::InvalidRoot { .. } | BindingError::Duplicate { .. }
-                | BindingError::UnknownGlobal { .. } | BindingError::OmittedDeclaredGlobal { .. }
-                | BindingError::ContradictsDeclaration { .. } | BindingError::InvalidReasonCode { .. } => Placement::new("expression/not-allowed", error),
+            let placement = Placement::token(code, reason).field("name", target.function.clone()).field("reference", target.location.to_string());
+            if matches!(refusal, GateRefusal::NetworkDenied) {
+                placement.field("remedy", crate::config::network::network_remedy().token())
+            } else {
+                placement
             }
         }
+        ExpressionError::ContextProjectionInvariant { .. } => Placement::new("internal/bug", error),
+        ExpressionError::ContextNotCaptured { key, group } => Placement::token("expression/not-allowed", "context_not_captured")
+            .field("name", format!("ctx.{key}")).field("group", group_token(*group)),
+        ExpressionError::FunctionContextNotCaptured { function, group } => Placement::token("expression/not-allowed", "function_context_not_captured")
+            .field("name", function.clone()).field("group", group_token(*group)),
+        // The entropy source's failure is the operating system's report.
+        ExpressionError::ExecutionNonceUnavailable { key, detail } => Placement::token("expression/not-allowed", "execution_nonce_unavailable")
+            .field("name", format!("ctx.{key}")).field("os_error", detail.clone()),
+        ExpressionError::Binding(error) => binding_error_placement(error),
         ExpressionError::Callback { .. } => unreachable!("without_callbacks removes callback wrappers"),
         ExpressionError::List(_) => return None,
         ExpressionError::Provider { .. } | ExpressionError::Unavailable(_) | ExpressionError::ObservationPending { .. } => return None,
@@ -241,86 +292,266 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
     Some(placement)
 }
 
-fn binding_placement(error: &CallBindingError) -> Placement {
-    let base = |code| Placement::new(code, error).field("name", error.function().to_string());
+/// A literal token's failure as a typed token, quoting only the base64
+/// decoder's report.
+fn literal_token_placement(token: &crate::markdown::literal_token::TokenError) -> Placement {
+    use crate::markdown::literal_token::TokenError;
+    let placement = Placement::token("expression/malformed", "malformed_literal_token");
+    match token {
+        TokenError::NotAToken => placement.field("failure", "not_a_token"),
+        TokenError::Unterminated => placement.field("failure", "unterminated"),
+        TokenError::MissingVersion => placement.field("failure", "missing_version"),
+        TokenError::UnsupportedVersion { version } => placement.field("failure", "unsupported_version").field("value", version.clone()),
+        TokenError::InvalidPayload { detail } => placement.field("failure", "invalid_payload").field("parser_message", detail.clone()),
+        TokenError::InvalidUtf8 => placement.field("failure", "invalid_utf8"),
+        TokenError::Embedded => placement.field("failure", "embedded"),
+    }
+}
+
+fn iteration_placement(error: &crate::markdown::compose::expression::iteration::IterationError) -> Placement {
+    use crate::markdown::compose::expression::iteration::IterationLimitKind;
+    Placement::token("expression/runaway", "iteration_limit")
+        .field("limit", error.limit).field("used", error.used).field("requested", error.requested)
+        .field("limit_kind", match error.kind { IterationLimitKind::Visits => "visits", IterationLimitKind::ExpansionBytes => "expansion_bytes" })
+}
+
+/// A binding refusal names the global root; a registration mistake also
+/// names its scope and the conflicting declaration.
+fn binding_error_placement(error: &crate::markdown::compose::expression::binding::BindingError) -> Placement {
+    use crate::markdown::compose::expression::binding::BindingError;
+    let token = |reason| Placement::token("expression/not-allowed", reason).field("name", error.root());
     match error {
-        CallBindingError::Type { .. } => {
-            let mut placement = base("expression/arguments/invalid-type");
-            if let Some(argument) = error.argument_errors().next() {
-                placement = placement.field("property", argument.parameter.clone()).field("position", argument.index as u64)
-                    .field("expected_type", argument.expected.clone()).field("actual_type", argument.received_kind().to_string()).field("value", argument.received.clone());
+        BindingError::Unavailable(read) => Placement::token("expression/not-allowed", "unavailable_global")
+            .field("name", read.path.clone()).field("scope", read.scope.to_string()).field("value", read.reason.code()),
+        BindingError::ReservedName { .. } => token("reserved_name"),
+        BindingError::InvalidRoot { .. } => token("invalid_root"),
+        BindingError::Duplicate { .. } => token("duplicate_global"),
+        BindingError::UnknownGlobal { scope, .. } => token("unknown_global").field("scope", scope.to_string()),
+        BindingError::OmittedDeclaredGlobal { scope, .. } => token("omitted_declared_global").field("scope", scope.to_string()),
+        BindingError::ContradictsDeclaration { scope, declared, supplied, .. } => token("contradicts_declaration")
+            .field("scope", scope.to_string()).field("expected_type", declared.clone()).field("actual_type", supplied.clone()),
+        BindingError::InvalidReasonCode { code, .. } => token("invalid_reason_code").field("value", code.clone()),
+    }
+}
+
+/// The capture group's snake_case token (`git_history`).
+fn group_token(group: crate::markdown::compose::context::capture::ContextGroup) -> String {
+    let mut token = String::new();
+    for (index, ch) in format!("{group:?}").chars().enumerate() {
+        if ch.is_ascii_uppercase() && index > 0 { token.push('_'); }
+        token.push(ch.to_ascii_lowercase());
+    }
+    token
+}
+
+/// Each argument that failed to bind, in candidate then argument order.
+fn binding_arguments(error: &CallBindingError) -> Value {
+    use crate::markdown::compose::expression::call_binding::ArgumentProblem;
+    let candidates: &[crate::markdown::compose::expression::call_binding::CandidateFailure] = match error {
+        CallBindingError::Type { candidates, .. } | CallBindingError::Arity { candidates, .. } => candidates,
+        _ => &[],
+    };
+    Value::Array(candidates.iter().flat_map(|candidate| match &candidate.problem {
+        SignatureProblem::Arguments(errors) => errors.iter().map(|argument| {
+            let problem = match argument.problem {
+                ArgumentProblem::SourceExcluded => "source_excluded",
+                ArgumentProblem::NullNotAdmitted => "null_not_admitted",
+                ArgumentProblem::Conversion(_) => "conversion",
+            };
+            json!({
+                "signature": candidate.signature, "parameter": argument.parameter, "position": argument.index + 1,
+                "expected_type": argument.expected, "actual_type": argument.received_kind().to_string(), "problem": problem,
+            })
+        }).collect::<Vec<_>>(),
+        SignatureProblem::Arity { .. } => Vec::new(),
+    }).collect())
+}
+
+fn binding_placement(error: &CallBindingError) -> Placement {
+    let base = |code, reason| Placement::token(code, reason).field("name", error.function().to_string());
+    match error {
+        CallBindingError::Type { candidates, .. } => {
+            let placement = base("expression/arguments/invalid-type", "type")
+                .field("signatures", json!(candidates.iter().map(|candidate| &candidate.signature).collect::<Vec<_>>()));
+            let arguments = binding_arguments(error);
+            if arguments.as_array().is_some_and(Vec::is_empty) { placement } else { placement.field("arguments", arguments) }
+        }
+        CallBindingError::Arity { supplied, candidates, .. } => {
+            let bounds: Vec<_> = candidates.iter().filter_map(|candidate| match candidate.problem {
+                SignatureProblem::Arity { min, max, .. } => Some((min, max)),
+                SignatureProblem::Arguments(_) => None,
+            }).collect();
+            let missing = bounds.iter().any(|(min, _)| supplied < min);
+            let mut placement = base(if missing { "expression/arguments/missing" } else { "expression/arguments/too-many" }, "arity")
+                .field("argument_count", *supplied as u64)
+                .field("signatures", json!(candidates.iter().map(|candidate| &candidate.signature).collect::<Vec<_>>()));
+            if let Some(minimum) = bounds.iter().map(|(min, _)| *min).min() { placement = placement.field("minimum", minimum as u64); }
+            // A rest parameter takes any number, so no maximum is proven.
+            if !bounds.is_empty() && let Some(maximum) = bounds.iter().map(|(_, max)| *max).collect::<Option<Vec<_>>>().and_then(|maxima| maxima.into_iter().max()) {
+                placement = placement.field("maximum", maximum as u64);
             }
             placement
         }
-        CallBindingError::Arity { supplied, candidates, .. } => {
-            let missing = candidates.iter().any(|candidate| matches!(candidate.problem, SignatureProblem::Arity { min, .. } if *supplied < min));
-            base(if missing { "expression/arguments/missing" } else { "expression/arguments/too-many" }).field("argument_count", *supplied as u64)
-                .field("signatures", json!(candidates.iter().map(|candidate| &candidate.signature).collect::<Vec<_>>()))
-        }
-        CallBindingError::AmbiguousOverload { signatures, .. } => base("expression/arguments/ambiguous").field("signatures", json!(signatures)),
+        CallBindingError::AmbiguousOverload { signatures, exact, .. } => base("expression/arguments/ambiguous", "ambiguous_overload")
+            .field("signatures", json!(signatures)).field("exact", *exact),
         CallBindingError::ImplementationContract(_) => Placement::new("internal/bug", error),
     }
 }
 
-fn call_placement(check: &CallCheck, record: &Diagnostic) -> Placement {
+/// The design-time verdict on one call: a whole-call problem, or the finding
+/// at `argument` (the argument a diagnostic is ranged at).
+fn call_placement(check: &CallCheck, record: &Diagnostic, argument: Option<usize>) -> Placement {
+    use crate::markdown::compose::expression::call_check::ArgumentCategory;
     if let Some(error) = &check.binding_error { return binding_placement(error); }
-    if let Some(problem) = &check.data_problem { return data_problem_placement(problem.code, &problem.message).field("name", check.function.clone()); }
-    let reason = if check.is_rejected() { check.rejection_message() } else { record.message.clone() };
-    let base = |code| Placement::new(code, &reason).field("name", check.function.clone());
-    let mut placement = match &check.problem {
-        Some(CallProblem::InvalidCallback { .. }) => base("expression/malformed").field("what", "callback"),
+    if let Some(problem) = &check.data_problem { return data_problem_placement(problem).field("name", check.function.clone()); }
+    let base = |code, reason| Placement::token(code, reason).field("name", check.function.clone());
+    match &check.problem {
+        Some(CallProblem::InvalidCallback { message, .. }) => base("expression/malformed", "invalid_callback").field("description", message.clone()),
         Some(CallProblem::Arity { supplied, signatures }) => {
             // The runtime binder records candidate minima. A static arity
             // check lacking that evidence retains the supplied count and the
             // signatures without guessing at their syntax.
-            base("expression/arguments/invalid-value").field("argument_count", *supplied as u64).field("signatures", json!(signatures))
+            base("expression/arguments/invalid-value", "arity").field("argument_count", *supplied as u64).field("signatures", json!(signatures))
         }
-        Some(CallProblem::Ambiguous { signatures }) => base("expression/arguments/ambiguous").field("signatures", json!(signatures)),
-        Some(CallProblem::NoOverload { signatures }) => base("expression/arguments/invalid-type").field("signatures", json!(signatures)),
-        Some(CallProblem::InvalidSpreadOperand { found, .. }) => base("expression/invalid-type").field("expected_type", "object | null").field("actual_type", found.clone()),
-        None => base(if check.always_false.is_some() { "expression/arguments/invalid-value" } else { "expression/arguments/invalid-type" }),
-    };
-    if let Some(expected) = &record.expected_type { placement.detail["expected_type"] = expected.clone().into(); }
-    if let Some(actual) = &record.actual_type { placement.detail["actual_type"] = actual.clone().into(); }
-    placement
+        Some(CallProblem::Ambiguous { signatures }) => base("expression/arguments/ambiguous", "ambiguous").field("signatures", json!(signatures)),
+        Some(CallProblem::NoOverload { signatures }) => base("expression/arguments/invalid-type", "no_overload").field("signatures", json!(signatures)),
+        Some(CallProblem::InvalidSpreadOperand { found, .. }) => Placement::token("expression/invalid-type", "invalid_spread_operand")
+            .field("expected_type", "object | null").field("actual_type", found.clone()),
+        None => {
+            let code = if check.always_false.is_some() { "expression/arguments/invalid-value" } else { "expression/arguments/invalid-type" };
+            let always_false = record.code == crate::markdown::compose::expression::ALWAYS_FALSE_CALL_CODE
+                || (argument.is_some() && argument == check.always_false);
+            let index = argument.or(check.always_false.filter(|_| always_false));
+            let found = index.and_then(|index| check.arguments.iter().find(|candidate| candidate.index == index));
+            let reason = match found.map(|found| found.category) {
+                _ if always_false => "always_false",
+                Some(ArgumentCategory::NullableMatch) => "nullable_match",
+                Some(ArgumentCategory::Uncertain) => "uncertain",
+                Some(ArgumentCategory::Unknown) => "unknown",
+                Some(ArgumentCategory::Incompatible) => "incompatible",
+                Some(ArgumentCategory::Compatible) | None => "uncertain",
+            };
+            let mut placement = base(code, reason);
+            if let Some(found) = found {
+                let mut entry = json!({"parameter": found.parameter, "position": found.index + 1});
+                if !always_false {
+                    entry["expected_type"] = found.parameter_type.clone().into();
+                    entry["actual_type"] = found.argument_type.to_string().into();
+                }
+                placement = placement.field("arguments", json!([entry]));
+            } else if let Some(index) = index {
+                placement = placement.field("arguments", json!([{"position": index + 1}]));
+            }
+            placement
+        }
+    }
 }
 
-fn data_problem_placement(code: &str, reason: &str) -> Placement {
-    use crate::markdown::compose::expression::data;
-    let classification = match code {
-        data::NOT_A_CONTAINER_CODE => "data/invalid-type",
-        data::ROW_SHAPE_CONFLICT_CODE => "data/ambiguous",
-        data::THIS_IMPORT_REJECTED_CODE => "data/not-allowed",
-        data::UNSUPPORTED_FORMAT_CODE => "data/unsupported",
-        data::MALFORMED_CODE => "data/malformed",
-        data::CONTRACT_MISMATCH_CODE => "data/invalid-type",
-        data::INVALID_OPTIONS_CODE => "data/invalid-option",
-        _ => return Placement::new("internal/bug", "a static data verdict has no registered classification"),
-    };
-    Placement::new(classification, reason)
+/// A passive `load_data` verdict sends the same typed facts execution sends
+/// for the same contract or option.
+fn data_problem_placement(problem: &crate::markdown::compose::expression::call_check::DataProblem) -> Placement {
+    data_facts(&problem.error)
+        .unwrap_or_else(|| Placement::new("internal/bug", "a static data verdict has no registered classification"))
 }
 
 fn data_placement(error: &DataError, record: &Diagnostic) -> Option<Placement> {
-    let placement = match error {
-        DataError::FileReference(file) => file_placement(file, false, &record.message),
-        DataError::ContractImport(file) => file_placement(file, true, &record.message),
-        DataError::NotAContainer { written } => Placement::new("data/invalid-type", error).field("expected_type", written.clone()),
-        DataError::RowShapeConflict { written, .. } => Placement::new("data/ambiguous", error).field("expected_type", written.clone()),
-        DataError::ThisImportRejected { written, name } => Placement::new("data/not-allowed", error).field("expected_type", written.clone()).field("name", name.clone()),
-        DataError::UnsupportedFormat { identity, extension } => {
-            let mut placement = Placement::new("data/unsupported", error).field("file", identity.read_set_entry());
-            if let Some(extension) = extension { placement = placement.field("actual_type", extension.clone()); }
-            placement
+    match error {
+        DataError::FileReference(file) => Some(file_placement(file, false, record)),
+        DataError::ContractImport(file) => Some(file_placement(file, true, record)),
+        DataError::ContractMismatch { .. } => {
+            // One record per violation: its expected and actual types and its
+            // data location are that record's evidence.
+            let mut placement = data_facts(error)?;
+            if let Some(expected) = &record.expected_type { placement = placement.field("expected_type", expected.clone()); }
+            if let Some(actual) = &record.actual_type { placement = placement.field("actual_type", actual.clone()); }
+            Some(placement)
         }
-        DataError::Malformed { identity, .. } => Placement::new("data/malformed", error).field("file", identity.read_set_entry()),
-        DataError::ContractMismatch { identity, written, .. } => Placement::new("data/invalid-type", &record.message).field("file", identity.read_set_entry()).field("expected_type", record.expected_type.clone().unwrap_or_else(|| written.clone())),
-        DataError::InvalidOptions { key, reason } => Placement::new("data/invalid-option", reason).field("option", *key),
-        DataError::ContractSchema { .. } => return None,
+        _ => data_facts(error),
+    }
+}
+
+/// The typed facts of a `load_data` verdict: a token naming the native
+/// variant and its operands. Only a format parser's words are quoted.
+fn data_facts(error: &DataError) -> Option<Placement> {
+    use crate::markdown::compose::expression::data::{InvalidOption, MalformedKind, RowShapeConflict};
+    let placement = match error {
+        DataError::NotAContainer { written } => Placement::token("data/invalid-type", "not_a_container").field("contract", written.clone()),
+        DataError::RowShapeConflict { written, conflict } => {
+            let placement = match conflict {
+                RowShapeConflict::MixedRows { object, list } => Placement::token("data/ambiguous", "mixed_rows")
+                    .field("object_arm", object.clone()).field("list_arm", list.clone()),
+                RowShapeConflict::NotARow { element } => Placement::token("data/ambiguous", "not_a_row").field("element", element.clone()),
+                RowShapeConflict::NotTabular { arm } => Placement::token("data/ambiguous", "not_tabular").field("arm", arm.clone()),
+                RowShapeConflict::NoRowMode => Placement::token("data/ambiguous", "no_row_mode"),
+                RowShapeConflict::HeaderlessObjectRows => Placement::token("data/ambiguous", "headerless_object_rows"),
+                RowShapeConflict::NamedListRows => Placement::token("data/ambiguous", "named_list_rows"),
+            };
+            placement.field("contract", written.clone())
+        }
+        DataError::ThisImportRejected { written, name } => Placement::token("data/not-allowed", "this_import")
+            .field("contract", written.clone()).field("type_name", name.clone()),
+        DataError::UnsupportedFormat { identity, extension } => {
+            let placement = Placement::token("data/unsupported", "unsupported_format").field("file", identity.read_set_entry());
+            match extension { Some(extension) => placement.field("extension", extension.clone()), None => placement }
+        }
+        DataError::Malformed { identity, format, kind, message, .. } => {
+            let placement = Placement::token("data/malformed", kind.token()).field("file", identity.read_set_entry())
+                .field("format", data_format_token(*format));
+            match kind.as_ref() {
+                MalformedKind::Syntax => placement.field("parser_error", message.clone()),
+                MalformedKind::NotUtf8 | MalformedKind::NotADataFormat => placement,
+                MalformedKind::HeaderWidth { names, fields, line } => placement.field("names", *names as u64)
+                    .field("fields", *fields as u64).field("line", *line as u64),
+                MalformedKind::HeaderNames(problems) => placement.field("columns", Value::Array(problems.iter().map(|problem| {
+                    let mut column = json!({"column": problem.column, "name": problem.name});
+                    if let Some((earlier, key)) = &problem.collides_with {
+                        column["collides_with"] = (*earlier as u64).into();
+                        column["key"] = key.clone().into();
+                    }
+                    column
+                }).collect())),
+            }
+        }
+        DataError::ContractMismatch { identity, format, written, .. } => Placement::token("data/invalid-type", "contract_mismatch")
+            .field("file", identity.read_set_entry()).field("contract", written.clone()).field("format", data_format_token(*format)),
+        DataError::InvalidOptions { key, reason } => {
+            let placement = Placement::token("data/invalid-option", reason.token()).field("option", *key);
+            match reason {
+                InvalidOption::HeaderItemType { item, found } => placement.field("item", *item as u64).field("actual_type", *found),
+                InvalidOption::EmptyColumnName { item } => placement.field("item", *item as u64),
+                // `name` is the checked function's, so the authored text is `value`.
+                InvalidOption::RepeatedColumn { name } | InvalidOption::UnknownFormat { name } | InvalidOption::UnknownOption { name } => {
+                    placement.field("value", name.clone())
+                }
+                InvalidOption::NotAnObject { found } => placement.field("actual_type", *found),
+                InvalidOption::WrongType { expected, found } => placement.field("expected_type", *expected).field("actual_type", *found),
+                InvalidOption::NotTabular { format } => placement.field("format", data_format_token(*format)),
+                InvalidOption::EmptyHeader | InvalidOption::InvalidDelimiter | InvalidOption::TsvDelimiter => placement,
+            }
+        }
+        DataError::FileReference(_) | DataError::ContractImport(_) | DataError::ContractSchema { .. } => return None,
     };
     Some(placement)
 }
 
-fn file_placement(file: &FileReferenceDiagnostic, schema: bool, reason: &str) -> Placement {
+/// The canonical `format` option name of a data format.
+fn data_format_token(format: biscuit_file::DataFormat) -> &'static str {
+    use biscuit_file::DataFormat;
+    match format {
+        DataFormat::Toml => "toml",
+        DataFormat::Yaml => "yaml",
+        DataFormat::Json => "json",
+        DataFormat::Json5 => "json5",
+        DataFormat::Jsonl => "jsonl",
+        DataFormat::Csv => "csv",
+        DataFormat::Tsv => "tsv",
+        DataFormat::Markdown => "markdown",
+        DataFormat::Pdf => "pdf",
+        DataFormat::Text => "text",
+    }
+}
+
+fn file_placement(file: &FileReferenceDiagnostic, schema: bool, record: &Diagnostic) -> Placement {
     let typed_failure = file.source.as_ref().map(|source| source.resolution_failure());
     let code = match (schema, file.kind, typed_failure) {
         (false, _, Some(biscuit_file::ResolutionFailure::Io)) => "transclude/not-readable",
@@ -346,7 +577,23 @@ fn file_placement(file: &FileReferenceDiagnostic, schema: bool, reason: &str) ->
         };
         return Placement::token(code, token).field("reference", file.reference.clone()).field("name", file.function);
     }
-    Placement::new(code, reason).field("reference", file.reference.clone()).field("name", file.function).field("failure", file.kind.as_str())
+    // As for a schema: the token names the typed failure behind the code.
+    let token = match (typed_failure, file.source.as_deref()) {
+        (Some(biscuit_file::ResolutionFailure::Io), _) => "unreadable",
+        (_, Some(biscuit_file::FileReferenceError::InvalidUrl(_))) if code == "transclude/malformed-url" => "invalid_url",
+        _ => file.kind.as_str(),
+    };
+    let mut placement = Placement::token(code, token).field("reference", file.reference.clone()).field("name", file.function);
+    if let Some(failure) = record.reference_details.as_ref().and_then(|details| details.failure.clone()) {
+        placement = placement.field("failure", failure);
+    }
+    if file.glob_hint().is_some() { placement = placement.field("literal_glob", true); }
+    // Only a missing file's template lists where the resolver looked.
+    if code == "transclude/missing-file" { placement = with_resolver_evidence(placement, record); }
+    match file.source.as_deref() {
+        Some(source) => file_reference_operands(placement, source),
+        None => placement,
+    }
 }
 
 fn resolution_code(failure: biscuit_file::ResolutionFailure) -> &'static str {
@@ -362,72 +609,125 @@ fn resolution_code(failure: biscuit_file::ResolutionFailure) -> &'static str {
 
 fn condition_placement(error: &ConditionError, record: &Diagnostic) -> Option<Placement> {
     Some(match error {
-        ConditionError::Parse { expr, .. } => Placement::new("expression/malformed", error).field("expression", expr.clone()).field("via", "condition"),
+        ConditionError::Parse { expr, message, .. } => Placement::token("expression/malformed", "parse").field("parser_message", message.clone())
+            .field("expression", expr.clone()).field("via", "condition"),
         ConditionError::Eval { expr, cause, .. } => expression_placement(cause, record)?.field("expression", expr.clone()).field("via", "condition"),
     })
 }
 
 fn collection_placement(error: &CollectionError, record: &Diagnostic) -> Option<Placement> {
     Some(match error {
-        CollectionError::Malformed { .. } => Placement::new("directive/malformed", error),
-        CollectionError::UntypedSource { kind, reference, .. } => Placement::new("collection/untyped-source", error).field("directive", kind.opener()).field("reference", reference.clone()),
-        CollectionError::InvalidSource { kind, reference, .. } => Placement::new("collection/not-iterable", error).field("directive", kind.opener()).field("reference", reference.clone()),
-        CollectionError::InvalidCallback { .. } => Placement::new("expression/malformed", error).field("what", "callback"),
-        CollectionError::PatternMismatch { .. } => Placement::new("collection/invalid-type", error),
-        CollectionError::InvalidSortKey { .. } => Placement::new("directive/invalid-option", error).field("option", "sort"),
+        CollectionError::Malformed { message, .. } => Placement::token("directive/malformed", "malformed_region").field("parser_message", message.clone()),
+        CollectionError::UntypedSource { kind, reference, .. } => Placement::token("collection/untyped-source", "untyped_source").field("directive", kind.opener()).field("reference", reference.clone()),
+        // The collection engine words these refusals as untyped text, which
+        // the templates quote as a description.
+        CollectionError::InvalidSource { kind, reference, message, .. } => Placement::token("collection/not-iterable", "invalid_source")
+            .field("directive", kind.opener()).field("reference", reference.clone()).field("description", message.clone()),
+        CollectionError::InvalidCallback { message, .. } => Placement::token("expression/malformed", "invalid_callback").field("description", message.clone()),
+        CollectionError::PatternMismatch { message, .. } => Placement::token("collection/invalid-type", "pattern_mismatch").field("description", message.clone()),
+        CollectionError::InvalidSortKey { found, earlier, .. } => {
+            let placement = Placement::token("directive/invalid-option", if earlier.is_some() { "mixed_sort_keys" } else { "invalid_sort_key" })
+                .field("option", "sort").field("actual_type", found.clone());
+            match earlier { Some(earlier) => placement.field("expected_type", *earlier), None => placement }
+        }
         CollectionError::CallbackFailed { cause, .. } => expression_placement(cause, record)?,
-        CollectionError::Budget { error, .. } => Placement::new("expression/runaway", error).field("limit", error.limit).field("used", error.used).field("requested", error.requested),
+        CollectionError::Budget { error, .. } => iteration_placement(error),
     })
 }
 
 fn transclusion_placement(error: &TransclusionError, record: &Diagnostic) -> Option<Placement> {
     Some(match error.without_site() {
         TransclusionError::Located { .. } => unreachable!("without_site removes location wrappers"),
-        TransclusionError::ParseDirective { .. } => Placement::new("directive/malformed", error),
+        TransclusionError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive").field("parser_message", message.clone()),
         TransclusionError::SectionShape { key, .. } => Placement::token("parameters/invalid-type", "section_shape").field("property", *key).field("expected_type", "string | string[]").field("via", "frontmatter"),
-        TransclusionError::InvalidReference { reference, .. } | TransclusionError::UnsupportedReferenceType { reference } => Placement::new("transclude/malformed-path", error).field("reference", reference.clone()),
-        TransclusionError::PendingSectionTarget { section, dependency } => Placement::new("transclude/not-ready", error).field("property", *section).field("name", dependency.clone()),
-        TransclusionError::MissingSourceContext { reference, .. } => Placement::new("transclude/not-ready", error).field("reference", reference.clone()),
-        TransclusionError::UnsupportedFileType { path } | TransclusionError::NonTextCodeSource { path } => Placement::new("transclude/invalid-option", error).field("file", biscuit_file::to_forward_slash_string(path)),
-        TransclusionError::CycleDetected { chain } => Placement::new("transclude/cycle", error).field("chain", json!(chain.iter().map(|(path, line)| format!("{}:{line}", biscuit_file::to_forward_slash_string(path))).collect::<Vec<_>>())),
-        TransclusionError::MaxDepthExceeded { max_depth } => Placement::new("expression/runaway", error).field("limit", *max_depth as u64),
+        TransclusionError::InvalidReference { reference, directive_kind, .. } => Placement::token("transclude/malformed-path", "invalid_reference")
+            .field("reference", reference.clone()).field("directive", directive_kind.as_str()),
+        TransclusionError::UnsupportedReferenceType { reference } => Placement::token("transclude/malformed-path", "unsupported_reference_type").field("reference", reference.clone()),
+        TransclusionError::PendingSectionTarget { section, dependency } => Placement::token("transclude/not-ready", "pending_section_target").field("property", *section).field("name", dependency.clone()),
+        TransclusionError::MissingSourceContext { reference, .. } => Placement::token("transclude/not-ready", "missing_source_context").field("reference", reference.clone()),
+        TransclusionError::UnsupportedFileType { path } => {
+            let placement = Placement::token("transclude/invalid-option", "unsupported_file_type").field("file", biscuit_file::to_forward_slash_string(path));
+            // A section key's remedy names the key and offers inline text;
+            // a file that is not UTF-8 cannot be offered `::code`.
+            let placement = match error.inclusion_site().and_then(|site| site.construct()).filter(|construct| construct.section_key().is_some()) {
+                Some(construct) => placement.field("construct", construct.token()),
+                None => placement,
+            };
+            if crate::markdown::compose::transclusion::is_binary(path) { placement.field("binary", true) } else { placement }
+        }
+        TransclusionError::NonTextCodeSource { path } => Placement::token("transclude/invalid-option", "non_text_code_source").field("file", biscuit_file::to_forward_slash_string(path)),
+        // Each file once, in inclusion order; the lines stay in the trail.
+        TransclusionError::CycleDetected { chain } => Placement::token("transclude/cycle", "cycle_detected")
+            .field("chain", json!(crate::user_events::document_reference::cycle_chain(chain.iter().map(|(path, _)| path.as_path())))),
+        TransclusionError::MaxDepthExceeded { max_depth } => Placement::token("expression/runaway", "transclusion_depth").field("limit", *max_depth as u64),
         TransclusionError::ConditionEval { expr, cause, .. } => expression_placement(cause, record)?.field("expression", expr.clone()).field("via", "condition"),
-        TransclusionError::ConditionParse { expr, .. } => Placement::new("expression/malformed", error).field("expression", expr.clone()).field("via", "condition"),
-        TransclusionError::Relevel(_) => Placement::new("heading/invalid-value", error),
-        TransclusionError::UrlExecutionDisabled { url } => Placement::new("transclude/not-approved/non-interactive", error).field("reference", url.clone()).field("permission", "network"),
-        TransclusionError::RemoteFetchFailed { url, .. } => Placement::new("transclude/not-readable", error).field("reference", url.clone()),
-        TransclusionError::RemoteNeedsApproval { url, host } => Placement::new("transclude/not-approved/non-interactive", error).field("reference", url.clone()).field("host", host.clone()).field("permission", "network"),
-        TransclusionError::InvalidFrontmatterAssignment { raw, .. } => Placement::new("transclude/invalid-option", error).field("option", "set").field("value", raw.clone()),
-        TransclusionError::InvalidReassignedFrontmatterProperty { name, .. } => Placement::new("transclude/conflict", error).field("property", name.clone()),
-        TransclusionError::Io(_) => Placement::new(error.resolution_failure().map_or("transclude/not-readable", resolution_code), error),
-        TransclusionError::FileReference(source) => reference_failure_placement(source),
-        TransclusionError::UrlParse(_) => Placement::new("transclude/malformed-url", error),
-        TransclusionError::Json(_) => Placement::new("transclude/invalid-option", error),
+        TransclusionError::ConditionParse { expr, message, .. } => Placement::token("expression/malformed", "parse").field("parser_message", message.clone())
+            .field("expression", expr.clone()).field("via", "condition"),
+        TransclusionError::Relevel(_) => Placement::token("heading/invalid-value", "relevel_failed"),
+        TransclusionError::UrlExecutionDisabled { url } => Placement::token("transclude/not-approved/non-interactive", "url_execution_disabled").field("reference", url.clone()),
+        // The remote runtime's own words about the failed fetch.
+        TransclusionError::RemoteFetchFailed { url, reason } => Placement::token("transclude/not-readable", "remote_fetch_failed")
+            .field("reference", url.clone()).field("provider_message", reason.clone()),
+        TransclusionError::RemoteNeedsApproval { url, host } => Placement::token("transclude/not-approved/non-interactive", "remote_needs_approval")
+            .field("reference", url.clone()).field("host", host.clone()).field("permission", "network"),
+        TransclusionError::InvalidFrontmatterAssignment { raw, reason, .. } => {
+            use crate::markdown::compose::transclusion::AssignmentProblem;
+            let placement = match reason {
+                AssignmentProblem::NotJson5 { parser_message } => Placement::token("transclude/invalid-option", "assignment_not_json5")
+                    .field("parser_message", parser_message.clone()),
+                AssignmentProblem::NotAnObject => Placement::token("transclude/invalid-option", "assignment_not_object"),
+            };
+            placement.field("option", "set").field("value", raw.clone())
+        }
+        TransclusionError::InvalidReassignedFrontmatterProperty { name, .. } => Placement::token("transclude/conflict", "reassigned_property").field("property", name.clone()),
+        TransclusionError::Io(source) => match error.target_not_found_details() {
+            Some(missing) => {
+                let supplier = error.inclusion_site().and_then(|site| site.supplier()).or(missing.supplier.as_ref());
+                let mut placement = Placement::token("transclude/missing-file", "target_not_found")
+                    .field("reference", missing.reference.clone()).field("construct", missing.construct_or_file().token());
+                if biscuit_file::ResolutionFailure::NoMatch.glob_hint(&missing.reference).is_some() { placement = placement.field("literal_glob", true); }
+                if let Some(supplier) = supplier { placement = placement.field("supplier", supplier.noun()); }
+                with_resolver_evidence(placement, record)
+            }
+            None => Placement::token("transclude/not-readable", "io").field("os_error", source.to_string()),
+        },
+        TransclusionError::FileReference(source) => with_reference_facts(reference_failure_placement(source), record),
+        // The URL and JSON parsers' own words are the quotations.
+        TransclusionError::UrlParse(source) => Placement::token("transclude/malformed-url", "url_parse").field("parser_message", source.to_string()),
+        TransclusionError::Json(source) => Placement::token("transclude/invalid-option", "json_option").field("parser_message", source.to_string()),
     })
 }
 
 fn toc_placement(error: &TocLinkingError) -> Placement {
     let placement = match error {
-        TocLinkingError::ParseDirective { .. } => Placement::new("directive/malformed", error),
-        TocLinkingError::InvalidCleanupService { service, .. } => Placement::new("directive/invalid-option", error).field("option", "cleanup").field("value", service.clone()),
-        TocLinkingError::InvalidLevel { level, .. } => Placement::new("directive/invalid-option", error).field("option", "level").field("value", level.clone()),
-        TocLinkingError::InvalidGlob { pattern, .. } => Placement::new("directive/invalid-option", error).field("option", "filter").field("value", pattern.clone()),
-        TocLinkingError::Unresolved { targets, failure, .. } => Placement::new(failure.map_or("transclude/missing-file", resolution_code), error).field("targets", json!(targets)),
-        TocLinkingError::Io(_) => Placement::new("transclude/not-readable", error),
+        TocLinkingError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive").field("parser_message", message.clone()),
+        TocLinkingError::InvalidCleanupService { service, .. } => Placement::token("directive/invalid-option", "invalid_cleanup_service")
+            .field("option", "cleanup").field("value", service.clone()),
+        TocLinkingError::InvalidLevel { level, .. } => Placement::token("directive/invalid-option", "invalid_level").field("option", "level").field("value", level.clone()),
+        // The glob compiler's words are external to Darkmatter.
+        TocLinkingError::InvalidGlob { pattern, message, .. } => Placement::token("directive/invalid-option", "invalid_glob")
+            .field("option", "filter").field("value", pattern.clone()).field("parser_message", message.to_string()),
+        TocLinkingError::Unresolved { targets, failure, glob_hint, .. } => {
+            let placement = Placement::token(failure.map_or("transclude/missing-file", resolution_code), "unresolved_target").field("targets", json!(targets));
+            let placement = match failure { Some(failure) => placement.field("failure", crate::markdown::errors::resolution_failure_name(*failure)), None => placement };
+            if glob_hint.is_some() { placement.field("literal_glob", true) } else { placement }
+        }
+        TocLinkingError::Io(source) => Placement::token("transclude/not-readable", "io").field("os_error", source.to_string()),
     };
     placement.field("directive", "toc-linking")
 }
 
 fn file_links_placement(error: &FileLinksError) -> Placement {
     let placement = match error {
-        FileLinksError::ParseDirective { .. } => Placement::new("directive/malformed", error),
-        FileLinksError::InvalidDepth { value, .. } => Placement::new("directive/invalid-option", error).field("option", "depth").field("value", value.clone()),
-        FileLinksError::MissingSourceContext { .. } => Placement::new("transclude/not-ready", error),
-        FileLinksError::TargetNotFound { path, .. } => Placement::new("transclude/missing-file", error).field("reference", path.clone()),
-        FileLinksError::TargetNotDirectory { path, .. } => Placement::new("directive/invalid-option", error).field("option", "dir").field("reference", path.clone()),
+        FileLinksError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive").field("parser_message", message.clone()),
+        FileLinksError::InvalidDepth { value, .. } => Placement::token("directive/invalid-option", "invalid_depth").field("option", "depth").field("value", value.clone()),
+        FileLinksError::MissingSourceContext { .. } => Placement::token("transclude/not-ready", "missing_source_context"),
+        FileLinksError::TargetNotFound { path, .. } => Placement::token("transclude/missing-file", "target_not_found").field("reference", path.clone()),
+        FileLinksError::TargetNotDirectory { path, .. } => Placement::token("directive/invalid-option", "not_a_directory").field("option", "dir").field("reference", path.clone()),
         FileLinksError::GlobReference { source, .. } => glob_placement(source, true).field("option", "glob"),
-        FileLinksError::Unreadable { path, .. } => Placement::new("transclude/not-readable", error).field("file", biscuit_file::to_forward_slash_string(path)),
-        FileLinksError::Io(_) => Placement::new("transclude/not-readable", error),
+        FileLinksError::Unreadable { path, source, .. } => Placement::token("transclude/not-readable", "unreadable")
+            .field("file", biscuit_file::to_forward_slash_string(path)).field("os_error", source.to_string()),
+        FileLinksError::Io(source) => Placement::token("transclude/not-readable", "io").field("os_error", source.to_string()),
     };
     placement.field("directive", "file-links")
 }
@@ -436,12 +736,56 @@ fn file_links_placement(error: &FileLinksError) -> Placement {
 /// the warning in the authored document. No template can finish before placement.
 pub(crate) fn defer_expression(warning: &ComposeWarning, error: &ExpressionError, expression: &str) {
     let record = super::unlocated(warning.code.as_deref().unwrap_or(super::UNCODED_WARNING_CODE), crate::findings::Severity::Warning, warning.message.clone());
-    let Some(placement) = expression_placement(error, &record) else { return; };
-    let placement = placement.field("expression", expression.to_string());
+    let Some(mut placement) = expression_placement(error, &record) else { return; };
+    // A cause outside the expression families (a refused remote read) keeps its own template's facts.
+    if crate::user_events::document::declares_detail(placement.code, "expression") {
+        placement = placement.field("expression", expression.to_string());
+    }
     let mut facts = crate::user_events::EventFacts::new(
         placement.code.parse().expect("registered expression classification"), placement.detail,
         crate::user_events::EventSeverity::Warn, chrono::Utc::now(),
     ).expect("typed expression detail serializes");
+    facts.origin = Some(crate::user_events::EventOrigin::Author);
+    facts.disposition = Some(crate::user_events::EventDisposition::Correctable);
+    warning.event.defer(facts);
+}
+
+/// Seed a call advisory's typed verdict before its warning is placed: the
+/// finding's code and its argument select the reason.
+pub(crate) fn defer_call(warning: &ComposeWarning, check: &CallCheck, finding: &crate::markdown::compose::expression::ExpressionDiagnostic) {
+    let record = super::unlocated(finding.code, crate::findings::Severity::Warning, warning.message.clone());
+    let placement = call_placement(check, &record, finding.argument);
+    let mut facts = crate::user_events::EventFacts::new(
+        placement.code.parse().expect("registered call classification"), placement.detail,
+        crate::user_events::EventSeverity::Warn, chrono::Utc::now(),
+    ).expect("typed call detail serializes");
+    facts.origin = Some(crate::user_events::EventOrigin::Author);
+    facts.disposition = Some(crate::user_events::EventDisposition::Correctable);
+    warning.event.defer(facts);
+}
+
+/// Seed the typed verdict of an unknown `ctx` variable: the variable as
+/// written and the catalog's nearest variable, when one is close.
+pub(crate) fn defer_unknown_context_variable(warning: &ComposeWarning, written: &str, suggestion: Option<&str>) {
+    let mut placement = Placement::token("expression/unknown", "unknown_context_variable").field("name", written);
+    if let Some(suggestion) = suggestion { placement = placement.field("suggestion", suggestion); }
+    let mut facts = crate::user_events::EventFacts::new(
+        placement.code.parse().expect("registered expression classification"), placement.detail,
+        crate::user_events::EventSeverity::Warn, chrono::Utc::now(),
+    ).expect("typed expression detail serializes");
+    facts.origin = Some(crate::user_events::EventOrigin::Author);
+    facts.disposition = Some(crate::user_events::EventDisposition::Correctable);
+    warning.event.defer(facts);
+}
+
+/// A transcluded heading re-leveled past H6 and written as bold text keeps
+/// its typed facts on the warning until the warning is placed.
+pub(crate) fn defer_heading_overflow(warning: &ComposeWarning, title: &str, would_become: u8) {
+    let detail = json!({"reason": "transclusion_overflow", "name": title.trim(), "would_become": would_become});
+    let mut facts = crate::user_events::EventFacts::new(
+        "heading/invalid-value".parse().expect("registered heading classification"), detail,
+        crate::user_events::EventSeverity::Warn, chrono::Utc::now(),
+    ).expect("typed heading detail serializes");
     facts.origin = Some(crate::user_events::EventOrigin::Author);
     facts.disposition = Some(crate::user_events::EventDisposition::Correctable);
     warning.event.defer(facts);
@@ -482,9 +826,17 @@ pub fn attach_warning(warning: &ComposeWarning, record: &mut Diagnostic) {
     let reason = warning.diagnostic.as_deref().map_or(warning.message.as_str(), |diagnostic| diagnostic.message.as_str());
     let mut placement = if warning.code.as_deref() == Some(policy::CTX_OVERRIDE_CODE) {
         Placement::token(code, "ctx_override").field("property", "ctx").field("expected_type", "object").field("via", "frontmatter").field("consequence", "replaced")
+    } else if let Some(placement) = expression_warning_placement(warning, code) {
+        placement
+    } else if let Some(placement) = reference_warning_placement(warning) {
+        placement
+    } else if let Some(placement) = document_warning_placement(warning) {
+        placement
     } else { Placement::new(code, reason) };
-    if let Some(expected) = &record.expected_type { placement = placement.field("expected_type", expected.clone()); }
-    if let Some(actual) = &record.actual_type { placement = placement.field("actual_type", actual.clone()); }
+    if !code.starts_with("expression/") {
+        if let Some(expected) = &record.expected_type { placement = placement.field("expected_type", expected.clone()); }
+        if let Some(actual) = &record.actual_type { placement = placement.field("actual_type", actual.clone()); }
+    }
     let occurrence = warning.event.get_or_init(|| {
         let mut placed = record.clone();
         placed.event = Default::default();
@@ -494,26 +846,72 @@ pub fn attach_warning(warning: &ComposeWarning, record: &mut Diagnostic) {
     record.event = occurrence.clone().into();
 }
 
+/// A style or heading warning whose producer seeded no typed facts and kept
+/// no failure record: only the verdict its code proves.
+fn document_warning_placement(warning: &ComposeWarning) -> Option<Placement> {
+    use crate::markdown::compose::policy;
+    Some(match warning.code.as_deref()? {
+        policy::STYLE_UNKNOWN_KEY_CODE => Placement::token("style/unknown", "unknown_key"),
+        policy::STYLE_DEPRECATED_CODE => Placement::token("style/deprecated", "deprecated_key"),
+        super::TRANSCLUSION_HEADING_OVERFLOW_CODE => Placement::token("heading/invalid-value", "transclusion_overflow"),
+        super::NORMALIZATION_LEVEL_OVERFLOW_CODE => Placement::token("heading/invalid-value", "level_overflow"),
+        _ => return None,
+    })
+}
+
+/// A `::file` assignment or link-title warning whose producer seeded no typed
+/// facts and kept no failure record: only the verdict its code proves.
+fn reference_warning_placement(warning: &ComposeWarning) -> Option<Placement> {
+    use crate::markdown::compose::policy;
+    Some(match warning.code.as_deref()? {
+        policy::INVALID_FRONTMATTER_ASSIGNMENT_CODE => Placement::token("transclude/invalid-option", "invalid_assignment").field("option", "set"),
+        policy::REASSIGNED_FRONTMATTER_PROPERTY_CODE => Placement::token("transclude/conflict", "reassigned_property"),
+        policy::LINK_MALFORMED_TITLE_CODE => Placement::token("link/malformed", "malformed_title"),
+        policy::LINK_LEGACY_TITLE_CODE => Placement::token("link/deprecated", "legacy_title"),
+        _ => return None,
+    })
+}
+
+/// An expression warning whose producer seeded no typed facts keeps only
+/// the verdict its code proves, never the warning's sentence.
+fn expression_warning_placement(warning: &ComposeWarning, code: &'static str) -> Option<Placement> {
+    use crate::markdown::compose::context::report::WarningSubject;
+    Some(match warning.code.as_deref()? {
+        ComposeWarning::EXPRESSION_PARSE_FAILURE_CODE => Placement::token(code, "parse"),
+        ComposeWarning::EXPRESSION_EVALUATION_FAILURE_CODE => Placement::token(code, "evaluation_failed"),
+        ComposeWarning::UNKNOWN_CONTEXT_VARIABLE_CODE => {
+            let placement = Placement::token(code, "unknown_context_variable");
+            match warning.identity.as_ref().map(|identity| &identity.subject) {
+                Some(WarningSubject::Root { name, .. }) => placement.field("name", name.clone()),
+                _ => placement,
+            }
+        }
+        crate::markdown::compose::expression::UNCERTAIN_CALL_CODE => Placement::token(code, "uncertain"),
+        crate::markdown::compose::expression::ALWAYS_FALSE_CALL_CODE => Placement::token(code, "always_false"),
+        _ => return None,
+    })
+}
+
 /// The style check's warning at the location its caller has already placed.
 pub fn style_warning(record: &mut Diagnostic, diagnostic: &crate::style::StyleDiagnostic, certain: bool) {
     use crate::style::{StyleSourceKind, StyleWarningKind};
     let mut placement = match &diagnostic.warning.kind {
-        StyleWarningKind::UnknownKey => Placement::new("style/unknown", &record.message),
-        StyleWarningKind::Deprecated { replacement } => Placement::new("style/deprecated", &record.message).field("suggestions", json!([replacement])),
+        StyleWarningKind::UnknownKey => Placement::token("style/unknown", "unknown_key"),
+        StyleWarningKind::Deprecated { replacement } => Placement::token("style/deprecated", "deprecated_key").field("suggestions", json!([replacement])),
         StyleWarningKind::KnownButInactive { .. } => return,
     }.field("property", diagnostic.warning.path.clone()).field("via", match diagnostic.origin.kind {
         StyleSourceKind::Document => "frontmatter", StyleSourceKind::File => "file", StyleSourceKind::Setters => "setter",
     });
     if let Some(suggestion) = &diagnostic.warning.suggestion { placement = placement.field("suggestions", json!([suggestion])); }
     if diagnostic.origin.kind == StyleSourceKind::Setters {
-        placement = placement.field("value", diagnostic.origin.source.clone());
+        placement = placement.field("argument", diagnostic.origin.source.clone());
         crate::user_events::document::attach_with_origin(record, placement.code, placement.detail, certain,
             Some(crate::user_events::EventOrigin::Caller));
     } else { placement.apply(record, certain); }
 }
 
-/// The style validator currently retains its closed diagnostic discriminator
-/// rather than the whole schema problem. Keep that discriminator and its path.
+/// A style verdict at the location its caller has already placed: a schema
+/// problem keeps its validator's token, and a style rule its typed kind.
 pub fn style_problem(record: &mut Diagnostic, problem: &crate::style::StyleProblem, certain: bool) {
     use crate::style::layer;
     let code = match problem.code {
@@ -543,11 +941,16 @@ pub fn style_problem(record: &mut Diagnostic, problem: &crate::style::StyleProbl
         simplified_schema::SCHEMA_NEAR_MISS_KEY_CODE => Placement::token(code, "near_miss_key"),
         simplified_schema::SCHEMA_REMOVED_KEY_CODE => Placement::token(code, "removed_key"),
         simplified_schema::SCHEMA_INVALID_FILE_REFERENCE_CODE => Placement::token(code, "invalid_file_reference"),
-        _ => Placement::new(code, &problem.message),
+        _ => style_kind_placement(code, problem),
     }.field("property", property);
+    if let Some(suggestion) = &problem.suggestion {
+        placement = placement.field("suggestions", serde_json::json!([suggestion]));
+    }
     if let Some(origin) = &problem.origin {
         if origin.kind == crate::style::StyleSourceKind::Setters {
-            placement = placement.field("value", origin.source.clone()).field("via", "caller");
+            // A style verdict's own `value` is the value refused, so the
+            // setter argument is named apart from it.
+            placement = placement.field(if code.starts_with("style/") { "argument" } else { "value" }, origin.source.clone()).field("via", "caller");
             crate::user_events::document::attach_with_origin(record, placement.code, placement.detail, certain,
                 Some(crate::user_events::EventOrigin::Caller));
             return;
@@ -561,16 +964,57 @@ pub fn style_problem(record: &mut Diagnostic, problem: &crate::style::StyleProbl
     placement.apply(record, certain);
 }
 
+/// A style verdict's typed token and operands. A verdict that kept no typed
+/// kind names the token its code proves.
+fn style_kind_placement(code: &'static str, problem: &crate::style::StyleProblem) -> Placement {
+    use crate::style::StyleProblemKind as K;
+    use simplified_schema::SetterValueError;
+    match &problem.kind {
+        K::NotAMapping { found } => Placement::token(code, "not_a_mapping").field("actual_type", *found),
+        K::RootNotAMapping { found } => Placement::token(code, "root_not_a_mapping").field("actual_type", *found),
+        K::SpellingConflict { first, second } => Placement::token(code, "spelling_conflict").field("first", first.clone()).field("second", second.clone()),
+        K::WidthConflict => Placement::token(code, "width_conflict"),
+        K::EmptyFile => Placement::token(code, "empty_file"),
+        K::UnknownKey { suggestion } => {
+            let placement = Placement::token(code, "unknown_key");
+            match suggestion { Some(suggestion) => placement.field("suggestions", json!([suggestion])), None => placement }
+        }
+        K::DeprecatedKey { replacement } => Placement::token(code, "deprecated_key").field("suggestions", json!([replacement])),
+        K::InvalidValue { reason, value, expected_type, actual_type, validator_message } => {
+            let mut placement = Placement::token(code, reason);
+            for (key, fact) in [("value", value), ("expected_type", expected_type), ("actual_type", actual_type), ("validator_message", validator_message)] {
+                if let Some(fact) = fact { placement = placement.field(key, fact.clone()); }
+            }
+            placement
+        }
+        K::Undecodable { parser_message } => Placement::token(code, "undecodable").field("parser_message", parser_message.clone()),
+        K::SetterNotStyle { found } => Placement::token(code, "setter_not_style").field("name", found.clone()),
+        K::SetterOpenObject { open } => Placement::token(code, "setter_open_object").field("name", format!("style.{open}")),
+        K::SetterValue(SetterValueError::DuplicateKey { key }) => Placement::token(code, "duplicate_key").field("key", key.clone()),
+        K::SetterValue(SetterValueError::Number { message }) => Placement::token(code, "invalid_number").field("parser_message", message.clone()),
+        K::Verdict => Placement::token(code, match code {
+            "style/unknown" => "unknown_key",
+            "style/deprecated" => "deprecated_key",
+            "style/conflict" => "spelling_conflict",
+            "style/empty" => "empty_file",
+            "style/invalid-type" => "root_not_a_mapping",
+            _ => "invalid_value",
+        }),
+    }
+}
+
 fn reference_placement(error: &crate::markdown::reference::ReferenceError, record: &Diagnostic) -> Option<Placement> {
     use crate::markdown::reference::ReferenceError;
     Some(match error {
-        ReferenceError::ParseDirective { directive_text, .. } => Placement::new("directive/malformed", error).field("directive", directive_text.clone()),
+        ReferenceError::ParseDirective { directive_text, message, .. } => Placement::token("directive/malformed", "parse_directive")
+            .field("text", directive_text.clone()).field("parser_message", message.clone()),
         ReferenceError::SectionShape { key, supplier, .. } => Placement::token("parameters/invalid-type", "section_shape").field("property", *key)
             .field("expected_type", "string | string[]").field("via", supplier.as_ref().map_or("frontmatter", |supplier| supplier.site().as_str())),
-        ReferenceError::MissingSourceContext { reference, .. } => Placement::new("transclude/not-ready", error).field("reference", reference.clone()),
-        ReferenceError::FileReference(source) => reference_failure_placement(source),
-        ReferenceError::Io(source) => Placement::new(if source.kind() == std::io::ErrorKind::NotFound { "transclude/missing-file" } else { "transclude/not-readable" }, source),
-        ReferenceError::Url(_) => Placement::new("transclude/malformed-url", error),
+        ReferenceError::MissingSourceContext { reference, .. } => Placement::token("transclude/not-ready", "missing_source_context").field("reference", reference.clone()),
+        ReferenceError::FileReference(source) => with_reference_facts(reference_failure_placement(source), record),
+        ReferenceError::Io(source) => Placement::token(if source.kind() == std::io::ErrorKind::NotFound { "transclude/missing-file" } else { "transclude/not-readable" }, "io")
+            .field("os_error", source.to_string()),
+        ReferenceError::Url(source) => Placement::token("transclude/malformed-url", "url_parse").field("parser_message", source.to_string()),
         ReferenceError::Compose(source) => markdown_placement(super::innermost(source), record)?,
         ReferenceError::DirectiveFailure(source) => transclusion_placement(source, record)?,
         ReferenceError::Validation(_) | ReferenceError::ReferenceGraphMismatch(_) => return None,
@@ -579,6 +1023,11 @@ fn reference_placement(error: &crate::markdown::reference::ReferenceError, recor
 
 fn glob_placement(error: &biscuit_file::GlobReferenceError, directive: bool) -> Placement {
     use biscuit_file::GlobReferenceError;
+    if let GlobReferenceError::Io { path, source } = error {
+        return Placement::token("transclude/not-readable", "io")
+            .field("file", biscuit_file::to_forward_slash_string(path)).field("os_error", source.to_string());
+    }
+    if directive { return directive_glob_placement(error); }
     let (code, pattern) = match error {
         GlobReferenceError::InvalidGlob { pattern, .. } | GlobReferenceError::MalformedPrefix { pattern, .. } =>
             (if directive { "directive/invalid-option" } else { "expression/arguments/invalid-value" }, Some(pattern)),
@@ -588,11 +1037,38 @@ fn glob_placement(error: &biscuit_file::GlobReferenceError, directive: bool) -> 
         | GlobReferenceError::OutsideRepository { pattern, .. } | GlobReferenceError::Unresolvable { pattern, .. } =>
             (if directive { "directive/not-allowed" } else { "expression/not-allowed" }, Some(pattern)),
         GlobReferenceError::InvalidContext(_) => (if directive { "directive/not-allowed" } else { "expression/not-allowed" }, None),
-        GlobReferenceError::Io { .. } => ("transclude/not-readable", None),
+        GlobReferenceError::Io { .. } => unreachable!("an unreadable search path returned above"),
     };
     let mut placement = Placement::new(code, error);
     if let Some(pattern) = pattern { placement = placement.field("reference", pattern.clone()); }
     placement
+}
+
+/// A directive's glob reference refused before any search: a token naming
+/// the native variant, the pattern as written, and the glob compiler's words.
+fn directive_glob_placement(error: &biscuit_file::GlobReferenceError) -> Placement {
+    use biscuit_file::GlobReferenceError;
+    let placement = match error {
+        GlobReferenceError::InvalidGlob { message, .. } => Placement::token("directive/invalid-option", "invalid_glob")
+            .field("parser_message", message.clone()),
+        GlobReferenceError::MalformedPrefix { .. } => Placement::token("directive/invalid-option", "malformed_prefix"),
+        GlobReferenceError::NoPositivePattern => Placement::token("directive/invalid-option", "no_positive_pattern"),
+        GlobReferenceError::RejectedPrefix { .. } => Placement::token("directive/not-allowed", "rejected_prefix"),
+        GlobReferenceError::RelativeTreeEscape { base_dir, .. } => Placement::token("directive/not-allowed", "relative_tree_escape")
+            .field("base_dir", biscuit_file::to_forward_slash_string(base_dir)),
+        GlobReferenceError::OutsideRepository { sigil, .. } => Placement::token("directive/not-allowed", "outside_repository").field("value", sigil.to_string()),
+        GlobReferenceError::Unresolvable { .. } => Placement::token("directive/not-allowed", "unresolvable"),
+        GlobReferenceError::InvalidContext(_) => Placement::token("directive/not-allowed", "invalid_context"),
+        GlobReferenceError::Io { .. } => unreachable!("an unreadable search path is a transclusion failure"),
+    };
+    match error {
+        GlobReferenceError::InvalidGlob { pattern, .. } | GlobReferenceError::MalformedPrefix { pattern, .. }
+        | GlobReferenceError::RejectedPrefix { pattern, .. } | GlobReferenceError::RelativeTreeEscape { pattern, .. }
+        | GlobReferenceError::OutsideRepository { pattern, .. } | GlobReferenceError::Unresolvable { pattern, .. } => {
+            placement.field("reference", pattern.clone())
+        }
+        GlobReferenceError::NoPositivePattern | GlobReferenceError::InvalidContext(_) | GlobReferenceError::Io { .. } => placement,
+    }
 }
 
 fn reference_failure_placement(error: &biscuit_file::FileReferenceError) -> Placement {
@@ -602,5 +1078,79 @@ fn reference_failure_placement(error: &biscuit_file::FileReferenceError) -> Plac
         biscuit_file::FileReferenceError::Io { source, .. } if source.kind() == std::io::ErrorKind::NotFound => "transclude/missing-file",
         _ => resolution_code(error.resolution_failure()),
     };
-    Placement::new(code, error)
+    file_reference_operands(Placement::token(code, file_reference_token(error)), error)
+}
+
+/// A file-reference error's variant as a `reason` token.
+fn file_reference_token(error: &biscuit_file::FileReferenceError) -> &'static str {
+    use biscuit_file::FileReferenceError as E;
+    match error {
+        E::InvalidSyntax(_) => "invalid_syntax",
+        E::UnsupportedScheme { .. } => "unsupported_scheme",
+        E::ForeignAbsolutePath { .. } => "foreign_absolute_path",
+        E::MissingEnvironmentVariable { .. } => "missing_environment_variable",
+        E::CurrentDirectory(_) => "current_directory",
+        E::Git(_) => "git",
+        E::BareRepository => "bare_repository",
+        E::VaultNotConfigured => "vault_not_configured",
+        E::UnsupportedUserHome(_) => "unsupported_user_home",
+        E::MissingHomeContext => "missing_home_context",
+        E::OutsideRepository { .. } => "outside_repository",
+        E::RepositoryEscape { .. } => "repository_escape",
+        E::BoundaryEscape { .. } => "boundary_escape",
+        E::RepositoryRootNotContainingSource { .. } => "repository_root_not_containing_source",
+        E::CwdOutsideBaseDir { .. } => "cwd_outside_base_dir",
+        E::ResolutionUnavailable { .. } => "resolution_unavailable",
+        E::RelativeContextDirectory { .. } => "relative_context_directory",
+        E::BaseDirNotRepositoryRoot { .. } => "base_dir_not_repository_root",
+        E::RelativeTreeEscape { .. } => "relative_tree_escape",
+        E::RelativePath { .. } => "relative_path",
+        E::Io { .. } => "io",
+        E::RemoteNotLocal(_) => "remote_not_local",
+        E::InvalidUrl(_) => "invalid_url",
+    }
+}
+
+/// The typed operands a file-reference error carries. Only the operating
+/// system's and the URL parser's own words are quoted.
+fn file_reference_operands(placement: Placement, error: &biscuit_file::FileReferenceError) -> Placement {
+    use biscuit_file::FileReferenceError as E;
+    match error {
+        E::MissingEnvironmentVariable { name } => placement.field("variable", name.clone()),
+        E::UnsupportedScheme { scheme, reference } => placement.field("scheme", scheme.clone()).field("reference", reference.clone()),
+        E::RepositoryEscape { reference, .. } | E::BoundaryEscape { reference, .. } | E::ResolutionUnavailable { reference }
+        | E::RelativeTreeEscape { reference, .. } => placement.field("reference", reference.clone()),
+        E::Io { source, .. } | E::CurrentDirectory(source) => placement.field("os_error", source.to_string()),
+        E::InvalidUrl(message) => placement.field("parser_message", message.clone()),
+        _ => placement,
+    }
+}
+
+/// `placement` with the reference, its construct, and the resolver's class of
+/// failure the record's builder found, each where the selected template
+/// declares it and the native error did not already supply it; a missing
+/// file also gains its resolver evidence.
+fn with_reference_facts(mut placement: Placement, record: &Diagnostic) -> Placement {
+    let Some(details) = &record.reference_details else { return placement };
+    for (key, value) in [("reference", &details.reference), ("construct", &details.construct), ("failure", &details.failure)] {
+        if let Some(value) = value && placement.detail.get(key).is_none()
+            && crate::user_events::document::declares_detail(placement.code, key)
+        {
+            placement = placement.field(key, value.clone());
+        }
+    }
+    if placement.code == "transclude/missing-file" { placement = with_resolver_evidence(placement, record); }
+    placement
+}
+
+/// `placement` with the resolver evidence the record's builder already
+/// gathered: the base directory, the resolved path or every searched
+/// location, and nearby files, each in the resolver's order.
+fn with_resolver_evidence(mut placement: Placement, record: &Diagnostic) -> Placement {
+    let Some(details) = &record.reference_details else { return placement };
+    if let Some(base) = &details.base { placement = placement.field("base", base.clone()); }
+    if let Some(resolved) = &details.resolved { placement = placement.field("resolved", resolved.clone()); }
+    if let Some(searched) = &details.searched { placement = placement.field("searched", json!(searched)); }
+    if let Some(suggestions) = &details.suggestions { placement = placement.field("suggestions", json!(suggestions)); }
+    placement
 }

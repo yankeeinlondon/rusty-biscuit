@@ -346,12 +346,59 @@ impl CompositionError {
             // facts; the native message, file, and wrapper notes are not detail.
             detail = facts;
         }
-        if let Self::LoopMaxIterationsEnvInvalid { value, .. } = error {
+        if code.starts_with("expression/") && let Some(facts) = expression_facts(error) {
+            // The expression templates write the explanation from these typed
+            // facts; the native message and its file are not detail.
+            detail = facts;
+            // A guard in a referenced `steps:` file, or a nested span in a
+            // referenced step document's lifecycle, has no excerpt, and the
+            // file named only by the native message must stay the location.
+            if let Self::TaskWhenInvalid { source_path, .. } | Self::LifecycleNestedSpanInLiteral { source_path, .. } = error
+                && record.source.as_ref().is_none_or(|source| source.file.is_none())
+            {
+                record.source = Some(DiagnosticSource::file_only(Some(source_path.clone())));
+            }
+        }
+        if let Self::ComposedBodyEmpty { cause, inline_input, provided_overrides, source_path, .. } = error {
+            // The template writes the explanation from the typed cause; the
+            // native message is not detail, and the prompt file is the
+            // location.
+            detail = cause.event_detail();
+            if let Some(input) = inline_input { detail["input"] = input.token().into(); }
+            if !provided_overrides.is_empty() { detail["overrides"] = json!(provided_overrides); }
+            if record.source.as_ref().is_none_or(|source| source.file.is_none()) {
+                let position = match inline_input {
+                    Some(super::InlinePromptInput::Frontmatter { position }) => *position,
+                    Some(_) => None,
+                    None => cause.authored_position(),
+                };
+                let file = Some(source_path.to_path_buf());
+                record.source = Some(match position {
+                    Some((line, column)) => DiagnosticSource::at(file, line, column),
+                    None => DiagnosticSource::file_only(file),
+                });
+            }
+        }
+        if let Self::InlinePromptDirectiveFailed { source_path, property, message, .. } = error {
+            // Darkmatter's directive sentence, without the generated body's
+            // position, is the only account of which rule the directive broke.
+            detail = json!({"reason": "inline_prompt_directive", "property": property, "parser_message": message});
+            // The native message named the file; the template does not, so
+            // the file holding the property stays the location.
+            if record.source.as_ref().is_none_or(|source| source.file.is_none()) {
+                record.source = Some(DiagnosticSource::file_only(Some(source_path.clone())));
+            }
+        }
+        if let Self::LoopMaxIterationsEnvInvalid { value, source_path, .. } = error {
             // The config template writes the explanation from the value; the
-            // native reason and file are not detail.
+            // native reason is not detail, and the looping document is the
+            // location.
             let reason = if value.trim().parse::<usize>() == Ok(0) { "loop_max_iterations_zero" } else { "loop_max_iterations_not_integer" };
             detail = json!({"reason": reason, "name": "CLAUDINE_MAX_ITERATIONS",
                 "value": crate::secrets::mask_secrets(value).into_owned()});
+            if record.source.as_ref().is_none_or(|source| source.file.is_none()) {
+                record.source = Some(DiagnosticSource::file_only(Some(source_path.to_path_buf())));
+            }
         }
         darkmatter::user_events::document::attach(record, code, detail, true);
         let occurrence = record.event.occurrence().expect("the typed execution verdict was attached");
@@ -653,7 +700,8 @@ fn parameter_facts(error: &CompositionError) -> Option<serde_json::Value> {
             }
             facts
         }
-        E::InvalidReference { reference, .. } => json!({"reason": "invalid_reference", "reference": reference}),
+        E::InvalidReference { reference, source } => json!({"reason": "invalid_reference", "reference": reference,
+            "failure": darkmatter::markdown::errors::resolution_failure_name(source.resolution_failure())}),
         E::AutocompleteNoMatches { query } => json!({"reason": "autocomplete_no_matches", "reference": query}),
         E::FileNotFound(reference) => json!({"reason": "file_not_found", "reference": reference}),
         E::FileReferenceNoMatch { reference, resolution, suggestions } => {
@@ -685,6 +733,79 @@ fn parameter_facts(error: &CompositionError) -> Option<serde_json::Value> {
         E::RemovedValidationKey { key, .. } => json!({"reason": "removed_validation_key", "property": key}),
         _ => return None,
     })
+}
+
+/// The typed facts of an `expression/*` verdict whose leaf carried no
+/// classified occurrence: a `reason` token naming the native variant, plus
+/// the operands that variant proves. Parser wording is quoted as
+/// `parser_message`; an action grammar's untyped rule text as `description`.
+fn expression_facts(error: &CompositionError) -> Option<serde_json::Value> {
+    use CompositionError as E;
+    use super::ActionExprError;
+    let mut facts = match error {
+        E::LifecycleActionInvalidLongForm { property, action, source: Some(source), .. } => match source {
+            ActionExprError::Parse(parse) => json!({"reason": "action_expression", "property": property, "action": action, "parser_message": parse.message}),
+            ActionExprError::SpanParse(span) => json!({"reason": "action_expression", "property": property, "action": action,
+                "parser_message": span.source.message, "expression": span.expression}),
+            ActionExprError::Invalid(_) => return None,
+        },
+        E::LifecycleWhenExpressionInvalid { property, source, .. } => json!({"reason": "when_expression", "property": property, "parser_message": source.message}),
+        E::TaskWhenInvalid { property, actual_type, source, .. } => {
+            let mut facts = json!({"reason": "task_when", "property": property});
+            if let Some(source) = source { facts["parser_message"] = source.message.clone().into(); }
+            if let Some(actual) = actual_type { facts["actual_type"] = (*actual).into(); }
+            facts
+        }
+        E::LoopExpressionInvalid { condition, source, .. } => {
+            let mut facts = json!({"reason": "loop_expression", "expression": condition});
+            if let super::LoopExpressionCause::Parse(parse) = source { facts["parser_message"] = parse.message.clone().into(); }
+            facts
+        }
+        E::LoopActionExpressionInvalid { expression, source, .. } => {
+            let mut facts = json!({"reason": "loop_action_expression", "expression": expression});
+            if let super::LoopExpressionCause::Parse(parse) = source { facts["parser_message"] = parse.message.clone().into(); }
+            facts
+        }
+        E::SequenceExpressionFailed { expression, .. } => json!({"reason": "sequence_expression", "expression": expression}),
+        E::LifecycleCallRejected { property, expression, .. } => json!({"reason": "call_rejected", "property": property, "expression": expression}),
+        E::LifecycleErrNotAvailable { property, event, .. } => json!({"reason": "err_not_available", "property": property, "event": event}),
+        E::LifecycleWithWholeMapping { property, path, raw, .. } => json!({"reason": "with_whole_mapping",
+            "property": super::with_property_path(property, path), "expression": raw}),
+        E::LifecycleWithDynamicKey { property, path, key, .. } => json!({"reason": "with_dynamic_key",
+            "property": super::with_property_path(property, path), "name": key}),
+        E::LifecycleShellTemplateRefused { property, command, .. } => json!({"reason": "shell_template_refused", "property": property, "command": command}),
+        E::SequenceShellLateBinding { command, root, task, .. } => json!({"reason": "shell_late_binding", "command": command, "name": root, "task": task}),
+        E::SequenceShellTargetIdentity { command, root, task, .. } => json!({"reason": "shell_target_identity", "command": command, "name": root, "task": task}),
+        E::SequenceTaskProviderSelection { property, problem, task, .. } => match problem.as_ref() {
+            super::SequenceTaskProviderProblem::Circular(name) => json!({"reason": "provider_circular", "property": property, "name": name, "task": task}),
+            super::SequenceTaskProviderProblem::Evaluation(_) => json!({"reason": "provider_evaluation", "property": property, "task": task}),
+            _ => return None,
+        },
+        E::LifecycleNestedSpanInLiteral { property, literal, nested, suggestion, .. } => {
+            let mut facts = json!({"reason": "nested_span_in_literal", "property": property, "literal": literal, "expression": nested});
+            if let Some(suggestion) = suggestion { facts["suggestion"] = suggestion.clone().into(); }
+            facts
+        }
+        E::LifecycleWithEvaluationFailed { property, path, target, .. } => json!({"reason": "with_evaluation",
+            "property": super::with_property_path(property, path), "name": target}),
+        E::TaskWhenEvaluationFailed { property, .. } => json!({"reason": "task_when_evaluation", "property": property}),
+        E::LoopEvaluationFailed { property, .. } => json!({"reason": "loop_evaluation", "property": property}),
+        E::LifecycleEvaluationError { property, event, reason, .. } => json!({
+            "reason": match reason {
+                darkmatter::lifecycle::LifecycleEvaluationReason::Expression => "lifecycle_evaluation",
+                darkmatter::lifecycle::LifecycleEvaluationReason::BreakWithoutLoop => "break_without_loop",
+            },
+            "property": property.as_ref().unwrap_or(event), "event": event,
+        }),
+        E::SequenceTaskValueResolution { task, field, .. } => json!({"reason": "task_value", "task": task, "property": field}),
+        E::LifecycleWrongArity { property, verb, message, .. } => json!({"reason": "wrong_arity", "property": property, "action": verb, "description": message}),
+        E::LifecycleInvalidArgs { property, action, message, .. } => json!({"reason": "invalid_args", "property": property, "action": action, "description": message}),
+        _ => return None,
+    };
+    if facts.get("property").is_none() && let Some(property) = error.sequence_site().and_then(|site| site.property.clone()) {
+        facts["property"] = property.into();
+    }
+    Some(facts)
 }
 
 /// The first missing input of a run that failed for them.

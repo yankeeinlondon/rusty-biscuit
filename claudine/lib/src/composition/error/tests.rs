@@ -2269,6 +2269,7 @@ fn indented_root_refusal() -> MarkdownError {
         reason: "frontmatter root mapping is indented by 4 spaces; text-preserving edits require \
                  top-level keys at column 0 (run `md clean --save <file>` to fix)"
             .to_string(),
+        refusal: Some(darkmatter::markdown::TextEditRefusal::IndentedRoot { indent: 4 }),
     }
 }
 
@@ -2319,7 +2320,7 @@ fn inline_baseline_unstampable_retains_the_typed_markdown_cause() {
         .source()
         .and_then(|c| c.downcast_ref::<Box<MarkdownError>>())
         .expect("the chain carries the boxed Darkmatter cause");
-    assert!(matches!(cause.as_ref(), MarkdownError::FrontmatterTextEdit { reason } if reason.contains("indented")));
+    assert!(matches!(cause.as_ref(), MarkdownError::FrontmatterTextEdit { reason, .. } if reason.contains("indented")));
 }
 
 // -- Staged for batches 4 and 5 ---------------------------------------------
@@ -3630,7 +3631,7 @@ fn composed_body_empty_names_each_excluded_block_and_claims_nothing_else() {
     let rows = display_rows(&err);
     assert_rows_follow(
         &rows,
-        "Every block of the body was left out because its condition was false:",
+        "Every block was left out because its condition was false:",
         &["- line 4: `review`"],
     );
     let whitespace = CompositionError::ComposedBodyEmpty {

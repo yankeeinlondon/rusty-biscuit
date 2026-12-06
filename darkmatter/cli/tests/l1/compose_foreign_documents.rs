@@ -116,10 +116,11 @@ fn the_motivating_document_is_clean_in_analysis_and_fails_normally_reading_seq()
     assert!(records(&value, UNDECLARED).is_empty(), "`seq` is declared by the host: {value:#}");
     let unavailable = records(&value, "expression/not-allowed");
     assert_eq!(unavailable.len(), 1, "{value:#}");
-    assert!(
-        unavailable[0]["detail"]["reason"].as_str().is_some_and(|reason| reason.contains("reads the global `seq`, which is unavailable")),
-        "the read fails as an unavailable global: {value:#}"
-    );
+    let detail = &unavailable[0]["detail"];
+    assert_eq!(detail["reason"], "unavailable_global", "the read fails as an unavailable global: {value:#}");
+    assert_eq!(detail["name"], "seq.name", "{value:#}");
+    assert_eq!(detail["scope"], "md.initialize", "{value:#}");
+    assert_eq!(detail["value"], "dm.host.runtime_only", "{value:#}");
     assert_eq!(
         lifecycle_lines(&value),
         [("initialize".to_string(), "`md` does not run `say`; skipped it in `initialize`".to_string())],

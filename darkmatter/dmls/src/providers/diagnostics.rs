@@ -97,11 +97,21 @@ fn link_diagnostics(ctx: &DocumentContext, doc_id: crate::graph::DocumentId, out
             data,
             ..Default::default()
         };
+        // A `link/*` template words the verdict from its token; an
+        // unreadable target's family still reads the sentence.
+        let reason = match kind {
+            _ if !classification.starts_with("link/") => serde_json::Value::from(found.message.clone()),
+            LinkDiagnostic::BrokenPath { .. } => "broken_path".into(),
+            LinkDiagnostic::MissingAnchor => "missing_anchor".into(),
+        };
         let mut detail = serde_json::json!({
-            "reason": found.message, "reference": link.raw_target,
+            "reason": reason, "reference": link.raw_target,
         });
         if let LinkDiagnostic::BrokenPath { failure } = kind {
             detail["failure"] = darkmatter::markdown::errors::resolution_failure_name(failure).into();
+            if classification.starts_with("link/") && failure.glob_hint(&link.raw_target).is_some() {
+                detail["literal_glob"] = true.into();
+            }
         }
         out.push(crate::diagnostics::document_events::attach(ctx, found, classification, detail));
     }
@@ -151,7 +161,7 @@ fn duplicate_heading_diagnostics(
             ..Default::default()
         };
         out.push(crate::diagnostics::document_events::attach(ctx, found, "heading/conflict", serde_json::json!({
-            "reason": "multiple headings generate the same anchor slug", "name": heading, "slug": slug,
+            "reason": "duplicate_slug", "name": heading, "slug": slug,
         })));
     }
 }

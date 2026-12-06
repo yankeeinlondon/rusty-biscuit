@@ -1,85 +1,50 @@
 ---
-title: 'Deprecated Style{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Deprecated Style Key{{ err.detail.property ? ": " + err.detail.property : "" }}'
 severity: warn
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(deprecated_key; required) -> the failure, as a token a lifecycle handler can match
+        property: string(required) -> the deprecated style key as written
+        via: enum(frontmatter, file, setter, caller, body) -> where the key was written; `body` is an inline horizontal-rule style
+        argument: string -> the setter argument that wrote it
+        suggestions: string[] -> the key or value to write instead
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: style/deprecated
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: guide.md
+        line: 5
     detail:
-        reason: Style failed its deprecated check.
+        reason: deprecated_key
+        property: style.ml
+        via: frontmatter
+        suggestions: [page.margin-left]
+        certain: true
 ---
 
-{{ err.detail.reason }}
+`{{ err.detail.property }}` is deprecated. It still works for now, but a later release will drop it.
 
-Correct the style property or choose a supported value.
+::block when="err.detail.suggestions"
+Write this instead:
+
+::map err.detail.suggestions
+- `{{ i }}`
+::end-map
+::end-block
+
+::block when="err.detail.via == 'body'"
+The key is an inline horizontal-rule style in the body (`--- { style: … }`).
+::end-block
+
+::block when="err.detail.argument"
+The key comes from the setter `{{ err.detail.argument }}`.
+::end-block
+
+::code {{ err.location }}

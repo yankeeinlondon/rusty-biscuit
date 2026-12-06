@@ -1,73 +1,17 @@
 ---
-title: 'Missing Heading for Link{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Missing Heading for Link{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(missing_fragment_target, heading_missing, missing_anchor; required) -> the failure, as a token a lifecycle handler can match
+        reference: string -> the link's destination as written
+        construct: string -> the construct that wrote the link, such as `hyperlink` or `wiki link`
+        anchor: string -> the heading the link names
+        certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: link/missing-anchor
     origin: author
@@ -77,9 +21,21 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Link failed its missing-anchor check.
+        reason: missing_fragment_target
+        reference: ./guide.md#instalation
+        construct: hyperlink
+        anchor: instalation
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.anchor"
+The {{ err.detail.construct ? err.detail.construct : "link" }} `{{ err.detail.reference }}` names the heading `#{{ err.detail.anchor }}`, and no heading of the target matches it.
+::end-block
 
-Correct the link target or the heading it names.
+::block when="!err.detail.anchor"
+The {{ err.detail.construct ? err.detail.construct : "link" }} `{{ err.detail.reference }}` names a heading, and no heading of the target matches it.
+::end-block
+
+Correct the anchor to a heading the target has, or add that heading.
+
+::code {{ err.location }}

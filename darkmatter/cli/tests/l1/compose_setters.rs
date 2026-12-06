@@ -57,7 +57,9 @@ fn assert_setter_failure(report: &Value, argument: &str, path: &str, code: &str)
     let diagnostic = &report["diagnostics"][0];
     assert_eq!(diagnostic["code"], code, "{report:#}");
     assert_eq!(diagnostic["location"], Value::Null, "{report:#}");
-    let message = diagnostic["detail"]["reason"].as_str().unwrap().to_string();
+    // A parameters row's reason is a token, so its wording is the message;
+    // another family's reason still carries the native sentence.
+    let message = format!("{} {}", diagnostic["detail"]["reason"].as_str().unwrap(), diagnostic["message"].as_str().unwrap());
     assert_eq!(diagnostic["detail"]["value"], argument, "{report:#}");
     assert_eq!(diagnostic["detail"]["property"], path, "{report:#}");
     assert_eq!(diagnostic["origin"], "caller", "{report:#}");
@@ -253,7 +255,7 @@ mod failing {
     fn an_index_out_of_range_names_the_length_and_has_no_source() {
         let fixture = with_document("setters-range", "---\nitems: [a, b]\n---\n{{ items }}\n");
         let message = assert_setter_failure(&failure(&fixture, &["doc.md", "items.9=x"]), "items.9=x", "items.9", "parameters/invalid-value");
-        assert!(message.contains("2 element(s)"), "{message}");
+        assert!(message.contains("which holds 2 items"), "{message}");
     }
 
     #[test]
@@ -261,7 +263,7 @@ mod failing {
         let fixture = with_document("setters-range-ancestor", "---\nitems: [a, b, c]\n---\n{{ items }}\n");
         let report = failure(&fixture, &["doc.md", "items=[\"x\"]", "items.2=y"]);
         let message = assert_setter_failure(&report, "items.2=y", "items.2", "parameters/invalid-value");
-        assert!(message.contains("1 element(s)"), "{message}");
+        assert!(message.contains("which holds 1 items"), "{message}");
     }
 
     #[test]
@@ -286,7 +288,7 @@ mod failing {
         let (code, stdout, stderr) = run(&fixture, &["compose", "doc.md", "items.9=x"]);
         assert_eq!(code, Some(1), "{stderr}");
         assert!(stdout.is_empty(), "{stdout}");
-        assert!(stderr.contains("(parameters/invalid-value)") && stderr.contains("items.9") && stderr.contains("array has 1 element(s)"), "{stderr}");
+        assert!(stderr.contains("(parameters/invalid-value)") && stderr.contains("items.9") && stderr.contains("which holds 1 items"), "{stderr}");
     }
 }
 
@@ -326,8 +328,9 @@ mod values {
         let report = failure(&fixture, &["doc.md", "count=abc"]);
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["code"], "parameters/invalid-type", "{report:#}");
-        let message = diagnostic["detail"]["reason"].as_str().unwrap();
-        assert!(message.contains("abc") && message.contains("`count=abc`") && message.contains("at `count`"), "{message}");
+        assert_eq!(diagnostic["detail"]["reason"], "type_mismatch", "{report:#}");
+        let message = diagnostic["message"].as_str().unwrap();
+        assert!(message.contains("abc") && message.contains("`count=abc`") && message.contains("`/count`"), "{message}");
         // The command-line value was never at the on-disk `count: 3`.
         assert_eq!(diagnostic["location"]["line"], Value::Null, "{report:#}");
         assert_eq!(diagnostic["location"]["column"], Value::Null, "{report:#}");
@@ -347,7 +350,8 @@ mod values {
         let closed = with_document("setters-closed", "---\n$schema:\n  author:\n    name: string\nauthor:\n  name: Ann\n---\n{{ author.name }}\n");
         let report = failure(&closed, &["doc.md", "author.mistake=1"]);
         assert_eq!(report["diagnostics"][0]["code"], "parameters/unknown", "{report:#}");
-        assert!(report["diagnostics"][0]["detail"]["reason"].as_str().unwrap().contains("`author.mistake=1`"), "{report:#}");
+        let detail = &report["diagnostics"][0]["detail"];
+        assert_eq!((&detail["reason"], &detail["property"], &detail["via"]), (&"unknown_key".into(), &"/author/mistake".into(), &"setter".into()), "{report:#}");
 
         let open = with_document(
             "setters-open",
@@ -365,7 +369,8 @@ mod values {
         let report = failure(&fixture, &["doc.md", "author.mistake=1"]);
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["code"], "parameters/unknown", "{report:#}");
-        assert!(diagnostic["detail"]["reason"].as_str().unwrap().contains("`author.mistake=1`"), "{report:#}");
+        // One verdict lists the authored and the supplied key together.
+        assert!(diagnostic["detail"]["offending_properties"].as_array().unwrap().contains(&"mistake".into()), "{report:#}");
         assert_eq!(diagnostic["location"]["line"], Value::Null, "{report:#}");
     }
 
@@ -414,10 +419,10 @@ mod selecting_a_schema {
         let report = failure(&fixture, &["doc.md", "count=5"]);
         let diagnostic = &report["diagnostics"][0];
         assert_eq!(diagnostic["code"], "parameters/missing", "{report:#}");
-        let message = diagnostic["detail"]["reason"].as_str().unwrap();
+        let message = diagnostic["message"].as_str().unwrap();
         assert!(message.contains("extra"), "{message}");
         // The missing key is the trigger's, and no setter supplied it.
-        assert!(!message.contains("from the setter"), "{message}");
+        assert_ne!(diagnostic["detail"]["via"], "setter", "{report:#}");
     }
 }
 
@@ -574,7 +579,7 @@ mod pending_values {
         let fixture = with_document("setters-shell-failure", "---\nitems: [a]\n---\nbody\n");
         let (code, _, stderr) = run(&fixture, &["compose", "doc.md", "items.9=x", "--shell"]);
         assert_eq!(code, Some(1), "{stderr}");
-        assert!(stderr.contains("(parameters/invalid-value)") && stderr.contains("items.9") && stderr.contains("array has 1 element(s)"), "{stderr}");
+        assert!(stderr.contains("(parameters/invalid-value)") && stderr.contains("items.9") && stderr.contains("which holds 1 items"), "{stderr}");
     }
 }
 

@@ -291,7 +291,7 @@ fn surface_warnings(
                 Some((line, column)) => format!(" at {}:{line}:{column}", source_path.display()),
                 None => format!(" in {}", source_path.display()),
             };
-            ComposeWarning {
+            let warning = ComposeWarning {
                 source: Some(ComposeWarning::EXPRESSION_SOURCE.to_string()),
                 code: Some(finding.code.to_string()),
                 path: Some(source_path.to_path_buf()),
@@ -301,7 +301,12 @@ fn surface_warnings(
                     "lifecycle",
                     format!("`{function}(…)` in lifecycle `{}`{location}: {detail}", surface.property),
                 )
+            };
+            use crate::markdown::compose::expression::{ALWAYS_FALSE_CALL_CODE, UNCERTAIN_CALL_CODE};
+            if [UNCERTAIN_CALL_CODE, ALWAYS_FALSE_CALL_CODE].contains(&finding.code) {
+                crate::markdown::compose::report_diagnostics::document_events::defer_call(&warning, &found.check, &finding);
             }
+            warning
         })
         .collect()
 }

@@ -139,7 +139,7 @@ pub(crate) fn render_terminal_code_block(
         // Highlight the line and get styled ranges
         let ranges = hl
             .highlight_line(line, syntax_set)
-            .map_err(|e| MarkdownError::ThemeLoad(format!("Syntax highlighting failed: {}", e)))?;
+            .map_err(|e| MarkdownError::ThemeLoad(e.to_string()))?;
 
         // Convert styled ranges to ANSI escape codes, but filter out newlines
         // from the output (we handle line breaks ourselves)
@@ -278,10 +278,7 @@ pub(crate) fn render_html_code_block(
             let ranges = hl
                 .highlight_line(line, syntax_set)
                 .map_err(|e| {
-                    crate::markdown::MarkdownError::ThemeLoad(format!(
-                        "Syntax highlighting failed: {}",
-                        e
-                    ))
+                    crate::markdown::MarkdownError::ThemeLoad(e.to_string())
                 })?;
 
             for (style, text) in ranges {
@@ -316,10 +313,7 @@ pub(crate) fn render_html_code_block(
             let ranges = hl
                 .highlight_line(line, syntax_set)
                 .map_err(|e| {
-                    crate::markdown::MarkdownError::ThemeLoad(format!(
-                        "Syntax highlighting failed: {}",
-                        e
-                    ))
+                    crate::markdown::MarkdownError::ThemeLoad(e.to_string())
                 })?;
 
             for (style, text) in ranges {

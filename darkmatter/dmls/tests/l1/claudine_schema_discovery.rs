@@ -951,10 +951,10 @@ fn markdown_states_types_lifecycle_detail_and_leaves_computed_rows_unavailable()
     open(&session, &uri, content);
     let diagnostics = session.wait_for_diagnostics(&uri);
     assert!(diagnostics.iter().any(|d| crate::common::matches_event_code(d, "expression/unknown")
-        && d["data"]["user_event"]["detail"]["what"] == "member"
+        && d["data"]["user_event"]["detail"]["reason"] == "undeclared_event_member"
         && d["data"]["user_event"]["detail"]["name"] == "err.detail.not_a_field"), "{diagnostics:#?}");
     assert!(diagnostics.iter().all(|d| !crate::common::matches_event_code(d, "sequence/not-allowed")
-        && d["data"]["user_event"]["detail"]["what"] != "error-code"));
+        && d["data"]["user_event"]["detail"]["reason"] != "unknown_error_code"));
     let items = editor_items(&mut session, &uri, content, "err.detail.");
     let row = items.iter().find(|item| item["label"] == "err.detail.row").expect("typed row detail");
     assert!(row["detail"].as_str().unwrap().starts_with("number | null"), "{row}");

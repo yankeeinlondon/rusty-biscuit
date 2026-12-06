@@ -3,16 +3,10 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error: Missing File for Transclusion: prologue: (transclude/missing-file)
+■ Error: Missing File for Transclusion: ./intro.md (transclude/missing-file)
   [TIME]
-┃ [ROOT]/cwd/doc.md:3:11: I/O error: File not found: ./intro.md
-┃
-┃ Check the reference and inclusion options at the indicated source.
-┃
-┃ create intro.md, or correct the `prologue:` reference
-┃ prologue: ./intro.md
-┃ resolved to intro.md
-┃ failure: no-match
+┃ No file exists at `./intro.md`, which `prologue:` names. Create the file, or
+┃ correct the reference.
 ┃
 ┃ doc.md:3:11
 ┃ 3 │ prologue: ./intro.md
@@ -22,16 +16,10 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Missing File for Transclusion: prologue: (transclude/missing-file)
+  ■ Error: Missing File for Transclusion: ./intro.md (transclude/missing-file)
     [TIME]
-  ┃ file not found
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ create intro.md, or correct the `prologue:` reference
-  ┃ prologue: ./intro.md
-  ┃ resolved to intro.md
-  ┃ failure: no-match
+  ┃ No file exists at `./intro.md`, which `prologue:` names. Create the file,
+  ┃ or correct the reference.
   ┃
   ┃ doc.md:3:11
   ┃ 3 │ prologue: ./intro.md
@@ -68,23 +56,16 @@ dry JSON:
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "file not found",
+        "reason": "missing_local_target",
         "reference": "./intro.md",
-        "property": "prologue:",
+        "construct": "prologue:",
         "failure": "no-match",
-        "certain": true,
-        "hint": "create intro.md, or correct the `prologue:` reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "prologue:",
-          "reference": "./intro.md",
-          "failure": "no-match",
-          "base": "[ROOT]/cwd",
-          "resolved": "[ROOT]/cwd/intro.md"
-        }
+        "base": "[ROOT]/cwd",
+        "resolved": "[ROOT]/cwd/intro.md",
+        "certain": true
       },
-      "title": "Missing File for Transclusion: prologue:",
-      "message": "file not found\n\nCheck the reference and inclusion options at the indicated source."
+      "title": "Missing File for Transclusion: ./intro.md",
+      "message": "No file exists at `./intro.md`, which `prologue:` names. Create the file, or correct the reference."
     }
   ],
   "summary": {

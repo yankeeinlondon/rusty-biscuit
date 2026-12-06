@@ -1124,16 +1124,18 @@ impl ComposeWarning {
 
     /// A link whose title raised `notice`, at `location` when its document has
     /// authored positions. `start` is the link's identity (see
-    /// [`WarningSubject::LinkTitle`]).
+    /// [`WarningSubject::LinkTitle`]). `link` is the link as a code span for
+    /// the compatibility message; the event names only its `destination`.
     pub(crate) fn from_link_title(
         notice: &renderable::output::link_metadata::LinkTitleNotice,
         link: &str,
+        destination: &str,
         start: usize,
         location: Option<(PathBuf, crate::markdown::reference::types::AuthoredReferenceLocation)>,
     ) -> Self {
         use renderable::output::link_metadata::LinkTitleNotice;
         let message = match notice {
-            LinkTitleNotice::Malformed { reason } => {
+            LinkTitleNotice::Malformed { reason, .. } => {
                 format!("the link {link} has a malformed structured title, read as plain text: {reason}")
             }
             LinkTitleNotice::Legacy => format!(
@@ -1186,6 +1188,15 @@ impl ComposeWarning {
             event: Default::default(),
         }
         .with_excerpt(excerpt);
+        use crate::user_events::{Classification, classification::Link};
+        let (classification, detail) = match notice {
+            LinkTitleNotice::Malformed { ignored, .. } if ignored.is_empty() => {
+                (Classification::Link(Link::Malformed), serde_json::json!({"reason": "malformed_title", "reference": destination}))
+            }
+            LinkTitleNotice::Malformed { ignored, .. } => (Classification::Link(Link::Malformed),
+                serde_json::json!({"reason": "malformed_title", "reference": destination, "ignored": ignored})),
+            LinkTitleNotice::Legacy => (Classification::Link(Link::Deprecated), serde_json::json!({"reason": "legacy_title", "reference": destination})),
+        };
         Self {
             line_number,
             source: Some(Self::LINK_TITLE_SOURCE.to_string()),
@@ -1193,6 +1204,7 @@ impl ComposeWarning {
             identity: Some(WarningIdentity { subject: WarningSubject::LinkTitle { document: None, start } }),
             ..Self::from_finding("link_titles", diagnostic)
         }
+        .with_event_facts(classification, detail)
     }
 
     /// The trigger a [`Self::from_invalid_trigger`] warning reports: the

@@ -182,7 +182,7 @@ keeps_invalid_requests_fatal! {
         files &[("optional.xyz", "- a\n")],
         call ("", "load_data(\"optional.xyz\", \"string[]\")"),
         code "data/unsupported",
-        detail |error| error["message"].as_str().unwrap().contains("no supported data format");
+        detail |error| error["detail"]["reason"] == "unsupported_format" && error["detail"]["extension"] == "xyz";
     // A frontmatter value the passive check cannot judge, so the options are
     // refused only at execution.
     computed_invalid_options:
@@ -192,7 +192,7 @@ keeps_invalid_requests_fatal! {
             "load_data(\"rows.csv\", \"{a: string, b: string}[]\", {delimiter: delim})",
         ),
         code "data/invalid-option",
-        detail |error| error["detail"]["option"] == "delimiter" && error["detail"]["reason"].as_str().unwrap().contains("one ASCII character");
+        detail |error| error["detail"]["option"] == "delimiter" && error["detail"]["reason"] == "invalid_delimiter";
     // The data file is absent, but no file it could be would accept a
     // delimiter, so the request fails rather than selecting the fallback.
     computed_invalid_options_for_missing_source:

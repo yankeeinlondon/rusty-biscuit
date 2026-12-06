@@ -263,7 +263,7 @@ fn a_remote_style_file_makes_no_request() {
     let errors = error_records(&value);
     let [record] = errors.as_slice() else { panic!("one error: {value:#}") };
     assert_eq!(record["code"], "parameters/malformed-path", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["failure"], "unsupported-remote", "{record:#}");
+    assert_eq!(record["detail"]["failure"], "unsupported-remote", "{record:#}");
     assert_formatted_failure(&run(&fixture, &["doc.md", "--style", &url, "--output", "html", "--show"]), "style.yaml");
     assert_eq!(server.request_count(), 0, "{:?}", server.requests());
 }

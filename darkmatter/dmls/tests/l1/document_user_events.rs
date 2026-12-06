@@ -62,6 +62,9 @@ macro_rules! expression_case {
             assert_eq!(row["range"]["start"]["line"], 3);
             assert_eq!(row["data"]["user_event"]["detail"]["expression"], "name +");
             assert_eq!(row["data"]["user_event"]["detail"]["property"], "/check");
+            assert_eq!(row["data"]["user_event"]["detail"]["reason"], "parse");
+            assert!(row["data"]["user_event"]["detail"]["parser_message"].is_string());
+            crate::common::assert_claimed("dmls.expression_events", row);
         }
     };
 }
@@ -87,11 +90,23 @@ fn schema_problems_keep_validation_order_pointer_and_related_declaration() {
 }
 
 #[test]
-fn unknown_function_retains_its_name_and_function_discriminator() {
+fn unknown_function_retains_its_name_and_reason_token() {
     let (_, found) = published("doc.md", "---\n$schema:\n  check: expression\ncheck: never_registered(1)\n---\nbody\n", |_| {});
     let row = event(&found, "expression/unknown", "expression/unknown");
     assert_eq!(row["data"]["user_event"]["detail"]["name"], "never_registered");
-    assert_eq!(row["data"]["user_event"]["detail"]["what"], "function");
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "unknown_function");
+    assert!(row["data"]["user_event"]["message"].as_str().unwrap().contains("Completion inside the expression"), "{row:#?}");
+    crate::common::assert_claimed("dmls.expression_events", row);
+}
+
+#[test]
+fn an_undeclared_read_is_an_undefined_value_with_its_name_and_site() {
+    let (_, found) = published("doc.md", "---\nname: Ada\n---\nHello {{ nmae }}\n", |_| {});
+    let row = event(&found, "interpolate/undefined-untyped", "interpolate/undefined-untyped");
+    assert_eq!(row["data"]["user_event"]["detail"]["name"], "nmae");
+    assert_eq!(row["data"]["user_event"]["detail"]["site"], "interpolation");
+    assert!(row["data"]["user_event"]["detail"].get("consequence").is_none(), "the editor never observes the read: {row:#?}");
+    crate::common::assert_claimed("dmls.undefined_value", row);
 }
 
 #[test]
@@ -125,6 +140,8 @@ fn body_parse_failure_keeps_warning_grade_and_does_not_become_an_undefined_read(
     let row = event(&found, "expression/malformed", "expression/malformed");
     assert_eq!(row["severity"], 2);
     assert_eq!(row["data"]["user_event"]["severity"], "warn");
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "parse");
+    crate::common::assert_claimed("dmls.expression_events", row);
     assert!(!found.iter().any(|row| row["data"]["user_event"]["code"] == "interpolate/undefined-untyped"));
 }
 
@@ -158,6 +175,46 @@ fn broken_link_preserves_exact_reference_and_typed_failure() {
     assert_eq!(row["data"]["user_event"]["detail"]["reference"], "./absent.md");
     assert_eq!(row["data"]["user_event"]["detail"]["failure"], "no-match");
     assert_eq!(row["data"]["resolution_failure"], "NoMatch");
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "broken_path");
+    crate::common::assert_claimed("dmls.link_diagnostics", row);
+}
+
+#[test]
+fn a_missing_anchor_sends_its_token() {
+    let (_, found) = published("doc.md", "# Intro\n\n[Jump](#nowhere)\n", |_| {});
+    let row = event(&found, "link/missing-anchor", "link/missing-anchor");
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "missing_anchor");
+    crate::common::assert_claimed("dmls.link_diagnostics", row);
+}
+
+#[test]
+fn a_missing_transclusion_target_sends_its_token_and_directive() {
+    let (_, found) = published("doc.md", "::file ./absent.md\n", |_| {});
+    let row = event(&found, "transclude/missing-file", "transclude/missing-file");
+    let detail = &row["data"]["user_event"]["detail"];
+    assert_eq!((detail["reason"].as_str(), detail["directive"].as_str()), (Some("unresolved_target"), Some("file")), "{row:#?}");
+    assert_eq!(detail["failure"], "no-match");
+    crate::common::assert_claimed("dmls.dsl_transclusions", row);
+}
+
+#[test]
+fn a_transclusion_cycle_names_the_files_on_it() {
+    let (_, found) = published("doc.md", "::file ./a.md\n", |root| std::fs::write(root.join("a.md"), "::file ./doc.md\n").unwrap());
+    let row = event(&found, "transclude/cycle", "transclude/cycle");
+    let chain = row["data"]["user_event"]["detail"]["chain"].as_array().unwrap();
+    assert!(chain.iter().any(|file| file.as_str().unwrap().ends_with("a.md")), "{row:#?}");
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "cycle_detected");
+    crate::common::assert_claimed("dmls.dsl_transclusions", row);
+}
+
+#[test]
+fn a_missing_wiki_target_sends_its_token_and_construct() {
+    let (_, found) = published("doc.md", "[[absent#Intro]]\n", |_| {});
+    let row = event(&found, "link/missing-file", "link/missing-file");
+    let detail = &row["data"]["user_event"]["detail"];
+    assert_eq!((detail["reason"].as_str(), detail["construct"].as_str()), (Some("unresolved"), Some("wiki link")), "{row:#?}");
+    assert_eq!(detail["anchor"], "Intro");
+    crate::common::assert_claimed("dmls.wiki_links", row);
 }
 
 #[test]
@@ -165,10 +222,13 @@ fn wrong_call_argument_keeps_its_declared_and_actual_types() {
     let (_, found) = published("doc.md", "{{ min(true, 5) }}\n", |_| {});
     let row = event(&found, "dm.expression.incompatible_call", "expression/arguments/invalid-type");
     assert_eq!(row["data"]["user_event"]["detail"]["name"], "min");
-    assert_eq!(row["data"]["user_event"]["detail"]["expected_type"], row["data"]["expected_type"]);
-    assert_eq!(row["data"]["user_event"]["detail"]["actual_type"], row["data"]["actual_type"]);
-    assert_eq!(row["data"]["user_event"]["detail"]["value"], true);
+    let argument = &row["data"]["user_event"]["detail"]["arguments"][0];
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "type");
+    assert_eq!(argument["position"], 1);
+    assert_eq!(argument["expected_type"], row["data"]["expected_type"]);
+    assert_eq!(argument["actual_type"], "boolean", "the binder names the received kind, not the editor literal");
     assert_eq!(row["data"]["actual_type"], "literal true");
+    crate::common::assert_claimed("dmls.expression_events", row);
 }
 
 #[test]
@@ -224,6 +284,8 @@ fn a_repository_link_without_context_is_not_a_missing_file() {
     assert_eq!(record["data"]["resolution_failure"], "MissingContext");
     assert_eq!(record["data"]["user_event"]["detail"]["failure"], "missing-context");
     assert_eq!(record["data"]["user_event"]["detail"]["reference"], "&gone.md");
+    assert_eq!(record["data"]["user_event"]["detail"]["reason"], "broken_path");
+    crate::common::assert_claimed("dmls.link_diagnostics", record);
 }
 
 /// Both lifecycle refusal children complete where an `md` handler compares
@@ -268,7 +330,52 @@ fn a_handler_guard_completes_and_accepts_both_lifecycle_refusal_children() {
         let mut params = fixture.wait_for_diagnostics_params(&uri);
         while let Some(next) = fixture.take_buffered_diagnostics(&uri) { params = next; }
         let found = params["diagnostics"].as_array().unwrap();
-        assert!(!found.iter().any(|row| row["data"]["user_event"]["detail"]["what"] == "error-code"), "{code}: {found:#?}");
+        assert!(!found.iter().any(|row| row["data"]["user_event"]["detail"]["reason"] == "unknown_error_code"), "{code}: {found:#?}");
     }
     fixture.shutdown();
+}
+
+#[test]
+fn directive_code_block_and_heading_verdicts_send_tokens_and_operands() {
+    let text = "# Doc\n\n::bogus-directive\n\n::file ./note.md bogus=1\n\n::file ./note.md interpolate=sometimes\n\n```rsut\nfn main() {}\n```\n\n## Setup\n\n## Setup\n";
+    let (_, found) = published("doc.md", text, |root| std::fs::write(root.join("note.md"), "note\n").unwrap());
+
+    let row = event(&found, "directive/unknown", "directive/unknown");
+    crate::common::assert_claimed("dmls.directives", row);
+    assert_eq!((&row["data"]["user_event"]["detail"]["reason"], &row["data"]["user_event"]["detail"]["name"]), (&json!("unknown_directive"), &json!("::bogus-directive")));
+    let options: Vec<&Value> = found.iter().filter(|row| row["data"]["user_event"]["code"] == "directive/invalid-option").collect();
+    for row in &options { crate::common::assert_claimed("dmls.directives", row); }
+    let reasons: Vec<&Value> = options.iter().map(|row| &row["data"]["user_event"]["detail"]["reason"]).collect();
+    assert!(reasons.contains(&&json!("unknown_option")) && reasons.contains(&&json!("invalid_value")), "{options:#?}");
+    let row = event(&found, "code-block/unknown", "code-block/unknown");
+    crate::common::assert_claimed("dmls.directives", row);
+    assert_eq!(row["data"]["user_event"]["detail"]["name"], "rsut");
+    let row = event(&found, "heading/conflict", "heading/conflict");
+    crate::common::assert_claimed("dmls.heading_slugs", row);
+    assert_eq!((&row["data"]["user_event"]["detail"]["reason"], &row["data"]["user_event"]["detail"]["slug"]), (&json!("duplicate_slug"), &json!("setup")));
+}
+
+#[test]
+fn block_pairing_failures_name_the_directive_as_written() {
+    let (_, found) = published("doc.md", "# Doc\n\n::shell-block\necho hi\n", |_| {});
+    let row = event(&found, "directive/unclosed", "directive/unclosed");
+    crate::common::assert_claimed("dmls.directives", row);
+    assert_eq!(row["data"]["user_event"]["detail"]["directive"], "shell-block");
+    assert_eq!(row["data"]["user_event"]["detail"]["opening"], "::shell-block");
+    let (_, found) = published("doc.md", "# Doc\n\ntext\n::end-block\n", |_| {});
+    let row = event(&found, "directive/unopened", "directive/unopened");
+    crate::common::assert_claimed("dmls.directives", row);
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "unmatched_end");
+}
+
+#[test]
+fn style_key_warnings_send_the_key_and_its_replacement() {
+    let (_, found) = published("doc.md", "---\nstyle:\n  page:\n    max_width: 80\n  bogus: true\n---\nbody\n", |_| {});
+    let row = event(&found, "style/deprecated", "style/deprecated");
+    crate::common::assert_claimed("dmls.style_keys", row);
+    assert_eq!(row["data"]["user_event"]["detail"]["reason"], "deprecated_key");
+    assert_eq!(row["data"]["user_event"]["detail"]["suggestions"], json!(["page.max-width"]));
+    let row = event(&found, "style/unknown", "style/unknown");
+    crate::common::assert_claimed("dmls.style_keys", row);
+    assert_eq!(row["data"]["user_event"]["detail"]["via"], "frontmatter");
 }

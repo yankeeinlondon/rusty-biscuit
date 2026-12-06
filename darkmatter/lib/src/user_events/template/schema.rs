@@ -83,7 +83,10 @@ pub(super) fn check_detail(detail: &Value, path: &str) -> Result<(), TemplateErr
 }
 pub(super) fn compile(value: &Value, path: &str) -> Result<SimplifiedSchema, TemplateError> {
     let text = biscuit_file::to_yaml_string(&json!({"$schema":value}), biscuit_file::Indentation::default()).map_err(|e| TemplateError::schema(path, e))?;
-    let schema = SimplifiedSchema::try_from(text.as_str()).map_err(|e| TemplateError::schema(path, e))?;
+    // A template's schema lives for the process, so it must not occupy, or
+    // evict a document's validator from, the shared cache editors bound.
+    let schema = SimplifiedSchema::try_from(text.as_str()).map_err(|e| TemplateError::schema(path, e))?
+        .with_private_validator_cache();
     schema.to_json_schema().map_err(|e| TemplateError::schema(path, e))?;
     Ok(schema)
 }

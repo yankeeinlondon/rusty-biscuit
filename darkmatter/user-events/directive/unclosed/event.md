@@ -1,85 +1,38 @@
 ---
-title: 'Unclosed Directive{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Unclosed Directive{{ err.detail.directive ? ": ::" + err.detail.directive : err.detail.name ? ": " + err.detail.name : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(unterminated_block, unclosed; required) -> the failure, as a token a lifecycle handler can match
+        directive: enum(block, shell-block) -> the region directive left open
+        opening: string -> the opening line as written
+        property: string -> the event template's field that holds the region
+        name: string -> the event template's directive left open
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: directive/unclosed
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: guide.md
+        line: 12
     detail:
-        reason: Directive failed its unclosed check.
+        reason: unterminated_block
+        directive: block
+        opening: '::block when="draft"'
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'unterminated_block'"
+The region opened by `{{ err.detail.opening }}` is never closed, so the document ends inside it. Add `::end-block` where the {{ err.detail.directive == 'shell-block' ? "shell block" : "block" }} should end.
+::end-block
 
-Correct the directive at the indicated position and check its options and closing marker.
+::block when="err.detail.reason == 'unclosed'"
+The `{{ err.detail.name }}` region in this event template's `{{ err.detail.property }}` is never closed. Add its closing directive (`::end-block` or `::end-map`) where the region should end.
+::end-block
+
+::code {{ err.location }}

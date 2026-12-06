@@ -1188,7 +1188,7 @@ fn expression_diagnostics(
                         format!("malformed expression: {}", error.message),
                     );
                     out.push(document_events::attach(ctx, found, "expression/malformed", serde_json::json!({
-                        "reason": error.message, "expression": expression, "property": value.entry.pointer,
+                        "reason": "parse", "parser_message": error.message, "expression": expression, "property": value.entry.pointer,
                     })));
                 }
             }
@@ -1234,9 +1234,7 @@ fn expression_diagnostics(
                             range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNKNOWN_FUNCTION,
                             crate::overlay::expressions::unknown_function_message(&name),
                         );
-                        out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
-                            "reason": "the function catalog does not declare this function", "name": name, "what": "function",
-                        })));
+                        out.push(document_events::unknown_function(ctx, found, &name));
                     }
                 }
                 let Some(known_roots) = &known_roots else {
@@ -1247,9 +1245,7 @@ fn expression_diagnostics(
                     let doc_span = value.project(span).unwrap_or_else(|| value.expression_span());
                     if let Some(range) = ctx.source_map.byte_range_to_lsp(doc_span) {
                         let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNAVAILABLE_GLOBAL, message.to_string());
-                        out.push(document_events::attach(ctx, found, "expression/not-allowed", serde_json::json!({
-                            "reason": message.to_string(), "name": message.path,
-                        })));
+                        out.push(document_events::unavailable_global(ctx, found, message));
                     }
                 }
                 let findings = known_roots.findings(
@@ -1366,17 +1362,13 @@ fn stack_expression_diagnostics<'a>(
             if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
                 let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER,
                     code::EXPRESSION_UNKNOWN_FUNCTION, crate::overlay::expressions::unknown_function_message(&name));
-                out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
-                    "reason": "the function catalog does not declare this function", "name": name, "what": "function",
-                })));
+                out.push(document_events::unknown_function(ctx, found, &name));
             }
         }
         for (span, message) in crate::overlay::expressions::unavailable_global_findings(&parsed, view) {
             if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
                 let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::EXPRESSION_UNAVAILABLE_GLOBAL, message.to_string());
-                out.push(document_events::attach(ctx, found, "expression/not-allowed", serde_json::json!({
-                    "reason": message.to_string(), "name": message.path,
-                })));
+                out.push(document_events::unavailable_global(ctx, found, message));
             }
         }
         let quote = ctx
@@ -1441,15 +1433,16 @@ fn error_code_diagnostics<'a>(
             }
             let known: Vec<String> = codes.iter().map(|(known, _)| known.to_string()).collect();
             let what = if codes.is_closed() { "an error code this host registers" } else { "a Darkmatter list error code" };
-            let message = match darkmatter::catalog::suggest_strings(&known, &code, 1).first() {
+            let near = darkmatter::catalog::suggest_strings(&known, &code, 1).first().cloned();
+            let message = match &near {
                 Some(near) => format!("`{code}` is not {what}; did you mean `{near}`?"),
                 None => format!("`{code}` is not {what}, so the comparison never holds"),
             };
             if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
                 let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
-                out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
-                    "reason": "the selected host does not publish this error code", "name": code, "what": "error-code",
-                })));
+                let mut detail = serde_json::json!({"reason": "unknown_error_code", "name": code, "host_registered": codes.is_closed()});
+                if let Some(near) = near { detail["suggestion"] = near.into(); }
+                out.push(document_events::attach(ctx, found, "expression/unknown", detail));
             }
         }
         let outer = error_codes::guard_codes(ast, expression.index);
@@ -1467,7 +1460,7 @@ fn error_code_diagnostics<'a>(
                 if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(field.span.clone())) {
                     let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNDECLARED_MEMBER, message);
                     out.push(document_events::attach(ctx, found, "expression/unknown", serde_json::json!({
-                        "reason": "the event schema does not declare this member", "name": spelling, "what": "member",
+                        "reason": "undeclared_event_member", "name": spelling,
                     })));
                 }
                 break;
@@ -1799,15 +1792,19 @@ fn style_diagnostics(ctx: &DocumentContext, ast: &FrontmatterAst, out: &mut Vec<
             // error — do not flag it.
             StyleWarningKind::KnownButInactive { .. } => continue,
         };
-        let classification = match warning.kind {
-            StyleWarningKind::UnknownKey => "style/unknown",
-            StyleWarningKind::Deprecated { .. } => "style/deprecated",
+        let (classification, mut detail) = match &warning.kind {
+            StyleWarningKind::UnknownKey => ("style/unknown", serde_json::json!({"reason": "unknown_key"})),
+            StyleWarningKind::Deprecated { replacement } => ("style/deprecated",
+                serde_json::json!({"reason": "deprecated_key", "suggestions": [replacement]})),
             StyleWarningKind::KnownButInactive { .. } => continue,
         };
-        let found = diagnostic(range, DiagnosticSeverity::WARNING, source::STYLE, code_value, message.clone());
-        out.push(document_events::attach(ctx, found, classification, serde_json::json!({
-            "reason": message, "property": warning.path,
-        })));
+        detail["property"] = warning.path.clone().into();
+        detail["via"] = "frontmatter".into();
+        if let (StyleWarningKind::UnknownKey, Some(suggestion)) = (&warning.kind, &warning.suggestion) {
+            detail["suggestions"] = serde_json::json!([suggestion]);
+        }
+        let found = diagnostic(range, DiagnosticSeverity::WARNING, source::STYLE, code_value, message);
+        out.push(document_events::attach(ctx, found, classification, detail));
     }
 }
 

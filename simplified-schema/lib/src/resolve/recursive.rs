@@ -339,6 +339,7 @@ impl ImportEngine<'_> {
                     "the recursive named type `{}` is a list of itself at its top level",
                     key.name
                 ),
+                cause: None,
             });
         }
         let body = self.reached[key]
@@ -472,6 +473,7 @@ impl ImportEngine<'_> {
             (DefinitionOuter::Array, _) => Err(SchemaError::Convert {
                 property: site.path.to_string(),
                 message: format!("cannot apply `[]` to the already-array named type `{}`", target.name),
+                cause: None,
             }),
             (DefinitionOuter::Union, Some(arm)) => Err(SchemaError::UnionReference {
                 name: target.name.clone(),
@@ -983,6 +985,7 @@ fn apply_reference_postfix(
                     "`alphanumeric` options are not valid on the named type `{name}@{authored}`, \
                      which is not `alphanumeric`"
                 ),
+                cause: None,
             });
         }
         if is_array && let Some(first) = constraints.first() {
@@ -994,6 +997,7 @@ fn apply_reference_postfix(
                      constraints after `[]` apply to the list",
                     first.keyword()
                 ),
+                cause: None,
             });
         }
         if let Some(span) = constraints
@@ -1023,6 +1027,7 @@ fn apply_reference_postfix(
                 return Err(SchemaError::Convert {
                     property: name.to_string(),
                     message: format!("cannot apply `[]` to the already-array named type `{name}@{authored}`"),
+                    cause: None,
                 });
             }
             (inherited_value, merge_constraints(Vec::new(), use_site, &merge_site)?)

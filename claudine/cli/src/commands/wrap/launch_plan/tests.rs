@@ -1035,7 +1035,8 @@ fn system_prompt_replay_keeps_the_composition_diagnostic() {
 
     let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
     assert_eq!(event.facts().classification.as_str(), "directive/malformed");
-    assert!(event.facts().detail()["reason"].as_str().unwrap().contains("the authored prompt"));
+    assert_eq!(event.facts().detail()["reason"], "ast_parse");
+    assert!(event.facts().detail()["parser_message"].as_str().unwrap().contains("the authored prompt"));
     let handler = claudine::composition::LifecycleErrorInfo::from_error_or_action("harness_launch", &error);
     assert!(std::sync::Arc::ptr_eq(&handler.event.finished().unwrap(), &event));
 }

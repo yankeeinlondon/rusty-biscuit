@@ -584,7 +584,7 @@ When no home directory can be found for the process, there is no user file
 to read. Every command still runs with the
 user defaults and reports one `dm.config.missing` warning saying that no home
 directory is available. Nothing is created or ever written there: `md init` fails with
-`system/file/not-writable`, and an "always allow" approval applies to the current
+`config/invalid-value` (`detail.reason: no_home_directory`), and an "always allow" approval applies to the current
 run only.
 
 A user or repository file that does not load stops each command that reads the
@@ -595,6 +595,24 @@ file, line, and column. A command that reads no configuration still runs.
 ```text
 $ md compose doc.md
 Error: /home/me/.darkmatter.yaml:2:1 at `/not-a-setting`: `not-a-setting` is not a configuration setting
+```
+
+In the `--output json` record, the configuration file is the event's
+`location`; `detail` has no `file` field.
+`detail.reason` is a token naming the problem (`unknown_setting`,
+`schema_violation`, `yaml_syntax`, `target_missing`, …), `detail.revision`
+says which copy failed (`user`, `repository_head`, or
+`repository_worktree`), `detail.property` is the setting's JSON pointer, and
+`detail.name` names an unknown setting. A `permissions` reference that fails adds `detail.reference` (as written)
+and `detail.target` (the file it resolved to). A parser's or validator's own
+words are quoted in `detail.parser_message` or `detail.validator_message`:
+
+```json
+{
+  "code": "config/invalid-value",
+  "location": { "file": "/home/me/.darkmatter.yaml", "line": 2, "column": 1 },
+  "detail": { "reason": "unknown_setting", "revision": "user", "property": "/not-a-setting", "name": "not-a-setting" }
+}
 ```
 
 Claudine reads the same file once at startup, before any hook, agent,

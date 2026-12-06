@@ -324,8 +324,8 @@ sequence:
     let stderr = run.stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(
         stderr.contains(
-            "`current.claudine_pidd` is not a member of the reserved `current` root: `current` holds the `ctx` \
-             variables by name, plus any members the selected host adds"
+            "`current.claudine_pidd` is not a member of the reserved `current` root, so it can never resolve. \
+             `current` holds the `ctx` variables by name, plus any members the selected host adds"
         ),
         "stderr:\n{}",
         run.stderr

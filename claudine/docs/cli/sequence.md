@@ -748,7 +748,8 @@ What the check does:
   previews read the refused values, so they are `not checked`.
   With two or more remaining problems, the JSON event's
   `detail.validation_problems` gives each one's code, property pointer,
-  and available constraint and location. For example, `count: abc` and
+  `reason` token (`type_mismatch`, `constraint_violation`,
+  `missing_required`, …), and available constraint and location. For example, `count: abc` and
   `limit: 0` under a schema that requires a numeric count and sets a minimum
   limit of 1 appear together in validator order. The event's primary code
   still comes from the first reported problem.
@@ -1361,14 +1362,21 @@ What the check does:
   ```text
   doc.md
     ■ Error (config/invalid-value)
-    ┃ ~/.darkmatter.yaml:2:12 at `/permissions/network`: "aswk" is not
-    ┃ one of "allow", "ask" or "deny"
+    ┃ The value at `/permissions/network` does not match the configuration
+    ┃ schema. The validator reported: `"aswk" is not one of "allow", "ask" or
+    ┃ "deny"`.
+    ┃
+    ┃ This is a dry run: a real run refuses every read and command that needs
+    ┃ the permission.
     ┃
     ┃ ~/.darkmatter.yaml:2:12
-    ┃
-    ┃ hint: fix the setting; a real run refuses every read and command that needs
-    ┃ the permission
   ```
+
+  In `--json`, that entry's `detail.reason` is `schema_violation`,
+  `detail.property` is `/permissions/network`, and `detail.real_run` is
+  `refuses_permission` (`refuses_file` when a real run refuses the whole
+  configuration before it starts). A real run reports the same code and
+  reason without `real_run`.
 - No configuration, cache, or other file is created, and nothing is
   migrated.
 

@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -22,15 +22,14 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "[ROOT]/work/doc.md:3:1: Remote fetch of http://127.0.0.1:9/child.md was not made: remote read of host '127.0.0.1' needs approval: `permissions.network` is `ask`, and a composition does not ask; allow the host for this run (`--allow host=127.0.0.1`) or set `permissions.network: allow`",
+        "reason": "remote_needs_approval",
         "reference": "http://127.0.0.1:9/child.md",
         "host": "127.0.0.1",
         "permission": "network",
-        "certain": true,
-        "hint": "allow the host for this run (`--allow host=127.0.0.1`), or set `permissions.network: allow`"
+        "certain": true
       },
       "title": "Approval Required for Transclusion: http://127.0.0.1:9/child.md",
-      "message": "[ROOT]/work/doc.md:3:1: Remote fetch of http://127.0.0.1:9/child.md was not made: remote read of host '127.0.0.1' needs approval: \\`permissions.network\\` is \\`ask\\`, and a composition does not ask; allow the host for this run (\\`--allow host=127.0.0.1\\`) or set \\`permissions.network: allow\\`\n\nCheck the reference and inclusion options at the indicated source."
+      "message": "`http://127.0.0.1:9/child.md` was not fetched.\n\nThe host `127.0.0.1` needs an approval, because `permissions.network` is `ask`, and nothing could ask for it. Allow it for this run with `--allow host=127.0.0.1`, or set `permissions.network: allow`."
     }
   ],
   "counts": {

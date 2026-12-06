@@ -213,12 +213,12 @@ macro_rules! refused_fills {
 }
 
 refused_fills! {
-    a_set_array_is_refused_before_the_shape_approved_shell_runs: "", "[SECRET]" => "is an array or object",
-    a_set_null_is_refused_before_the_shape_approved_shell_runs: "", "null" => "reads 'word', which is missing",
+    a_set_array_is_refused_before_the_shape_approved_shell_runs: "", "[SECRET]" => "fills `word` with a list or a mapping",
+    a_set_null_is_refused_before_the_shape_approved_shell_runs: "", "null" => "reads `word`, which has no value",
     // The document's own schema types the placeholder, as it does for a body
     // `::shell` and under Claudine.
     a_value_the_document_schema_rejects_is_refused_before_the_shell_runs:
-        "$schema:\n  word: \"string(min(8))\"\n", "SECRET" => "does not satisfy its declared type",
+        "$schema:\n  word: \"string(min(8))\"\n", "SECRET" => "is not the declared type `string(min(8))`",
 }
 
 // ── A guarded command (Claudine's `guarded-shell-*` traces) ──────────────
@@ -259,7 +259,7 @@ fn a_guarded_lifecycle_shell_with_a_null_value_passes_preflight_and_never_runs()
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
-    assert!(!ran.names("which is missing"), "{}", ran.stderr);
+    assert!(!ran.names("which has no value"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["composed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "the unselected command never runs");
     assert!(ran.stdout.contains("body"), "{}", ran.stdout);
@@ -278,7 +278,7 @@ fn an_unguarded_lifecycle_shell_with_a_null_value_is_refused_at_preflight() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("reads 'note', which is missing"), "{}", ran.stderr);
+    assert!(ran.names("reads `note`, which has no value"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty());
 }
@@ -294,7 +294,7 @@ fn a_guarded_value_a_set_cleared_fails_the_reached_shell_before_it_runs() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("reads 'note', which is missing"), "{}", ran.stderr);
+    assert!(ran.names("reads `note`, which has no value"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["composed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "nothing launched");
     assert!(!ran.stdout.contains("body"), "{}", ran.stdout);

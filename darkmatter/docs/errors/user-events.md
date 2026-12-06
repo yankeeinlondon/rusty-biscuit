@@ -99,7 +99,9 @@ collection; host frames retain their property path. `EventRelated` pairs a
 location with a note. Excerpts, byte spans, and internal identity stay outside
 the serialized record. Reference events retain their typed target and search
 candidates in `detail.reference_details`; these fields remain available in
-machine reports as well as human entries.
+machine reports as well as human entries. `parameters/missing-file` and
+`parameters/malformed-path` have no `reference_details`: the reference as
+written is `detail.reference` and the failure class is `detail.failure`.
 
 `detail` holds facts, never sentences. A producer supplies a name, a count, a
 type, or a reason token such as `action_placement`; the code's template turns
@@ -109,6 +111,79 @@ fact too, under a name that says what it is. Templates whose family has not
 been rewritten yet still receive producer-written `hint`, `notes`,
 `explanation`, or prose `reason` fields; those fields are being removed family
 by family, so do not add new ones or build handlers on them.
+
+These families are rewritten: `lifecycle/not-allowed`, `parameters/*`,
+`schema/*`, `list/*`, `frontmatter/malformed`, `config/*`, and
+`integration/*`. On them `detail.reason` is always a snake_case token that
+names what went wrong, the template's `detail` declaration lists every token
+it accepts, and the only free text is outside text quoted under
+`parser_message`, `validator_message`, or `os_error` (and, on a few Claudine
+configuration refusals that have no typed cause yet, `description`). A
+handler matches the token:
+
+```yaml
+failure:
+    - when: "err.code == 'parameters/unknown' && err.detail.reason == 'near_miss_key'"
+      warn: "Did you mean {{ err.detail.suggestions[0] }}?"
+    - when: "err.code == 'frontmatter/malformed' && err.detail.reason == 'yaml_syntax'"
+      warn: "The YAML parser reported: {{ err.detail.parser_message }}"
+    - when: "err.code == 'integration/missing-file' && err.detail.reason == 'manifest_missing'"
+      warn: "Host registration {{ err.detail.reference }} names no manifest file."
+```
+
+The expression families follow the same rule: `expression/*` (including
+`expression/arguments/*`), `interpolate/not-allowed`,
+`interpolate/undefined-untyped`, `condition/undefined-untyped`, and
+`collection/*`. Except on the two `undefined-untyped` codes, which describe
+one kind of read and carry no reason, `detail.reason`
+names the kind of failure (`unknown_function`, `arity`, `parse`,
+`context_not_captured`, `untyped_source`, …) and the operands are typed:
+
+| Fact | Meaning |
+| --- | --- |
+| `name` | the function, operator, variable, or path as written |
+| `suggestion` | the nearest known name, present only when one is close |
+| `signatures` | every signature of the called function |
+| `argument_count`, `minimum`, `maximum` | arguments supplied and the accepted bounds; `maximum` is absent when a signature takes any number |
+| `arguments[]` | per argument: `parameter`, 1-based `position`, `expected_type`, `actual_type` |
+| `expression`, `property`, `via`, `list` | where the expression was written; `list` holds the list `key`, `row`, and `id` of a list template |
+| `limit`, `used`, `requested`, `limit_kind` | the counters of an exhausted collection allowance |
+
+The only free text is quoted under `parser_message` (the expression parser),
+`os_error`, or `description` (a function's or callback rule's own wording
+when it has no typed cause). An unknown function shows different remedies
+per app: under `md` it explains that host-added functions exist only when that
+host composes the document; under `claudine` it points to reinstalling the
+host registration.
+
+```yaml
+failure:
+    - when: "err.code == 'expression/unknown' && err.detail.reason == 'unknown_function'"
+      warn: "{{ err.detail.name }} is not a function{{ err.detail.suggestion ? '; try ' + err.detail.suggestion : '' }}"
+    - when: "err.code == 'expression/arguments/missing'"
+      warn: "{{ err.detail.name }} needs at least {{ err.detail.minimum }} arguments"
+```
+
+The document families follow it too: `data/*`, `directive/*`,
+`code-block/unknown`, `heading/*`, `style/*`, and `body/empty`. Their
+`detail.reason` names the variant (`header_names`, `unterminated_block`,
+`skipped_level`, `deprecated_key`, `excluded_blocks`, …) and the operands are
+typed: the directive, option, and value as written, heading levels, the style
+key and its replacement, or the conditions that left every block out. The
+only free text is a parser's or validator's own words, quoted under
+`parser_error`, `parser_message`, or `validator_message`. The tokens of
+`data/*` are listed in [Loading Data](../topics/loading-data.md#handling-a-data-failure),
+those of `style/*` in [Style input errors](../cli/data-contracts.md#style-input-errors),
+and those of `body/empty` in
+[Finding codes for checks that keep going](../cli/data-contracts.md#finding-codes-for-checks-that-keep-going).
+
+```yaml
+failure:
+    - when: "err.code == 'directive/unclosed' && err.detail.reason == 'unterminated_block'"
+      warn: "Close {{ err.detail.opening }} with ::end-block."
+    - when: "err.code == 'body/empty' && err.detail.reason == 'excluded_blocks'"
+      warn: "Every block was left out; {{ err.detail.blocks[0].condition }} was false."
+```
 
 `UserEventCause::from(event)` retains the immediate cause's own classification,
 facts, and finished text. Its shape cannot contain another cause. Set
@@ -522,7 +597,9 @@ lifecycle event instead.
 The excerpt is cut from the source captured when the problem was found, so
 rendering never opens a file. It has no line numbers; every line of the site
 is marked, and the location link above it is the only place a line number
-appears. Context stays inside the authored region: a frontmatter site shows
+appears. When the event's location (or a related location in the same site)
+has a column, the link names it too, as `file:line:column` (for example
+`task.md:3:7`); otherwise it is `file:line`. Context stays inside the authored region: a frontmatter site shows
 the `---` fences, a body site never shows frontmatter, and blank lines at the
 edges are dropped. When nothing was captured for the target (a value supplied
 from outside the document, a missing cause or related index), the placement
@@ -704,7 +781,9 @@ handler can run. A classification prefix (`ClassificationPrefix`) on
 A host can add a published supporting note to a captured diagnostic with
 `Diagnostic::with_note`. The resulting entry keeps its original observation
 time, classification, cause and terminal delivery identity, and includes the
-new context in `detail.notes`. `with_display_note` adds presentation evidence
+new context in `detail.notes` when the code's template declares `notes`; the
+rewritten families above declare none, so their events carry no notes.
+`with_display_note` adds presentation evidence
 for human entries only. Neither operation re-reads the source document. A
 note is evidence, such as a neutral label or quoted outside text; an
 explanation or a remedy belongs in the code's template, never in a note.
@@ -746,8 +825,15 @@ anchors, and the ordered candidate paths with their provenance and outcome.
 When two or more validation problems contribute to a verdict,
 `detail.validation_problems` lists them in validator order after the host
 removes duplicates already reported elsewhere. Each item gives its own
-`code`, JSON Pointer `property`, and `reason`. Read `schema_path` and fields
-such as `minimum` when the validator established a constraint. `location`
+`code`, JSON Pointer `property`, and a `reason` token naming the kind of
+problem: `missing_required`, `type_mismatch`, `constraint_violation`,
+`kind_check`, `unknown_key`, `near_miss_key`, `removed_key`,
+`invalid_file_reference`, or `default_preparation_failed`. Read `schema_path`
+and fields such as `minimum`, `pattern`, `missing_key`, `suggestions`, or
+`replacement` when the validator established them; where no typed field
+fits, `validator_message` quotes the validator's own wording. An item has no
+`hint` or `message`: the template writes one sentence per item from these
+facts. `location`
 points to the item's own source. When established, `via` identifies the
 supply operation and `origin` identifies who supplied the value. A
 caller-supplied value has no authored line in the document. Where the report

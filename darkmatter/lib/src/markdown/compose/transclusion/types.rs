@@ -147,6 +147,27 @@ impl Default for BlockOptions {
     }
 }
 
+/// Why a `set=<value>` assignment's value is not an object of properties.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AssignmentProblem {
+    /// The value does not parse as JSON5; `parser_message` is the parser's own words.
+    NotJson5 {
+        #[allow(missing_docs)]
+        parser_message: String,
+    },
+    /// The value parses, but not as an object.
+    NotAnObject,
+}
+
+impl std::fmt::Display for AssignmentProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotJson5 { parser_message } => write!(f, "failed to parse as JSON5: {parser_message}"),
+            Self::NotAnObject => f.write_str("expected JSON5 object"),
+        }
+    }
+}
+
 /// A parser-recorded set-override error whose severity is resolved later.
 ///
 /// Captured by the directive parser when a `set=<value>` RHS is not
@@ -160,8 +181,8 @@ pub enum DeferredSetError {
     InvalidAssignment {
         /// Raw RHS as seen on the directive line (with any stripped quotes re-wrapped).
         raw: String,
-        /// Human-readable reason (e.g., "expected JSON5 object").
-        reason: String,
+        /// Why the value is not an object of properties.
+        reason: AssignmentProblem,
         /// 1-based directive line number.
         line: usize,
     },
@@ -692,7 +713,7 @@ pub enum TransclusionError {
         ctx: Box<SourceContext>,
         line: usize,
         raw: String,
-        reason: String,
+        reason: AssignmentProblem,
     },
 
     #[error(
@@ -775,7 +796,7 @@ fn edit_or(construct: Option<crate::findings::AuthoredConstruct>, fallback: &str
 
 /// Whether `path` was read and is not UTF-8, the files `::code` refuses. An
 /// unreadable file is not proven binary.
-fn is_binary(path: &std::path::Path) -> bool {
+pub(crate) fn is_binary(path: &std::path::Path) -> bool {
     std::fs::read(path).is_ok_and(|bytes| std::str::from_utf8(&bytes).is_err())
 }
 
@@ -1265,7 +1286,7 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                         "<dim>Value:</dim> <red>{}</red>",
                         Prose::escape_text(raw)
                     )),
-                    Prose::new(format!("<dim>Error:</dim> {}", Prose::escape_text_outside_code_spans(reason))),
+                    Prose::new(format!("<dim>Error:</dim> {}", Prose::escape_text_outside_code_spans(&reason.to_string()))),
                 ];
 
                 StatusBlock::new(StatusState::Error)

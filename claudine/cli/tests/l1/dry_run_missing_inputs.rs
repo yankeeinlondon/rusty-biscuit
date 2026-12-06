@@ -68,7 +68,7 @@ fn assert_both_findings(run: &Run, remedy: &str) {
     assert_eq!(run.code, Some(2), "stderr:\n{}", run.stderr);
     assert_eq!(report.matches("`topic` (string) is required and has no value").count(), 1, "{report}");
     assert!(report.contains(remedy), "{report}");
-    assert!(report.contains("transclude/missing-file") && report.contains("::file ./gone.md") && report.contains("file not found"), "{report}");
+    assert!(report.contains("transclude/missing-file") && report.contains("No file exists at `./gone.md`, which `::file` names."), "{report}");
 }
 
 /// Direct compose: a required `topic` with no value and a broken `::file`

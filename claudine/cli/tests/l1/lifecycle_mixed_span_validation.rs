@@ -73,7 +73,8 @@ fn conditional(indent: &str, branch: &str, text: &str) -> String {
 
 /// Either boundary may report the span first: the launch's passive schema
 /// verdict names the operand by JSON pointer (`/failure/0/else/0/info`), the
-/// lifecycle parser by its lifecycle path (`failure[0].else[0].info.text`).
+/// lifecycle parser by the action's lifecycle path (`failure[0].else[0].info`;
+/// callers pass the long-form operand, `failure[0].else[0].info.text`).
 fn assert_rejected(run: &Run, path: &str) {
     assert_ne!(run.code, Some(0), "{}", run.output);
     assert_eq!(run.launches, 0, "the provider must not launch\n{}", run.output);
@@ -82,7 +83,9 @@ fn assert_rejected(run: &Run, path: &str) {
         "/{}",
         path.trim_end_matches(".text").replace('[', ".").replace(']', "").replace('.', "/")
     );
-    let by_parser = collapsed.contains("invalid lifecycle action") && collapsed.contains(&format!("`{path}`"));
+    let action = path.trim_end_matches(".text");
+    let by_parser = collapsed.contains(&format!("Malformed Expression: {action} (expression/malformed)"))
+        && collapsed.contains(&format!("action at `{action}` holds an expression that is not valid syntax"));
     let by_schema = collapsed.contains("malformed template") && collapsed.contains(&format!("property: {pointer}"));
     assert!(by_parser || by_schema, "neither `{path}` nor `{pointer}` was rejected: {collapsed}");
 }

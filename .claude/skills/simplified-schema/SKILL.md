@@ -263,12 +263,23 @@ consumers can distinguish equivalent verdicts from stronger rules.
 `UnavailableCheck { problems }` (a check this build or an in-memory schema
 cannot run, such as a file check without a file context), and
 `Unprepared { error }` (the schema itself cannot be prepared).
+`SimplifiedSchema` prepares through `SHARED_VALIDATOR_CACHE`
+(`DEFAULT_CACHE_SIZE` 64); a schema compiled into a program for the process's
+life calls `with_private_validator_cache()` so it never occupies or evicts
+host document entries (Darkmatter's user-event templates,
+`user_events/template/schema.rs::compile`). Clones keep the flag.
 
 A definition rejected inside a schema document (standalone payload, `types`
 table, Markdown frontmatter `$schema`, or an imported named-type file) is
-`SchemaError::SchemaDocument { path, message, source, span }`: `source` is the
-grammar's typed error unchanged, `span` a byte range in the exact supplied
-text. Referenced `$schema` file classification (`classify_yaml_schema_text`,
+`SchemaError::SchemaDocument { path, message, source, span, parser_message }`:
+`source` is the grammar's typed error unchanged, `span` a byte range in the
+exact supplied text, and `parser_message` the JSON/YAML parser's own words
+when the text does not parse (`None` for every other rejection; hosts quote
+it as `schema/malformed`'s `detail.parser_message`).
+`SchemaError::Convert { property, message, cause }` carries
+`cause: Option<ConvertCause>`; `ConvertCause::FunctionType` marks a
+description-only `function` type in a value position (`simplified/convert.rs`),
+which Darkmatter sends as `cause: function_type`. Referenced `$schema` file classification (`classify_yaml_schema_text`,
 `classify_json_schema_text`), envelope admission (`envelope.rs`), and the
 ownership line with Darkmatter's `KindRegistry` are in
 [schema-documents.md](schema-documents.md).

@@ -35,8 +35,7 @@ pub(crate) const URL_FETCH_REMEDY: &str = "verify the URL is reachable and that 
 pub(crate) const FENCE_MISMATCH_REMEDY: &str = "use exactly three dashes (`---`) for Markdown frontmatter fences";
 pub(crate) const FRONTMATTER_PARSE_REMEDY: &str = "check the YAML between the leading `---` markers for syntax errors";
 pub(crate) const FRONTMATTER_MERGE_REMEDY: &str = "review the frontmatter merge strategy for conflicting keys";
-pub(crate) const FRONTMATTER_TEXT_EDIT_REMEDY: &str =
-    "edit the frontmatter text by hand; the reason names the edit that could not be placed safely";
+pub(crate) const FRONTMATTER_TEXT_EDIT_REMEDY: &str = "edit the frontmatter text by hand";
 pub(crate) const THEME_LOAD_REMEDY: &str = "use `md --list-themes` to see available theme names";
 pub(crate) const AST_PARSE_REMEDY: &str = "the document is not well-formed GFM markdown — check the reported location";
 pub(crate) const INVALID_LINE_RANGE_REMEDY: &str = "line ranges are 1-based and must satisfy `start <= end` within the file";

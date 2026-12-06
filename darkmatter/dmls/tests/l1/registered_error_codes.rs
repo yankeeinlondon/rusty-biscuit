@@ -7,8 +7,8 @@ use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of}
 use crate::common::{LspFixture, LspWorkspace};
 use crate::union_item_editor::{Document, position, request};
 
-const UNKNOWN_CODE: &str = "error-code";
-const UNDECLARED: &str = "member";
+const UNKNOWN_CODE: &str = "unknown_error_code";
+const UNDECLARED: &str = "undeclared_event_member";
 
 /// A `failure` handler guarded by `{GUARD}` whose action reads `{READ}`.
 const HANDLER: &str = "---\nagent: claude\nfailure:\n  - when: \"{GUARD}\"\n    then:\n      - append_line: [events.log, \"{{ {READ} }}\"]\n---\n\nBody\n";
@@ -55,7 +55,7 @@ fn handler(guard: &str, read: &str) -> String {
 fn ranges(diagnostics: &[Value], code: &str) -> Vec<(Value, Value)> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["data"]["user_event"]["detail"]["what"].as_str() == Some(code))
+        .filter(|diagnostic| diagnostic["data"]["user_event"]["detail"]["reason"].as_str() == Some(code))
         .map(|diagnostic| (diagnostic["range"]["start"].clone(), diagnostic["range"]["end"].clone()))
         .collect()
 }
@@ -354,11 +354,12 @@ fn the_shared_list_codes_are_known_beside_the_hosts_own() {
     assert!(labels.iter().any(|label| label == "list/missing"), "{labels:?}");
     assert!(ranges(&clean, UNKNOWN_CODE).is_empty(), "{clean:#?}");
     assert_eq!(ranges(&diagnostics, UNKNOWN_CODE), [range_of(&text, "list/missin")], "{diagnostics:#?}");
-    let unknown = diagnostics.iter().find(|diagnostic| diagnostic["data"]["user_event"]["detail"]["what"] == UNKNOWN_CODE).unwrap();
+    let unknown = diagnostics.iter().find(|diagnostic| diagnostic["data"]["user_event"]["detail"]["reason"] == UNKNOWN_CODE).unwrap();
     assert_eq!(unknown["data"]["user_event"]["code"], "expression/unknown");
-    assert_eq!(unknown["data"]["user_event"]["detail"]["what"], "error-code");
+    assert!(unknown["data"]["user_event"]["detail"]["host_registered"].is_boolean());
     assert_eq!(unknown["data"]["user_event"]["detail"]["name"], "list/missin");
     assert_eq!(unknown["data"]["user_event"]["detail"]["certain"], false);
+    crate::common::assert_claimed("dmls.expression_events", unknown);
 }
 
 #[test]
@@ -426,7 +427,7 @@ mod nested_event_fields {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);
         let members = ["reason", "construct", "reference", "failure", "base", "resolved", "searched", "suggestions"];
-        let guard = "err.code == 'link/missing-file' && err.cause.code == 'image/missing-file'";
+        let guard = "err.code == 'shell/failed' && err.cause.code == 'internal/bug'";
         check_fields(&mut session, "nested-reference.md", guard, "err.detail.reference_details", &members);
         check_fields(&mut session, "nested-cause-reference.md", guard, "err.cause.detail.reference_details", &members);
         session.lsp.shutdown();
@@ -436,12 +437,12 @@ mod nested_event_fields {
     fn nested_document_evidence_and_slot_grant_members_are_declared() {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);
-        let guard = "err.code == 'data/malformed'";
-        check_fields(&mut session, "data-location.md", guard, "err.detail.data_location",
+        // Each nested object is declared only on the codes whose producers send it.
+        check_fields(&mut session, "data-location.md", "err.code == 'data/malformed'", "err.detail.data_location",
             &["file", "pointer", "line", "column", "byte_offset"]);
-        check_fields(&mut session, "default-location.md", guard, "err.detail.schema_default",
+        check_fields(&mut session, "default-location.md", "err.code == 'parameters/invalid-type'", "err.detail.schema_default",
             &["path", "schema_location", "schema_file"]);
-        check_fields(&mut session, "read-grant.md", guard, "err.detail.grants_needed[0]",
+        check_fields(&mut session, "read-grant.md", "err.code == 'schema/not-approved'", "err.detail.grants_needed[0]",
             &["kind", "target", "scope"]);
         session.lsp.shutdown();
     }
@@ -503,7 +504,7 @@ mod nested_event_fields {
     fn literal_bracket_members_are_typed_and_computed_object_keys_stay_open() {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);
-        let guard = "err.code == 'link/missing-file'";
+        let guard = "err.code == 'shell/failed'";
         let text = handler(guard, "err['detail']['reference_details']['searched'] == null && err.detail.reference_details['quoted_typo'] == null && err.detail[env.KEY].permitted_anywhere == null");
         let (document, diagnostics) = session.open("bracket-members.md", &text);
         assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&text, "'quoted_typo'")], "{diagnostics:#?}");
@@ -529,7 +530,7 @@ mod nested_event_fields {
         let mut session = Session::start(&workspace);
         check_fields(&mut session, "aggregate-facts.md", "err.code == 'parameters/invalid-type'",
             "err.detail.validation_problems[0]",
-            &["code", "property", "reason", "schema_path", "via", "origin", "location", "hint", "arm_index",
+            &["code", "property", "reason", "schema_path", "via", "origin", "location", "description", "validator_message", "replacement", "arm_index",
                 "offending_properties", "suggestions", "reference", "failure", "minimum_items", "minimum", "pattern",
                 "missing_key", "union_type_mismatch", "union_rules", "schema_default"]);
         check_fields(&mut session, "aggregate-location.md", "err.code == 'parameters/invalid-type'",
@@ -555,7 +556,7 @@ mod nested_event_fields {
         let start = position(&guarded, start);
         assert_eq!(found[0]["range"]["start"], start, "{found:#?}");
         assert_eq!(found[0]["range"]["end"], end, "{found:#?}");
-        assert_eq!(found[0]["data"]["user_event"]["detail"]["actual_type"], "number");
+        assert_eq!(found[0]["data"]["user_event"]["detail"]["arguments"][0]["actual_type"], "number", "{found:#?}");
         session.lsp.shutdown();
     }
 
@@ -564,7 +565,7 @@ mod nested_event_fields {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);
         let field = "err.detail.reference_details.searched";
-        let text = handler("err.code == 'link/missing-file'", field);
+        let text = handler("err.code == 'shell/failed'", field);
         let (document, diagnostics) = session.open("nested-hover.md", &text);
         assert!(ranges(&diagnostics, UNDECLARED).is_empty(), "{diagnostics:#?}");
         let offset = text.find("searched").unwrap();

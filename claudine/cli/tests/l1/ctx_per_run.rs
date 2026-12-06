@@ -816,8 +816,8 @@ fn a_transclusion_cycle_during_ctx_collection_is_the_cycle_error() {
     assert_eq!(real.code, Some(1), "{}", real.output);
     // The chain's paths wrap with the terminal; compare without layout.
     let collapsed: String = real.output.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
-    assert!(collapsed.contains("(transclude/cycle)") && collapsed.contains("Transclusioncycledetected"), "{}", real.output);
-    for name in ["a.md:1", "b.md:1"] {
+    assert!(collapsed.contains("(transclude/cycle)") && collapsed.contains("CircularTransclusion"), "{}", real.output);
+    for name in ["`a.md`", "`b.md`"] {
         assert!(collapsed.contains(name), "`{name}`\n{}", real.output);
     }
 
@@ -827,11 +827,13 @@ fn a_transclusion_cycle_during_ctx_collection_is_the_cycle_error() {
     let diagnostics = report["diagnostics"].as_array().expect("diagnostics");
     assert_eq!(diagnostics.len(), 1, "{report:#}");
     assert_eq!(diagnostics[0]["code"], "transclude/cycle", "{report:#}");
-    let message = diagnostics[0]["message"].as_str().unwrap_or_default().replace('\\', "/");
-    assert!(message.contains("cycle detected"), "{message}");
-    for name in ["/a.md:1", "/b.md:1"] {
-        assert!(message.contains(name), "`{name}`: {message}");
-    }
+    // The chain names each file in inclusion order, back to the repeat; the
+    // last file before it wrote the closing directive.
+    assert_eq!(diagnostics[0]["detail"]["chain"], serde_json::json!(["a.md", "b.md", "a.md"]), "{report:#}");
+    let message = diagnostics[0]["message"].as_str().unwrap_or_default();
+    assert!(message.contains("already being included") && message.contains("`a.md`") && message.contains("`b.md`"), "{message}");
+    let file = diagnostics[0]["location"]["file"].as_str().unwrap_or_default().replace('\\', "/");
+    assert!(file.ends_with("/b.md"), "{report:#}");
     assert!(runs(&fixture).is_empty());
 }
 

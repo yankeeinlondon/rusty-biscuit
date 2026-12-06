@@ -13,7 +13,7 @@ fn test_compose_scalar_ctx_without_allow_override_fails() {
         .assert()
         .failure()
         .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(parameters/invalid-type\)$").unwrap())
-        .stderr(predicate::str::contains("JSON object"));
+        .stderr(predicate::str::contains("must be a mapping (object), but it is string"));
 }
 
 #[test]
@@ -31,7 +31,7 @@ fn test_compose_scalar_ctx_with_allow_override_succeeds() {
         .write_stdin("---\nctx: hello\n---\n# Test")
         .assert()
         .success()
-        .stderr(predicate::str::contains("Document ctx was not an object"));
+        .stderr(predicate::str::contains("is not a mapping, so it replaced the built-in context"));
 }
 
 #[test]
@@ -67,8 +67,8 @@ fn test_block_rendering_transclusion_cycle_tty() {
         .assert()
         .failure()
         .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(transclude/cycle\)$").unwrap())
-        .stderr(predicate::str::contains("cycle detected"))
-        .stderr(predicate::str::contains("break the cycle"));
+        .stderr(predicate::str::contains("already being included"))
+        .stderr(predicate::str::contains("Remove one of these inclusions"));
 }
 
 /// Non-TTY block rendering: the same cycle error must still produce
@@ -87,11 +87,11 @@ fn test_block_rendering_transclusion_cycle_non_tty() {
     assert!(!output.status.success(), "expected non-zero exit code");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("cycle detected"),
+        stderr.contains("already being included"),
         "stderr should contain human-readable summary in non-TTY mode\nstderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("break the cycle"),
-        "stderr should contain the entry's hint in non-TTY mode\nstderr:\n{stderr}"
+        stderr.contains("Remove one of these inclusions"),
+        "stderr should contain the entry's remedy in non-TTY mode\nstderr:\n{stderr}"
     );
 }

@@ -1,85 +1,52 @@
 ---
-title: 'Unavailable Data Source{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Inline Contract Names a Local Type{{ err.detail.type_name ? ": " + err.detail.type_name : "" }}'
 severity: error
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(this_import; required) -> the failure, as a token a lifecycle handler can match
+        property: string -> the authored path that holds the expression
+        expression: string -> the expression as authored
+        via: enum(body, frontmatter, condition) -> where the expression was written, in the document body, a frontmatter value, or a `when=` condition
+        contract: string(required) -> the `as` contract as written
+        type_name: string(required) -> the type the contract names from the writing document
+        name: string -> the function whose call was checked before it ran
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: data/not-allowed
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: report.md
+        line: 4
     detail:
-        reason: Data Source failed its not-allowed check.
+        reason: this_import
+        contract: Person[]
+        type_name: Person
+        name: load_data
+        certain: true
 ---
 
-{{ err.detail.reason }}
+The contract `{{ err.detail.contract }}` names the type `{{ err.detail.type_name }}` from this document, but an inline `as` contract has no document of its own to declare types in. Import the type from a file instead, such as `{{ err.detail.type_name }}@./types.yaml`.
 
-Check the data reference, format options, and declared contract at the call site.
+::block when="err.detail.name"
+The call was checked before `{{ err.detail.name }}()` ran.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'frontmatter'"
+The call is in `{{ err.detail.expression }}`, the value of `{{ err.detail.property }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'condition'"
+The call is in the `when=` condition `{{ err.detail.expression }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'body'"
+The call is in `{{ err.detail.expression }}`.
+::end-block
+
+::code {{ err.location }}

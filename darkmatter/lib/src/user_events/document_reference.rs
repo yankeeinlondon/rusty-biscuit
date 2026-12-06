@@ -45,13 +45,26 @@ pub fn attach(issue: &ReferenceIssue, record: &mut Diagnostic) {
     }
     if issue.event.occurrence().is_some() { record.event = issue.event.clone(); return; }
     let code = code.expect("classified reference verdict or retained occurrence");
-    let mut detail = issue.event.pending_facts().map_or_else(|| json!({ "reason": issue.detail.as_deref().unwrap_or(issue.code.reason_phrase()) }), |facts| facts.detail().clone());
-    detail["reference"] = issue.reference_display.clone().into();
-    detail["property"] = issue.origin.syntax.construct_phrase().trim_start_matches("in ").into();
-    if let Some(failure) = issue.resolution_failure() {
-        detail["failure"] = crate::markdown::errors::resolution_failure_name(failure).into();
-    }
-    if let Some(supplier) = &issue.supplier { detail["via"] = supplier.clone().into(); }
+    let detail = match issue.event.pending_facts() {
+        Some(facts) => facts.detail().clone(),
+        None if super::document::template_owns_reference_evidence(code) => facts(issue, record),
+        // The style template words a malformed `@import` from its token.
+        None if issue.code == ReferenceIssueCode::MalformedCssImport => {
+            json!({ "reason": issue.code.token(), "reference": issue.reference_display })
+        }
+        // A family that has not yet moved its wording into its template
+        // still reads the issue's phrase.
+        None => {
+            let mut detail = json!({ "reason": issue.detail.as_deref().unwrap_or(issue.code.reason_phrase()) });
+            detail["reference"] = issue.reference_display.clone().into();
+            detail["property"] = issue.origin.syntax.construct_phrase().trim_start_matches("in ").into();
+            if let Some(failure) = issue.resolution_failure() {
+                detail["failure"] = crate::markdown::errors::resolution_failure_name(failure).into();
+            }
+            if let Some(supplier) = &issue.supplier { detail["via"] = supplier.clone().into(); }
+            detail
+        }
+    };
     let mut captured = record.clone();
     captured.event = Default::default();
     if let Some(facts) = issue.event.pending_facts() { captured.event.defer(facts.clone()); }
@@ -66,4 +79,48 @@ pub fn attach(issue: &ReferenceIssue, record: &mut Diagnostic) {
     }
     record.event = issue.event.clone();
     record.event.get_or_init(|| captured.event.occurrence().expect("reference event captured").clone());
+}
+
+/// The typed facts of a reference issue: the issue's variant as `reason`, the
+/// reference and the construct that wrote it, and whatever resolver evidence
+/// the record already holds (its base, resolved path, searched locations, and
+/// nearby files, in the order the resolver found them).
+fn facts(issue: &ReferenceIssue, record: &Diagnostic) -> serde_json::Value {
+    let mut detail = json!({
+        "reason": issue.code.token(),
+        "reference": issue.reference_display,
+        "construct": issue.origin.syntax.construct_phrase().trim_start_matches("in "),
+    });
+    if let Some(failure) = issue.resolution_failure() {
+        detail["failure"] = crate::markdown::errors::resolution_failure_name(failure).into();
+        if failure.glob_hint(&issue.reference_display).is_some() { detail["literal_glob"] = true.into(); }
+    }
+    match issue.code {
+        // The URL parser's own words: the issue's only quoted text.
+        ReferenceIssueCode::InvalidUrl => if let Some(message) = &issue.detail { detail["parser_message"] = message.clone().into(); },
+        ReferenceIssueCode::MissingFragmentTarget => if let Some((_, anchor)) = issue.reference_display.rsplit_once('#') {
+            detail["anchor"] = anchor.into();
+        },
+        _ => {}
+    }
+    if let Some(supplier) = &issue.supplier { detail["supplier"] = supplier.clone().into(); }
+    if let Some(details) = &record.reference_details {
+        if let Some(base) = &details.base { detail["base"] = base.clone().into(); }
+        if let Some(resolved) = &details.resolved { detail["resolved"] = resolved.clone().into(); }
+        if let Some(searched) = &details.searched { detail["searched"] = json!(searched); }
+        if let Some(suggestions) = &details.suggestions { detail["suggestions"] = json!(suggestions); }
+    }
+    detail
+}
+
+/// The files on a transclusion cycle, in inclusion order, each relative to
+/// the folder of the first when it lies beneath it. The first file is the one
+/// the reader composed, so the list reads like the `::file` targets they wrote.
+pub fn cycle_chain<'a>(paths: impl IntoIterator<Item = &'a std::path::Path>) -> Vec<String> {
+    let paths: Vec<_> = paths.into_iter().collect();
+    let folder = paths.first().and_then(|first| first.parent());
+    paths.iter().map(|path| {
+        let shown = folder.and_then(|folder| path.strip_prefix(folder).ok()).unwrap_or(path);
+        biscuit_file::to_forward_slash_string(shown)
+    }).collect()
 }

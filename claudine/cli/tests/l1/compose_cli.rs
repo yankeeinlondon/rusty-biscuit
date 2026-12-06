@@ -158,7 +158,7 @@ fn compose_dry_run_malformed_whole_value_spec_path_aborts_without_leaking() {
 
     assert_eq!(output.status.code(), Some(2), "stderr:\n{plain_err}");
     assert!(
-        plain_err.contains("parse error") && plain_err.contains("plan.md:3:"),
+        plain_err.contains("The expression parser reported") && plain_err.contains("plan.md:3:"),
         "the finding reports the parse failure at the `spec_path` line; stderr:\n{plain_err}"
     );
     // The original leak: the raw malformed template surfacing as a successful

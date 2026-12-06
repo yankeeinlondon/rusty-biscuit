@@ -1,74 +1,38 @@
 ---
-title: 'Missing File for Transclusion{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Missing File for Transclusion{{ err.detail.reference ? ": " + err.detail.reference : err.detail.targets ? ": " + first(err.detail.targets) : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    failure: lifecycle
+    base: lifecycle
+    resolved: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        operation: string
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
+        reason: enum(target_not_found, missing_local_target, invalid_reference, not_found, found_elsewhere, unresolved_target, path_not_found, io; required) -> the failure, as a token a lifecycle handler can match
+        reference: string -> the reference as written
+        construct: string -> the construct that wrote the reference, such as `::file` or `prologue:`
+        name: string -> the function that read the reference
+        expression: string -> the expression that made the call
+        via: enum(body, frontmatter, condition) -> where the expression was written, in the document body, a frontmatter value, or a `when=` condition
+        list:
             $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+            key: string -> the list key whose template holds the call
+            row: number -> the list row being rendered
+            id: string -> that row's identifier
+        property: string -> the authored path that holds the expression, such as a frontmatter key
+        directive: string -> the directive that names the target, such as `toc-linking`
+        failure: string -> the resolver's class of failure, `no-match`
+        targets: string[] -> every alternative the directive tried, in order
+        variable: string -> the unset environment variable the reference names
+        os_error: string -> the operating system's own words, quoted
+        literal_glob: boolean -> the reference holds a glob character, which a file reference reads literally
+        supplier: string -> who supplied the value, when the document did not write it
+        base: string -> the directory the reference was resolved from
+        resolved: string -> the path the reference resolved to
+        searched: string[] -> every location the resolver checked, in its order
+        suggestions: string[] -> files nearby with a similar name
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: transclude/missing-file
     origin: author
@@ -78,9 +42,99 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Transclusion failed its missing-file check.
+        reason: target_not_found
+        reference: ./chapters/intro.md
+        construct: '::file'
+        base: /work/book
+        resolved: /work/book/chapters/intro.md
+        suggestions: [/work/book/chapters/intro.mdx]
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="(err.detail.reason == 'target_not_found' || err.detail.reason == 'missing_local_target' || err.detail.reason == 'invalid_reference' || err.detail.reason == 'not_found' || err.detail.reason == 'io') && err.detail.construct"
+No file exists at `{{ err.detail.reference }}`, which `{{ err.detail.construct }}` names. Create the file, or correct the reference.
+::end-block
 
-Check the reference and inclusion options at the indicated source.
+::block when="(err.detail.reason == 'target_not_found' || err.detail.reason == 'missing_local_target' || err.detail.reason == 'invalid_reference' || err.detail.reason == 'not_found' || err.detail.reason == 'io') && !err.detail.construct && err.detail.name"
+No file exists at `{{ err.detail.reference }}`, which `{{ err.detail.name }}()` reads. Create the file, or correct the reference.
+::end-block
+
+::block when="(err.detail.reason == 'target_not_found' || err.detail.reason == 'missing_local_target' || err.detail.reason == 'invalid_reference' || err.detail.reason == 'not_found' || err.detail.reason == 'io') && !err.detail.construct && !err.detail.name"
+No file exists at `{{ err.detail.reference }}`. Create the file, or correct the reference.
+::end-block
+
+::block when="err.detail.reason == 'found_elsewhere'"
+No file exists at `{{ err.detail.reference }}`, but a file of that name exists nearby. Correct the path to the file you meant.
+::end-block
+
+::block when="err.detail.reason == 'unresolved_target'"
+No file matches the target of `::{{ err.detail.directive }}`. It tried, in order:
+
+::map err.detail.targets
+- `{{ i }}`
+::end-map
+
+Create one of these files, or correct the directive's target.
+::end-block
+
+::block when="err.detail.reason == 'path_not_found'"
+The directory `{{ err.detail.reference }}` that `::{{ err.detail.directive }}` lists does not exist. Create it, or correct the directive's target.
+::end-block
+
+::block when="err.detail.variable"
+The reference names the environment variable `{{ err.detail.variable }}`, which is not set.
+::end-block
+
+::block when="err.detail.os_error"
+The operating system reported: {{ err.detail.os_error }}
+::end-block
+
+::block when="err.detail.searched"
+Locations searched, in order:
+
+::map err.detail.searched
+- `{{ i }}`
+::end-map
+::end-block
+
+::block when="err.detail.suggestions"
+Files with a similar name:
+
+::map err.detail.suggestions
+- `{{ i }}`
+::end-map
+::end-block
+
+::block when="err.detail.literal_glob"
+A file reference reads `*`, `?`, and `[` literally. To include a set of files, use `::file-links`, which accepts a glob.
+::end-block
+
+::block when="err.detail.supplier"
+The reference came from {{ err.detail.supplier }}, not from the document.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'frontmatter'"
+The call is in `{{ err.detail.expression }}`, the value of `{{ err.detail.property }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'condition'"
+The call is in the `when=` condition `{{ err.detail.expression }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'body'"
+The call is in `{{ err.detail.expression }}`.
+::end-block
+
+::block when="err.detail.list"
+The call is in the template of the list key `{{ err.detail.list.key }}`.
+::end-block
+
+::block when="err.detail.list.id"
+The failing row is `{{ err.detail.list.id }}`.
+::end-block
+
+::block when="err.detail.list.row && !err.detail.list.id"
+The failing row is number {{ err.detail.list.row }}.
+::end-block
+
+::code {{ err.location }}

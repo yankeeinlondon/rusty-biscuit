@@ -84,7 +84,12 @@ fn cell(route: &str, setting: &str, wrapper: &str, on_deny: OnDeny) {
             match on_deny {
                 OnDeny::EmptyBody => assert_eq!(errors, [EMPTY_BODY], "{rows:#?}"),
                 OnDeny::Refused => assert!(
-                    rows.iter().any(|(_, severity, message)| severity == "error" && message.contains("remote read denied for host '127.0.0.1'")),
+                    rows.iter().any(|(code, severity, message)| {
+                        code == "transclude/not-approved/rejected"
+                            && severity == "error"
+                            && message.contains("127.0.0.1")
+                            && message.contains("network policy does not allow this host")
+                    }),
                     "{rows:#?}"
                 ),
             }

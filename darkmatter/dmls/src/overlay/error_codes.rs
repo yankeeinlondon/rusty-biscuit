@@ -762,7 +762,7 @@ mod tests {
         let fields = claudine.detail("interpolate/undefined-untyped").unwrap();
         assert!(fields.iter().any(|field| field.name == "name" && field.kind.as_deref() == Some("string") && !field.optional));
         let expression = claudine.detail("expression/unknown").unwrap();
-        assert!(expression.iter().any(|field| field.name == "suggestions" && field.kind.as_deref() == Some("string[]")));
+        assert!(expression.iter().any(|field| field.name == "suggestion" && field.kind.as_deref() == Some("string") && field.optional));
         let external = KnownCodes::for_host(&BTreeMap::from([("agent/plan-capped".into(), vec!["external_field".into()])]));
         assert_eq!(external.detail("agent/plan-capped").unwrap(), &[DetailField {
             name: "external_field".into(), kind: None, optional: true,

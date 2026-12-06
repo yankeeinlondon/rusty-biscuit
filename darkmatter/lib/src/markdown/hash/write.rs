@@ -8,7 +8,7 @@
 use super::options::{LAST_UPDATED_KEY, MdHashOptions};
 use super::save::SaveDecision;
 use crate::markdown::{
-    FrontmatterMap, Markdown, MarkdownError, MarkdownResult, extract_frontmatter_block,
+    FrontmatterMap, Markdown, MarkdownError, MarkdownResult, TextEditRefusal, extract_frontmatter_block,
 };
 use biscuit_file::{Indentation, serde_yaml_ng};
 use indexmap::IndexMap;
@@ -209,10 +209,13 @@ fn ensure_unmanaged_values_kept(
         .filter(|property| !managed(property))
         .find(|property| before.get(*property) != after.get(*property));
     match changed {
-        Some(property) => Err(text_edit_error(format!(
-            "the edit would change the value of `{property}`, which it does not manage \
-             (an alias there likely resolves to a different anchor declaration)"
-        ))),
+        Some(property) => Err(refused_edit(
+            TextEditRefusal::UnmanagedValueChanged { key: property.clone() },
+            format!(
+                "the edit would change the value of `{property}`, which it does not manage \
+                 (an alias there likely resolves to a different anchor declaration)"
+            ),
+        )),
         None => Ok(()),
     }
 }
@@ -791,6 +794,21 @@ struct LineSpan {
 fn text_edit_error(reason: impl Into<String>) -> MarkdownError {
     MarkdownError::FrontmatterTextEdit {
         reason: reason.into(),
+        refusal: None,
+    }
+}
+
+/// A refused rewrite of `last_updated`, whose written form cannot be
+/// replaced in place.
+fn unsupported_form(reason: String) -> MarkdownError {
+    refused_edit(TextEditRefusal::UnsupportedValueForm { key: LAST_UPDATED_KEY.to_string() }, reason)
+}
+
+/// [`text_edit_error`] for a refusal that names its key or layout.
+fn refused_edit(refusal: TextEditRefusal, reason: impl Into<String>) -> MarkdownError {
+    MarkdownError::FrontmatterTextEdit {
+        reason: reason.into(),
+        refusal: Some(refusal),
     }
 }
 
@@ -898,16 +916,15 @@ fn root_indent(line: &str) -> usize {
     line.len() - line.trim_start_matches(' ').len()
 }
 
-/// The opening of the indented-root refusal, which
-/// [`MarkdownError::frontmatter_root_indent`] reads the count back from.
-pub(crate) const ROOT_INDENT_PREFIX: &str = "frontmatter root mapping is indented by ";
-
 fn indented_root_error(indent: usize) -> MarkdownError {
     let unit = if indent == 1 { "space" } else { "spaces" };
-    text_edit_error(format!(
-        "{ROOT_INDENT_PREFIX}{indent} {unit}; text-preserving edits \
-         require top-level keys at column 0 (run `md clean --save <file>` to fix)"
-    ))
+    refused_edit(
+        TextEditRefusal::IndentedRoot { indent },
+        format!(
+            "frontmatter root mapping is indented by {indent} {unit}; text-preserving edits \
+             require top-level keys at column 0 (run `md clean --save <file>` to fix)"
+        ),
+    )
 }
 
 fn locate_node(yaml: &str, target: &str) -> MarkdownResult<Option<TextNode>> {
@@ -962,9 +979,10 @@ fn locate_node(yaml: &str, target: &str) -> MarkdownResult<Option<TextNode>> {
     match nodes.len() {
         0 => Ok(None),
         1 => Ok(nodes.pop()),
-        count => Err(text_edit_error(format!(
-            "frontmatter contains {count} occurrences of semantic key `{target}`"
-        ))),
+        count => Err(refused_edit(
+            TextEditRefusal::RepeatedKey { key: target.to_string() },
+            format!("frontmatter contains {count} occurrences of semantic key `{target}`"),
+        )),
     }
 }
 
@@ -1018,9 +1036,10 @@ pub(super) fn locate_all_nodes(yaml: &str) -> MarkdownResult<IndexMap<String, Te
             )
             .is_some()
         {
-            return Err(text_edit_error(format!(
-                "frontmatter contains more than one occurrence of semantic key `{semantic}`"
-            )));
+            return Err(refused_edit(
+                TextEditRefusal::RepeatedKey { key: semantic.clone() },
+                format!("frontmatter contains more than one occurrence of semantic key `{semantic}`"),
+            ));
         }
         index = cursor;
     }
@@ -1182,7 +1201,7 @@ fn rewrite_date_scalar(
     if let Some(property) =
         value_line.and_then(|(_, text)| leading_node_property(text.as_bytes()))
     {
-        return Err(text_edit_error(format!(
+        return Err(unsupported_form(format!(
             "`{LAST_UPDATED_KEY}` uses a YAML {property}; replacing it would change other values"
         )));
     }
@@ -1190,12 +1209,12 @@ fn rewrite_date_scalar(
         parsed,
         Some(serde_json::Value::Array(_) | serde_json::Value::Object(_))
     ) {
-        return Err(text_edit_error(format!(
+        return Err(unsupported_form(format!(
             "`{LAST_UPDATED_KEY}` must be a scalar value, not a sequence or mapping"
         )));
     }
     let unsupported_layout = || {
-        text_edit_error(format!(
+        unsupported_form(format!(
             "`{LAST_UPDATED_KEY}` is a block scalar or a scalar continued across lines, \
              which cannot be rewritten in place; write it on one line"
         ))
@@ -1913,7 +1932,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(caller_owned, before, "the caller's input changed");
         match error {
-            MarkdownError::FrontmatterTextEdit { reason } => reason,
+            MarkdownError::FrontmatterTextEdit { reason, .. } => reason,
             other => panic!("expected FrontmatterTextEdit for {input:?}, got {other:?}"),
         }
     }
@@ -2252,7 +2271,7 @@ mod tests {
         ];
         for (current, snapshot) in cases {
             let error = restore_properties_text(current, snapshot, &["hash"]).unwrap_err();
-            let MarkdownError::FrontmatterTextEdit { reason } = error else {
+            let MarkdownError::FrontmatterTextEdit { reason, .. } = error else {
                 panic!("expected FrontmatterTextEdit for {current:?}, got {error:?}");
             };
             assert!(reason.contains("`mirror`"), "{reason}");
@@ -2992,7 +3011,7 @@ mod tests {
 
     fn restore_reason(current: &str, snapshot: &str) -> String {
         match restore_properties_text(current, snapshot, &["prompt", "hash", "last_updated"]) {
-            Err(MarkdownError::FrontmatterTextEdit { reason }) => reason,
+            Err(MarkdownError::FrontmatterTextEdit { reason, .. }) => reason,
             other => panic!("expected FrontmatterTextEdit, got {other:?}"),
         }
     }
@@ -3093,7 +3112,7 @@ mod tests {
     fn leaf_location_refuses_an_indented_root_with_the_same_cause() {
         let path = vec![FrontmatterPathSegment::Key("prompt".to_string())];
         match locate_frontmatter_leaves(INDENTED_REPRODUCTION, std::slice::from_ref(&path)) {
-            Err(LeafLocateError::Document(MarkdownError::FrontmatterTextEdit { reason })) => {
+            Err(LeafLocateError::Document(MarkdownError::FrontmatterTextEdit { reason, .. })) => {
                 assert_eq!(reason, indented_reason("4 spaces"));
             }
             other => panic!("expected a document refusal, got {other:?}"),

@@ -76,7 +76,7 @@ fn assert_refused(name: &str, frontmatter: &str, body: &str, allow: &[&str], (co
             assert_eq!(codes(&report), [code], "{route} {allowance:?}: {report:#}");
             let diagnostic = &report["diagnostics"][0];
             assert_eq!(diagnostic["severity"], "error", "{route} {allowance:?}");
-            assert_eq!(diagnostic["detail"]["reference_details"]["failure"], failure, "{route} {allowance:?}: {diagnostic:#}");
+            assert_eq!(diagnostic["detail"]["failure"], failure, "{route} {allowance:?}: {diagnostic:#}");
             assert_eq!(diagnostic["location"]["line"], line, "{route} {allowance:?}: {diagnostic:#}");
             assert!(diagnostic["location"]["file"].as_str().unwrap().ends_with("doc.md"), "{diagnostic:#}");
 
@@ -171,7 +171,7 @@ fn assert_unreadable_refused(name: &str, body: &str, allow: &[&str]) {
         assert_eq!(report["document"], Value::Null, "{route}: {report:#}");
         assert_eq!(report["lifecycle_output"], json!([]), "{route}: {report:#}");
         assert_eq!(codes(&report), ["system/file/not-readable"], "{route}: {report:#}");
-        assert_eq!(report["diagnostics"][0]["detail"]["reference_details"]["failure"], "io", "{route}: {report:#}");
+        assert_eq!(report["diagnostics"][0]["detail"]["failure"], "io", "{route}: {report:#}");
         assert_eq!(report["diagnostics"][0]["location"]["line"], body_offset("", lifecycle) + 1, "{route}: {report:#}");
         assert_eq!(markdown_status, Some(1), "{route}");
         assert!(stdout.is_empty(), "{route}: {stdout}");
@@ -362,10 +362,10 @@ fn assert_recovered_miss_located(name: &str, lifecycle: bool, nested: bool) {
     let [record] = records.as_slice() else { panic!("one recovered reference: {report:#}") };
     assert_eq!(record["code"], "transclude/missing-file", "{record:#}");
     assert_eq!(record["severity"], "error", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["construct"], "::code", "{record:#}");
+    assert_eq!(record["detail"]["construct"], "::code", "{record:#}");
     assert_eq!(record["detail"]["reference"], "./gone.rs", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["failure"], "no-match", "{record:#}");
-    assert_eq!(record["detail"]["hint"], "create gone.rs, or correct the `::code` reference", "{record:#}");
+    assert_eq!(record["detail"]["failure"], "no-match", "{record:#}");
+    assert!(record["message"].as_str().is_some_and(|message| message.contains("Create the file")), "{record:#}");
     assert!(record["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{record:#}");
     assert_eq!((record["location"]["line"].as_u64(), record["location"]["column"].as_u64()), (Some(line), Some(1)), "{record:#}");
     if lifecycle {

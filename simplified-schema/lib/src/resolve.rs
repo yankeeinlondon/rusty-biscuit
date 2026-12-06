@@ -405,8 +405,14 @@ pub fn resolve_namespace_payload(
     request_context: &biscuit_file::FileResolutionContext,
     shipped: ShippedSources,
 ) -> Result<ResolvedSchema, SchemaError> {
-    let refuse = |message: String| SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span: None };
-    let root: YamlValue = serde_yaml_ng::from_str(text).map_err(|error| refuse(error.to_string()))?;
+    let refuse = |message: String| SchemaError::SchemaDocument { path: path.to_path_buf(), message, source: None, span: None, parser_message: None };
+    let root: YamlValue = serde_yaml_ng::from_str(text).map_err(|error| SchemaError::SchemaDocument {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+        source: None,
+        span: None,
+        parser_message: Some(error.to_string()),
+    })?;
     let Some(payload) = root.get("$schema").filter(|value| value.is_mapping()) else {
         return Err(refuse("a namespace's `$schema` must be one mapping".into()));
     };
@@ -997,6 +1003,7 @@ pub fn check_declared_types(
         message: error.to_string(),
         source: None,
         span: None,
+        parser_message: Some(error.to_string()),
     })?;
     let Some(types) = root.get("types").filter(|types| !types.is_null()) else {
         return Ok(Vec::new());
@@ -1596,6 +1603,7 @@ fn load_schema_from_path_in_context(
         message: format!("not UTF-8 text: {error}"),
         source: None,
         span: None,
+        parser_message: None,
     })?;
     if is_json_schema_path(path) {
         return parse_referenced_json_schema(path, text);
@@ -1692,6 +1700,7 @@ pub(crate) fn classify_yaml_schema_text(path: &Path, text: &str) -> Result<Stand
         message,
         source: None,
         span: None,
+        parser_message: None,
     })
 }
 
@@ -1765,6 +1774,17 @@ fn is_json_schema_dialect_uri(value: &str) -> bool {
         .any(|prefix| value.starts_with(prefix))
 }
 
+/// A schema document whose text the JSON parser refused, quoting it.
+fn json_syntax_error(path: &Path, parser: String) -> SchemaError {
+    SchemaError::SchemaDocument {
+        path: path.to_path_buf(),
+        message: format!("invalid JSON: {parser}"),
+        source: None,
+        span: None,
+        parser_message: Some(parser),
+    }
+}
+
 /// Classifies JSON text as a `$schema` target: one strict JSON object whose
 /// `$schema` is exactly [`DRAFT_2020_12_DIALECT`] and which satisfies that
 /// dialect's meta-schema (checked offline). Performs no I/O.
@@ -1788,11 +1808,12 @@ pub(crate) fn classify_json_schema_text(path: &Path, text: &str) -> Result<Value
         message,
         source: None,
         span: None,
+        parser_message: None,
     };
-    if let Some(message) = crate::coercion::content_error(crate::coercion::ContentFormat::Json, text) {
-        return Err(document_error(message));
+    if let Some(parser) = crate::coercion::content_parser_message(crate::coercion::ContentFormat::Json, text) {
+        return Err(json_syntax_error(path, parser));
     }
-    let value: Value = serde_json::from_str(text).map_err(|error| document_error(format!("invalid JSON: {error}")))?;
+    let value: Value = serde_json::from_str(text).map_err(|error| json_syntax_error(path, error.to_string()))?;
     crate::numeric::admit_json_text_numbers(text).map_err(|error| document_error(error.to_string()))?;
     let not_schema = |reason| SchemaError::NotASchemaDocument {
         path: path.to_path_buf(),
@@ -1961,6 +1982,7 @@ pub fn prepare_embedded_schema_with_mode(
         message: message.to_string(),
         source: None,
         span: None,
+        parser_message: None,
     };
     let document = embedded::find(documents, path)
         .ok_or_else(|| unsupported("not a registered embedded schema document"))?;
@@ -2029,6 +2051,7 @@ pub fn prepare_embedded_yaml_schema_with_mode(
         message: "not a registered embedded schema document".into(),
         source: None,
         span: None,
+        parser_message: None,
     })?;
     let standalone = parse_standalone_schema_document_with_mode(document.text, Path::new(path), mode)?
         .filter(|standalone| standalone.envelope == StandaloneSchemaEnvelope::YamlSchema)
@@ -2039,6 +2062,7 @@ pub fn prepare_embedded_yaml_schema_with_mode(
             message: "an embedded definition cannot be a whole-file reference".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     };
     lower_embedded_schema(schema, standalone.local_types.as_ref(), path, documents, "", Sharing::Automatic, shipped, mode)
@@ -2218,6 +2242,7 @@ pub(crate) fn prepare_embedded_inline_with_types(
             message: "an embedded inline schema cannot be a root union".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     lower_embedded_schema(schema, local_types, importer, documents, bundle, Sharing::Automatic, shipped, mode)
@@ -2256,6 +2281,7 @@ pub fn prepare_embedded_catalog_declaration_with_mode(
             message: "an embedded inline schema cannot be a root union".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     lower_embedded_schema(schema, None, importer, documents, "", sharing, shipped, mode)
@@ -2319,6 +2345,7 @@ fn lower_embedded_schema_once(
             message: "an embedded schema cannot contain `{{ … }}` slots".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     let json_schema = to_json_schema_with_definitions(&schema, &definitions)?;
@@ -2328,6 +2355,7 @@ fn lower_embedded_schema_once(
             message: "an embedded schema cannot reference `example(...)` artifacts".into(),
             source: None,
             span: None,
+            parser_message: None,
         });
     }
     reads.push(PathBuf::from(path));
@@ -2633,14 +2661,13 @@ pub(crate) fn parse_raw_json_schema(path: &Path, bytes: &[u8]) -> Result<Resolve
         message,
         source: None,
         span: None,
+        parser_message: None,
     };
     let text = std::str::from_utf8(bytes).map_err(|error| document_error(format!("not UTF-8 text: {error}")))?;
-    if let Some(message) =
-        crate::coercion::content_error(crate::coercion::ContentFormat::Json, text)
-    {
-        return Err(document_error(message));
+    if let Some(parser) = crate::coercion::content_parser_message(crate::coercion::ContentFormat::Json, text) {
+        return Err(json_syntax_error(path, parser));
     }
-    let value: Value = serde_json::from_str(text).map_err(|error| document_error(format!("invalid JSON: {error}")))?;
+    let value: Value = serde_json::from_str(text).map_err(|error| json_syntax_error(path, error.to_string()))?;
     crate::numeric::admit_json_text_numbers(text).map_err(|error| document_error(error.to_string()))?;
     if !value.is_object() {
         return Err(SchemaError::NotASchemaDocument {
@@ -3960,12 +3987,14 @@ impl ImportEngine<'_> {
                 message: format!("embedded import `{trimmed}`: {reason}"),
                 source: None,
                 span: None,
+                parser_message: None,
             })?;
             let document = embedded::find(self.shipped.documents(), &target).ok_or_else(|| SchemaError::SchemaDocument {
                 path: PathBuf::from(importer),
                 message: format!("embedded import `{trimmed}`: `{target}` is not a shipped schema document"),
                 source: None,
                 span: None,
+                parser_message: None,
             })?;
             return self.shipped_namespace(document.path);
         }
@@ -4074,6 +4103,7 @@ impl ImportEngine<'_> {
             message: format!("embedded import `{}`: {reason}", reference.trim()),
             source: None,
             span: None,
+            parser_message: None,
         };
         let target = if bundle.is_empty() {
             embedded::resolve_path(importer, reference)
@@ -4432,6 +4462,7 @@ fn read_named_types(path: &Path, bytes: &[u8]) -> Result<Arc<NamedTypes>, Schema
         message: format!("not UTF-8 text: {error}"),
         source: None,
         span: None,
+        parser_message: None,
     })?;
     let hash = biscuit_hash::xx_hash_bytes(bytes);
     if let Some(entry) = FILE_NAMED_TYPES.lock().expect("named-type file memo poisoned").get(path)
@@ -4634,6 +4665,7 @@ fn apply_import_postfix(
                  constraints after `[]` apply to the list",
                 first.keyword()
             ),
+            cause: None,
         });
     }
 
@@ -4721,6 +4753,7 @@ fn apply_import_postfix(
                 message: format!(
                     "cannot apply `[]` to the already-array named type `{name}@{reference}`"
                 ),
+                cause: None,
             });
         }
         // `Name[](c)`: the constraint list follows `[]`, was parsed at the array
@@ -5082,6 +5115,7 @@ fn bound_count(n: f64, keyword: &str, property: &str) -> Result<usize, SchemaErr
         return Err(SchemaError::Convert {
             property: property.to_string(),
             message: format!("`{keyword}` requires a non-negative integer, got `{n}`"),
+            cause: None,
         });
     }
     Ok(n as usize)
@@ -5175,6 +5209,7 @@ fn check_use_site_options(
                  `{name}@{reference}`, which is not `alphanumeric`",
                 written.keywords().collect::<Vec<_>>().join(", ")
             ),
+            cause: None,
         });
     };
     if written.canonical() == target {

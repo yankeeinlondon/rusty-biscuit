@@ -1994,6 +1994,21 @@ Errors that prevent schema preparation have their own codes. For example,
 `schema/malformed` identifies invalid `$schema` syntax and `schema/missing-file`
 identifies a missing schema file.
 
+`schema/malformed` names its failure in `detail.reason`, and a few reasons
+carry a further typed fact a `failure` handler can match:
+
+| `reason` | Extra detail |
+| --- | --- |
+| `grammar` | `parser_message`: the SimplifiedSchema parser's own words for the type string that does not parse |
+| `convert` | `cause: function_type` when a description-only `function` type sits where a value is typed (a `function` type describes a callable, so it has no JSON Schema form) |
+| `schema_document` | `parser_message`: the JSON or YAML parser's own words, quoted, when the schema file's text does not parse |
+
+```yaml
+failure:
+    - when: "err.code == 'schema/malformed' && err.detail.cause == 'function_type'"
+      warn: "{{ err.detail.property }} uses a function type where a value is expected."
+```
+
 ### Compose and Validate Defaults
 
 `md compose` and `md schema validate` resolve the same effective schema

@@ -1,85 +1,39 @@
 ---
-title: 'Circular Transclusion{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Circular Transclusion{{ err.detail.chain ? ": " + first(err.detail.chain) : "" }}'
 severity: error
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(cycle_detected; required) -> the failure, as a token a lifecycle handler can match
+        chain: string[] -> the files on the cycle, in inclusion order, relative to the first file's folder
+        certain: boolean -> whether the cycle is proven rather than inferred
 example:
     code: transclude/cycle
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
+        file: guide.md
         line: 3
     detail:
-        reason: Transclusion failed its cycle check.
+        reason: cycle_detected
+        chain: [guide.md, intro.md, guide.md]
+        certain: true
 ---
 
-{{ err.detail.reason }}
+The transclusion reaches a document that is already being included, so composing it would never finish.
 
-Check the reference and inclusion options at the indicated source.
+::block when="err.detail.chain"
+The documents on the cycle, in inclusion order:
+
+::map err.detail.chain
+- `{{ i }}`
+::end-map
+::end-block
+
+Remove one of these inclusions, or move the shared content into a file that none of them includes.
+
+::code {{ err.location }}

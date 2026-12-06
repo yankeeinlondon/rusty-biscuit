@@ -444,6 +444,8 @@ mod user_event_templates;
 
 mod user_event_occurrences;
 
+mod user_event_document_producers;
+
 #[cfg(feature = "effects-instrumentation")]
 mod user_event_presentation;
 
@@ -461,6 +463,8 @@ mod user_event_lifecycle_refusals;
 mod user_event_schema_producers;
 mod user_event_parameters_producers;
 mod user_event_config_producers;
+mod user_event_expression_producers;
+mod user_event_reference_producers;
 
 mod user_event_migration;
 

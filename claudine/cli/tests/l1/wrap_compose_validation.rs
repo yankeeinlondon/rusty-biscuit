@@ -631,11 +631,8 @@ fn run_with_marker(
 }
 
 fn assert_nested_span_rejection(stderr: &str, property: &str) {
-    // A sequence that stops at preflight shows the report's row instead of
-    // the error block's title.
     assert!(
-        stderr.contains("nested interpolation inside a string literal")
-            || (stderr.contains(" nests ") && stderr.contains("inside the string literal")),
+        stderr.contains("(expression/not-allowed)") && stderr.contains("where it is literal text and is never interpolated"),
         "stderr must carry the nested-span error; stderr was:\n{stderr}"
     );
     assert!(stderr.contains(property), "stderr must name `{property}`:\n{stderr}");
@@ -683,10 +680,10 @@ fn compose_rejects_the_pre_fix_incident_before_any_provider_starts() {
 }
 
 /// The dry run's nested-span finding: it names the property and the nested
-/// span rather than the run's error text.
+/// span.
 fn assert_dry_run_nested_span(stderr: &str, property: &str, span: &str) {
     assert!(
-        stderr.contains(&format!("lifecycle property `{property}")) && stderr.contains(&format!("nests `{span}` inside the string literal")),
+        stderr.contains(&format!("Expression Not Allowed Here: {property}")) && stderr.contains(&format!("`{span}` sits inside the quoted string")),
         "stderr must carry the nested-span finding; stderr was:\n{stderr}"
     );
 }
@@ -872,7 +869,7 @@ fn synthesized_mixed_and_ordinary_frontmatter_values_still_launch() {
         run_with_marker(&fixture, &marker, &["compose", "--goose", doc.to_str().unwrap()]);
     assert!(success, "valid forms must run:\n{stderr}");
     assert_eq!(provider_runs(&marker), 1, "the provider launches exactly once");
-    assert!(!stderr.contains("nested interpolation"), "{stderr}");
+    assert!(!stderr.contains("expression/not-allowed"), "{stderr}");
     assert!(stderr.contains("Body in {{area}}"), "the prompt keeps the data literal:\n{stderr}");
     assert!(stderr.contains("a in claudine b"), "{stderr}");
 }

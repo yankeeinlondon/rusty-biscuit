@@ -20,41 +20,36 @@ $ md validate refs broken.md
 Broken references in broken.md
 
 broken.md
-  ■ Error (link/missing-file)
-  ┃ Missing local target: ./missing.md
-  ┃
-  ┃ file not found
-  ┃ hyperlink ./missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
   ┃ broken.md:3:5
   ┃ 3 │ See [missing](./missing.md).
   ┃   │     ^
-  ┃
-  ┃ hint: create missing.md, or correct the hyperlink reference
 
 child.md (transcluded at broken.md:5)
-  ■ Error (image/missing-file)
-  ┃ Missing local target: ./nope.png
-  ┃
-  ┃ file not found
-  ┃ image ./nope.png
-  ┃ failure: no-match
+  ■ Error: Missing File for Image: ./nope.png (image/missing-file)
+  ┃ No file exists at the image source `./nope.png`. Add the image file, or correct the source.
   ┃
   ┃ child.md:2:1
   ┃ 2 │ ![diagram](./nope.png)
   ┃   │ ^
-  ┃
-  ┃ hint: create nope.png, or correct the image reference
 
 Checked 4 references across 2 documents: 2 ok, 2 broken
 ```
 
 Each broken reference is one entry (see [The reference report](#the-reference-report)).
-Its last line is the `hint:`. The hint names the form that holds the
-reference (a hyperlink, an image, `::file`, `prologue:`), so it is the edit
-to make. The same hint is the `hint` field of `--output json`, and the code
-in the entry's header is the diagnostic's `code`.
+Its message names the reference, the form that holds it (a hyperlink, an
+image, `::file`, `prologue:`), and the edit to make. The code in the entry's
+header is the diagnostic's `code`. In `--output json` the same facts are typed
+fields of the diagnostic's `detail`: `reason` is a token for the problem (such
+as `missing_local_target`), `reference` the reference as written, `construct`
+the form that holds it, and `failure` the resolver's
+[class of failure](../errors/file-reference-failures.md#what-each-class-means):
+
+```json
+{"code": "link/missing-file", "detail": {"reason": "missing_local_target", "reference": "./missing.md", "construct": "hyperlink", "failure": "no-match", "base": "/work", "resolved": "/work/missing.md", "certain": true}}
+```
 
 It exits with status 0 when nothing is broken and 1 when something is. Scripts
 should read the status, not the report's text.
@@ -121,14 +116,12 @@ the check never opens it as a document or sends a request for it:
 
 ```text
 $ md validate refs doc.md --output plain     # line 7 of doc.md is `::file ./notes.txt`
-■ Error (transclude/missing-file)
-┃ Transclusion error: /work/doc.md:7:1: Unsupported file type for transclusion: /work/notes.txt
+■ Error: Invalid Option for Transclusion: /work/notes.txt (transclude/invalid-option)
+┃ `/work/notes.txt` is not a file type that can be transcluded as Markdown. Include it with `::code` instead, or point the directive at a Markdown file.
 ┃
 ┃ doc.md:7:1
 ┃ 7 │ ::file ./notes.txt
 ┃   │ ^
-┃
-┃ hint: include a Markdown file (`.md` or `.markdown`) with `::file`, or include /work/notes.txt as text with `::code`
 ```
 
 An admissible `::url` is accepted without a request, and `--remote` checks
@@ -241,18 +234,12 @@ $ md validate refs broken.md --fail-fast
 Broken references in broken.md
 
 broken.md
-  ■ Error (link/missing-file)
-  ┃ Missing local target: ./missing.md
-  ┃
-  ┃ file not found
-  ┃ hyperlink ./missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./missing.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
   ┃ broken.md:3:5
   ┃ 3 │ See [missing](./missing.md).
   ┃   │     ^
-  ┃
-  ┃ hint: create missing.md, or correct the hyperlink reference
 
 Checked 4 references across 2 documents: 3 ok, 1 broken
 ```
@@ -377,19 +364,17 @@ severity (`Error`, `Warning`, or `Info`) and the diagnostic code; on a color
 terminal the header's square and the bar down the entry's left edge take the
 severity's color. The body says, in order:
 
-- the message;
-- the reason, then the construct and the reference as written
-  (`hyperlink ./missing.md`), then, from `md compose`, where a relative
-  reference resolved (`resolved to missing.md`), then the failure class
-  (`failure: no-match`) when there is one;
-- the location, the authored line under it, and a caret under the column;
-- the `hint:`, when there is one.
+- the message, which names the reference as written and the construct that
+  holds it, and says what to change; files with a similar name, when the
+  resolver found any, follow it;
+- the location, the authored line under it, and a caret under the column.
 
-In `markdown`, `markdown-plus`, and `html` the report is a table with one row
-per problem: the reason and construct, the reference, and the location, with
-the hint on a row of its own.
+The header's title names the problem and the reference
+(`Missing File for Link: ./missing.md`). In `markdown`, `markdown-plus`, and
+`html` each problem is the same header followed by a quoted block with the
+message and the location.
 
-The reasons are:
+The summary tallies the problems by reason. The reasons are:
 
 | Reason | Meaning |
 |---|---|
@@ -412,12 +397,10 @@ check. Its classified diagnostic records the observed transport outcome:
 failures have transient disposition; an HTTP response retains its actual status.
 
 
-The construct says what wrote the reference: *in hyperlink*, *in image*, *in
-`::file`*, *in `::code`*, *in `::url`*, *in `::toc-linking`*, *in `::file-links`*,
-*in `prologue:`*, *in `epilogue:`*, and the HTML forms such as *in `<video>`*;
-an entry writes the construct without the *in*. A detail a reason does not
-state, such as a remote status or a glob hint, goes on a line of its own in
-the entry (a dim line under the row, in a table).
+The construct says what wrote the reference: a hyperlink, an image,
+`::file`, `::code`, `::url`, `::toc-linking`, `::file-links`, `prologue:`,
+`epilogue:`, and the HTML forms such as `<video>`. In `--output json` it is the
+diagnostic's `detail.construct`.
 
 A summary closes the report: the scope and result, then a tally by reason when there
 is more than one, then any warnings and notices.
@@ -440,24 +423,21 @@ width is cut with `…`, and its caret still points at the column. At
 
 ```text
 d.md
-  ■ Error (link/missing-file)
-  ┃ Missing local target:
-  ┃ ./missing.md
-  ┃
-  ┃ file not found
-  ┃ hyperlink ./missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for
+    Link: ./missing.md
+    (link/missing-file)
+  ┃ No file exists at the
+  ┃ hyperlink destination
+  ┃ `./missing.md`. Create
+  ┃ the file, or correct the
+  ┃ link.
   ┃
   ┃ d.md:3:5
   ┃ 3 │ See [missing](./missi…
   ┃   │     ^
-  ┃
-  ┃ hint: create missing.md,
-  ┃ or correct the hyperlink
-  ┃ reference
 ```
 
-A header is not wrapped, so at a very narrow width it can run past the edge.
+The header wraps too, with its continuation lines indented under the title.
 
 ### Locations
 

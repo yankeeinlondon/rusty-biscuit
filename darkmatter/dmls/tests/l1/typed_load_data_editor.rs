@@ -360,8 +360,8 @@ fn an_unrecovered_missing_load_warns_until_the_file_is_created() {
     for key in ["at", "code", "severity"] {
         assert!(missing["data"].get(key).is_none(), "a second public event in data.{key}: {missing:#?}");
     }
-    assert_eq!(missing["data"]["reference"], event["detail"]["reference_details"]["reference"], "{missing:#?}");
-    assert_eq!(missing["data"]["failure"], event["detail"]["reference_details"]["failure"], "{missing:#?}");
+    assert_eq!(missing["data"]["reference"], event["detail"]["reference"], "{missing:#?}");
+    assert_eq!(missing["data"]["failure"], event["detail"]["failure"], "{missing:#?}");
     let warnings = with_code(&diagnostics, "dm.expression.evaluation_failure");
     assert_eq!(warnings.len(), 1, "{diagnostics:#?}");
     assert_eq!(warnings[0]["severity"], json!(2), "{:#?}", warnings[0]);

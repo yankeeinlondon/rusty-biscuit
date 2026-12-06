@@ -382,7 +382,7 @@ mod lifecycle_artifact {
         let profile = profile();
         assert!(!profile.error_codes().contains_key("composition.unknown_current_member"));
         let fields = &profile.error_codes()["interpolate/undefined-untyped"];
-        for field in ["name", "certain", "reference_details"] {
+        for field in ["name", "site", "consequence", "certain"] {
             assert!(fields.iter().any(|name| name == field), "{field}: {fields:?}");
         }
     }

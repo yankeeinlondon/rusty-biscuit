@@ -217,8 +217,7 @@ impl IcmpAuthority {
                     "<inverse>{function}()</inverse> did not probe <blue>{target}</blue>: no <dim>--allow host=…</dim> entry grants ICMP to that address"
             );
             let detail = serde_json::json!({
-                "reason": format!("{function}() did not probe {target}: no --allow host=… entry grants ICMP to that address"),
-                "name": function, "reference": target, "permission": "icmp", "consequence": "null",
+                "reason": "icmp_not_granted", "name": function, "reference": target, "permission": "icmp", "consequence": "null",
             });
             lock(&self.warnings).push(ComposeWarning::new(STAGE, message)
                 .with_event_facts(Classification::Expression(Expression::NotAllowed), detail));

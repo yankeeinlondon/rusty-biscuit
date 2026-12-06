@@ -411,6 +411,7 @@ fn parse_standalone(
         message: undecoded.message,
         source: None,
         span: undecoded.span,
+        parser_message: undecoded.parser_message,
     })?
     else {
         return Ok(None);
@@ -486,6 +487,7 @@ fn parse_standalone(
                 message: format!("could not lint SimplifiedSchema payload: {error}"),
                 source: Some(Box::new(error)),
                 span: None,
+                parser_message: None,
             })?
         }
         // A whole-file reference carries no suggestion metadata to lint.
@@ -576,14 +578,14 @@ pub(crate) fn recognize_standalone(source: &str) -> Result<Option<RecognizedStan
             start..start
         });
         if crate::numeric::is_yaml_admission_error(&error) {
-            return UndecodedSource { message: error.to_string(), span: at };
+            return UndecodedSource { message: error.to_string(), span: at, parser_message: None };
         }
         let slot = error
             .location()
             .and_then(|location| crate::slots::decode_error_slot(source, location.line()));
         match slot {
-            Some(slot) => UndecodedSource { message: crate::slots::quote_the_slot_message(source, &slot), span: Some(slot) },
-            None => UndecodedSource { message: format!("not valid YAML: {error}"), span: at },
+            Some(slot) => UndecodedSource { message: crate::slots::quote_the_slot_message(source, &slot), span: Some(slot), parser_message: None },
+            None => UndecodedSource { message: format!("not valid YAML: {error}"), span: at, parser_message: Some(error.to_string()) },
         }
     })?;
     let Some(map) = document.as_mapping() else {
@@ -614,6 +616,8 @@ pub(crate) struct UndecodedSource {
     pub(crate) message: String,
     /// The authored value the message points at, when it names one.
     pub(crate) span: Option<crate::span::SourceSpan>,
+    /// The YAML parser's own words, when the text is not YAML.
+    pub(crate) parser_message: Option<String>,
 }
 
 impl From<UndecodedSource> for String {
@@ -679,7 +683,7 @@ impl DocumentChecks<'_> {
         if self.callable {
             SchemaError::CallableCatalog { path, message, span, related }
         } else {
-            SchemaError::SchemaDocument { path, message, source: None, span }
+            SchemaError::SchemaDocument { path, message, source: None, span, parser_message: None }
         }
     }
 
@@ -854,6 +858,7 @@ fn check_written_labels(recognized: &RecognizedStandalone, source: &str, path: &
         message: format!("`{key}`: {message}"),
         source: None,
         span: top_level_value_span(source, key),
+        parser_message: None,
     };
     match recognized.envelope {
         StandaloneSchemaEnvelope::Tagged => match map.get("name") {
@@ -890,6 +895,7 @@ fn check_written_labels(recognized: &RecognizedStandalone, source: &str, path: &
                     message: format!("`categories[{index}]`: a category entry must be a string, got {}", yaml_kind(entry)),
                     source: None,
                     span: positions.byte_range(&problem),
+                    parser_message: None,
                 });
             }
             // A bare null entry declares nothing; the null type is the
@@ -907,6 +913,7 @@ fn check_written_labels(recognized: &RecognizedStandalone, source: &str, path: &
                             ),
                             source: None,
                             span: positions.byte_range(&problem),
+                            parser_message: None,
                         });
                     }
                 }
@@ -1014,6 +1021,7 @@ pub fn parse_namespace_schema_document(
             message: "`$schema`: a namespace's value must be written as one mapping, not a reference or a list".into(),
             source: None,
             span: top_level_value_span(source, "$schema"),
+            parser_message: None,
         });
     };
     // Admission converts a number to text; a namespace is compared exactly,
@@ -1024,6 +1032,7 @@ pub fn parse_namespace_schema_document(
             message: "`namespace`: must be a string".into(),
             source: None,
             span: top_level_value_span(source, "namespace"),
+            parser_message: None,
         });
     };
     // Soft admission converts `"true"` to a boolean and an optional property
@@ -1038,6 +1047,7 @@ pub fn parse_namespace_schema_document(
                 message: format!("`extend`: must be `true` or `false`, got {}; omit it for an ordinary declaration", yaml_kind(other)),
                 source: None,
                 span: top_level_value_span(source, "extend"),
+                parser_message: None,
             });
         }
     };
@@ -1059,5 +1069,6 @@ fn schema_document_error(path: &Path, message: impl Into<String>) -> SchemaError
         message: message.into(),
         source: None,
         span: None,
+        parser_message: None,
     }
 }

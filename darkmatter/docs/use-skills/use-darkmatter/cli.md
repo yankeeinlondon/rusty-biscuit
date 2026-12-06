@@ -158,7 +158,7 @@ contains the following fields:
   carry `detail.data_location`. On a list event, that pointer identifies
   the row, field, or template default at fault (`/list/1` or
   `/template/slug`). A row failure can carry `detail.row` and
-  `detail.notes`. When a failure occurs inside a schema file named by a
+  `detail.id`. When a failure occurs inside a schema file named by a
   list, `detail.data_location` points there and `related` names the list's
   reference. `md schema validate` reports native list problem codes such as
   `dm.list.invalid_row` with their own `detail` shape.

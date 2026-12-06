@@ -12,6 +12,7 @@ $schema:
         via: string -> where the value came from
         reference: string -> the reference that matches more than one file
         suggestions: string[] -> the candidates it could mean, in order
+        file: string -> the document a setter path could not be applied to
         certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: parameters/ambiguous
@@ -49,6 +50,10 @@ The candidates are:
 ::map err.detail.suggestions
 - `{{ i }}`
 ::end-map
+::end-block
+
+::block when="err.detail.via == 'setter' && err.detail.file"
+The setter was applied to `{{ err.detail.file }}`.
 ::end-block
 
 ::block when="err.detail.via"

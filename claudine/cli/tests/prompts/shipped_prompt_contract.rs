@@ -541,7 +541,7 @@ fn compose_shipped_review_spec_inline(exit_code: i32) -> (bool, String, String) 
 fn assert_clean_lifecycle(rendered: &str) {
     for marker in [
         "lifecycle evaluation error",
-        "nested interpolation inside a string literal",
+        "where it is literal text and is never interpolated",
         "after every interpolation pass",
     ] {
         assert!(

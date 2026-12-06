@@ -13,7 +13,7 @@ const CHILD: &str = "prompt.md";
 const BODY: &str = "Text already in the Markdown body.\n";
 const BODY_TASK: &str = "sequence: [{name: body-step}]\n";
 const PROMPT_TASK: &str = "sequence: [{name: prompt-step, prompt: ./prompt.md}]\n";
-const PROMPT_EDIT: &str = "write prompt text in frontmatter `prompt:`";
+const PROMPT_EDIT: &str = "Write prompt text in the frontmatter `prompt:` value.";
 
 fn document(fields: &str, body: &str) -> String {
     format!("---\nagent: goose\n{fields}---\n{body}")
@@ -63,11 +63,14 @@ fn location(row: &Value, file: &str, line: usize) {
     assert_eq!(source["line"], line, "{row}");
 }
 
+/// A frontmatter inline prompt's finding: the `reason` token, the input, and
+/// the template's remedy naming `prompt:` rather than the Markdown body.
 fn prompt_finding(row: &Value, reason: &str) {
-    assert!(row["detail"]["reason"].as_str().unwrap().contains(reason), "{row}");
+    assert_eq!(row["detail"]["reason"], reason, "{row}");
+    assert_eq!(row["detail"]["input"], "frontmatter", "{row}");
     assert!(row["message"].as_str().unwrap().contains("inline prompt"), "{row}");
-    assert!(row["detail"]["hint"].as_str().unwrap().contains("`prompt:`"), "{row}");
-    assert!(!row["detail"]["hint"].as_str().unwrap().contains("after the frontmatter"), "{row}");
+    assert!(row["message"].as_str().unwrap().contains(PROMPT_EDIT), "{row}");
+    assert!(!row["message"].as_str().unwrap().contains("after the frontmatter"), "{row}");
 }
 
 fn refusal(fixture: &CliProcessFixture, args: &[&str]) -> String {
@@ -83,14 +86,15 @@ fn plain_stderr(output: &Output) -> String {
 }
 
 #[rstest]
-#[case::empty("\"\"", "is empty")]
-#[case::spaces("\"   \"", "contains only whitespace")]
-fn direct_inline_empty_prompt_describes_the_property(#[case] prompt: &str, #[case] reason: &str) {
+#[case::empty("\"\"", "authored_empty", "holds no text")]
+#[case::spaces("\"   \"", "whitespace", "holds only whitespace")]
+fn direct_inline_empty_prompt_describes_the_property(#[case] prompt: &str, #[case] token: &str, #[case] reason: &str) {
     let fields = format!("prompt: {prompt}\n");
     let fixture = stage(&[(ROOT, document(&fields, BODY))]);
     let report = dry(&fixture, "inline-compose", &[], 2);
     let row = empty_row(&report);
-    prompt_finding(row, reason);
+    prompt_finding(row, token);
+    assert!(row["message"].as_str().unwrap().contains(reason), "{row}");
     location(row, ROOT, 3);
 
     write(&fixture, ROOT, &document(&fields, &format!("{BODY}More text.\n")));
@@ -123,7 +127,7 @@ fn sequence_uses_the_document_that_supplies_the_inline_prompt(#[case] tasks: &st
     let fixture = stage(&[(entry, root), (CHILD, document("prompt: \"\"\n", BODY))]);
     let report = dry_file(&fixture, "sequence", entry, &[], 2);
     let row = empty_row(&report);
-    prompt_finding(row, "is empty");
+    prompt_finding(row, "authored_empty");
     location(row, supplier, 3);
     let live = refusal(&fixture, &["sequence", entry]);
     assert!(live.contains("inline prompt") && live.contains("`prompt:`"), "{live}");
@@ -151,7 +155,7 @@ fn a_formal_yaml_root_locates_its_own_inline_prompt() {
     let fixture = stage(&[(file, text.to_string())]);
     let report = dry_file(&fixture, "sequence", file, &[], 2);
     let row = empty_row(&report);
-    prompt_finding(row, "is empty");
+    prompt_finding(row, "authored_empty");
     location(row, file, 3);
     assert_eq!(row["location"]["column"], 9, "{row}");
 }
@@ -163,7 +167,8 @@ fn an_excluded_inline_block_has_a_prompt_relative_line() {
     let fixture = stage(&[(ROOT, document("review: false\nprompt: |-\n  ::block when=\"review\"\n  Review it.\n  ::end-block\n", BODY))]);
     let report = dry(&fixture, "inline-compose", &[], 2);
     let row = empty_row(&report);
-    prompt_finding(row, "`review` (line 1 of the inline prompt)");
+    prompt_finding(row, "excluded_blocks");
+    assert!(row["message"].as_str().unwrap().contains("`review` at line 1 of the inline prompt"), "{row}");
     location(row, ROOT, 4);
     let live = refusal(&fixture, &["inline-compose", ROOT]);
     assert!(live.contains("line 1 of the inline prompt") && live.contains("`review`"), "{live}");
@@ -174,8 +179,9 @@ fn a_chained_block_keeps_its_file_line_and_body_hint() {
     let fixture = stage(&[(ROOT, document("review: false\n", &format!("  {BLOCK}")))]);
     let report = dry(&fixture, "compose", &[], 2);
     let row = empty_row(&report);
-    assert!(row["detail"]["reason"].as_str().unwrap().contains("`review` (line 5)"), "{row}");
-    assert!(row["detail"]["hint"].as_str().unwrap().contains("add body content"), "{row}");
+    assert_eq!(row["detail"]["reason"], "excluded_blocks", "{row}");
+    assert_eq!((&row["detail"]["blocks"][0]["condition"], &row["detail"]["blocks"][0]["line"]), (&Value::from("review"), &Value::from(5)), "{row}");
+    assert!(row["message"].as_str().unwrap().contains("add text outside the conditional blocks"), "{row}");
     location(row, ROOT, 5);
     assert_eq!(row["location"]["column"], 3, "{row}");
 }
@@ -197,8 +203,7 @@ fn a_mixed_inline_prompt_keeps_its_authored_value_in_the_dry_report(#[case] thro
     let entry = if through_sequence { ROOT_TASK } else { ROOT };
     let report = dry_file(&fixture, command, entry, &[], 2);
     let row = empty_row(&report);
-    prompt_finding(row, "rendered to nothing.");
-    assert_eq!(row["detail"]["hint"], PROMPT_EDIT, "{row}");
+    prompt_finding(row, "empty_rendered");
     assert!(!row["message"].as_str().unwrap().contains("every block"), "{row}");
     location(row, file, 5);
     assert_eq!(row["location"]["column"], 9, "{row}");
@@ -212,7 +217,7 @@ fn a_mixed_inline_prompt_keeps_its_authored_value_in_live_failure(#[case] throug
     let entry = if through_sequence { ROOT_TASK } else { ROOT };
     let live = refusal(&fixture, &[command, entry]);
     assert!(live.contains(&format!("{file}:5:9")), "{live}");
-    assert!(live.contains("rendered to nothing.") && live.contains(PROMPT_EDIT), "{live}");
+    assert!(live.contains("rendered to nothing") && live.contains(PROMPT_EDIT), "{live}");
     assert!(live.contains("`prompt:`") && !live.contains("every block"), "{live}");
 }
 
@@ -221,8 +226,7 @@ fn an_inline_expression_rendering_nothing_points_to_its_prompt_value() {
     let fixture = stage(&[(ROOT, document("blank: ''\nprompt: '{{ blank }}'\n", BODY))]);
     let report = dry(&fixture, "inline-compose", &[], 2);
     let row = empty_row(&report);
-    prompt_finding(row, "rendered to nothing");
-    assert_eq!(row["detail"]["hint"], PROMPT_EDIT, "{row}");
+    prompt_finding(row, "empty_rendered");
     assert!(!row["message"].as_str().unwrap().contains("condition"), "{row}");
     location(row, ROOT, 4);
 }
@@ -262,8 +266,7 @@ fn an_empty_inline_section_points_to_the_prompt_value(
     } else {
         let report = dry_file(&fixture, command, input, &[], 2);
         let row = empty_row(&report);
-        prompt_finding(row, "rendered to nothing");
-        assert_eq!(row["detail"]["hint"], PROMPT_EDIT, "{row}");
+        prompt_finding(row, "empty_rendered");
         location(row, supplier, 3);
         assert_eq!(row["location"]["column"], 9, "{row}");
     }
@@ -286,11 +289,11 @@ fn an_empty_caller_prompt_attributes_the_winning_input() {
     let fixture = stage(&[(ROOT, document("prompt: Authored text.\n", BODY))]);
     let report = dry(&fixture, "inline-compose", &["prompt="], 2);
     let row = empty_row(&report);
-    assert!(row["message"].as_str().unwrap().contains("caller-supplied inline prompt"), "{row}");
-    assert!(row["detail"]["hint"].as_str().unwrap().contains("`prompt=`"), "{row}");
+    assert_eq!(row["detail"]["input"], "caller", "{row}");
+    assert!(row["message"].as_str().unwrap().contains("supplied `prompt=` or `--set` value"), "{row}");
     assert!(row["location"]["file"].is_null(), "{row}");
     let live = refusal(&fixture, &["inline-compose", ROOT, "prompt="]);
-    assert!(live.contains("caller-supplied inline prompt") && live.contains("`prompt=`"), "{live}");
+    assert!(live.contains("inline prompt") && live.contains("`prompt=`"), "{live}");
     dry(&fixture, "inline-compose", &["prompt=Replacement text."], 0);
 }
 
@@ -305,8 +308,8 @@ fn an_empty_task_overlay_locates_its_winning_input() {
     let fixture = stage_task_overlay("\"\"");
     let report = dry_file(&fixture, "sequence", ROOT_TASK, &[], 2);
     let row = empty_row(&report);
-    assert!(row["detail"]["reason"].as_str().unwrap().contains("inline prompt supplied by `with.prompt`"), "{row}");
-    assert!(row["detail"]["hint"].as_str().unwrap().contains("`with.prompt`"), "{row}");
+    assert_eq!(row["detail"]["input"], "task_with", "{row}");
+    assert!(row["message"].as_str().unwrap().contains("the task's `with.prompt` value"), "{row}");
     location(row, ROOT_TASK, 7);
 }
 
@@ -314,7 +317,7 @@ fn an_empty_task_overlay_locates_its_winning_input() {
 fn a_live_empty_task_overlay_names_its_winning_input() {
     let fixture = stage_task_overlay("\"\"");
     let live = refusal(&fixture, &["sequence", ROOT_TASK]);
-    assert!(live.contains("inline prompt supplied by an overlay") && live.contains("overlay's `prompt` value"), "{live}");
+    assert!(live.contains("inline prompt") && live.contains("overlay's `prompt` value"), "{live}");
 }
 
 #[test]
@@ -335,6 +338,6 @@ fn a_proxy_target_attributes_an_empty_prompt_to_the_handoff(#[case] prompt: &str
     assert_eq!(fixture.cwd().join("launches").exists(), launches, "{output:?}");
     if !launches {
         let live = plain_stderr(&output);
-        assert!(live.contains("inline prompt supplied by a lifecycle overlay") && live.contains("overlay's `prompt` value"), "{live}");
+        assert!(live.contains("Empty Inline Prompt") && live.contains("lifecycle overlay's `prompt` value"), "{live}");
     }
 }

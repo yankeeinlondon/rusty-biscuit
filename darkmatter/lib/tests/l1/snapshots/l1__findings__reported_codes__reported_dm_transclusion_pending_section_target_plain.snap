@@ -3,12 +3,8 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ■ Error: Not Ready Transclusion: prologue (transclude/not-ready)
-  ┃ [ROOT]/work/doc.md:2:11: the `prologue:` target depends on `prologue`, whose command output is unavailable before approval
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ write a static file reference in `prologue:` so pre-flight can check its contents
+  ■ Error: Transclusion Not Ready: prologue (transclude/not-ready)
+  ┃ The `prologue:` target depends on `prologue`, whose command output is not available before approval, so its contents cannot be checked in advance. Write a static file reference in `prologue:`.
   ┃
   ┃ doc.md:2:11
   ┃ 2 │ prologue: '$(echo ./section.md)'

@@ -321,13 +321,13 @@ fn assert_styled_report(rows: &[ScreenRow]) {
     }
 
     for (location, code, line) in [
-        ("docs/root.md:3:1", "Error: Missing File for Link: hyperlink (link/missing-file)", "[gone](./gone.md)"),
-        ("docs/root.md:7:1", "Error: Missing File for Image: image (image/missing-file)", "![image](./image.png)"),
-        ("docs/child.md:3:1", "Error: Missing File for Link: hyperlink (link/missing-file)", "[gone](./child-gone.md)"),
+        ("docs/root.md:3:1", "Error: Missing File for Link: ./gone.md (link/missing-file)", "[gone](./gone.md)"),
+        ("docs/root.md:7:1", "Error: Missing File for Image: ./image.png (image/missing-file)", "![image](./image.png)"),
+        ("docs/child.md:3:1", "Error: Missing File for Link: ./child-gone.md (link/missing-file)", "[gone](./child-gone.md)"),
     ] {
         let (header, body) = entry_around(rows, location);
         assert!(header.text().contains(code), "the entry at {location} is not {code}:\n{text}");
-        assert!(body.iter().any(|row| row.text().contains("file not found")), "{text}");
+        assert!(body.iter().any(|row| row.text().contains("No file exists at the")), "{text}");
         assert_entry_color(rows, location, Foreground::is_red);
         assert_located_excerpt(rows, location, line);
     }

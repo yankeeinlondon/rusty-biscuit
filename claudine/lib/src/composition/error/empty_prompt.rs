@@ -28,6 +28,18 @@ pub enum InlinePromptInput {
 }
 
 impl InlinePromptInput {
+    /// The snake_case token a `body/empty` event names this input by.
+    #[must_use]
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Frontmatter { .. } => "frontmatter",
+            Self::Caller => "caller",
+            Self::Overlay => "overlay",
+            Self::LifecycleOverlay => "lifecycle_overlay",
+            Self::TaskWith => "task_with",
+        }
+    }
+
     /// The established cause and the edit appropriate to the winning input.
     /// Block lines refer to the extracted prompt, whose text can span or fold
     /// YAML lines and can also come from outside the document.

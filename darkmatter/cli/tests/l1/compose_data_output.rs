@@ -124,12 +124,12 @@ fn a_category_3_warning_is_reported_once_with_every_field() {
     assert_eq!(event["origin"], "author", "{event:#}");
     assert_eq!(event["disposition"], "correctable", "{event:#}");
     assert_eq!(event["location"], json!({ "file": published(&document), "line": 6, "column": 13 }), "{event:#}");
-    assert_eq!(event["detail"]["expected_type"], "number", "{event:#}");
-    assert_eq!(event["detail"]["actual_type"], "string | null", "{event:#}");
+    assert_eq!(event["detail"]["arguments"][0]["expected_type"], "number", "{event:#}");
+    assert_eq!(event["detail"]["arguments"][0]["actual_type"], "string | null", "{event:#}");
     assert_eq!(event["trail"], json!([]), "{event:#}");
     assert_eq!(event["related"], json!([]), "{event:#}");
     assert_eq!(codes(&report).len(), 1, "{report:#}");
-    assert!(!stderr.contains("category 3"), "no human footer repeats the report: {stderr}");
+    assert!(!stderr.contains("might not have a type"), "no human footer repeats the report: {stderr}");
 }
 
 /// Criterion 19's report leg: the rejected call's record is the library's,
@@ -165,8 +165,8 @@ fn a_rejected_call_reports_the_shared_record() {
         })
     );
     assert_eq!(report["diagnostics"][0]["code"], "expression/arguments/invalid-type");
-    assert_eq!(report["diagnostics"][0]["detail"]["expected_type"], "number");
-    assert_eq!(report["diagnostics"][0]["detail"]["actual_type"], "boolean");
+    assert_eq!(report["diagnostics"][0]["detail"]["arguments"][0]["expected_type"], "number");
+    assert_eq!(report["diagnostics"][0]["detail"]["arguments"][0]["actual_type"], "boolean");
     assert_eq!(report["diagnostics"][0]["location"], json!({ "file": published(&document), "line": 6, "column": 13 }));
 }
 
@@ -219,8 +219,8 @@ fn a_rejected_lifecycle_call_reports_the_shared_record() {
         })
     );
     assert_eq!(report["diagnostics"][0]["code"], "expression/arguments/invalid-type");
-    assert_eq!(report["diagnostics"][0]["detail"]["expected_type"], "number");
-    assert_eq!(report["diagnostics"][0]["detail"]["actual_type"], "literal true");
+    assert_eq!(report["diagnostics"][0]["detail"]["arguments"][0]["expected_type"], "number");
+    assert_eq!(report["diagnostics"][0]["detail"]["arguments"][0]["actual_type"], "boolean");
     assert_eq!(report["diagnostics"][0]["location"], json!({ "file": published(&document), "line": 3, "column": 37 }));
     assert!(!document.with_file_name("marker").exists(), "no lifecycle effect ran");
 }
@@ -612,7 +612,8 @@ fn the_terminal_entries_show_the_records_the_data_output_carries() {
         let grade = if record["severity"] == "error" { "Error" } else { "Warning" };
         let header = format!("■ {grade}: {} ({})", record["title"].as_str().unwrap(), record["code"].as_str().unwrap());
         assert!(unspaced(&stderr).contains(&unspaced(&header)), "{header:?} in: {stderr}");
-        assert!(unspaced(&stderr.replace('┃', "")).contains(&unspaced(record["detail"]["reason"].as_str().unwrap())), "{record:#}\n{stderr}");
+        let lead = record["message"].as_str().unwrap().split("\n\n").next().unwrap();
+        assert!(unspaced(&stderr.replace('┃', "")).contains(&unspaced(lead)), "{record:#}\n{stderr}");
         let location = format!("┃ doc.md:{}:{}", record["location"]["line"], record["location"]["column"]);
         assert!(stderr.lines().any(|line| line == location), "{location:?} in: {stderr}");
     }

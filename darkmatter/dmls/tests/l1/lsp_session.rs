@@ -3041,7 +3041,7 @@ fn function_call_hover_known_and_unknown() {
     let hover_text = hover["contents"]["value"].as_str().unwrap_or_default();
     let entry = hover_text.lines().next().unwrap_or_default();
     assert!(
-        entry.contains("Unknown Expression: mystery") && entry.contains("(expression/unknown)"),
+        entry.contains("Unknown Function: mystery") && entry.contains("(expression/unknown)"),
         "unknown function leads with its classified error entry: {hover_text}"
     );
     assert!(

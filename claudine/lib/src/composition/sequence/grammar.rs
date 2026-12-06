@@ -420,19 +420,22 @@ pub(crate) fn child_property(parent: &str, child: &str) -> String {
 fn task_when(map: &serde_json::Map<String, Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
     let Some(value) = map.get("when") else { return Ok(()) };
     let property = child_property(property, "when");
-    let invalid = |message: String, source| CompositionError::TaskWhenInvalid {
-        source_path: origin.to_path_buf(), property: property.clone(), message, source,
+    let invalid = |message: String, actual_type, source| CompositionError::TaskWhenInvalid {
+        source_path: origin.to_path_buf(), property: property.clone(), message, actual_type, source,
     };
     match value {
         Value::String(text) if text.trim().is_empty() => {
-            return Err(invalid("`when` must not be an empty expression; remove the key to run the task unconditionally".into(), None));
+            return Err(invalid("`when` must not be an empty expression; remove the key to run the task unconditionally".into(), None, None));
         }
         Value::String(text) => {
             darkmatter::markdown::compose::expression::parse(text).map_err(|source| {
-                invalid(format!("`when` is not a valid expression: {source}"), Some(source))
+                invalid(format!("`when` is not a valid expression: {source}"), None, Some(source))
             })?;
         }
-        other => return Err(invalid(format!("`when` must be an expression string, got {}", json_type_name(other)), None)),
+        other => {
+            let actual = json_type_name(other);
+            return Err(invalid(format!("`when` must be an expression string, got {actual}"), Some(actual), None));
+        }
     }
     Ok(())
 }

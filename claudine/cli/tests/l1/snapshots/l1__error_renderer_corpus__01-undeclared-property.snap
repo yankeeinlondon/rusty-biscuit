@@ -5,12 +5,13 @@ expression: report
 real entries:
 ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
   [TIME]
-┃ While substituting values into the document, Darkmatter found a variable with
-┃ no value at run time and no type in the document's schema.
+┃ A substitution reads `nmae`, which has no value at run time and no type in
+┃ the document's `$schema`.
 ┃
-┃ - Check the spelling.
-┃ - If the variable is optional, declare it in the document's `$schema` so
-┃   Darkmatter knows an empty value is allowed.
+┃ Check the spelling. If the value is optional, declare it in the document's
+┃ `$schema` so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
 ┃
 ┃ doc.md:5
 ┃ 5 │ Hello {{ nmae }}.
@@ -21,12 +22,13 @@ Dry run of doc.md (no commands run)
 doc.md
   ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
     [TIME]
-  ┃ While substituting values into the document, Darkmatter found a variable
-  ┃ with no value at run time and no type in the document's schema.
+  ┃ A substitution reads `nmae`, which has no value at run time and no type in
+  ┃ the document's `$schema`.
   ┃
-  ┃ - Check the spelling.
-  ┃ - If the variable is optional, declare it in the document's `$schema` so
-  ┃   Darkmatter knows an empty value is allowed.
+  ┃ Check the spelling. If the value is optional, declare it in the document's
+  ┃ `$schema` so an empty value is expected.
+  ┃
+  ┃ The read produced `null`, so the substitution rendered as empty text.
   ┃
   ┃ doc.md:5
   ┃ 5 │ Hello {{ nmae }}.
@@ -67,7 +69,7 @@ dry JSON:
         "certain": true
       },
       "title": "Undefined Variable: nmae",
-      "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+      "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.\n\nThe read produced `null`, so the substitution rendered as empty text."
     }
   ],
   "summary": {

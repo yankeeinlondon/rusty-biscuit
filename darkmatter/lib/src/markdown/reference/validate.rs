@@ -311,6 +311,25 @@ pub enum ReferenceIssueCode {
 }
 
 impl ReferenceIssueCode {
+    /// The variant as the snake_case token a user-event `reason` carries.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::MissingLocalTarget => "missing_local_target",
+            Self::EmptyTarget => "empty_target",
+            Self::InvalidUrl => "invalid_url",
+            Self::RemoteUnreachable => "remote_unreachable",
+            Self::RemoteDisallowed => "remote_disallowed",
+            Self::MissingSourceContext => "missing_source_context",
+            Self::UnsupportedScheme => "unsupported_scheme",
+            Self::InvalidReference => "invalid_reference",
+            Self::MissingFragmentTarget => "missing_fragment_target",
+            Self::UnreadableTarget => "unreadable_target",
+            Self::MalformedHtmlTag => "malformed_html_tag",
+            Self::MalformedCssImport => "malformed_css_import",
+            Self::MalformedMetaTag => "malformed_meta_tag",
+        }
+    }
+
     /// The issue in words, one plain phrase per code.
     pub fn reason_phrase(self) -> &'static str {
         match self {
@@ -1981,7 +2000,7 @@ mod tests {
 
         assert!(!rendered.contains("Invalid Hyperlink(s)"));
         assert!(!rendered.contains("is not valid"));
-        assert!(rendered.contains("file not found"));
+        assert!(rendered.contains("No file exists at the hyperlink destination"), "{rendered:?}");
         assert!(rendered.contains("missing.md"));
     }
 

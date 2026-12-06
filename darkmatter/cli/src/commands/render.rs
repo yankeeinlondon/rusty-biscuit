@@ -326,7 +326,9 @@ fn inline_rule_record(warning: &StyleWarning, document: Option<&Path>) -> Diagno
     };
     let mut record = output_diagnostic(STYLE_DEPRECATED_CODE, Severity::Warning, &message);
     record.source = document.map(|document| DiagnosticSource::file_only(Some(document.to_path_buf())));
-    darkmatter::user_events::document::attach(&mut record, "style/deprecated", serde_json::json!({"reason": message, "property": warning.path}), true);
+    let mut detail = serde_json::json!({"reason": "deprecated_key", "property": warning.path, "via": "body"});
+    if let StyleWarningKind::Deprecated { replacement } = &warning.kind { detail["suggestions"] = serde_json::json!([replacement]); }
+    darkmatter::user_events::document::attach(&mut record, "style/deprecated", detail, true);
     record
 }
 
@@ -378,4 +380,24 @@ pub(crate) fn document_value<D>(
         OutputTarget::Terminal | OutputTarget::Plain => value.with_terminal(move |_| rendered.clone()),
         _ => value,
     })
+}
+
+#[cfg(test)]
+mod inline_rule_tests {
+    use super::*;
+
+    #[test]
+    fn an_inline_rule_deprecation_sends_the_key_and_its_replacement() {
+        let warning = StyleWarning::new("style.code_block", StyleWarningKind::Deprecated { replacement: "code-block".into() });
+        let record = inline_rule_record(&warning, Some(Path::new("doc.md")));
+        let occurrence = record.event.occurrence().expect("a classified deprecation");
+        assert_eq!(occurrence.facts().classification.as_str(), "style/deprecated");
+        assert_eq!(occurrence.facts().detail()["reason"], "deprecated_key");
+        darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.inline_rule", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        assert_eq!(occurrence.facts().detail()["suggestions"], serde_json::json!(["code-block"]));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), "style/deprecated", "the template did not prepare: {:#?}", event.facts());
+        assert!(!event.message().contains(&record.message), "the native message is quoted: {}", event.message());
+    }
 }

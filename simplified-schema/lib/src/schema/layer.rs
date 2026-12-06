@@ -242,6 +242,7 @@ impl Layer {
             span: error.location().map(|at| yaml_offset + at.index()..yaml_offset + at.index()),
             message: format!("frontmatter is not valid YAML: {error}"),
             source: None,
+            parser_message: (!crate::numeric::is_yaml_admission_error(&error)).then(|| error.to_string()),
         })?;
         let Some(value) = frontmatter.as_mapping().and_then(|mapping| mapping.get("$schema")) else {
             return Err(missing_schema(path.as_deref(), "the frontmatter has no `$schema`"));
@@ -307,6 +308,7 @@ impl Layer {
             message: format!("not valid YAML: {error}"),
             source: None,
             span: None,
+            parser_message: (!crate::numeric::is_yaml_admission_error(&error)).then(|| error.to_string()),
         })?;
         let dialect = yaml
             .as_mapping()

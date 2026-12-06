@@ -242,7 +242,7 @@ too, and it requires `sequence`:
 | `sequence: "42"` | applies | valid: quoted text is a file reference |
 | `sequence: null`, or no `sequence` | — | no sequence trigger |
 | `kind: sequence` with no `sequence` | applies | invalid: `sequence` is required |
-| `fail_fast: true` beside `sequence:` | applies | invalid: `parameters/removed` on the root naming `fail_fast`, hint `set fail_fast on a group object` |
+| `fail_fast: true` beside `sequence:` | applies | invalid: `parameters/removed` on the root naming `fail_fast` (`detail.reason: removed_key`), with the replacement `set fail_fast on a group object` in `detail.replacement` |
 | `fail_fast: null` beside `sequence:` | applies | invalid, the same: a removed key is refused whatever its value |
 
 Only `sequence-document.yaml` declares `sequence`. A non-null `sequence` also

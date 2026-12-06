@@ -64,13 +64,21 @@ pub(super) fn diagnostics(
             let record = diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message.clone());
             out.push(crate::diagnostics::document_events::project(ctx, record, |record| {
                 match finding.event {
-                    collections::RegionEvent::Header { callback } => darkmatter::user_events::document::attach(
-                        record, if callback { "expression/malformed" } else { "directive/malformed" },
-                        serde_json::json!({"reason": finding.message}), false,
+                    // The header parser words a callback refusal as untyped
+                    // text, which the template quotes.
+                    collections::RegionEvent::Header { callback: true } => darkmatter::user_events::document::attach(
+                        record, "expression/malformed",
+                        serde_json::json!({"reason": "invalid_callback", "description": finding.message}), false,
+                    ),
+                    // The header parser's sentence is the only account of
+                    // which rule the header broke; it is quoted as its words.
+                    collections::RegionEvent::Header { callback: false } => darkmatter::user_events::document::attach(
+                        record, "directive/malformed",
+                        serde_json::json!({"reason": "malformed_region", "parser_message": finding.message}), false,
                     ),
                     collections::RegionEvent::Recovered { reference, directive } => darkmatter::user_events::document::attach(
                         record, "collection/untyped-source", serde_json::json!({
-                            "reason": finding.message, "reference": reference, "directive": directive,
+                            "reason": "untyped_source", "reference": reference, "directive": directive,
                         }), false,
                     ),
                     collections::RegionEvent::Error(error) => darkmatter::markdown::compose::report_diagnostics::document_events::collection(record, &error, false),
@@ -95,9 +103,7 @@ pub(super) fn diagnostics(
                 let record = diagnostic(range, DiagnosticSeverity::ERROR,
                     crate::diagnostics::codes::code::EXPRESSION_UNKNOWN_FUNCTION, source::COMPOSE,
                     expressions::unknown_function_message(&name));
-                out.push(crate::diagnostics::document_events::attach(ctx, record, "expression/unknown", serde_json::json!({
-                    "reason": "the function catalog does not declare this function", "name": name, "what": "function",
-                })));
+                out.push(crate::diagnostics::document_events::unknown_function(ctx, record, &name));
             }
         }
     }

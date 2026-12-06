@@ -224,7 +224,7 @@ fn select(
             return Ok(());
         }
         *refused.borrow_mut() = Some(path.to_path_buf());
-        Err(SchemaError::Convert { property: String::new(), message: "the host refused the probe".to_string() })
+        Err(SchemaError::Convert { property: String::new(), message: "the host refused the probe".to_string(), cause: None })
     };
     let selected = select_admitted(trimmed, base_dir, schema_roots, request_context, Some(&guarded), probes);
     match (selected, refused.into_inner()) {

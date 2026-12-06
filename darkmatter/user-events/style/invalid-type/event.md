@@ -1,85 +1,43 @@
 ---
-title: 'Wrong Type for Style{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Style File Is Not a Mapping{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(root_not_a_mapping, offset_not_a_mapping, offset_missing; required) -> the failure, as a token a lifecycle handler can match
+        reference: string -> the `--style` argument as written
+        name: string -> the offset into the file the argument selects
+        actual_type: string -> the type of the selected value
+        property: string -> the style value judged, `style` for the whole file
+        via: enum(file) -> where the style was written
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: style/invalid-type
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: themes.yaml
     detail:
-        reason: Style failed its invalid-type check.
+        reason: offset_not_a_mapping
+        reference: themes.yaml#print
+        name: print
+        actual_type: array
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'root_not_a_mapping'"
+A style file holds a mapping of style keys, but this {{ err.detail.via == 'file' ? "--style file" : "file" }}{{ err.detail.property && err.detail.property != 'style' ? " (at " + err.detail.property + ")" : "" }} holds {{ err.detail.actual_type ? "a " + err.detail.actual_type : "something else" }}. Write the file as a mapping such as `page: { margin-left: 4 }`.
+::end-block
 
-Correct the style property or choose a supported value.
+::block when="err.detail.reason == 'offset_not_a_mapping'"
+`{{ err.detail.reference }}` selects `{{ err.detail.name }}` in its style file, which holds {{ err.detail.actual_type ? "a " + err.detail.actual_type : "something else" }}, not a mapping of style keys. Select a mapping, or correct the offset after `#`.
+::end-block
+
+::block when="err.detail.reason == 'offset_missing'"
+`{{ err.detail.reference }}` selects `{{ err.detail.name }}`, but its style file has no such key. Correct the offset after `#`, or add the key to the file.
+::end-block
+
+::code {{ err.location }}

@@ -36,7 +36,8 @@ pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value
     if !record.notes.is_empty() && declares("notes") { object.insert("notes".into(), serde_json::json!(record.notes)); }
     if let Some(reference) = &record.reference_details {
         if let Some(target) = &reference.reference && declares("reference") { object.entry("reference").or_insert_with(|| target.clone().into()); }
-        if let Some(construct) = &reference.construct && declares("property") { object.entry("property").or_insert_with(|| construct.clone().into()); }
+        // A reference template's `property` names a section key, not the construct.
+        if let Some(construct) = &reference.construct && declares("property") && !template_owns_reference_evidence(code) { object.entry("property").or_insert_with(|| construct.clone().into()); }
         if declares("reference_details") {
             let mut value = serde_json::json!({
                 "reason": reference.reason, "construct": reference.construct,
@@ -74,7 +75,7 @@ pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value
     facts.location = record.source.as_ref().and_then(location);
     facts.related = related(record);
     facts.trail = trail(record);
-    let evidence = evidence(record);
+    let evidence = evidence(record, code, facts.detail());
     let occurrence = EventOccurrence::new(facts).expect("document events carry action metadata").with_evidence(evidence);
     record.event.get_or_init(|| occurrence);
 }
@@ -128,7 +129,7 @@ pub fn refresh(record: &mut Diagnostic) {
         if !retained_related.contains(&site) { retained_related.push(site); }
     }
     let related = retained_related;
-    let mut evidence = evidence(record);
+    let mut evidence = evidence(record, occurrence.facts().classification.as_str(), occurrence.facts().detail());
     if location != proposed {
         let descriptions = evidence.descriptions;
         evidence = occurrence.evidence().clone();
@@ -199,7 +200,7 @@ fn trail(record: &Diagnostic) -> Vec<EventTrailFrame> {
     }).collect()
 }
 
-fn evidence(record: &Diagnostic) -> crate::findings::DiagnosticDisplay {
+fn evidence(record: &Diagnostic, code: &str, detail: &Value) -> crate::findings::DiagnosticDisplay {
     let mut evidence = record.display.clone();
     evidence.captured = record.captured().cloned();
     evidence.source = record.source.clone();
@@ -207,8 +208,33 @@ fn evidence(record: &Diagnostic) -> crate::findings::DiagnosticDisplay {
     evidence.data_location = record.data_location.clone();
     evidence.trail = record.trail.clone();
     evidence.inserted = record.source.as_ref().is_some_and(|source| source.inserted);
+    if template_owns_reference_evidence(code) {
+        // The template writes the remedy and the resolver's lists from the
+        // facts. Only nearby files a terminal lists after capture (see
+        // `add_terminal_file_suggestions`) stay as display evidence, since
+        // the frozen facts cannot gain them.
+        evidence.notes.clear();
+        evidence.reference_details = record.reference_details.as_ref()
+            .and_then(|details| details.suggestions.clone())
+            .filter(|_| detail.get("suggestions").is_none())
+            .map(|suggestions| crate::findings::ReferenceDetails { suggestions: Some(suggestions), ..Default::default() });
+        return evidence;
+    }
+    if template_owns_remedy(code) { return evidence; }
     for note in record.hint.iter().chain(&record.notes) {
         if !evidence.notes.contains(note) { evidence.notes.push(note.clone()); }
     }
     evidence
+}
+
+/// The document families whose templates write the remedy from typed facts,
+/// so a producer's hint and notes would repeat it beneath the message.
+fn template_owns_remedy(code: &str) -> bool {
+    matches!(code.split('/').next(), Some("data" | "directive" | "code-block" | "heading" | "style" | "body"))
+}
+
+/// The reference families whose templates own every generated supporting
+/// sentence: hints, notes, and resolver rows never reach their evidence.
+pub(crate) fn template_owns_reference_evidence(code: &str) -> bool {
+    matches!(code.split('/').next(), Some("transclude" | "link" | "image"))
 }

@@ -13,6 +13,7 @@ $schema:
         property: string -> the authored path of the failing declaration
         file: string -> the schema file involved, when it is not the location itself
         key: string -> the list key that declares this schema
+        remedy: enum(per_run_host, setting) -> what the composing program lets a reader do when `permissions.network` is `deny`
         certain: boolean -> whether the failure is proven rather than inferred
         grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
 example:
@@ -38,7 +39,15 @@ example:
 Building this schema needs a read{{ err.detail.reference ? " of " + err.detail.reference + "" : "" }}{{ err.detail.expression ? " for the slot " + err.detail.expression + "" : "" }} that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in `permissions`.
 ::end-block
 
-::block when="err.detail.reason == 'denied' || err.detail.reason == 'network_denied' || err.detail.reason == 'slot_denied' || err.detail.reason == 'slot_network_denied' || err.detail.reason == 'remote_denied'"
+::block when="(err.detail.reason == 'network_denied' || err.detail.reason == 'slot_network_denied') && err.detail.remedy == 'setting'"
+Building this schema needs a read{{ err.detail.reference ? " of " + err.detail.reference + "" : "" }}{{ err.detail.expression ? " for the slot " + err.detail.expression + "" : "" }}, and `permissions.network` is `deny`. Set `permissions.network` to `ask` or `allow`, or change the schema so it does not need the read.
+::end-block
+
+::block when="(err.detail.reason == 'network_denied' || err.detail.reason == 'slot_network_denied') && err.detail.remedy != 'setting'"
+Building this schema needs a read{{ err.detail.reference ? " of " + err.detail.reference + "" : "" }}{{ err.detail.expression ? " for the slot " + err.detail.expression + "" : "" }}, and `permissions.network` is `deny`. Allow the host for this run (`--allow host=HOST`), or set `permissions.network` to `ask` or `allow`, or change the schema so it does not need the read.
+::end-block
+
+::block when="err.detail.reason == 'denied' || err.detail.reason == 'slot_denied' || err.detail.reason == 'remote_denied'"
 Building this schema needs a read{{ err.detail.reference ? " of " + err.detail.reference + "" : "" }}{{ err.detail.expression ? " for the slot " + err.detail.expression + "" : "" }} that `permissions` refuse. Allow the read in `permissions`, or change the schema so it does not need it.
 ::end-block
 

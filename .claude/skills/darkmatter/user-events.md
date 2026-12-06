@@ -18,6 +18,10 @@ The public record, authoring examples, and lifecycle usage are in the
   five-hour plan cap inherits the parent template and the weekly cap has an
   override. Explicit full-catalog consumers prepare all declarations once.
   The verifier checks the entire inventory, examples, and inheritance.
+  `template/schema.rs::compile` builds each template's `detail` schema with
+  `SimplifiedSchema::with_private_validator_cache()`: ~150 process-lifetime
+  template validators must never occupy or evict document validators in the
+  64-entry `SHARED_VALIDATOR_CACHE`.
 - Run `just user-event-catalog --check` from `darkmatter/` to verify the
   catalog. The `--write` mode also regenerates the embedded inventory, the
   classification partial, and the gallery golden. After changing the
@@ -52,7 +56,12 @@ guide's "Author and verify a template"; internals:
   `PreparedMessage` whose prose is the machine `message` and whose
   `PresentationPlan` (`PlanBlock::Excerpt { target, context }` between prose
   blocks) is retained on the `UserEvent` (`UserEvent::plan`, never
-  serialized). A fallback event has no plan.
+  serialized). A fallback event has no plan. `LogEntry` renders a
+  `PlanBlock::Excerpt` as a `PlacedExcerpt` with no gutter; its link line
+  takes the line and column of the first record location (primary or
+  related) that has a column and that the site proves
+  (`CapturedSite::proves`), so it reads `file:line:column`, else
+  `file:line` from the cut.
 - **Refusals are typed.** `TemplateError.problem` carries a
   `TemplateReason` token copied into `CatalogProblem.problem`; codes reuse
   `expression/*`, `directive/*`, `schema/*`. Add a reason variant rather
@@ -70,11 +79,80 @@ guide's "Author and verify a template"; internals:
   (`lib/tests/l1/user_event_lifecycle_refusals.rs`; Claudine's
   `composition::error::execution_user_events::lifecycle_refusals`). A
   catalog example never proves supply. Update the entry and its test when a
-  producer's detail changes.
+  producer's detail changes. The migrated families' producers:
+    - `schema/*`, `list/*`, `frontmatter/malformed`:
+      `darkmatter.schema_error`, `darkmatter.list_error`,
+      `darkmatter.document_events`, `darkmatter.validation_detail.schema`,
+      `darkmatter.registration_schema`, `darkmatter_cli.baseline_schema`,
+      `claudine.document_facts` (DMLS: `dmls.schema_documents`); proofs in
+      `lib/tests/l1/user_event_schema_producers.rs`
+    - `parameters/*`: `darkmatter.validation_detail`,
+      `darkmatter.document_events.parameters`, `darkmatter.execution`,
+      `darkmatter.missing_document`, `darkmatter.document_argument`,
+      `claudine.parameter_facts`, `claudine.diagnostics`,
+      `claudine.report_diagnostics`, `claudine.cli_arguments`,
+      `claudine.document_check`; proofs in
+      `lib/tests/l1/user_event_parameters_producers.rs`
+    - `config/*`, `integration/*`: `darkmatter.config_problem`,
+      `darkmatter.init_failure`, `darkmatter.link_normalization`,
+      `darkmatter.registration`, `claudine.claudine_error`,
+      `claudine.config_problem`, `claudine.document_check_config`,
+      `claudine.composition_error_config`; proofs in
+      `lib/tests/l1/user_event_config_producers.rs`.
+      `integration/not-approved` has no active producer.
+    - `data/*`, `directive/*`, `code-block/unknown`, `heading/*`, `style/*`,
+      `body/empty`: `darkmatter.document_events.{data,directives,headings,styles}`
+      (`report_diagnostics/document_events.rs::{data_facts,markdown_placement,
+      directive_glob_placement,style_kind_placement,document_warning_placement}`),
+      `darkmatter.execution.directives`, `darkmatter.normalization_records`,
+      `darkmatter_cli.{style_inputs,inline_rule,empty_body}`,
+      `dmls.{directives,template_directives,heading_slugs,style_keys}`,
+      `claudine.composition_error_documents`, `claudine_cli.document_check_body`;
+      proofs in `lib/tests/l1/user_event_document_producers.rs`, the CLI's
+      `render_style::tests`, `commands::render::inline_rule_tests`,
+      `commands::compose::combined::tests`, DMLS
+      `tests/l1/document_user_events.rs`, and Claudine's
+      `composition::error::user_events::tests::document_facts`. The typed
+      operands come from `MalformedKind`, `InvalidOption`, `StyleProblemKind`,
+      `StructureIssue` levels, and `EmptyBodyCause::event_detail`; a
+      transcluded heading's overflow defers its facts with
+      `defer_heading_overflow`. `Relevel` and `MalformedCssImport` have no
+      active producer. `document.rs::template_owns_remedy` drops a producer's
+      `hint`/`notes` beneath these families, whose templates write the
+      remedy.
+    - The `transclude/*`, `link/*`, and `image/*` producers are indexed
+      under `// phase-3:references`: `darkmatter.document_reference`
+      (`document_reference.rs::facts`), `darkmatter.document_events.references`
+      (`file_placement`, `transclusion_placement`, `reference_failure_placement`,
+      …; `with_reference_facts` fills `reference`/`construct`/`failure` from
+      `reference_details`), `darkmatter.link_title`,
+      `darkmatter.execution.references`, `darkmatter.link_normalization.links`,
+      and `dmls.{dsl_transclusions,wiki_links,link_diagnostics}`; proofs in
+      `lib/tests/l1/user_event_reference_producers.rs` and DMLS
+      `tests/l1/document_user_events.rs`. `document.rs::template_owns_reference_evidence`
+      keeps hints, notes, and resolver rows out of these events; a missing
+      file's `base` and `resolved` are lifecycle-only (absolute paths), and a
+      cycle's `chain` comes from `document_reference::cycle_chain`. An
+      expression call (`frontmatter()`, `load_data()`, …) adds `name`,
+      `expression`, and `via`, which every template a read function reaches
+      must declare.
 - **Temporary legacy set.** `catalog::LEGACY_DETAIL_USAGE` names every
   unmigrated template; for those, unread declarations are returned as
   migration findings instead of failing. A template leaves the set in the
-  change that migrates it; never add one back.
+  change that migrates it; never add one back. `lifecycle/not-allowed*`,
+  `parameters/*`, `schema/*`, `list/*`, `frontmatter/malformed`, `config/*`,
+  `integration/*`, `data/*`, `directive/*`, `code-block/unknown`,
+  `heading/*`, `style/*`, `body/empty`, `transclude/*`, `link/*`, and `image/*` are out of the set and strict: `detail.reason` is a
+  snake_case token naming the native variant, every declared leaf is read or
+  listed in `detail-usage`, and the only free text is a named quotation
+  (`parser_message`, `parser_error`, `validator_message`, `os_error`,
+  Claudine's untyped `description`).
+- **Slot refusals across families.** A refused schema slot becomes a
+  `schema/*` event with a `slot_*` token (`document_schema.rs::admission_reason`).
+  When the slot's registered code is `expression/*`,
+  `document_schema.rs::admission_detail_reason` still sends the host's
+  refusal sentence as `reason`, because that family is unmigrated; switch it
+  to the token when `expression/*` migrates.
 - **`app`.** `EventFacts.app: EventApp {Md, Claudine, Dmls}` defaults to `md`
   and serializes in records, causes, and lifecycle `err`.
   `EventOccurrence::with_app` is idempotent, recurses into the cause, and
@@ -120,9 +198,12 @@ guide's "Author and verify a template"; internals:
   schema events. Validation problems retain their report order. When multiple
   problems survive, the first selects the handler's classification and
   `detail.validation_problems` retains the typed facts and independently
-  known locations of every retained problem. List events
-  retain row, pointer, reason, and explanation. Heading findings keep
-  validation order.
+  known locations of every retained problem; each entry's `reason` is a
+  problem-kind token (`missing_required`, `unknown_key`, …) and the
+  template's `::map` writes its sentence. List events retain row, pointer
+  (`data_location`), a `ListReason` token, the rows-key `suggestion`, and,
+  for requirement and state failures only, `validator_message`. Heading
+  findings keep validation order.
 - Reference views reuse the issue's captured candidate evidence and its
   immediate typed target-load cause where available. Preserve any candidates
   already captured by validation. The shared `add_terminal_file_suggestions`

@@ -35,9 +35,11 @@ pub use contract::{
     require_positional_rows, written_contract,
 };
 pub use error::{
-    CONTRACT_MISMATCH_CODE, DATA_DIAGNOSTIC_CODES, DataError, DataSourceLocation, INVALID_OPTIONS_CODE, MALFORMED_CODE,
-    NOT_A_CONTAINER_CODE, ROW_SHAPE_CONFLICT_CODE, TabularSource, THIS_IMPORT_REJECTED_CODE, UNSUPPORTED_FORMAT_CODE,
+    CONTRACT_MISMATCH_CODE, DATA_DIAGNOSTIC_CODES, DataError, DataSourceLocation, HeaderNameProblem, INVALID_OPTIONS_CODE,
+    MALFORMED_CODE, MalformedKind, NOT_A_CONTAINER_CODE, ROW_SHAPE_CONFLICT_CODE, TabularSource, THIS_IMPORT_REJECTED_CODE,
+    UNSUPPORTED_FORMAT_CODE,
 };
+pub use options::InvalidOption;
 pub use parse::{LocalDataDocument, parse_local_document};
 pub use runtime::{
     BindEntry, DataRuntime, DataRuntimeStats, DataSourceIdentity, LoadedData, LoadedSource, Observation, ObservationKind,

@@ -264,7 +264,14 @@ file coordinates. There is one ordered trail, including on reference commands.
 Classification-specific facts live in `detail`: for example `reference`,
 `property`, `expected_type`, `actual_type`, `data_location`, `schema_default`
 and `grants_needed`. Checked candidates and spelling suggestions remain in
-`detail.reference_details`. Optional detail fields are absent when unknown;
+`detail.reference_details` for codes whose template declares it, such as
+`link/*` and `transclude/*`. The `parameters/*`, `schema/*`, `list/*`,
+`frontmatter/malformed`, `config/*`, and `integration/*` codes declare no
+`reference_details`, `hint`, or `notes`: they carry the reference as written
+in `detail.reference`, its failure class in `detail.failure` and the
+checked candidates in `detail.resolution` where the code declares them, and a
+snake_case token in `detail.reason` (`no_match`, `unknown_key`,
+`yaml_syntax`). Optional detail fields are absent when unknown;
 an explicitly supplied null is valid only where the declaration permits it.
 The chosen template is the authority for which fields are available.
 
@@ -395,7 +402,7 @@ classified by what failed:
 | the typed cause classification | a transclusion fails for another reason (such as a cycle, an unsupported file type, or a URL while remote execution is disabled); a warning under `ignore_invalid: true`, located at the directive or value that wrote the target. A tolerated child failure that has no code of its own (such as a child whose frontmatter does not parse) is reported with this code too, at the including directive |
 | the typed cause classification | a file reference does not resolve or is invalid (such as a bare `@`), from `md compose`, `md validate refs`, and `md graph` alike; a link's or image's record (`[x](@)`, reason `invalid file reference`) names the link's line and column; an inclusion's record names the directive or `prologue`/`epilogue` value that wrote the target, in the file that wrote it (a child's included), and so does the warning when a `::file` tolerates a child's failure |
 | `parameters/invalid-value` | a supplied value does not bind to its parameter |
-| `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` | a `key.path=value` setter cannot be applied: its value is an invalid container, its path meets a scalar parent or an index out of range in a document, or a scalar setter overlaps a setter below it. The message names the argument and its path. Any `location` identifies the receiving file without borrowing the displaced value's coordinates. |
+| `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` | a `key.path=value` setter cannot be applied: its value is an invalid container, its path meets a scalar parent or an index out of range in a document, or a scalar setter overlaps a setter below it. The message names the argument and its path; a scalar parent is `parameters/invalid-type` with `detail.reason: parent_not_container`, `detail.parent` (the parent path as written), and `detail.actual_type` (what the parent holds: `text`, `number`, `boolean`, or `null`). Any `location` identifies the receiving file without borrowing the displaced value's coordinates. |
 | the typed cause classification | a lifecycle event fails (an `error:` action, a failed action) |
 | `dm.hash.no_stored_hash` | `md hash --diff` found no stored hash to compare against |
 | `dm.hash.changed` | `md hash --diff` found the document differs from its stored hash |
@@ -403,7 +410,7 @@ classified by what failed:
 | `dm.output.serialization_failed` | the value cannot be written in the requested format; see [TOML](#toml) |
 | `system/program/launch-failed` | `--show` could not open the file |
 | `config/invalid-value`, `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file` | `~/.darkmatter.yaml` or the repository's `.darkmatter.yaml` does not load, for a command that reads the configuration (`md compose`, `md graph`, `md validate refs`); one record per problem, with the file, line, and column. See [Configuration Files](../topics/configuration.md#how-md-and-claudine-report-configuration) |
-| `system/file/not-writable` | `md init` has nowhere to write: no home directory can be found. See [`md init`](./init.md#exit-status) |
+| `config/invalid-value` | `md init` has nowhere to write: no home directory can be found (`detail.reason: no_home_directory`), or `--repo` runs outside a repository (`not_in_repository`). See [`md init`](./init.md#exit-status) |
 | `style/*`, `parameters/*`, or the underlying file classification | `md render` could not use a style setter, a `--style` file, or the merged style; see [Style input errors](#style-input-errors) |
 | `heading/invalid-value`, `heading/conflict`, `heading/invalid-value` | heading normalization would push a heading past H6, or a heading structure rule failed; `Markdown::normalize` and `Markdown::relevel` return these too. See [Headings pushed past H6](../errors/composition-problems.md#headings-pushed-past-h6) |
 | the typed cause classification | anything else, on any command |
@@ -459,7 +466,7 @@ takes it.
 | Code | Severity | Meaning |
 |---|---|---|
 | `sequence/missing-file` | `error` | a document-valued reference, such as a Claudine task's `prompt:`, names a file that does not exist; carries the [reference details](#reference-details) including `base`, `resolved`, `searched`, and `suggestions` |
-| `body/empty` | `warn` in `md`; `error` for a Claudine provider prompt | a document composed (or would compose) to an empty body; `message` says why (no body, a whitespace-only body, every block left out by a false condition, or a body that rendered to nothing), `detail.hint` gives the next step, and `location` is the first excluded block when blocks account for it |
+| `body/empty` | `warn` in `md`; `error` for a Claudine provider prompt | a document composed (or would compose) to an empty body. `detail.reason` says why: `authored_empty` (nothing after the frontmatter), `whitespace`, `excluded_blocks` (every block left out by a false condition, each listed in `detail.blocks` with its `line` and `condition`), or `empty_rendered` (the body rendered to nothing). `detail.certain` is `false` when a passive check predicts it; the message gives the next step, and `location` is the first excluded block when blocks account for it. A Claudine inline prompt adds `detail.input`, what supplied the prompt (`frontmatter`, `caller`, `overlay`, `lifecycle_overlay`, or `task_with`) |
 | `dm.check.not_checked` | `info` | a check could not run, and why, as `"not checked: provider (no executable)"` or, in `md compose`, `"not checked: empty body (…)"` with the reason the body could not be judged; `related` names the finding that stopped it, when it has a location |
 
 ```json
@@ -502,8 +509,10 @@ $ md render doc.md style.magin=4 --output json
       "trail": [],
       "related": [],
       "detail": {
+        "reason": "unknown_key",
         "property": "style.magin",
         "value": "style.magin=4",
+        "suggestions": ["style.margin"],
         "via": "caller"
       }
     }
@@ -514,8 +523,9 @@ $ md render doc.md style.magin=4 --output json
 }
 ```
 
-Read `detail.property` for the style path and `detail.via` for the source
-of the input. A command-line style setter omits `location`. A style-file
+Read `detail.property` for the style path, `detail.suggestions` for the key
+it most likely meant, and `detail.via` for the source of the input.
+`detail.reason` is a token (`unknown_key` here) that a handler can match. A command-line style setter omits `location`. A style-file
 record's `location` names that file and includes the key or value's proven
 coordinates. The document's own style problems name the document.
 
@@ -523,13 +533,13 @@ coordinates. The document's own style problems name the document.
 |---|---|---|
 | `parameters/unknown` | error | a setter names a key the document's schema does not declare (`style.magin=4`, `style.table.border.glow=1`, or a whole-object setter holding one); the message suggests a renamed key's new name, or else the nearest sibling key within two edits, as in ``did you mean `style.margin`?``; an unrelated word gets no suggestion, and a suggestion only ever names a key the same schema accepts, so under `$schema: { style: { accent: string } }` `style.acent=blue` suggests `style.accent` and `style.magin=4` suggests nothing |
 | `parameters/invalid-type`, `parameters/invalid-value` | error | a setter or style file gives a declared key a value its schema refuses (`style.margin=abc`, `max-width: abc` in a file), or a whole-style setter is not a mapping (`style='{ margin: '`, `style=4`, `style=null`, `style=[]`), with a message naming `style` |
-| `style/unknown` | warning | a style file holds a key the schema does not declare; the key is left out and the rest applies. The document's own `style:` reports its unknown keys the same way |
-| `style/deprecated` | warning | the document's `style:` uses a deprecated key or inline rule style |
-| `style/invalid-value` | error | a value the schema admits but rendering cannot use, such as a color (`style.page.bg-color=currentColor`) or a length with an unsupported unit |
-| `style/conflict` | error | one layer sets one field twice under different spellings (`style.ml=2 style.page.margin-left=3`), or sets both `width` and `max-width` on one component |
-| `style/invalid-type` | error | a style file is not a mapping (a file holding an array or a number), or a `KEY@FILE` offset is missing or not a mapping |
-| `style/empty` | error | a style file sets no value once unknown keys and nulls are removed (`{}`, or only unknown keys); an inline `style='{}'` is a valid no-op |
-| `style/invalid-value` | error | a setter's key is not a property path (`style..x=1`) |
+| `style/unknown` | warning | a style file holds a key the schema does not declare; the key is left out and the rest applies. The document's own `style:` reports its unknown keys the same way. `detail.reason: unknown_key`, the key in `detail.property`, and the intended key in `detail.suggestions` when it is known |
+| `style/deprecated` | warning | the document's `style:` uses a deprecated key or inline rule style. `detail.reason: deprecated_key`, the key in `detail.property`, and its replacement in `detail.suggestions` |
+| `style/invalid-value` | error | a value the schema admits but rendering cannot use, such as a color (`style.page.bg-color=currentColor`) or a length with an unsupported unit. `detail.reason` is `invalid_length`, `invalid_percent`, `invalid_color`, `invalid_name`, `invalid_rule`, `structure`, or `not_a_mapping`; `detail.value` is the value as written and `detail.validator_message` the validator's own words |
+| `style/conflict` | error | one layer sets one field twice under different spellings (`style.ml=2 style.page.margin-left=3`; `detail.reason: spelling_conflict` with `detail.first` and `detail.second`), or sets both `width` and `max-width` on one component (`width_conflict`) |
+| `style/invalid-type` | error | a style file is not a mapping (a file holding an array or a number; `detail.reason: root_not_a_mapping` with `detail.actual_type`), or a `KEY@FILE` offset is missing (`offset_missing`) or not a mapping (`offset_not_a_mapping`), with the offset in `detail.name` and the argument in `detail.reference` |
+| `style/empty` | error | a style file sets no value once unknown keys and nulls are removed (`{}`, or only unknown keys; `detail.reason: empty_file`); an inline `style='{}'` is a valid no-op |
+| `style/invalid-value` | error | a setter's key is not a property path (`style..x=1`; `detail.reason: setter_path`, the key in `detail.property`, and the path parser's words in `detail.parser_message`), or a `--style` file's extension names no style format (`unsupported_format`, the argument in `detail.reference`) |
 | `data/malformed` | error | a style file is not valid in its format, located at the parser's line and column |
 | the typed cause classification | error | a `--style` argument that names no usable file: missing (with its `failure:` class, such as `no-match`), a URL, `-`, an inline object, or an extension other than `.json`, `.json5`, `.yaml`, `.yml`, and `.toml` |
 
@@ -644,7 +654,10 @@ known position there, which is a trigger file that is not valid YAML:
   },
   "trail": [],
   "related": [],
-  "detail": {}
+  "detail": {
+    "reason": "trigger_envelope_yaml",
+    "parser_message": "did not find expected key at line 3 column 1"
+  }
 }
 ```
 
@@ -667,7 +680,9 @@ trigger may report these fields:
   },
   "trail": [],
   "related": [],
-  "detail": {}
+  "detail": {
+    "reason": "trigger_vacuous_match"
+  }
 }
 ```
 
@@ -706,7 +721,7 @@ flowchart TD
 
 | Code | What triggers it | `detail.data_location` |
 |---|---|---|
-| `data/invalid-option` | `as` does not describe a [container](../topics/schemas/definition.md#container-types): a scalar such as `"string"`, `"unknown"` or `"null"` alone, a union with a scalar arm, or a named import that resolves to a scalar | no |
+| `data/invalid-type` | a computed `as` does not describe a [container](../topics/schemas/definition.md#container-types): a scalar such as `"string"`, `"unknown"` or `"null"` alone, a union with a scalar arm, or a named import that resolves to a scalar (`detail.reason: not_a_container`). A literal `as` of that kind does not fit the `as` parameter at all, so the call check reports `expression/arguments/invalid-type` at that argument | no |
 | `data/not-allowed` | `as` names a type of the calling document (`Os@this`, or a bare name such as `Os`). An inline contract has no types of its own, so import the type from a file (`Os@./types.yaml`). A misspelled type keyword reads as a bare name: `"strng[]"` fails here | no |
 | `data/ambiguous` | the file is CSV or TSV and `as` cannot choose one row shape: one arm reads rows as objects and another as lists, or an element is not a row; or `header: false` is given and `as` describes object rows; or a `header` list is given and `as` describes list rows | no |
 | `data/unsupported` | no `format` option is given and the file's extension names none of the [supported formats](../topics/loading-data.md#formats) (`.txt`, `.md`, no extension), whether or not the file exists | no |
@@ -719,7 +734,9 @@ its underlying classification, such as `list/invalid-type` (see
 [List errors](../topics/loading-data.md#list-errors)). Its record's
 `detail.data_location` names the list file and the authored property's pointer
 (`/list/1`, `/template/slug`), with a `line` and `column` when the pointer
-names a value written in that file, and a row failure can add `row N of the list` in `detail.notes`. Its `location` is the `load_data` call, as for any
+names a value written in that file, and a row failure also gives the
+one-based `detail.row`. `detail.reason` is a token such as `wrong_type` or
+`unknown_key`. Its `location` is the `load_data` call, as for any
 expression failure (fields not about the list are left out here):
 
 ```json
@@ -739,6 +756,8 @@ expression failure (fields not about the list are left out here):
   "trail": [],
   "related": [],
   "detail": {
+    "reason": "wrong_type",
+    "property": "/list/1",
     "data_location": {
       "file": "rows.yaml",
       "pointer": "/list/1",
@@ -767,30 +786,41 @@ written in the call or computed:
 - **A computed `as`**, such as a frontmatter value, is judged when the call runs.
   The record is located at the expression, with `null` types.
 
+Every `data/*` record carries `detail.reason`, a token naming what went
+wrong, and typed facts about it; [Loading Data](../topics/loading-data.md#handling-a-data-failure)
+lists each token and its facts. A handler matches the token, never the
+message.
+
 `data/ambiguous` needs the format as well, so it is found before
 anything runs only when the format is provable: a literal `format` option, or
 a literal `file` and no computed value that could set `format`.
 `data/unsupported` is always found when the call runs.
 
+Given `t: string` in the frontmatter, `{{ load_data("os.json", t) }}`
+reports:
+
 ```json
 {
-  "code": "data/invalid-option",
+  "code": "data/invalid-type",
   "type": "data",
-  "subtype": "invalid-option",
+  "subtype": "invalid-type",
   "severity": "error",
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
   "location": {
     "file": "/work/doc.md",
-    "line": 1,
-    "column": 27
+    "line": 4,
+    "column": 1
   },
   "trail": [],
   "related": [],
   "detail": {
-    "expected_type": "type-definition(container)",
-    "actual_type": "literal \"string\""
+    "reason": "not_a_container",
+    "contract": "string",
+    "expression": "load_data(\"os.json\", t)",
+    "via": "body",
+    "certain": true
   }
 }
 ```
@@ -809,6 +839,7 @@ these fields:
 {
   "code": "schema/unknown",
   "detail": {
+    "reason": "unknown_named_type",
     "name": "Nope",
     "property": "as"
   }
@@ -871,6 +902,12 @@ stderr, and prints:
       "trail": [],
       "related": [],
       "detail": {
+        "reason": "invalid_delimiter",
+        "option": "delimiter",
+        "name": "load_data",
+        "expression": "load_data(\"rows.csv\", \"tuple([string, number])[]\", {delimiter: \",,\"})",
+        "via": "body",
+        "certain": true,
         "expected_type": "{format: enum(yaml,yml,json,jsonl,ndjson,csv,tsv,toml,json5),delimiter: string,header: boolean | string[]} | null",
         "actual_type": "literal {\"delimiter\":\",,\"}"
       }
@@ -885,7 +922,10 @@ stderr, and prints:
 Field by field:
 
 - `code` and `severity`: an error, which `--allow` cannot recover.
-- `message`: names the key (`delimiter`) and what a valid value is.
+- `detail.reason` and `detail.option`: the problem as a token
+  (`invalid_delimiter`) and the option it concerns (`delimiter`); the
+  message says what a valid value is.
+- `detail.name`: the checked function, since the call check judged it.
 - `location`: line 1, column 55, the `{` that opens the options argument.
 - `detail.expected_type` and `detail.actual_type`: the declared options parameter and the
   literal that was passed.
@@ -927,6 +967,13 @@ fields. See [Data location](#data-location).
   "trail": [],
   "related": [],
   "detail": {
+    "reason": "syntax",
+    "file": "/work/bad.json",
+    "format": "json",
+    "parser_error": "expected value",
+    "expression": "load_data(\"bad.json\")",
+    "via": "body",
+    "certain": true,
     "data_location": {
       "file": "/work/bad.json",
       "line": 1,
@@ -936,12 +983,16 @@ fields. See [Data location](#data-location).
 }
 ```
 
+`detail.parser_error` quotes the parser in its own words, and only for
+`reason: syntax`; the other reasons (`not_utf8`, `header_width`,
+`header_names`, …) carry typed facts instead.
+
 A contract mismatch is one failure, but it is reported as one record per
 violating value, so a script can show every bad row at once. Each record has:
 
-- `message`: ``load_data(): `<file>` does not match `<as>`:`` followed by what
-  is wrong with that value, including the value found (`"macOS"`). The value
-  appears only in the message, never in a field.
+- `detail.reason`: `contract_mismatch`, with `detail.file`, `detail.contract`
+  (the `as` as written), and `detail.format`. The value found is never
+  copied into a field.
 - `detail.expected_type`: the type the value should have had (`number`), the whole `as`
   as written for a record at the data's root (pointer `""`), or `absent` for a
   key or tuple element the contract does not allow.
@@ -970,8 +1021,15 @@ Given `os.yaml` holding `- macOS` and `- Linux`, the call
     "trail": [],
     "related": [],
     "detail": {
+      "reason": "contract_mismatch",
+      "file": "/work/os.yaml",
+      "contract": "number[]",
+      "format": "yaml",
       "expected_type": "number",
       "actual_type": "string",
+      "expression": "load_data(\"os.yaml\", \"number[]\")",
+      "via": "body",
+      "certain": true,
       "data_location": {
         "file": "/work/os.yaml",
         "pointer": "/0",
@@ -996,8 +1054,15 @@ Given `os.yaml` holding `- macOS` and `- Linux`, the call
     "trail": [],
     "related": [],
     "detail": {
+      "reason": "contract_mismatch",
+      "file": "/work/os.yaml",
+      "contract": "number[]",
+      "format": "yaml",
       "expected_type": "number",
       "actual_type": "string",
+      "expression": "load_data(\"os.yaml\", \"number[]\")",
+      "via": "body",
+      "certain": true,
       "data_location": {
         "file": "/work/os.yaml",
         "pointer": "/1",
@@ -1077,6 +1142,9 @@ Body
   "trail": [],
   "related": [],
   "detail": {
+    "reason": "type_mismatch",
+    "property": "/direct/1/age",
+    "validator_message": "\"old\" is not of type \"number\"",
     "data_location": {
       "file": "/work/data.yaml",
       "pointer": "/1/age",
@@ -1103,9 +1171,8 @@ and a line `data: /work/data.yaml:4:8 (/1/age)`. See
 ### File errors
 
 Reading a file can fail before the data parser runs. A missing data file
-reports `transclude/missing-file`. A missing type import in `as` reports
-`schema/missing-file`. For both, `detail.reference_details` identifies the
-specific reference and how resolution failed:
+reports `transclude/missing-file`, whose `detail.reference_details`
+identifies the specific reference and how resolution failed:
 
 ```json
 {
@@ -1129,6 +1196,24 @@ When available, the nested resolver evidence also describes an unreadable
 file or a remote read. Its failure class can distinguish refused network
 access from an attempted fetch that failed. File resolution failures omit
 `detail.data_location` because validation reached no data value.
+
+A missing type import in `as` reports `schema/missing-file`. It has no
+`reference_details`: `detail.reference` is the import as written,
+`detail.reason` is a token (`no_match` for a file that does not exist,
+`found_elsewhere` when a file of that name exists nearby), and, when the
+resolver kept its probe, `detail.resolution` lists the checked candidates:
+
+```json
+{
+  "code": "schema/missing-file",
+  "location": { "file": "/work/doc.md", "line": 1, "column": 1 },
+  "detail": {
+    "reason": "no_match",
+    "reference": "./missing-types.yaml",
+    "certain": true
+  }
+}
+```
 
 `validate_schema` reads more than its argument: the `$schema` file its
 subject document names, and every file that schema imports a named type

@@ -3,12 +3,8 @@ source: darkmatter/lib/tests/l1/findings.rs
 expression: "portable(&plain, &root)"
 ---
 doc.md
-  ■ Error: Invalid Option for Transclusion (transclude/invalid-option)
-  ┃ [ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ include a Markdown file (`.md` or `.markdown`) with `::file`, or include [ROOT]/work/data.bin as text with `::code`
+  ■ Error: Invalid Option for Transclusion: [ROOT]/work/data.bin (transclude/invalid-option)
+  ┃ `[ROOT]/work/data.bin` is not a file type that can be transcluded as Markdown. Include it with `::code` instead, or point the directive at a Markdown file.
   ┃
   ┃ doc.md:3:1
   ┃ 3 │ ::file ./data.bin

@@ -198,7 +198,8 @@ fn assert_refused_naming(name: &str, config: &str, also_named: fn(&Path) -> Vec<
         .expect("diagnostics")
         .iter()
         .filter(|record| record["severity"] == "error")
-        .filter_map(|record| record["detail"]["reason"].as_str())
+        .filter(|record| record["detail"]["reason"] == "remote_fetch_failed")
+        .filter_map(|record| record["detail"]["provider_message"].as_str())
         .collect();
     assert!(
         errors.iter().any(|message| message.contains(&location) && also_named.iter().all(|named| message.contains(named.as_str()))),
@@ -235,7 +236,8 @@ fn a_broken_repository_reference_names_a_direct_correction_not_md_init() {
         .expect("diagnostics")
         .iter()
         .filter(|record| record["severity"] == "error")
-        .filter_map(|record| record["detail"]["reason"].as_str())
+        .filter(|record| record["detail"]["reason"] == "remote_fetch_failed")
+        .filter_map(|record| record["detail"]["provider_message"].as_str())
         .find(|message| message.contains("`./policy.yaml`"))
         .unwrap_or_else(|| panic!("a reference error: {value:#}"));
     assert!(message.contains("which does not exist; create it"), "{message}");

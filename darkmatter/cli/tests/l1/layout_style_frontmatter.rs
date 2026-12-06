@@ -297,10 +297,8 @@ fn removed_page_spacing_name_warns_with_its_replacement() {
         .unwrap();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
-    assert!(
-        stderr.contains("unknown style key `style.page.left-margin`; use `page.margin-left`"),
-        "{stderr}"
-    );
+    assert!(stderr.contains("Unknown Style Key: style.page.left-margin (style/unknown)"), "{stderr}");
+    assert!(stderr.contains("Did you mean:") && stderr.contains("`page.margin-left`"), "{stderr}");
 }
 
 #[test]

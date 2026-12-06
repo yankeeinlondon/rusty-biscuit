@@ -1246,7 +1246,7 @@ mod tests {
 
     mod recovery {
         use super::*;
-        use crate::markdown::compose::expression::data::{DataError, DataSourceIdentity, DataSourceLocation};
+        use crate::markdown::compose::expression::data::{DataError, DataSourceIdentity};
         use crate::markdown::compose::expression::iteration::{IterationError, IterationLimitKind, IterationPath, IterationPosition};
         use biscuit_file::FileReferenceError;
 
@@ -1290,8 +1290,9 @@ mod tests {
             DataError::Malformed {
                 identity: identity(),
                 format: biscuit_file::DataFormat::Yaml,
+                kind: Box::new(crate::markdown::compose::expression::data::MalformedKind::Syntax),
                 message: "bad".to_string(),
-                location: DataSourceLocation::default(),
+                location: Box::default(),
             }
         }
 
@@ -1515,7 +1516,7 @@ mod tests {
                     list(crate::markdown::lists::ListError::new(crate::markdown::lists::ListErrorCode::Cycle, "x")),
                     false,
                 ),
-                ("Data(InvalidOptions)", data(DataError::InvalidOptions { key: "delimiter", reason: "x".into() }), false),
+                ("Data(InvalidOptions)", data(DataError::InvalidOptions { key: "delimiter", reason: crate::markdown::compose::expression::data::InvalidOption::InvalidDelimiter }), false),
                 (
                     "Data(ContractSchema)",
                     data(DataError::ContractSchema {
@@ -1523,6 +1524,7 @@ mod tests {
                         source: Arc::new(simplified_schema::SchemaError::Convert {
                             property: "as".into(),
                             message: "unknown type".into(),
+                            cause: None,
                         }),
                     }),
                     false,

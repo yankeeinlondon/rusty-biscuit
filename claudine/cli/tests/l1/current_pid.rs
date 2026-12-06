@@ -508,7 +508,7 @@ mod shell_approval_boundary {
     fn existing_refusal(subcommand: &str) -> &'static str {
         match subcommand {
             "sequence" => "references `current`",
-            _ => "reads the global `current`, which is unavailable in scope `claudine.approval.lifecycle-shell`",
+            _ => "is not available in the `claudine.approval.lifecycle-shell` scope (`claudine.preflight-unavailable`)",
         }
     }
 

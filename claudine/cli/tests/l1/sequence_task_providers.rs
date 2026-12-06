@@ -792,7 +792,7 @@ fn a_provider_flag_does_not_replace_a_circular_model() {
     let run = run(&fixture, &record, &["--claude"]);
     assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
     assert!(run.launches.is_empty(), "a task launched: {:?}", run.launches);
-    assert!(run.stderr.contains("cannot select a model from `model`"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.replace("┃ ", "").contains("the very identity that setting selects"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("task.md:3:8"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("env.MODEL"), "stderr:\n{}", run.stderr);
     // The rendered hint wraps behind a gutter.
@@ -809,7 +809,7 @@ fn a_circular_agent_with_no_override_fails_before_any_launch() {
     let run = run(&fixture, &record, &[]);
     assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
     assert!(run.launches.is_empty(), "a task launched: {:?}", run.launches);
-    assert!(run.stderr.contains("cannot select a provider from `agent`"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.replace("┃ ", "").contains("the very identity that setting selects"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("seq.yaml:6:20"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("env.AGENT"), "stderr:\n{}", run.stderr);
 }
@@ -820,7 +820,7 @@ fn a_circular_agent_with_no_override_fails_before_any_launch() {
 #[test]
 fn a_provider_flag_does_not_excuse_a_failed_or_empty_agent() {
     for (name, agent, cause) in [
-        ("failed", "'{{ no_such_function() }}'", "Unknown function: no_such_function"),
+        ("failed", "'{{ no_such_function() }}'", "Unknown Function: no_such_function"),
         ("empty", "[]", "an `agent` list needs at least one entry"),
     ] {
         let (fixture, record) = stage(

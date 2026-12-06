@@ -2397,6 +2397,39 @@ paths are indexed under `claudine.composition_error` in Darkmatter's
 `composition::error::execution_user_events::lifecycle_refusals`; change both
 with the producer.
 
+The same rule holds for `parameters/*`, `schema/*`, `list/*`,
+`frontmatter/malformed`, `config/*`, and `integration/*` (strict templates;
+`reason` is a snake_case token, never `error.to_string()`). Claudine's
+producers, indexed in `producer_contracts.rs`:
+
+- `claudine.diagnostics` (`output/error_report.rs` view runs
+  `check_occurrence`): `invalid_model` sends `via`
+  (`environment`/`config`/`caller`) plus `variable` or `file`;
+  `argument_rejected` sends `forwarded` and `line_shown` booleans.
+- `claudine.parameter_facts`, `claudine.report_diagnostics`,
+  `claudine.cli_arguments`, `claudine.document_check`: parameter facts.
+  `CompositionError::InvalidReference` (`invalid_reference`) also sends
+  `failure` (`resolution_failure_name` of its source's class).
+- `claudine.document_facts`: `frontmatter/malformed`
+  (`source_yaml_syntax`) and `schema/*`; a root `DuplicateKey` omits
+  `property`.
+- `claudine.claudine_error` / `claudine.config_problem`
+  (`diagnostics/user_events.rs`): one token per `ClaudineError` /
+  config-problem kind. A `ConfigProblemKind::Syntax` with
+  `ConfigProblem::parser_message` is `config/malformed` `yaml_syntax` and
+  quotes it as `parser_message` (`.json` stays `json5_parse`; without a
+  parser message it is `syntax`). Untyped `ConfigValidation(String)` and the
+  protect/policy refusals quote their string as `description`, the one
+  prose exception; `config/missing-file` (`config_not_found`) keeps `file`.
+- `claudine.document_check_config`: the dry run passes Darkmatter's config
+  tokens through and replaces its old prose `hint` with
+  `real_run: refuses_permission | refuses_file`.
+- `claudine.composition_error_config`: `loop_max_iterations_zero`,
+  `loop_max_iterations_not_integer` (`config/invalid-value`, `name:
+  CLAUDINE_MAX_ITERATIONS`, masked `value`); when the record has no file,
+  `LoopMaxIterationsEnvInvalid::source_path` (the looping document) becomes
+  its location.
+
 
 ## Classified lifecycle delivery
 

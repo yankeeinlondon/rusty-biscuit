@@ -1,73 +1,15 @@
 ---
-title: 'Conflicting Transclusion{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Property Assigned Twice on Transclusion{{ err.detail.property ? ": " + err.detail.property : "" }}'
 severity: error
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(reassigned_property; required) -> the conflict, as a token a lifecycle handler can match
+        property: string -> the property the directive assigns more than once
+        certain: boolean -> whether the conflict is proven rather than inferred
 example:
     code: transclude/conflict
     origin: author
@@ -77,9 +19,19 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Transclusion failed its conflict check.
+        reason: reassigned_property
+        property: title
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.property"
+A `::file` directive assigns the property `{{ err.detail.property }}` more than once with `set.NAME=` or `set=`. Only the rightmost assignment would apply, so the directive is ambiguous.
+::end-block
 
-Check the reference and inclusion options at the indicated source.
+::block when="!err.detail.property"
+A `::file` directive assigns a property more than once with `set.NAME=` or `set=`. Only the rightmost assignment would apply, so the directive is ambiguous.
+::end-block
+
+Keep one assignment for each property.
+
+::code {{ err.location }}

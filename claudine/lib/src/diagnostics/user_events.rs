@@ -235,18 +235,20 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
 /// Keep one configuration problem's own verdict and authored position.
 pub fn from_config_problem(problem: &crate::config::load::ConfigProblem, at: DateTime<Utc>) -> EventOccurrence {
     use crate::config::load::ConfigProblemKind;
-    // The problem's message is Claudine's own prose; its kind, key, and
-    // location are the facts.
+    // The problem's message is Claudine's own prose; its kind, key,
+    // location, and the YAML parser's own words are the facts.
     let (code, reason) = match problem.kind {
         // The legacy `config.json` is JSON5; every other configuration is YAML.
         ConfigProblemKind::Syntax if problem.file.as_deref().and_then(std::path::Path::extension).is_some_and(|extension| extension == "json") =>
             ("config/malformed", "json5_parse"),
+        ConfigProblemKind::Syntax if problem.parser_message.is_some() => ("config/malformed", "yaml_syntax"),
         ConfigProblemKind::Syntax => ("config/malformed", "syntax"),
         ConfigProblemKind::UnknownKey => ("config/invalid-value", "unknown_setting"),
         _ => ("config/invalid-value", "invalid_setting"),
     };
     let property = (!problem.pointer.is_empty()).then(|| problem.pointer.clone());
-    let occurrence = capture(code, json!({"reason":reason, "property":property, "name":problem.unknown_key()}), at,
+    let occurrence = capture(code, json!({"reason":reason, "property":property, "name":problem.unknown_key(),
+        "parser_message":problem.parser_message}), at,
         EventOrigin::Caller, EventDisposition::Correctable, EventSeverity::Error);
     let mut facts = occurrence.facts().clone();
     facts.location = problem.file.as_deref().map(|file| darkmatter::user_events::EventLocation {

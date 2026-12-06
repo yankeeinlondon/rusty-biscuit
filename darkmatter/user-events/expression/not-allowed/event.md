@@ -1,73 +1,36 @@
 ---
-title: 'Unavailable Expression{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Expression Not Allowed Here{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
+        reason: enum(context_not_captured, function_context_not_captured, execution_nonce_unavailable, unavailable_global, reserved_name, invalid_root, duplicate_global, unknown_global, omitted_declared_global, contradicts_declaration, invalid_reason_code, deferred_key_read, nested_span_in_literal, slot_forbidden_binding, slot_forbidden_function, effectful_call, host_call, coordinate_read, unsafe_substitution, err_not_available, with_whole_mapping, with_dynamic_key, shell_template_refused, shell_late_binding, shell_target_identity, provider_circular, icmp_not_granted; required) -> why the expression cannot run here, as a token a lifecycle handler can match
+        name: string -> the variable, global, function, or key the refusal concerns
+        reference: string -> the address a refused probe names
+        permission: enum(icmp) -> the permission the refused probe needed
+        consequence: enum(null) -> what the refused call evaluated to instead
+        property: string -> the authored path that holds the expression
+        expression: string -> the expression or nested span as authored
+        literal: string -> the quoted string that holds a nested span, quotes included
+        suggestion: string -> an equivalent expression that is allowed here
+        group: string -> the context capture group the read needs
+        scope: string -> the evaluation scope of the global
+        value: string -> the host's unavailability reason code, or the reason code a registration declared
+        expected_type: string -> what the global's declaration says
+        actual_type: string -> what the runtime entry supplied
+        os_error: string -> the operating system's own words, quoted
+        event: string -> the lifecycle event the expression runs in
+        command: string -> the shell command as authored
+        task: string -> the sequence task that holds the expression
+        via: enum(body, frontmatter, condition) -> whether the expression sits in the document body, a frontmatter value, or a `when=` condition
+        certain: boolean -> whether the problem is proven rather than predicted by the editor
+        list:
             $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+            key: string -> the list key whose template holds the expression
+            row: number -> the list row being rendered
+            id: string -> that row's identifier
 example:
     code: expression/not-allowed
     origin: author
@@ -75,11 +38,88 @@ example:
     at: '2026-11-30T09:34:00Z'
     location:
         file: doc.md
-        line: 3
+        line: 4
     detail:
-        reason: Expression failed its not-allowed check.
+        reason: context_not_captured
+        name: ctx.branch
+        group: git
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'context_not_captured' || err.detail.reason == 'function_context_not_captured'"
+`{{ err.detail.name }}` reads the `{{ err.detail.group }}` context group, which this composition request did not capture. This is a problem with the program that started the composition, not the document: it must capture the document's context requirements before composing.
+::end-block
 
-Correct the expression at the indicated position using the available values and functions.
+::block when="err.detail.reason == 'execution_nonce_unavailable'"
+`{{ err.detail.name }}` needs a random value for this run, and the operating system could not supply one: `{{ err.detail.os_error }}`. Run the document again once the system's random source is available.
+::end-block
+
+::block when="err.detail.reason == 'unavailable_global'"
+`{{ err.detail.name }}` is not available in the `{{ err.detail.scope }}` scope{{ err.detail.value ? " (`" + err.detail.value + "`)" : "" }}. Read it only where the host provides it, or guard the read with a condition.
+::end-block
+
+::block when="err.detail.reason == 'reserved_name' || err.detail.reason == 'invalid_root' || err.detail.reason == 'duplicate_global' || err.detail.reason == 'unknown_global' || err.detail.reason == 'omitted_declared_global' || err.detail.reason == 'contradicts_declaration' || err.detail.reason == 'invalid_reason_code'"
+The host's registration of the global `{{ err.detail.name }}` is invalid: {{ err.detail.reason == 'reserved_name' ? "it uses a reserved namespace name" : err.detail.reason == 'invalid_root' ? "a global must be a single identifier" : err.detail.reason == 'duplicate_global' ? "it is registered more than once" : err.detail.reason == 'unknown_global' ? "it is not declared for the scope `" + err.detail.scope + "`" : err.detail.reason == 'omitted_declared_global' ? "it is declared but has no runtime entry for the scope `" + err.detail.scope + "`" : err.detail.reason == 'contradicts_declaration' ? "its runtime entry for the scope `" + err.detail.scope + "` supplies " + err.detail.actual_type + " where the declaration says " + err.detail.expected_type : "its unavailability reason `" + err.detail.value + "` is not namespaced as `owner.reason`" }}. This is a defect in the host program, not the document.
+::end-block
+
+::block when="err.detail.reason == 'deferred_key_read'"
+`{{ err.detail.property }}` reads `{{ err.detail.name }}` while that value is still being computed, so it cannot be read yet. Move the read so it does not depend on a value computed in the same pass.
+::end-block
+
+::block when="err.detail.reason == 'nested_span_in_literal'"
+`{{ err.detail.expression }}` sits inside {{ err.detail.literal ? "the quoted string `" + err.detail.literal + "`" : "a quoted string" }}, where it is literal text and is never interpolated. Concatenate with `+` instead{{ err.detail.suggestion ? ", for example `" + err.detail.suggestion + "`" : "" }}.
+::end-block
+
+::block when="err.detail.reason == 'slot_forbidden_binding' || err.detail.reason == 'slot_forbidden_function'"
+The schema slot expression{{ err.detail.expression ? " `" + err.detail.expression + "`" : "" }} {{ err.detail.reason == 'slot_forbidden_binding' ? "reads a value" : "calls a function" }} that a schema slot may not use. A slot is evaluated before the document runs, so it can read only values and functions that are known at that point.
+::end-block
+
+::block when="err.detail.reason == 'effectful_call' || err.detail.reason == 'host_call'"
+The template calls `{{ err.detail.name }}`, which is {{ err.detail.reason == 'host_call' ? "a host function" : "a function with an effect" }}. A message template may call only pure built-in functions.
+::end-block
+
+::block when="err.detail.reason == 'coordinate_read'"
+The template reads `{{ err.detail.name }}`, a line or column coordinate. A template places source text with an excerpt instead; keep coordinates for lifecycle handlers.
+::end-block
+
+::block when="err.detail.reason == 'unsafe_substitution'"
+The template substitutes a value where it could change the Markdown structure of the message. Put the expression in ordinary text or inline code.
+::end-block
+
+::block when="err.detail.reason == 'err_not_available'"
+`{{ err.detail.property }}` reads `err`, but the `{{ err.detail.event }}` event has no error to read. Read `err` only in a `failure` handler.
+::end-block
+
+::block when="err.detail.reason == 'with_whole_mapping' || err.detail.reason == 'with_dynamic_key'"
+`{{ err.detail.property }}` {{ err.detail.reason == 'with_dynamic_key' ? "has the computed key `" + err.detail.name + "`" : "computes the whole `with:` mapping from one expression" }}. A `with:` mapping must spell each key as a static string; compute only the values.
+::end-block
+
+::block when="err.detail.reason == 'shell_template_refused'"
+The shell command `{{ err.detail.command }}` at `{{ err.detail.property }}` substitutes a value that cannot be placed into a command safely. Pass the value through a declared, scalar property.
+::end-block
+
+::block when="err.detail.reason == 'shell_late_binding' || err.detail.reason == 'shell_target_identity'"
+The shell command `{{ err.detail.command }}` in {{ err.detail.task }} reads `{{ err.detail.name }}`, {{ err.detail.reason == 'shell_target_identity' ? "which names the task's own target, so it cannot be known before the command runs" : "which is not known until after the command must be prepared" }}. Read a value that is already known when the task starts.
+::end-block
+
+::block when="err.detail.reason == 'provider_circular'"
+The setting `{{ err.detail.property }}` of {{ err.detail.task }} reads `{{ err.detail.name }}`, the very identity that setting selects. Write the setting from a value that does not depend on the choice.
+::end-block
+
+::block when="err.detail.reason == 'icmp_not_granted'"
+`{{ err.detail.name }}()` did not probe `{{ err.detail.reference }}`, because no `--allow host=…` entry grants the `{{ err.detail.permission }}` permission for that address, so the call evaluated to `{{ err.detail.consequence }}`. Grant the address or a range that contains it with `--allow host=`, or remove the call.
+::end-block
+
+::block when="err.detail.via == 'condition'"
+The expression is the condition of a `when=` option.
+::end-block
+
+::block when="err.detail.list"
+The expression is in the template of the list key `{{ err.detail.list.key }}`{{ err.detail.list.id ? ", in the row `" + err.detail.list.id + "`" : "" }}.
+
+::block when="err.detail.list.row"
+The failing row is number {{ err.detail.list.row }}.
+::end-block
+::end-block
+
+::code {{ err.location }}

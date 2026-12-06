@@ -255,7 +255,7 @@ fn test_compose_shorthand_numeric_leading_key_is_treated_as_input_path() {
     assert!(!output.status.success(), "expected a failure exit status");
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(parameters/missing-file)")), "stderr: {stderr}");
-    assert!(stderr.contains("Failed to load file: \"9key=value\""), "stderr: {stderr}");
+    assert!(stderr.contains("No file exists at `9key=value`"), "stderr: {stderr}");
     assert!(stderr.contains("failure: no-match"), "stderr: {stderr}");
 }
 
@@ -370,7 +370,7 @@ fn test_set_overlay_strict_rejects_invalid() {
         .arg(dir.path().join("parent.md"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Invalid frontmatter assignment"));
+        .stderr(predicate::str::contains("is not an object of properties"));
 }
 
 #[test]
@@ -416,7 +416,7 @@ fn test_set_overlay_strict_rejects_reassigned() {
         .arg(dir.path().join("parent.md"))
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Invalid reassigned frontmatter property"));
+        .stderr(predicate::str::contains("assigns the property `name` more than once"));
 }
 
 #[test]

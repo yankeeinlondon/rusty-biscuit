@@ -112,6 +112,7 @@ pub(crate) fn prepare_scope(yaml_path: &Path, scope: ConfigScope, notices: &mut 
                         yaml_path.display(),
                     ),
                     kind: ConfigProblemKind::InvalidSetting,
+                    parser_message: None,
                 }]));
             }
         }
@@ -215,6 +216,7 @@ fn parse_legacy(bytes: &[u8], path: &Path) -> std::result::Result<Value, Vec<Con
             column: Some(column),
             message,
             kind: ConfigProblemKind::Syntax,
+            parser_message: None,
         }]
     };
     let text = std::str::from_utf8(bytes).map_err(|error| {
@@ -236,6 +238,7 @@ fn parse_legacy(bytes: &[u8], path: &Path) -> std::result::Result<Value, Vec<Con
             column: Some(error.column),
             message: error.to_string(),
             kind: ConfigProblemKind::Syntax,
+            parser_message: None,
         }]
     })?;
     Ok(parsed.as_json_value().clone())
@@ -320,6 +323,7 @@ fn convert(
             column: None,
             message: format!("{} was written but {} could not be moved: {error}", yaml_path.display(), json_path.display()),
             kind: ConfigProblemKind::InvalidSetting,
+            parser_message: None,
         }])
     })?;
     notices.push(converted_notice(json_path, yaml_path, backup_path, !removed_duplicate));

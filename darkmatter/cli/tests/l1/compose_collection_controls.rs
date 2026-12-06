@@ -58,7 +58,7 @@ fn a_custom_visit_limit_is_applied() {
 
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty());
-    assert!(stderr.contains("expression/runaway") && stderr.contains("limit of 2"), "{stderr}");
+    assert!(stderr.contains("expression/runaway") && stderr.contains("allowance of 2 item visits"), "{stderr}");
 }
 
 /// Zero, negative, overflowing, and non-integer values are usage errors

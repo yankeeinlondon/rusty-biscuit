@@ -4,9 +4,13 @@ expression: "portable(&plain, &root)"
 ---
 doc.md
   ■ Warning: Unknown Parameter: /promt (parameters/unknown)
-  ┃ key `promt` is not a declared field, so it is kept as data
+  ┃ `/promt` is not a declared key, so its value is kept as plain data. If you meant a declared key, rename it.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied the value.
+  ┃ Did you mean:
+  ┃
+  ┃ - `prompt`
+  ┃
+  ┃ The value comes from the document's frontmatter.
   ┃
   ┃ did you mean `prompt`?
   ┃

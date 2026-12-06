@@ -227,11 +227,13 @@ impl AgentErrorReport {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn invalid_model(provider: Provider, exit_code: i32, location: String, suggestions: Vec<String>) -> Self {
-        let reason = format!("The model selected by {location} is invalid. Run opencode models to list available models.");
-        let occurrence = claudine::diagnostics::user_events::from_runtime_kind("invalid_model", serde_json::json!({
-            "provider":provider.as_slug(), "exit_code":exit_code, "property":"model", "reason":reason, "suggestions":suggestions,
-        }), chrono::Utc::now()).expect("registered invalid model");
+    pub(crate) fn invalid_model(provider: Provider, exit_code: i32, model_source: Option<&ModelSource>, suggestions: Vec<String>) -> Self {
+        let mut detail = serde_json::json!({
+            "provider":provider.as_slug(), "exit_code":exit_code, "property":"model", "reason":"invalid_model", "suggestions":suggestions,
+        });
+        model_source_detail(&mut detail, model_source);
+        let occurrence = claudine::diagnostics::user_events::from_runtime_kind("invalid_model", detail, chrono::Utc::now())
+            .expect("registered invalid model");
         Self { event: with_suggestions(occurrence, &suggestions).into() }
     }
 
@@ -281,34 +283,49 @@ fn native_occurrence(provider: Provider, exit: &NativeExit, classification: Opti
             NativeCliCause::ModelNotFound { suggestions: offered } => {
                 suggestions = offered.clone().unwrap_or_default().into_iter().map(|value| redactor.redact(&value).to_string()).collect();
                 detail["property"] = "model".into();
-                // Where the model was chosen, as a typed source the template names.
-                detail["via"] = match model_source {
-                    Some(ModelSource::ProviderEnv { .. }) => "environment",
-                    Some(ModelSource::ConfigDefault(_)) => "config",
-                    Some(ModelSource::CliSwitch(_)) | None => "caller",
-                }.into();
+                model_source_detail(&mut detail, model_source);
                 if !suggestions.is_empty() { detail["suggestions"] = serde_json::json!(suggestions); }
             }
             NativeCliCause::ArgumentRejected { switch: Some(switch) } => detail["option"] = redactor.redact(switch).to_string().into(),
             _ => {}
         }
     }
+    // Only the parameters templates declare these; another kind's event
+    // keeps its own reason sentence.
+    if matches!(kind, "argument_rejected" | "missing_argument" | "invalid_model") {
+        if shown { detail["line_shown"] = true.into(); }
+        if kind == "argument_rejected" && correlated.is_some() { detail["forwarded"] = true.into(); }
+    }
     let mut occurrence = claudine::diagnostics::user_events::from_runtime_kind(kind, detail, chrono::Utc::now())
         .expect("native-exit classifier uses registered runtime kinds");
     let mut evidence = occurrence.evidence().clone();
     evidence.notes.push(format!("Provider: {}; exit code: {}", crate::output::capitalize_provider(provider), exit.exit_code));
     occurrence = occurrence.with_evidence(evidence);
-    if correlated.is_some() && !shown && let Some(line) = line {
+    // A parameters template quotes `native_line` itself.
+    if correlated.is_some() && !shown && kind != "argument_rejected" && let Some(line) = line {
         let mut evidence = occurrence.evidence().clone();
         evidence.notes.push(line);
         occurrence = occurrence.with_evidence(evidence);
     }
-    if let Some(via) = occurrence.facts().detail().get("via").and_then(serde_json::Value::as_str) {
-        let mut evidence = occurrence.evidence().clone();
-        evidence.notes.push(format!("Model source: {via}."));
-        occurrence = occurrence.with_evidence(evidence);
-    }
     with_suggestions(occurrence, &suggestions)
+}
+
+/// Where the model was chosen, as the typed source the template names: the
+/// `via` token, and the variable or configuration file behind it.
+fn model_source_detail(detail: &mut serde_json::Value, model_source: Option<&ModelSource>) {
+    detail["via"] = match model_source {
+        Some(ModelSource::ProviderEnv { .. }) => "environment",
+        Some(ModelSource::ConfigDefault(_)) => "config",
+        Some(ModelSource::CliSwitch(_)) | None => "caller",
+    }.into();
+    match model_source {
+        Some(ModelSource::ProviderEnv { var, .. }) => detail["variable"] = (*var).into(),
+        Some(ModelSource::ConfigDefault(configured)) => match &configured.source {
+            claudine::provider::DefaultModelSource::File(path) => detail["file"] = biscuit_file::to_forward_slash_string(path).into(),
+            claudine::provider::DefaultModelSource::Env(var) => detail["variable"] = (*var).into(),
+        },
+        Some(ModelSource::CliSwitch(_)) | None => {}
+    }
 }
 
 fn with_suggestions(occurrence: EventOccurrence, suggestions: &[String]) -> EventOccurrence {

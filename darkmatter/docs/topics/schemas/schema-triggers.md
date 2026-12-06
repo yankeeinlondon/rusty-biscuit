@@ -209,8 +209,12 @@ are omitted):
 }
 ```
 
-The record's message and `detail.reason` explain the typed failure. An embedded
-trigger without a proven file location omits `location`.
+The record's message explains the typed failure, and `detail.reason` names
+it with a token a handler can match, such as `trigger_envelope_yaml` (the
+file is not valid YAML; the parser's words are in `detail.parser_message`),
+`trigger_match` (a malformed field, named in `detail.field`), or
+`trigger_vacuous_match`. An embedded trigger without a proven file location
+omits `location`.
 
 When the failure is inside a
 payload or import file, the message also names that file (`… (in

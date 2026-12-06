@@ -50,6 +50,7 @@ pub use shape::{
 };
 
 pub use engine::content_error;
+pub(crate) use engine::content_parser_message;
 
 use engine::{Engine, Path, Step};
 

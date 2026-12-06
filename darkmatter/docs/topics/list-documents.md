@@ -369,11 +369,20 @@ in [List errors](./loading-data.md#list-errors).
 
 A document's `failed` event (Claudine uses `failure`) can branch on a
 classification and read its typed detail. Unknown optional facts are omitted.
-`detail.reason` retains the validator's reason, while `detail.explanation`
-retains its actionable description:
+`detail.reason` is a token naming what failed (`missing`, `null`,
+`wrong_type`, `blank`, `unknown_key`, `reserved`, `generated`,
+`execution_only`, `unresolved`, `wrong_rows_key`, `requirement`, `state`, …;
+the editor completes the tokens each code accepts). On `list/unknown`,
+`detail.suggestion` names the rows key a misnamed one most likely meant,
+and an unmet requirement or `$state` quotes the validator's own words in
+`detail.validator_message`. The message is written from these facts, so
+show `err.message` for the sentence and match the tokens to decide:
 
 ```yaml
 failed:
+    - when: "err.code == 'list/unknown' && err.detail.reason == 'wrong_rows_key'"
+      then:
+          - warn: "rename the rows key to `{{ err.detail.suggestion }}`"
     - when: "err.type == 'list' && err.detail.position == 'requirements'"
       then:
           - warn: "{{ err.message }}"
@@ -419,7 +428,8 @@ A list failure points at two places:
 - `detail.data_location` is the list file and the
   [JSON Pointer](https://www.rfc-editor.org/rfc/rfc6901) of the authored
   value at fault, with a `line` and `column` when the pointer names a value
-  written in that file. A row failure can add `row N of the list` to `detail.notes`.
+  written in that file. A row failure also gives the one-based
+  `detail.row`, and the row's `detail.id` when it has one.
 
 | Problem | `detail.data_location.pointer` |
 | --- | --- |
@@ -464,6 +474,8 @@ $schema:
     }
   ],
   "detail": {
+    "reason": "grammar",
+    "parser_message": "…",
     "data_location": {
       "file": "state.yaml",
       "pointer": "/$schema/name",
@@ -493,15 +505,15 @@ value at its row. See
     "column": 1
   },
   "detail": {
+    "reason": "wrong_type",
+    "property": "/list/1",
+    "row": 2,
     "data_location": {
       "file": "rows.yaml",
       "pointer": "/list/1",
       "line": 4,
       "column": 7
-    },
-    "notes": [
-      "row 2 of the list"
-    ]
+    }
   }
 }
 ```

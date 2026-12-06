@@ -145,8 +145,8 @@ macro_rules! missing_sections {
             let file = rows[0]["location"]["file"].as_str().unwrap();
             assert_eq!(file.rsplit(['/', '\\']).next(), Some($owner));
             assert_eq!(rows[0]["location"]["line"].as_u64(), $line, "{report:#?}");
-            assert_eq!(rows[0]["detail"]["property"], format!("{}:", $key), "{report:#?}");
-            assert!(rows[0]["title"].as_str().unwrap().contains($key), "{report:#?}");
+            assert_eq!(rows[0]["detail"]["construct"], format!("{}:", $key), "{report:#?}");
+            assert!(rows[0]["message"].as_str().unwrap().contains(&format!("`{}:`", $key)), "{report:#?}");
             assert_live_refusal(&fixture, $file, &[], "section.md");
         }
     )*};
@@ -767,7 +767,7 @@ fn append_elsewhere_keeps_an_open_body_directive_error() {
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], "directive/unclosed");
-    assert_live_refusal(&fixture, "seq.yaml", &[], "Unterminated");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "Unclosed Directive");
 }
 
 #[test]

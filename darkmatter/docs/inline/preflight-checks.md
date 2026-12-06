@@ -868,7 +868,7 @@ The library returns that failure as a typed error, whose block ends in a
 `failure: no-match` row. `md compose` finds the same target in its earlier
 reference check and lists it in the
 [reference report](../errors/file-reference-failures.md#the-reference-report), whose
-data outputs carry the class in `failure`.
+data outputs carry the class in each diagnostic's `detail.failure`.
 
 Each resolved `::code` and `::toc-linking` target appears in `ComposePreflightReport::preflight_graph` as a `PreflightTargetEdge` on its document's node (`targets`), separate from the `::file` edges that composition reuses.
 

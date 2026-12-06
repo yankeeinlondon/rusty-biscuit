@@ -103,7 +103,7 @@ behavior.
   (only the Claudine suite fails; Darkmatter's `just test` stays green).
 - A binding whose failed argument binding means a domain error registers
   `FunctionBinding::refining_binding_errors` (`load_data`: a scalar `as`
-  is `data/invalid-option`, not a type error); a passive per-function
+  is `data/invalid-type`, not a type error); a passive per-function
   verdict a literal call can prove belongs on `CallCheck::data_problem`, so
   composition and DMLS publish its code from `CallCheck::diagnostics`.
 - A runtime `ExpressionError::Data` is projected only in

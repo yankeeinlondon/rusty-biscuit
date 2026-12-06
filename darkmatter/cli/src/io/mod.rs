@@ -302,10 +302,16 @@ impl DocumentArgumentError {
             ResolutionFailure::InvalidReference | ResolutionFailure::MissingContext | ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
         };
         self.event.get_or_init(|| {
-            darkmatter::user_events::document::attach(&mut diagnostic, code, serde_json::json!({
+            let mut detail = serde_json::json!({
                 "reason": "document_argument", "reference": self.argument,
                 "failure": resolution_failure_name(self.failure), "via": "caller",
-            }), true);
+            });
+            if let Some(setter) = &self.setter_hint {
+                detail["setter"] = setter.clone().into();
+            } else if self.failure.glob_hint(&self.argument).is_some() {
+                detail["literal_glob"] = true.into();
+            }
+            darkmatter::user_events::document::attach(&mut diagnostic, code, detail, true);
             diagnostic.event.occurrence().expect("argument failure captured").clone()
         });
         diagnostic.event = self.event.clone();
@@ -324,9 +330,10 @@ impl DocumentArgumentError {
             entry = entry.with_display_note(source.to_string());
         }
         entry = entry.with_display_note(format!("failure: {}", resolution_failure_name(self.failure)));
-        // A literal-glob hint is already part of the message.
-        let hint = self.hint();
-        if !entry.message.contains(&hint) { entry = entry.with_display_note(format!("hint: {hint}")); }
+        // The template states the setter and literal-glob remedies itself.
+        if self.setter_hint.is_none() && self.failure.glob_hint(&self.argument).is_none() {
+            entry = entry.with_display_note(format!("hint: {}", self.hint()));
+        }
         darkmatter::user_events::document::refresh(&mut entry);
         entry
     }
@@ -420,3 +427,6 @@ pub(crate) fn read_stdin_text() -> Result<String> {
 fn read_from_stdin() -> Result<Markdown> {
     Markdown::try_from_content(read_stdin_text()?).map_err(Into::into)
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,73 +1,26 @@
 ---
-title: 'Wrong Type for Expression{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Wrong Type in Expression{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
+        reason: enum(arithmetic, invalid_spread_operand, with_evaluation, task_when_evaluation, loop_evaluation, lifecycle_evaluation, break_without_loop, task_value, provider_evaluation; required) -> which operation received the wrong type, as a token a lifecycle handler can match
+        name: string -> the operator, or the `with:` target, involved
+        expected_type: string -> the type the operation accepts
+        actual_type: string -> the type it received
+        property: string -> the authored path that holds the expression
+        expression: string -> the expression as authored
+        event: string -> the lifecycle event the expression runs in
+        task: string -> the sequence task that holds the expression
+        via: enum(body, frontmatter, condition) -> whether the expression sits in the document body, a frontmatter value, or a `when=` condition
+        certain: boolean -> whether the problem is proven rather than predicted by the editor
+        list:
             $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+            key: string -> the list key whose template holds the expression
+            row: number -> the list row being rendered
+            id: string -> that row's identifier
 example:
     code: expression/invalid-type
     origin: author
@@ -77,9 +30,51 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Expression failed its invalid-type check.
+        reason: arithmetic
+        name: Multiplication
+        expected_type: number
+        expression: 'true * 2'
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'arithmetic'"
+{{ err.detail.name }} needs {{ err.detail.expected_type }} operands, and one operand is not a number. Convert the operand first, for example with `number(value, 0)`.
+::end-block
 
-Correct the expression at the indicated position using the available values and functions.
+::block when="err.detail.reason == 'invalid_spread_operand'"
+An object spread (`...value`) needs {{ err.detail.expected_type }}, but the operand is {{ err.detail.actual_type }}. Spread only an object, or guard the operand so it is `null` when it is not one.
+::end-block
+
+::block when="err.detail.reason == 'with_evaluation'"
+The `with:` value for `{{ err.detail.name }}` at `{{ err.detail.property }}` could not be evaluated. Correct the expression so it produces a value of the type the target accepts.
+::end-block
+
+::block when="err.detail.reason == 'task_when_evaluation' || err.detail.reason == 'loop_evaluation' || err.detail.reason == 'lifecycle_evaluation' || err.detail.reason == 'task_value' || err.detail.reason == 'provider_evaluation'"
+The expression at `{{ err.detail.property }}`{{ err.detail.event ? " in the `" + err.detail.event + "` event" : "" }}{{ err.detail.task ? " of " + err.detail.task : "" }} could not be evaluated. Correct the expression so every value it reads exists and has the type it is used as.
+::end-block
+
+::block when="err.detail.reason == 'break_without_loop'"
+`{{ err.detail.property }}` in the `{{ err.detail.event }}` event runs `break`, but the document is not looping. Use `break` only in a document that declares `loop:`.
+::end-block
+
+::block when="err.detail.actual_type && err.detail.reason != 'invalid_spread_operand'"
+The value has the type {{ err.detail.actual_type }}.
+::end-block
+
+::block when="err.detail.expression"
+The expression is `{{ err.detail.expression }}`.
+::end-block
+
+::block when="err.detail.via == 'condition'"
+The expression is the condition of a `when=` option.
+::end-block
+
+::block when="err.detail.list"
+The expression is in the template of the list key `{{ err.detail.list.key }}`{{ err.detail.list.id ? ", in the row `" + err.detail.list.id + "`" : "" }}.
+
+::block when="err.detail.list.row"
+The failing row is number {{ err.detail.list.row }}.
+::end-block
+::end-block
+
+::code {{ err.location }}

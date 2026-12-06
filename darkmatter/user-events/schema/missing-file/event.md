@@ -13,6 +13,7 @@ $schema:
         file: string -> the schema file involved, when it is not the location itself
         key: string -> the list key that declares this schema
         os_error: string -> the operating system's own words, quoted
+        literal_glob: boolean -> the reference holds a glob character, which a schema reference reads literally
         event: string -> the lifecycle event holding the reference
         certain: boolean -> whether the failure is proven rather than inferred
         resolution:
@@ -52,6 +53,10 @@ The schema file `{{ err.detail.file }}` does not exist. The operating system rep
 
 ::block when="err.detail.reason == 'schema_load'"
 The document's `$schema` could not be loaded: the file it names is missing or cannot be resolved. Check the reference and that the file exists.
+::end-block
+
+::block when="err.detail.literal_glob"
+A schema reference reads `*`, `?`, and `[` literally. To match a set of files, use a form that accepts a glob reference, such as `::file-links`.
 ::end-block
 
 ::block when="err.detail.name"

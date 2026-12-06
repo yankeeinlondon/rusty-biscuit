@@ -70,6 +70,7 @@ impl MemberFinding {
             span: self.span.clone(),
             expected_type: None,
             actual_type: None,
+            argument: None,
         }
     }
 }

@@ -718,6 +718,7 @@ pub(crate) fn claim_error(file: &Path, problem: &crate::ClaimProblem, text: &str
         message: format!("the exported `$schema` claims no document kind: {problem}"),
         source: None,
         span,
+        parser_message: None,
     }
 }
 

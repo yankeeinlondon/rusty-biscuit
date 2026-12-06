@@ -16,6 +16,14 @@ pub enum ValueSite {
     Condition,
 }
 
+/// What an evaluated read of the missing value produced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReadConsequence {
+    /// The read evaluated to `null`, which a substitution renders as empty text.
+    Null,
+}
+
 /// Only evidence the observing surface established belongs in these fields.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct UndefinedValue {
@@ -32,9 +40,9 @@ pub struct UndefinedValue {
     pub declared_type: Option<String>,
     #[allow(missing_docs)]
     pub site: ValueSite,
+    /// Set only by an evaluated read; a passive prediction has no consequence.
     #[serde(skip_serializing_if = "Option::is_none")]
-    #[allow(missing_docs)]
-    pub consequence: Option<String>,
+    pub consequence: Option<ReadConsequence>,
     /// False for passive predictions, true for an evaluated absent read.
     pub certain: bool,
 }

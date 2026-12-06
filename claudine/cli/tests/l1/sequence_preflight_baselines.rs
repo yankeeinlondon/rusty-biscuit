@@ -175,8 +175,8 @@ mod boundaries {
             ("seq.yaml", &format!("kind: sequence\nagent: goose\nsequence:\n  - name: ask\n    prompt: ./ask.md\n{FINALIZE}")),
         ],
         facets = "transclude/missing-file transclude correctable author",
-        cause = ("File not found: ./absent.md", "File not found: ./absent.md"),
-        rows = &["task ask (sequence[0])", "file not found", "ask.md:3:1"];
+        cause = ("No file exists at `./absent.md`, which `::file` names.", "File not found: ./absent.md"),
+        rows = &["task ask (sequence[0])", "No file exists at `./absent.md`", "ask.md:3:1"];
 
         /// A task's `with.agent` names no provider.
         provider: files = &[

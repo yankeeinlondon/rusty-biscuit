@@ -236,7 +236,7 @@ fn invalid_frontmatter_assignment_shows_cta() {
         ctx: Box::new(test_ctx_lines(8, "doc.md")),
         line: 5,
         raw: "bogus".into(),
-        reason: "expected JSON5 object".into(),
+        reason: darkmatter::markdown::compose::transclusion::AssignmentProblem::NotAnObject,
     };
     let out = render(&err);
     assert_contains_all(

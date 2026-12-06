@@ -1,24 +1,19 @@
 notes.md
-  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ create missing.md, or correct the `::file` reference
-  ┃ ::file ./missing.md
-  ┃ resolved to missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ notes.md:6:1
   ┃ 6 │ ::file ./missing.md
   ┃   │ ^
 
   ■ Warning: Empty Document Body (body/empty)
-  ┃ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
+  ┃ The body would be empty, so there is nothing to render or send.
   ┃
-  ┃ Add the body text this operation needs.
+  ┃ Every block was left out because its condition was false:
   ┃
-  ┃ pass the values those conditions read, or add body content outside the conditional blocks
+  ┃ - `draft` at line 5
+  ┃
+  ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
   ┃ notes.md:5:1
 

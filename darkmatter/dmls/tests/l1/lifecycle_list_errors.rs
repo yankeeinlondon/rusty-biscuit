@@ -5,8 +5,8 @@ use serde_json::Value;
 use crate::common::{LspFixture, LspWorkspace};
 use crate::union_item_editor::{Document, completion, initialize_params, open_text, position};
 
-const UNKNOWN_CODE: &str = "error-code";
-const UNDECLARED: &str = "member";
+const UNKNOWN_CODE: &str = "unknown_error_code";
+const UNDECLARED: &str = "undeclared_event_member";
 
 /// An `md` repository with no registered host.
 fn session(workspace: &LspWorkspace) -> LspFixture<'_> {
@@ -29,7 +29,7 @@ fn handler(guard: &str, read: &str) -> String {
 fn ranges(diagnostics: &[Value], code: &str) -> Vec<(Value, Value)> {
     diagnostics
         .iter()
-        .filter(|diagnostic| diagnostic["data"]["user_event"]["detail"]["what"].as_str() == Some(code))
+        .filter(|diagnostic| diagnostic["data"]["user_event"]["detail"]["reason"].as_str() == Some(code))
         .map(|diagnostic| (diagnostic["range"]["start"].clone(), diagnostic["range"]["end"].clone()))
         .collect()
 }

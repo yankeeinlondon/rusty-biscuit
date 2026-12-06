@@ -115,6 +115,16 @@ name its code.
 md render guide.md --deny link/deprecated
 ```
 
+Each warning's `detail` holds typed facts rather than prose: `reason` is
+`legacy_title` on `link/deprecated` and `malformed_title` on a title's
+`link/malformed`, `reference` is the link's destination, and `ignored` lists
+the properties whose values had to be ignored. A lifecycle `failure` handler
+can match them without reading the message:
+
+```json
+{"code": "link/malformed", "detail": {"reason": "malformed_title", "reference": "./guide.md", "ignored": ["class"], "certain": true}}
+```
+
 The legacy warning fires on an unquoted `=` straight after a word, so a tooltip
 that happens to contain one (`"x=42"`, `"a = b"`) also raises it. Write such a
 tooltip as an object to say what you mean:

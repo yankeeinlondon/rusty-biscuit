@@ -131,8 +131,9 @@ fn a_malformed_whole_style_setter_is_a_schema_type_mismatch() {
     let (status, records) = codes(&output);
     assert_eq!((status, records), (Some(1), vec!["error:parameters/invalid-type".to_owned()]));
     let record = &value["diagnostics"][0];
-    let message = record["detail"]["reason"].as_str().expect("a message");
-    assert!(message.contains("`style` takes a mapping"), "{record:#}");
+    assert_eq!(record["detail"]["reason"], "type_mismatch", "{record:#}");
+    let message = record["message"].as_str().expect("a message");
+    assert!(message.contains("`style` has the wrong type"), "{record:#}");
     assert_eq!(record["detail"]["property"], "style", "{record:#}");
     assert_eq!(record["detail"]["value"], "style={ margin: ", "{record:#}");
     assert_eq!(record["origin"], "caller", "{record:#}");
@@ -165,10 +166,10 @@ fn a_custom_style_schema_setter_typo_suggests_the_custom_key() {
         let value: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {}", stdout(&output)));
         let (status, records) = codes(&output);
         assert_eq!((status, records), (Some(1), vec!["error:parameters/unknown".to_string()]), "{value:#}");
-        value["diagnostics"][0]["detail"]["reason"].as_str().expect("a message").to_string()
+        value["diagnostics"][0]["detail"].clone()
     };
-    let message = messages("style.acent=blue");
-    assert!(message.contains("did you mean `style.accent`?"), "{message}");
-    let message = messages("style.magin=4");
-    assert!(!message.contains("did you mean"), "{message}");
+    let detail = messages("style.acent=blue");
+    assert_eq!(detail["suggestions"], serde_json::json!(["style.accent"]), "{detail:#}");
+    let detail = messages("style.magin=4");
+    assert!(detail.get("suggestions").is_none(), "{detail:#}");
 }

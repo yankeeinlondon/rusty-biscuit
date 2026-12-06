@@ -4,12 +4,16 @@ expression: "portable(&plain, &root)"
 ---
 doc.md
   ■ Error: Removed Parameter: /setup (parameters/removed)
-  ┃ key `setup` has been removed
+  ┃ `/setup` has been removed from this schema. Remove it from the document.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied the value.
+  ┃ The schema says to use instead: use a preceding `side_effect:` task
   ┃
-  ┃ use a preceding `side_effect:` task
+  ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:7:1
-  ┃ 7 │ setup: 1
-  ┃   │ ^
+  ┃     $constraints: { closed: true }
+  ┃   name: x
+  ┃ ▶ setup: 1
+  ┃   ---
+  ┃
+  ┃ use a preceding `side_effect:` task

@@ -1,7 +1,7 @@
 //! Block and frontmatter transclusion parsing.
 
 use super::types::{
-    BlockDirective, BlockOptions, DeferredSetError, DirectiveKind, FrontmatterRefs, ReplaceOption,
+    AssignmentProblem, BlockDirective, BlockOptions, DeferredSetError, DirectiveKind, FrontmatterRefs, ReplaceOption,
     TransclusionError,
 };
 use crate::markdown::FrontmatterMap;
@@ -461,7 +461,7 @@ fn apply_set_object(
                 .deferred_set_errors
                 .push(DeferredSetError::InvalidAssignment {
                     raw: format_raw_for_error(raw, was_quoted),
-                    reason: format!("failed to parse as JSON5: {}", e),
+                    reason: AssignmentProblem::NotJson5 { parser_message: e.to_string() },
                     line,
                 });
             return Ok(());
@@ -473,7 +473,7 @@ fn apply_set_object(
             .deferred_set_errors
             .push(DeferredSetError::InvalidAssignment {
                 raw: format_raw_for_error(raw, was_quoted),
-                reason: "expected JSON5 object".to_string(),
+                reason: AssignmentProblem::NotAnObject,
                 line,
             });
         return Ok(());

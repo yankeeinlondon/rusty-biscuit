@@ -80,7 +80,10 @@ impl LogEntry {
                         PlanBlock::Excerpt { target, context } => {
                             let Some(site) = occurrence.source_for(*target) else { continue };
                             let first = !linked.iter().any(|shown| Arc::ptr_eq(shown, &site) || **shown == *site);
-                            body.push(BodyPart::Excerpt(PlacedExcerpt::new(&site, *context, launch_dir, first)));
+                            let proven = diagnostic.source.iter()
+                                .chain(diagnostic.related.iter().map(|related| &related.source))
+                                .find(|source| source.column.is_some() && site.proves(source.file.as_deref(), source.line));
+                            body.push(BodyPart::Excerpt(PlacedExcerpt::new(&site, *context, launch_dir, first, proven)));
                             if first { linked.push(site); }
                         }
                     }

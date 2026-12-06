@@ -130,7 +130,8 @@ fn test_compose_invalid_file_reference_reports_cause_not_mechanism() {
         .failure()
         .stderr(predicate::str::contains("(transclude/missing-file)"))
         .stderr(predicate::str::contains("does-not-exist-spec.md"))
-        .stderr(predicate::str::contains("failure: no-match"))
+        .stderr(predicate::str::contains("which `frontmatter()` reads"))
+        .stderr(predicate::str::contains("the value of `iteration`"))
         .stderr(predicate::str::contains("transform failed").not())
         // Shows the receiving frontmatter key's authored line, which names
         // the sibling key it reads.

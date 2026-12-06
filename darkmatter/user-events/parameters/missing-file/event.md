@@ -5,6 +5,8 @@ detail-usage:
     certain: lifecycle
     schema_path: report
     schema_default.path: report
+    data_location.column: report
+    data_location.byte_offset: report
     validation_problems[].code: lifecycle
     validation_problems[].origin: lifecycle
     validation_problems[].schema_path: report
@@ -19,6 +21,7 @@ detail-usage:
     validation_problems[].union_rules[].minimum: report
     validation_problems[].union_rules[].pattern: report
     validation_problems[].schema_default.path: report
+    validation_problems[].description: report
     failure: report
     resolution.kind: report
     resolution.effective_kind: report
@@ -37,6 +40,8 @@ $schema:
         via: string -> where the value came from
         consequence: string -> what the run did with the value instead of failing
         suggestions: string[] -> files nearby with a similar name
+        literal_glob: boolean -> the reference holds a glob character, which a file reference reads literally
+        setter: string -> the style setter the argument looks like a misspelling of
         resolution: >-
             { kind: string, effective_kind: string, base_dir: string, repository_root: string,
             candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
@@ -48,6 +53,13 @@ $schema:
             path: string(required)
             schema_location: string(required)
             schema_file: string
+        data_location:
+            $constraints: {closed: true}
+            file: string(required) -> the data file that holds the failing value
+            pointer: string -> the value's JSON pointer inside that file
+            line: number
+            column: number
+            byte_offset: number
         validation_problems: >-
             { code: string(required), reason: enum(missing_required, type_mismatch, constraint_violation, kind_check, unknown_key, near_miss_key, removed_key, invalid_file_reference, default_preparation_failed; required),
             property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
@@ -96,6 +108,14 @@ The system prompt file `{{ err.detail.reference }}` does not exist. Create it, o
 No file exists at `{{ err.detail.reference }}`. Create the file, or correct the path.
 ::end-block
 
+::block when="err.detail.literal_glob"
+A file reference reads `*`, `?`, and `[` literally. To match a set of files, use a form that accepts a glob reference, such as `::file-links`.
+::end-block
+
+::block when="err.detail.setter"
+To set a style, write the setter `{{ err.detail.setter }}`.
+::end-block
+
 ::block when="err.detail.suggestions"
 Files with a similar name:
 
@@ -116,11 +136,15 @@ The value comes from {{ err.detail.via == "caller" ? "the caller" : err.detail.v
 The value is the schema default declared at `{{ err.detail.schema_default.schema_location }}`{{ err.detail.schema_default.schema_file ? " in " + err.detail.schema_default.schema_file : "" }}. Fix the default in the schema, or supply a value that replaces it.
 ::end-block
 
+::block when="err.detail.data_location"
+The failing value is in the data file `{{ err.detail.data_location.file }}`{{ err.detail.data_location.pointer ? " at " + err.detail.data_location.pointer : "" }}{{ is_number(err.detail.data_location.line) ? ", line " : "" }}{{ err.detail.data_location.line }}.
+::end-block
+
 ::block when="err.detail.validation_problems"
 The schema check found these problems, in order:
 
 ::map err.detail.validation_problems
-- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}{{ i.description ? ". Its declaration describes it as: " + i.description : "" }}
+- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}
 ::end-map
 ::end-block
 

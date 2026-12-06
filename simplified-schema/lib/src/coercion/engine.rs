@@ -778,17 +778,27 @@ pub(super) fn same_value(left: &Value, right: &Value) -> bool {
 /// rejected. YAML parses through `serde_yaml_ng::Value`, which rejects
 /// duplicate keys.
 pub fn content_error(format: ContentFormat, text: &str) -> Option<String> {
+    let label = match format {
+        ContentFormat::Json => "JSON",
+        ContentFormat::Yaml => "YAML",
+    };
+    content_parser_message(format, text).map(|message| format!("invalid {label}: {message}"))
+}
+
+/// The parser's own words for why `text` is not valid content of `format`,
+/// without [`content_error`]'s opening; `None` when it is valid.
+pub(crate) fn content_parser_message(format: ContentFormat, text: &str) -> Option<String> {
     match format {
         ContentFormat::Json => {
             let mut deserializer = serde_json::Deserializer::from_str(text);
             StrictJson::deserialize(&mut deserializer)
                 .and_then(|_| deserializer.end())
                 .err()
-                .map(|error| format!("invalid JSON: {error}"))
+                .map(|error| error.to_string())
         }
         ContentFormat::Yaml => serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
             .err()
-            .map(|error| format!("invalid YAML: {error}")),
+            .map(|error| error.to_string()),
     }
 }
 

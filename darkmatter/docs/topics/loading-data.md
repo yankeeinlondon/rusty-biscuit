@@ -389,8 +389,11 @@ happens whether or not `as` is given, and the contract names the converted
 keys.
 
 Two header names that convert to the same key (`First Name` and `first_name`)
-fail with `data/malformed` on the header record, naming both columns, as
-does a name with no letters or digits (`!!!`), which converts to nothing.
+fail with `data/malformed` on the header record (`detail.reason:
+header_names`), as does a name with no letters or digits (`!!!`), which
+converts to nothing. `detail.columns` lists each bad column with its
+position, its name, the key it converts to, and the earlier column it
+collides with.
 This holds even when the file has no data rows.
 
 **Migrating a document written before this rule.** Object-row keys used to
@@ -574,9 +577,9 @@ Grace,85
   any file is read.
 - **The count must match the data.** The number of names must equal the
   number of cells in the first record, or the call fails with
-  `data/malformed` at that record, naming both counts ("names 2 columns,
-  but the first record on line 1 has 3 fields"). Every later record must have
-  the same width, as usual.
+  `data/malformed` at that record (`detail.reason: header_width`, with the
+  list's length in `detail.names` and the record's width in
+  `detail.fields`). Every later record must have the same width, as usual.
 - **Object rows only.** With `as`, the contract must describe object rows;
   a list-row contract fails with `data/ambiguous`.
 - A file with no records loads as `[]`, which a given `as` then judges.
@@ -1146,7 +1149,7 @@ Each problem has its own code:
 
 | Code | Meaning |
 | --- | --- |
-| `data/invalid-option` | `as` is not a container |
+| `data/invalid-type` | `as` is not a container |
 | `data/ambiguous` | `as` cannot choose a CSV/TSV row shape, describes object rows with `header: false`, or describes list rows with a `header` list |
 | `data/invalid-option` | an option value is not usable (a bad delimiter; an empty `header` list, or an empty or repeated name in it), or an option does not apply to the format read |
 | `data/not-allowed` | `as` uses `Name@this` |
@@ -1158,10 +1161,10 @@ A value that fits the call but not the property it is stored in is not a
 `data/*` problem: frontmatter validation reports it with a `parameters/*`
 code (see [Where a destination failure points](#where-a-destination-failure-points)).
 
-A `data/invalid-option` message names the key and the fix, for example
-``load_data(): option `delimiter` is invalid: must be one ASCII character
-other than a double quote, CR, or LF (write a tab as "\t")``. When the
-options are literal, the call check reports it before anything runs, located
+A `data/invalid-option` record names the option in `detail.option` and the
+problem in `detail.reason`, and its message says how to fix it, for example
+"A `delimiter` is one ASCII character other than a double quote, CR, or LF.
+Write a tab as `"\t"`." When the options are literal, the call check reports it before anything runs, located
 at the options argument; DMLS underlines the same range. When a computed
 value is wrong, the call fails when it runs, located at the whole call,
 because a running call keeps no position for each argument. Either way no
@@ -1171,12 +1174,48 @@ An unknown key, a value of the wrong type, or an unrecognized format in a
 literal options object reports `expression/arguments/invalid-type` at that
 argument before composition.
 
+### Handling a data failure
+
+Every `data/*` record carries `detail.reason`, a snake_case token that names
+what went wrong, beside typed facts about it. A
+[lifecycle `failure` handler](./lifecycle/index.md) matches the token
+instead of the message, which may be reworded:
+
+```yaml
+failure:
+    - when: "err.code == 'data/malformed' && err.detail.reason == 'header_names'"
+      warn: "Rename the header columns of {{ err.detail.file }}."
+    - when: "err.code == 'data/invalid-option' && err.detail.reason == 'invalid_delimiter'"
+      warn: "Pick a one-character delimiter for {{ err.detail.option }}."
+```
+
+| Code | `detail.reason` | Other facts |
+| --- | --- | --- |
+| `data/invalid-type` | `not_a_container` | `contract`, the `as` text |
+| `data/invalid-type` | `contract_mismatch` | `file`, `contract`, `format`, `expected_type`, `actual_type`, and `data_location` at the offending value |
+| `data/ambiguous` | `mixed_rows`, `not_a_row`, `not_tabular`, `no_row_mode`, `headerless_object_rows`, `named_list_rows` | `contract`, and the arm or element that caused it (`object_arm`, `list_arm`, `element`, `arm`) |
+| `data/not-allowed` | `this_import` | `contract`, and `type_name`, the `Name` of `Name@this` |
+| `data/unsupported` | `unsupported_format` | `file`, and `extension` when the file has one |
+| `data/malformed` | `syntax` | `file`, `format`, and `parser_error`, the parser's own words |
+| `data/malformed` | `not_utf8`, `not_a_data_format` | `file`, `format` |
+| `data/malformed` | `header_width` | `file`, `names` (the `header` list's length), `fields` (the first record's width), and `line` |
+| `data/malformed` | `header_names` | `file`, and `columns`: one entry per bad column with its one-based `column`, its `name`, the `key` it converts to, and `collides_with`, the earlier column that names the same key |
+| `data/invalid-option` | `empty_header`, `header_item_type`, `empty_column_name`, `repeated_column`, `not_an_object`, `unknown_format`, `wrong_type`, `unknown_option`, `invalid_delimiter`, `tsv_delimiter`, `not_tabular` | `option`, and where they apply `item`, `value` (the authored name), `expected_type`, `actual_type`, and `format` |
+
+A record raised while an expression runs also names the expression in
+`detail.expression`, where it was written in `detail.via` (`body`,
+`frontmatter`, or `condition`), and the frontmatter key in
+`detail.property`. A record the call check raised before anything ran names
+the checked function in `detail.name`.
+
 File and URL failures use the classification of the failed operation. A
-missing local data file is `transclude/missing-file`. A missing type import
-in `as` is `schema/missing-file`. Read `detail.reference_details` for
-available resolver evidence, such as `construct: load_data()`, the
-reference as written, and the resolver's failure class (`no-match` for a
-missing file).
+missing local data file is `transclude/missing-file`; read its
+`detail.reference_details` for available resolver evidence, such as
+`construct: load_data()`, the reference as written, and the resolver's
+failure class (`no-match` for a missing file). A missing type import in `as`
+is `schema/missing-file`, which has no `reference_details`: its
+`detail.reference` is the import as written and `detail.reason` a token such
+as `no_match`.
 
 A data diagnostic has `location` at the call in the Markdown document.
 When a data value or parser position is known, `detail.data_location` holds
@@ -1195,7 +1234,7 @@ a lifecycle handler reads a list failure's code and detail; see
 [Handling a list failure](./list-documents.md#handling-a-list-failure). The
 record's `location` is the `load_data` call. Its `detail.data_location` names
 the list file and pointer, with a line and column when the
-pointer names a value written in that file, and a note gives the row
+pointer names a value written in that file, and `detail.row` gives the row
 number of a row failure. A failure inside a schema file the list's `$state`
 or `$schema` names is located in that file instead, with the list's
 reference as a `related` location (see
@@ -1209,11 +1248,13 @@ these facts when known:
   the authored value (for example, `/list/1/name` or `/template/slug`).
 - `row` is the one-based written row number, `id` its generated ID,
   `key` the affected field, and `document` the caller whose value a list
-  requirement judged.
-- `reason` describes the refusal, such as `wrong_type`, `wrong_rows_key`,
-  or `execution_only`. `position` can identify the `requirements` or
-  `state` check. A failure classified under another construct has that
-  code's own detail schema.
+  requirement judged (`list/invalid-value` only).
+- `reason` is a token naming the refusal, such as `wrong_type`,
+  `wrong_rows_key`, or `execution_only`; it is never a sentence. `position`
+  can identify the `requirements` or `state` check, and for those two the
+  validator's own words are quoted in `validator_message`. On `list/unknown`,
+  `suggestion` names the rows key a `wrong_rows_key` failure meant. A failure classified
+  under another construct has that code's own detail schema.
 - For a cycle or nesting limit, `detail.trail` lists the files from the
   outermost read to the attempted one. `limit` is the allowed depth.
 

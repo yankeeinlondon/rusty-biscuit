@@ -204,6 +204,7 @@ impl Check {
         inline_input: Option<InlinePromptInput>,
         cause: &darkmatter::findings::EmptyBodyCause,
     ) {
+        let mut detail = cause.event_detail();
         let (message, hint, source) = if let Some(input) = inline_input {
             let (input, source) = match input {
                 InlinePromptInput::Frontmatter { position: Some((line, column)) } => {
@@ -224,6 +225,7 @@ impl Check {
                 }
             };
             let (message, hint) = input.finding_text(cause);
+            detail["input"] = input.token().into();
             (message, hint, source)
         } else {
             let file = Some(file.to_path_buf());
@@ -241,7 +243,7 @@ impl Check {
             task.subject,
             classified(Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
                 .with_source(source)
-                .with_trail(task.trail.clone()), "body/empty", serde_json::json!({})),
+                .with_trail(task.trail.clone()), "body/empty", detail),
         );
     }
 

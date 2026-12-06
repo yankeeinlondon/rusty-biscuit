@@ -472,15 +472,7 @@ pub(crate) fn empty_body_finding(cause: &EmptyBodyCause, document: Option<std::p
     };
     let mut record = Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
         .with_source(source);
-    let (what, excluded) = match cause {
-        EmptyBodyCause::AuthoredEmpty => ("authored-empty", None),
-        EmptyBodyCause::Whitespace => ("whitespace", None),
-        EmptyBodyCause::ExcludedBlocks { blocks } => ("excluded-blocks", Some(blocks)),
-        EmptyBodyCause::EmptyRendered => ("empty-rendered", None),
-    };
-    let mut detail = serde_json::json!({ "reason": record.message.clone(), "what": what });
-    if let Some(blocks) = excluded { detail["value"] = serde_json::json!(blocks); }
-    darkmatter::user_events::document::attach(&mut record, "body/empty", detail, !prospective);
+    darkmatter::user_events::document::attach(&mut record, "body/empty", cause.event_detail(), !prospective);
     record
 }
 
@@ -512,8 +504,10 @@ mod tests {
                 let event = record.user_event().unwrap();
                 assert_eq!(event.facts().classification.as_str(), "body/empty");
                 assert_eq!(event.facts().detail()["certain"], !prospective);
-                assert_eq!(event.facts().detail()["reason"], record.message);
-                assert!(event.facts().detail()["reason"].as_str().unwrap().contains(&cause.phrase()));
+                assert_eq!(event.facts().detail()["reason"], cause.event_detail()["reason"]);
+                darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.empty_body", record.event.occurrence().unwrap())
+                    .unwrap_or_else(|mismatch| panic!("{cause:?}: {mismatch}"));
+                assert!(!event.message().contains(&record.message), "the native message is not quoted: {}", event.message());
                 assert_eq!(event.severity(), darkmatter::user_events::EventSeverity::Warn);
                 assert!(!event.message().contains("could not be prepared"));
                 assert_eq!(record.code, EMPTY_BODY_CODE);

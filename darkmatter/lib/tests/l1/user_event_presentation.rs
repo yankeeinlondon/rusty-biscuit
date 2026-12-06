@@ -56,7 +56,7 @@ fn compose_and_denied_warning_keep_the_same_record_and_authored_evidence() {
         let html = entry.render_html_fragment().render();
         assert!(html.contains("status-block__header"), "{html}");
         assert!(html.contains("status-block__body"), "{html}");
-        assert!(html.contains("<ul"), "{html}");
+        assert!(html.contains("<code>nmae</code>"), "{html}");
         assert!(html.contains("Hello {{ nmae }}"), "{html}");
     }
 }
@@ -96,7 +96,8 @@ fn fixed_offset_uses_the_occurrence_time_only_in_human_headers() {
 fn admitted_rich_body_keeps_literal_values_and_html_structure() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let body_at = source.find("\n---\n").unwrap() + 5;
-    let rich = format!("{}\n{{{{ err.detail.name }}}}\n\n- first\n- [help](https://example.com/help)\n\n```text\n{{{{ not_evaluated }}}}\n```\n", &source[..body_at]);
+    // The guarded block reads the facts the shipped body reads, so the cut-down body declares nothing unread.
+    let rich = format!("{}\n{{{{ err.detail.name }}}}\n\n::block when=\"err.detail.member\"\n{{{{ err.detail.member }}}} {{{{ err.detail.declared_type }}}} {{{{ err.detail.suggestion }}}} {{{{ err.detail.consequence }}}}\n::end-block\n\n- first\n- [help](https://example.com/help)\n\n```text\n{{{{ not_evaluated }}}}\n```\n", &source[..body_at]);
     let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", rich.as_str())]).unwrap();
     let name = "[click](https://evil.example) <b>bad</b> {{ read_file('secret') }}\u{1b}[31m";
     darkmatter::user_events::catalog::test_hooks::with_catalog(catalog, || {
@@ -177,7 +178,7 @@ fn grouped_finding_reports_use_classified_frames_for_html_and_markdown() {
     assert!(html.contains("status-block__header") && html.contains("status-block__body"), "{html}");
     assert!(html.contains("interpolate/undefined-untyped"), "{html}");
     assert!(markdown.contains("Undefined Variable: nmae"), "{markdown}");
-    assert!(markdown.contains("While substituting"), "{markdown}");
+    assert!(markdown.contains("A substitution reads"), "{markdown}");
 }
 
 #[test]

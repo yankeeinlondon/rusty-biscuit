@@ -160,6 +160,7 @@ impl EnvelopeAdmission {
                 message: format!("the envelope satisfies `{}`", self.definition),
                 source: None,
                 span: None,
+                parser_message: None,
             };
         };
         let mut location = problem.path.clone();
@@ -178,6 +179,7 @@ impl EnvelopeAdmission {
             ),
             source: None,
             span,
+            parser_message: None,
         }
     }
 }
@@ -315,6 +317,7 @@ fn slot_key_error(source: &str, path: &Path) -> Option<SchemaError> {
         message: crate::slots::quote_the_slot_message(source, &first),
         source: None,
         span: Some(first),
+        parser_message: None,
     })
 }
 
@@ -502,10 +505,10 @@ fn first_line(source: &str, range: std::ops::Range<usize>) -> std::ops::Range<us
 
 /// Text that is not YAML, located at the loader's mark when it has one.
 fn undecoded_error(path: &Path, undecoded: crate::simplified::standalone::UndecodedSource) -> SchemaError {
-    SchemaError::SchemaDocument { path: path.to_path_buf(), message: undecoded.message, source: None, span: undecoded.span }
+    SchemaError::SchemaDocument { path: path.to_path_buf(), message: undecoded.message, source: None, span: undecoded.span, parser_message: undecoded.parser_message }
 }
 
 fn document_error(path: &Path, message: impl Into<String>) -> SchemaError {
-    SchemaError::SchemaDocument { path: path.to_path_buf(), message: message.into(), source: None, span: None }
+    SchemaError::SchemaDocument { path: path.to_path_buf(), message: message.into(), source: None, span: None, parser_message: None }
 }
 

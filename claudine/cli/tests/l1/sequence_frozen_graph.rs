@@ -252,7 +252,7 @@ fn a_retry_after_a_failed_inline_check_runs_the_frozen_graph() {
     assert_eq!(code, 0, "{stderr}\n{stdout}");
     let (refusal, outputs) = stdout.trim_end().rsplit_once('\n').unwrap();
     assert_eq!(refusal.matches("refused:").count(), 1, "one refusal: {stdout}");
-    assert!(refusal.starts_with("refused:") && refusal.contains("\"reviewer\" is a required property"), "{stdout}");
+    assert!(refusal.starts_with("refused:") && refusal.contains("The schema requires `/reviewer`, but no value was given for it"), "{stdout}");
     assert_eq!(outputs, r#"[["signed"],["child"]]"#, "{stderr}");
 }
 
@@ -267,7 +267,7 @@ fn a_failed_inline_check_never_reopens_command_approval() {
     ]);
     assert_ne!(code, 0, "{stderr}\n{stdout}");
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(stdout.contains("refused:") && stdout.contains("\"reviewer\" is a required property"), "{stdout}");
+    assert!(stdout.contains("refused:") && stdout.contains("The schema requires `/reviewer`, but no value was given for it"), "{stdout}");
     assert!(flat.contains("shell command `echo forbidden`"), "{flat}");
     assert!(flat.contains("introduced an unapproved command after sequence approval closed"), "{flat}");
     assert!(!stdout.lines().any(|line| line.trim() == "forbidden"), "{stdout}");
@@ -300,7 +300,7 @@ fn assert_refused_before_initialize(stdout: &str, stderr: &str, code: i32) {
     assert_ne!(code, 0, "{stderr}\n{stdout}");
     assert!(!stdout.contains("INIT-RAN"), "{stdout}");
     assert!(stdout.contains("handled initialized=false worked=false"), "{stdout}\n{stderr}");
-    assert!(stdout.contains("\"reviewer\" is a required property"), "{stdout}");
+    assert!(stdout.contains("The schema requires `/reviewer`, but no value was given for it"), "{stdout}");
 }
 
 #[test]
@@ -373,7 +373,8 @@ fn data_root_rejects_duplicate_keys_before_a_task_runs() {
     ]);
     assert_ne!(code, 0, "{stdout}");
     assert!(stdout.trim().is_empty(), "{stdout}");
-    assert!(stderr.contains("run.json") && stderr.contains("duplicate"), "{stderr}");
+    let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("run.json") && flat.contains("The key `sequence` appears twice"), "{stderr}");
 }
 
 #[test]

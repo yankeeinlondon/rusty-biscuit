@@ -1291,7 +1291,7 @@ fn composition_lowering_refuses_an_unresolved_operand() {
     ] {
         let schema = parse_yaml_schema(&yaml(text)).expect("parses");
         let error = simplified_schema::simplified::to_json_schema(&schema).expect_err("unresolved");
-        let SchemaError::Convert { property, message } = &error else { panic!("{error:?}") };
+        let SchemaError::Convert { property, message, .. } = &error else { panic!("{error:?}") };
         assert_eq!(property, at, "{text}");
         assert!(message.contains("events") && message.contains("not resolved"), "{message}");
     }

@@ -9,9 +9,10 @@ $schema:
         reason: enum(yaml_syntax, source_yaml_syntax, json5_syntax, json_line_syntax, fence_mismatch, duplicate_key, merge_conflict, unsafe_text_edit, frontmatter_parse, frontmatter_assembly, sequence_state_schema, read_failed, unresolved_source; required) -> the failure, as a token a lifecycle handler can match
         parser_message: string -> the parser's own words, quoted
         value: string -> the fence line as written
-        key: string -> the repeated key
+        key: string -> the repeated key, or the key a refused text edit could not place
         property: string -> the object holding the repeated key
         indent: number -> how many spaces the top-level keys are indented, when that is what blocked the edit
+        cause: enum(unmanaged_value_changed, unsupported_value_form, repeated_key) -> what a refused text edit could not place, alongside `key`
         os_error: string -> the operating system's own words, quoted
         certain: boolean -> whether the failure is proven rather than inferred
 example:
@@ -64,7 +65,19 @@ Two frontmatter sources set the same key, and this merge refuses to choose betwe
 The frontmatter's top-level keys are indented by {{ err.detail.indent }} {{ err.detail.indent == 1 ? 'space' : 'spaces' }}, so it could not be edited safely in place and nothing was written. Top-level keys must start at column 0: run `md clean --save` on the file to move them.
 ::end-block
 
-::block when="err.detail.reason == 'unsafe_text_edit' && !err.detail.indent"
+::block when="err.detail.reason == 'unsafe_text_edit' && err.detail.cause == 'unmanaged_value_changed'"
+The edit would also change the value of `{{ err.detail.key }}`, which it does not manage, so nothing was written. An alias there most likely resolves to an anchor the edit replaced; give that anchor a name no other key declares, or edit the frontmatter by hand.
+::end-block
+
+::block when="err.detail.reason == 'unsafe_text_edit' && err.detail.cause == 'unsupported_value_form'"
+`{{ err.detail.key }}` is written in a form that cannot be rewritten in place (a YAML anchor or tag, a sequence or mapping, or a block or multi-line value), so nothing was written. Write it as a plain one-line value, or edit it by hand.
+::end-block
+
+::block when="err.detail.reason == 'unsafe_text_edit' && err.detail.cause == 'repeated_key'"
+The top-level key `{{ err.detail.key }}` occurs more than once, so the edit cannot tell which to change and nothing was written. Keep one.
+::end-block
+
+::block when="err.detail.reason == 'unsafe_text_edit' && !err.detail.indent && !err.detail.cause"
 The frontmatter could not be edited safely in place, so nothing was written. Simplify the frontmatter around the edited key, or edit it by hand.
 ::end-block
 

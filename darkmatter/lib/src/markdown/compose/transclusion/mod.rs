@@ -28,9 +28,9 @@ pub(crate) use resolver::{
     resolve_target, source_opening,
 };
 pub(crate) use section_site::{SectionOrigin, section_origin, section_supplier};
-pub(crate) use types::{at_line, read_failure_at, target_failure_at};
+pub(crate) use types::{at_line, is_binary, read_failure_at, target_failure_at};
 pub use types::{
-    BlockDirective, BlockOptions, DeferredSetError, DependencyNode, DirectiveKind, FrontmatterRefs,
+    AssignmentProblem, BlockDirective, BlockOptions, DeferredSetError, DependencyNode, DirectiveKind, FrontmatterRefs,
     InclusionSite, ReplaceOption, ResolvedTarget, TransclusionError, TransclusionRuntime, TransclusionSource,
 };
 pub use wrappers::wrap_quotation;

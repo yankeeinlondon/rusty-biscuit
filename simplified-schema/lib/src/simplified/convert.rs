@@ -230,6 +230,7 @@ fn missing_definition(path: &str, key: &DefKey) -> SchemaError {
             "the recursive named type `{}` has no definition in this schema's scope",
             key.name
         ),
+        cause: None,
     }
 }
 
@@ -344,6 +345,7 @@ fn reference_constraint_error(name: &str, key: &DefKey, constraint: &Constraint)
             constraint.keyword(),
             key.name
         ),
+        cause: None,
     }
 }
 
@@ -377,6 +379,7 @@ fn union_to_root_schema(arms: &[SchemaArm], defs: Lowering<'_>) -> Result<Map<St
                         "root-union file reference `{path}` must be resolved before \
                          conversion (handled by the resolution layer)"
                     ),
+                    cause: None,
                 });
             }
         }
@@ -961,6 +964,7 @@ fn union_arm_fragments(
                             "conflicting `default(...)` values across union arms: \
                              {existing} vs {arm_default}"
                         ),
+                        cause: None,
                     });
                 }
                 Some(_) => { /* identical default — collapse silently */ }
@@ -1148,6 +1152,7 @@ fn atom_fragment_without_null_wrap(
                             message: format!(
                                 "conflicting `default(...)` values: {existing} vs {value}"
                             ),
+                            cause: None,
                         });
                     }
                     Some(_) => {}
@@ -1184,6 +1189,7 @@ fn atom_fragment_without_null_wrap(
                 message: "a `function` type is description-only: it describes a callable and \
                           cannot type a value in a document schema"
                     .into(),
+                cause: Some(crate::errors::ConvertCause::FunctionType),
             });
         }
         // The guard above has already refused it; kept closed, never lowered.
@@ -1210,6 +1216,7 @@ fn atom_fragment_without_null_wrap(
                             "an item alternative carries `default({value})`, which cannot \
                              default the array"
                         ),
+                        cause: None,
                     });
                 }
                 match &default_val {
@@ -1219,6 +1226,7 @@ fn atom_fragment_without_null_wrap(
                             message: format!(
                                 "conflicting `default(...)` values: {existing} vs {value}"
                             ),
+                            cause: None,
                         });
                     }
                     Some(_) => {}
@@ -1242,6 +1250,7 @@ fn atom_fragment_without_null_wrap(
                     "imported type `{ty_name}@{reference}` must be resolved before \
                      conversion (handled by the resolution layer)"
                 ),
+                cause: None,
             });
         }
     };
@@ -1444,6 +1453,7 @@ fn inline_object_fragment(
                         "constraint `{}` is not valid on an inline object",
                         other.keyword()
                     ),
+                    cause: None,
                 });
             }
         }
@@ -1490,6 +1500,7 @@ fn reject_block_constraints(
             return Err(SchemaError::Convert {
                 property: name.to_string(),
                 message: format!("`$constraints` key `{}` is not valid on {place}", block_key(c)),
+                cause: None,
             });
         }
     }
@@ -1550,6 +1561,7 @@ fn object_body_from_shape(
                 message: format!(
                     "`{prop_name}` is declared both as a property and as `removed({replacement})`; a removed key has no type, default, or `required`"
                 ),
+                cause: None,
             });
         }
         // A removed key is refused whenever it is present, `null` included,
@@ -1703,6 +1715,7 @@ fn reject_unresolved_composition(context: &str, shape: &SchemaShape) -> Result<(
             "the object composes `{written}`, which is not resolved; resolve the schema's named types \
              before lowering it"
         ),
+        cause: None,
     })
 }
 
@@ -1788,6 +1801,7 @@ fn validate_emitted_pattern(
                  regex `{emitted}`",
                 pattern_key_display(key)
             ),
+            cause: None,
         })
     }
 }
@@ -1847,6 +1861,7 @@ fn apply_object_arity<'c>(
     let convert = |message: String| SchemaError::Convert {
         property: name.to_string(),
         message,
+        cause: None,
     };
     if uncounted.len() > super::types::MAX_UNCOUNTED_KEYS {
         return Err(convert(format!(
@@ -1952,6 +1967,7 @@ impl<'c, T: PartialOrd + Copy> Bounds<'c, T> {
                     bound_display(low_c),
                     bound_display(high_c)
                 ),
+                cause: None,
             });
         }
         if let Some((low, _)) = self.lower {
@@ -2023,6 +2039,7 @@ fn apply_array_constraints(
                         "constraint `{}` is not valid at the array level",
                         other.keyword()
                     ),
+                    cause: None,
                 });
             }
         }
@@ -2320,6 +2337,7 @@ fn enum_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, Schema
     let members = members.ok_or_else(|| SchemaError::Convert {
         property: name.to_string(),
         message: "`enum` requires at least one member".into(),
+        cause: None,
     })?;
     let mut m = Map::new();
     m.insert(
@@ -2367,6 +2385,7 @@ fn url_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, SchemaE
                         .collect::<Vec<_>>()
                         .join(" and ")
                 ),
+                cause: None,
             });
         }
         m.insert(
@@ -2453,6 +2472,7 @@ fn literal_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, Sch
     let value = literal_value.ok_or_else(|| SchemaError::Convert {
         property: name.to_string(),
         message: "`literal` requires a value".into(),
+        cause: None,
     })?;
     if let Some(default) = default_value
         && default != value
@@ -2460,6 +2480,7 @@ fn literal_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, Sch
         return Err(SchemaError::Convert {
             property: name.to_string(),
             message: format!("`default({default})` must equal the literal value `{value}`"),
+            cause: None,
         });
     }
     let mut m = Map::new();
@@ -2482,6 +2503,7 @@ fn expression_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, 
             return Err(SchemaError::Convert {
                 property: name.to_string(),
                 message: format!("`default({v})` is not a valid Darkmatter expression"),
+                cause: None,
             });
         }
     }
@@ -2576,6 +2598,7 @@ fn options_payload(name: &str, options: &[&Constraint]) -> Result<Value, SchemaE
                     return Err(SchemaError::Convert {
                         property: name.to_string(),
                         message: format!("`property({property}, …)` takes one `type-definition(...)`"),
+                        cause: None,
                     });
                 };
                 let inner: Vec<&Constraint> = atom.property_constraints().collect();
@@ -2592,6 +2615,7 @@ fn options_payload(name: &str, options: &[&Constraint]) -> Result<Value, SchemaE
                              only `forms`, `declared-required`, and `container` judge a declaration",
                             other.keyword()
                         ),
+                        cause: None,
                     });
                 }
                 properties.push(json!({
@@ -2635,6 +2659,7 @@ fn null_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, Schema
         return Err(SchemaError::Convert {
             property: name.to_string(),
             message: format!("`default({default})` is not valid on `null`; a `null` default must be null"),
+            cause: None,
         });
     }
     Ok(json!({ "type": "null" }))
@@ -2711,6 +2736,7 @@ fn check_alphanumeric_values(
         Some((keyword, value)) => Err(SchemaError::Convert {
             property: name.to_string(),
             message: format!("`{keyword}({value})` is not a valid `alphanumeric` value for this type"),
+            cause: None,
         }),
         None => Ok(()),
     }
@@ -2751,6 +2777,7 @@ fn shell_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, Schem
                     message: format!(
                         "`default({value})` is not valid on `shell`; a `shell` default must be text"
                     ),
+                    cause: None,
                 });
             }
         };
@@ -2761,6 +2788,7 @@ fn shell_fragment(name: &str, constraints: &[Constraint]) -> Result<Value, Schem
                     "`default({value})` is not a valid `shell` value; a command needs a \
                      non-whitespace character"
                 ),
+                cause: None,
             });
         }
     }
@@ -2799,7 +2827,7 @@ fn invalid_constraint(property: &str, ty: &str, c: &Constraint) -> SchemaError {
         ),
         other => format!("constraint `{}` is not valid on `{ty}`", other.keyword()),
     };
-    SchemaError::Convert { property: property.to_string(), message }
+    SchemaError::Convert { property: property.to_string(), message, cause: None }
 }
 
 /// Emits a JSON number in its exact form: an integral value as a JSON
@@ -3171,7 +3199,7 @@ flag:
 "#;
         let err = to_json_schema(&parse(yaml)).unwrap_err();
         match err {
-            SchemaError::Convert { property, message } => {
+            SchemaError::Convert { property, message, .. } => {
                 assert_eq!(property, "flag");
                 assert!(message.contains("conflicting"), "{message}");
             }
@@ -3201,7 +3229,7 @@ flag:
         let yaml = "- ./schemas/post.yaml\n- title: string\n";
         let err = to_json_schema(&parse(yaml)).unwrap_err();
         match err {
-            SchemaError::Convert { property, message } => {
+            SchemaError::Convert { property, message, .. } => {
                 assert!(property.starts_with("<arm[0]>"), "{property}");
                 assert!(message.contains("must be resolved"), "{message}");
             }
@@ -3215,7 +3243,7 @@ flag:
         let atom = parse_type_expr("test", "string(integer)").unwrap();
         let err = atom_to_schema("test", &atom, Lowering::suggesting(&DefinitionTable::default())).unwrap_err();
         match err {
-            SchemaError::Convert { property, message } => {
+            SchemaError::Convert { property, message, .. } => {
                 assert_eq!(property, "test");
                 assert!(message.contains("string"));
                 assert!(message.contains("integer"));
@@ -3492,7 +3520,7 @@ config: "{ host: string }(required)"
         let atom = parse_type_expr("test", "{ host: string }(min(1))").unwrap();
         let err = atom_to_schema("test", &atom, Lowering::suggesting(&DefinitionTable::default())).unwrap_err();
         match err {
-            SchemaError::Convert { property, message } => {
+            SchemaError::Convert { property, message, .. } => {
                 assert_eq!(property, "test");
                 assert!(message.contains("inline object"), "{message}");
             }
@@ -4551,7 +4579,7 @@ mod repeated_constraints {
 
     fn convert_message(input: &str) -> String {
         match lower(input) {
-            Err(SchemaError::Convert { property, message }) => {
+            Err(SchemaError::Convert { property, message, .. }) => {
                 assert_eq!(property, "p");
                 message
             }

@@ -55,7 +55,7 @@ fn compose_fails_on_a_body_evaluation_failure() {
         "---\nflag: true\n---\nResult: {{ flag + 1 }}\n",
     );
 
-    assert!(failure.stderr.contains("Addition requires numeric operands"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("Addition needs number operands"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ doc.md:4:"), "{}", failure.stderr);
 }
 
@@ -66,7 +66,7 @@ fn compose_fails_on_a_mixed_frontmatter_failure() {
         "---\ntitle: Hello\nnote: \"x {{ min(1) }} y\"\n---\nbody {{ note }}\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ doc.md:3:"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ 3 │ note: \"x {{ min(1) }} y\""), "{}", failure.stderr);
     assert!(!failure.stderr.contains("title:"), "only the failing key is excerpted: {}", failure.stderr);
@@ -81,7 +81,7 @@ fn compose_fails_on_a_block_scalar_frontmatter_failure_with_its_locus() {
         "---\ntitle: Hello\nnote: |\n  first\n  x {{ min(1) }} y\n---\nbody {{ note }}\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ doc.md:5:"), "{}", failure.stderr);
 }
 
@@ -107,7 +107,7 @@ fn compose_fails_once_on_an_aliased_frontmatter_failure_at_its_anchor() {
         "---\ndefaults:\n  greeting: &shared \"café — {{ min(1) }}\"\ntitle: *shared\n---\nbody {{ title }}\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ doc.md:3:"), "{}", failure.stderr);
     assert_eq!(failure.stderr.matches("┃ doc.md:").count(), 1, "{}", failure.stderr);
 }
@@ -123,7 +123,7 @@ fn compose_fails_on_an_unprovable_alias_at_the_alias_token() {
         "---\n? &shared \"x {{ min(1) }}\"\n: held # &shared\ncafé: *shared\n---\nbody\n",
     );
 
-    assert!(failure.stderr.contains("min: no signature takes 1 argument"), "{}", failure.stderr);
+    assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ doc.md:4:"), "{}", failure.stderr);
     assert_eq!(failure.stderr.matches("┃ doc.md:").count(), 1, "{}", failure.stderr);
 }

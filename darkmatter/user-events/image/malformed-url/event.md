@@ -1,73 +1,17 @@
 ---
-title: 'Malformed URL for Image{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Malformed Image Source{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(invalid_url, invalid_reference; required) -> what was wrong with the source, as a token a lifecycle handler can match
+        reference: string -> the source as written
+        construct: string -> the construct that wrote the image, such as `image` or `<video>`
+        failure: string -> the resolver's class of failure, such as `invalid-reference`
+        parser_message: string -> the URL parser's own words, quoted
+        certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: image/malformed-url
     origin: author
@@ -77,9 +21,21 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Image failed its malformed-url check.
+        reason: invalid_url
+        reference: 'https://exa mple.com/logo.png'
+        construct: image
+        parser_message: invalid domain character
+        certain: true
 ---
 
-{{ err.detail.reason }}
+The {{ err.detail.construct ? err.detail.construct : "image" }} source `{{ err.detail.reference }}` {{ err.detail.reason == "invalid_url" ? "is not a valid URL. Correct its spelling." : "is not a file reference that can resolve. Write a relative path such as ./logo.png, or a complete URL." }}
 
-Correct the image target or provide a supported image file.
+::block when="err.detail.failure == 'missing-context'"
+The source needs context this run does not have, such as the folder of a document that has no file.
+::end-block
+
+::block when="err.detail.parser_message"
+The URL parser reported: {{ err.detail.parser_message }}
+::end-block
+
+::code {{ err.location }}

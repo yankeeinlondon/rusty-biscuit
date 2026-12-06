@@ -356,7 +356,17 @@ pub fn list_error(record: &mut Diagnostic, error: &ListError, certain: bool) {
                 let records = crate::markdown::compose::report_diagnostics::error_diagnostics(cause);
                 if let Some(event) = records.iter().find_map(Diagnostic::user_event) {
                     let mut detail = event.facts().detail().clone();
-                    list_detail(error, &mut detail);
+                    // The cause's family owns `reason` and the rest of its
+                    // facts; the list adds only its place under `list`.
+                    let mut place = json!({});
+                    if let Some(key) = error.key() { place["key"] = key.into(); }
+                    if let Some(row) = error.row() { place["row"] = row.into(); }
+                    if let Some(id) = error.id() { place["id"] = id.into(); }
+                    if let Some(object) = detail.as_object_mut() {
+                        object.remove("certain");
+                        object.entry("property").or_insert_with(|| error.property().into());
+                        if place.as_object().is_some_and(|place| !place.is_empty()) { object.insert("list".into(), place); }
+                    }
                     attach(record, event.facts().classification.as_str(), detail, certain);
                     return;
                 }
@@ -437,7 +447,7 @@ pub fn normalization_records(error: &NormalizationError, base: &Diagnostic) -> V
         NormalizationError::LevelOverflow { target, affected_count, deepest_title, would_become } => {
             let mut record = base.clone();
             attach(&mut record, "heading/invalid-value", json!({
-                "reason": error.to_string(), "name": deepest_title, "target": target.as_u8(),
+                "reason": "level_overflow", "name": deepest_title, "target": target.as_u8(),
                 "count": affected_count, "would_become": would_become,
             }), true);
             vec![record]
@@ -457,11 +467,23 @@ pub fn normalization_records(error: &NormalizationError, base: &Diagnostic) -> V
                 source.column = None;
             }
             if let Some(suggestion) = &issue.suggestion { record.hint = Some(suggestion.clone()); }
-            let code = match issue.kind {
-                StructureIssueKind::MultipleH1 => "heading/conflict",
-                StructureIssueKind::HierarchyViolation | StructureIssueKind::SkippedLevel | StructureIssueKind::LevelOverflow => "heading/invalid-value",
+            let (code, reason) = match issue.kind {
+                StructureIssueKind::MultipleH1 => ("heading/conflict", "multiple_h1"),
+                StructureIssueKind::HierarchyViolation => ("heading/invalid-value", "hierarchy_violation"),
+                StructureIssueKind::SkippedLevel => ("heading/invalid-value", "skipped_level"),
+                StructureIssueKind::LevelOverflow => ("heading/invalid-value", "level_overflow"),
             };
-            attach(&mut record, code, json!({ "reason": issue.description, "name": issue.heading_title, "position": issue.line_number }), true);
+            let mut detail = json!({"reason": reason});
+            if !issue.heading_title.is_empty() { detail["name"] = issue.heading_title.clone().into(); }
+            if issue.line_number > 0 { detail["position"] = issue.line_number.into(); }
+            if let Some(level) = issue.level { detail["level"] = level.as_u8().into(); }
+            match (issue.kind, issue.reference_level) {
+                (StructureIssueKind::HierarchyViolation, Some(root)) => detail["root_level"] = root.as_u8().into(),
+                (StructureIssueKind::SkippedLevel, Some(previous)) => detail["previous_level"] = previous.as_u8().into(),
+                _ => {}
+            }
+            if let Some(count) = issue.count { detail["count"] = count.into(); }
+            attach(&mut record, code, detail, true);
             record
         }).collect(),
     }
@@ -561,7 +583,11 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             detail["property"] = property.clone().into();
             detail["parser_message"] = message.clone().into();
         }
-        Convert { property, .. } => { reason("convert"); detail["property"] = property.clone().into(); }
+        Convert { property, cause, .. } => {
+            reason("convert");
+            detail["property"] = property.clone().into();
+            if let Some(simplified_schema::ConvertCause::FunctionType) = cause { detail["cause"] = "function_type".into(); }
+        }
         UnresolvedSlots(_) => reason("unresolved_slots"),
         SlotResult { slot, property, kind, .. } => {
             reason(match kind {
@@ -585,13 +611,13 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             }
         }
         SlotReadRefused { slot, refusal } => {
-            reason(admission_reason(refusal));
+            admission_detail(refusal, detail);
             detail["expression"] = slot.expression.clone().into();
         }
         SlotResolution(failure) => match failure.error.as_ref() {
             simplified_schema::slots::SlotResolutionError::Schema(error) => schema_detail(error, detail),
             simplified_schema::slots::SlotResolutionError::Refused(refused) => if let Some((slot, refusal)) = refused.first() {
-                reason(admission_reason(refusal));
+                admission_detail(refusal, detail);
                 detail["expression"] = slot.expression.clone().into();
             },
             simplified_schema::slots::SlotResolutionError::Failed(failed) => {
@@ -600,8 +626,16 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             }
             _ => reason("slot_resolution"),
         },
-        Unresolved { reference, .. } => { reason("unresolved"); detail["reference"] = reference.clone().into(); }
-        NoMatch { reference, .. } => { reason("no_match"); detail["reference"] = reference.clone().into(); }
+        Unresolved { reference, source, .. } => {
+            reason("unresolved");
+            detail["reference"] = reference.clone().into();
+            if source.resolution_failure().glob_hint(reference).is_some() { detail["literal_glob"] = true.into(); }
+        }
+        NoMatch { reference, .. } => {
+            reason("no_match");
+            detail["reference"] = reference.clone().into();
+            if biscuit_file::ResolutionFailure::NoMatch.glob_hint(reference).is_some() { detail["literal_glob"] = true.into(); }
+        }
         NotASchemaDocument { path: file, reason: cause, .. } => {
             reason("not_a_schema_document");
             detail["file"] = path(file);
@@ -617,7 +651,11 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             detail["file"] = path(file);
             detail["validator_message"] = message.clone().into();
         }
-        SchemaDocument { path: file, source: None, .. } => { reason("schema_document"); detail["file"] = path(file); }
+        SchemaDocument { path: file, source: None, parser_message, .. } => {
+            reason("schema_document");
+            detail["file"] = path(file);
+            if let Some(quoted) = parser_message { detail["parser_message"] = quoted.clone().into(); }
+        }
         CallableCatalog { path: file, .. } => { reason("callable_catalog"); detail["file"] = path(file); }
         RemoteUnsupported { reference, .. } => { reason("remote_unsupported"); detail["reference"] = reference.clone().into(); }
         BundleBoundary { reference, .. } => { reason("bundle_boundary"); detail["reference"] = reference.clone().into(); }
@@ -776,6 +814,21 @@ fn admission_reason(refusal: &simplified_schema::slots::SlotAdmissionError) -> &
     }
 }
 
+/// The `reason` token a refused slot sends; its template writes the
+/// explanation.
+fn admission_detail_reason(refusal: &simplified_schema::slots::SlotAdmissionError) -> Value {
+    admission_reason(refusal).into()
+}
+
+/// A refused slot's `reason` and, for a `permissions.network: deny`
+/// refusal, the installed host's `remedy` token.
+fn admission_detail(refusal: &simplified_schema::slots::SlotAdmissionError, detail: &mut Value) {
+    detail["reason"] = admission_detail_reason(refusal);
+    if refusal.code == Some(crate::markdown::schemas::slots::codes::SLOT_NETWORK_DENIED_CODE) {
+        detail["remedy"] = crate::config::network::network_remedy().token().into();
+    }
+}
+
 /// The first failed slot's own verdict, when `error` is (or wraps) a slot
 /// resolution whose slots failed to evaluate.
 fn failed_slot_event(error: &SchemaError) -> Option<(String, Value)> {
@@ -831,7 +884,9 @@ pub fn slot_resolution_record(
         SlotResolutionError::Refused(refused) => {
             let Some((slot, refusal)) = refused.iter().find(|(slot, _)| matches(slot)) else { return; };
             let code = admission_classification(refusal);
-            attach(record, code, json!({ "reason": admission_reason(refusal), "expression": slot.expression }), certain);
+            let mut detail = json!({ "expression": slot.expression });
+            admission_detail(refusal, &mut detail);
+            attach(record, code, detail, certain);
         }
         SlotResolutionError::Failed(failed) => {
             let Some((slot, failure)) = failed.iter().find(|(slot, _)| matches(slot)) else { return; };

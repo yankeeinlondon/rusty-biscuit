@@ -304,7 +304,7 @@ fn a_fractional_length_bound_on_a_string_target_is_rejected() {
     let dir = TempDir::new().expect("tempdir");
     let err = resolve_inline(dir.path(), "label: string\ntitle: label(max(2.5))\n")
         .expect_err("a fractional length must fail");
-    let SchemaError::Convert { property, message } = err else {
+    let SchemaError::Convert { property, message, .. } = err else {
         panic!("expected a Convert error, got {err:?}");
     };
     assert_eq!(property, "title");

@@ -243,6 +243,8 @@ fn check_region(
                     CollectionError::InvalidSortKey {
                         site: located(span),
                         message: format!("the sort key has type `{ty}`, which is never a number or a string"),
+                        found: ty.to_string(),
+                        earlier: None,
                     },
                 ));
             }

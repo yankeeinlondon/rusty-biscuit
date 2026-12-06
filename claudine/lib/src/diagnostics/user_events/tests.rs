@@ -297,7 +297,7 @@ fn runtime_retry_rejects_malformed_reset_negative_and_overflowing_delay() {
 #[test]
 fn configuration_problems_keep_their_typed_verdict_and_location() {
     use crate::config::load::{ConfigProblem, ConfigProblemKind};
-    let problems = vec![ConfigProblem { file: Some(std::path::PathBuf::from("config.yaml")), pointer: "/bad".into(), line: Some(3), column: Some(2), message: "one YAML document required".into(), kind: ConfigProblemKind::Syntax }];
+    let problems = vec![ConfigProblem { file: Some(std::path::PathBuf::from("config.yaml")), pointer: "/bad".into(), line: Some(3), column: Some(2), message: "one YAML document required".into(), kind: ConfigProblemKind::Syntax, parser_message: None }];
     let error = ClaudineError::ConfigInvalid { problems };
     let event = serde_json::to_value(from_claudine_error(&error).finished()).unwrap();
     assert_eq!(event["code"], "config/malformed");
@@ -325,7 +325,7 @@ fn config_proven(producer: &str, occurrence: &EventOccurrence, code: &str, reaso
 fn configuration_problem_kinds_send_their_token_never_the_message() {
     use crate::config::load::{ConfigProblem, ConfigProblemKind};
     let problem = |kind, pointer: &str| ConfigProblem { file: Some(std::path::PathBuf::from("config.yaml")), pointer: pointer.into(),
-        line: Some(2), column: Some(1), message: "Claudine's own prose".into(), kind };
+        line: Some(2), column: Some(1), message: "Claudine's own prose".into(), kind, parser_message: None };
     for (problem, code, reason) in [
         (problem(ConfigProblemKind::Syntax, ""), "config/malformed", "syntax"),
         (problem(ConfigProblemKind::UnknownKey, "/actions/colour"), "config/invalid-value", "unknown_setting"),
@@ -337,6 +337,20 @@ fn configuration_problem_kinds_send_their_token_never_the_message() {
     }
     let event = from_config_problem(&problem(ConfigProblemKind::UnknownKey, "/actions/colour"), at());
     assert_eq!(event.facts().detail()["name"], "colour");
+}
+
+/// A YAML syntax error keeps the parser's own words, read from a real file.
+#[test]
+fn a_yaml_syntax_problem_quotes_the_parser() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, "logging: [\n").unwrap();
+    let error = crate::config::load::read_document(&path, crate::config::schema::ConfigScope::User).unwrap_err();
+    let ClaudineError::ConfigInvalid { problems } = &error else { panic!("{error:?}") };
+    let event = config_proven("claudine.config_problem", &from_config_problem(&problems[0], at()), "config/malformed", "yaml_syntax");
+    let quoted = event["detail"]["parser_message"].as_str().expect("the parser's words are sent");
+    assert!(event["message"].as_str().unwrap().contains(quoted), "{event:#}");
+    assert_eq!(event["location"]["line"], 2, "{event:#}");
 }
 
 #[test]

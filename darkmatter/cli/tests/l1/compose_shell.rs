@@ -242,7 +242,9 @@ fn test_compose_refuses_a_missing_shell_value_before_running_anything() {
             .assert()
             .failure()
             .stderr(predicate::str::contains(command))
-            .stderr(predicate::str::contains("which is missing"));
+            .stderr(predicate::str::contains("which has no value"))
+            // The template states the remedy; the native hint never repeats it.
+            .stderr(predicate::str::contains("never runs with a missing value").not());
         assert!(!fixture.cwd().join("ran").exists(), "{name}: a command ran");
     }
 }

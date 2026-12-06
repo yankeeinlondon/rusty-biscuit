@@ -54,7 +54,11 @@ A caller input does not satisfy the list's `$schema` requirements.
 A finished row does not satisfy the list's `$state`.
 ::end-block
 
-::block when="err.detail.reason == 'missing'"
+::block when="err.detail.reason == 'missing' && err.detail.key"
+`{{ err.detail.key }}` is required at `{{ err.detail.property }}`, but has no value. Add it.
+::end-block
+
+::block when="err.detail.reason == 'missing' && !err.detail.key"
 A required value is missing at `{{ err.detail.property }}`. Add it.
 ::end-block
 

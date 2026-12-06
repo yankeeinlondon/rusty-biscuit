@@ -116,7 +116,7 @@ fn data_error(failure: &ComposeFailure) -> Arc<DataError> {
 /// The key and reason of an execution-time `InvalidOptions`.
 fn invalid_option(failure: &ComposeFailure) -> (&'static str, String) {
     match &*data_error(failure) {
-        DataError::InvalidOptions { key, reason } => (*key, reason.clone()),
+        DataError::InvalidOptions { key, reason } => (*key, reason.to_string()),
         other => panic!("not an options error: {other}"),
     }
 }

@@ -124,6 +124,7 @@ pub fn resolve_host_config_type(
         message,
         source: None,
         span: None,
+        parser_message: None,
     };
     let path = Path::new(virtual_path);
     let document = simplified_schema::parse_standalone_schema_document(source, path)?

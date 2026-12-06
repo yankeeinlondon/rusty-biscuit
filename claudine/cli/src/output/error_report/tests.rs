@@ -131,6 +131,11 @@ fn evidence_is_bounded_to_the_last_lines() {
 }
 
 fn view(report: &AgentErrorReport) -> serde_json::Value {
+    let occurrence = report.event.occurrence().expect("native reports retain their occurrence");
+    if occurrence.facts().classification.as_str().starts_with("parameters/") {
+        darkmatter::user_events::producer_contracts::check_occurrence("claudine.diagnostics", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    }
     let value = serde_json::to_value(report.user_event().unwrap()).unwrap();
     assert_ne!(value["message"], "The message for this event could not be prepared.", "{value:#}");
     value
@@ -149,7 +154,9 @@ fn a_rejection_of_a_forwarded_switch_is_correlated_once() {
     assert_eq!(event["code"], "parameters/invalid-value");
     assert_eq!(event["detail"]["option"], "--badflag");
     assert_eq!(event["detail"]["exit_code"], 2);
-    assert!(event["detail"]["reason"].as_str().unwrap().contains("forwarded arguments: --badflag"));
+    assert_eq!(event["detail"]["reason"], "argument_rejected");
+    assert_eq!(event["detail"]["forwarded"], true);
+    assert!(event["message"].as_str().unwrap().contains("among the arguments passed through"), "{event:#}");
     assert_eq!(built.report.text(&plain()).matches("unexpected argument").count(), 1);
 }
 
@@ -159,7 +166,8 @@ fn a_rejection_naming_an_injected_switch_stays_generic() {
     let built = report(Provider::Codex, &exit, &tail(&["-c", "x=y"]));
     assert!(!built.correlated);
     assert_eq!(view(&built.report)["detail"]["option"], "--output-last-message");
-    assert!(!built.report.text(&plain()).contains("forwarded arguments"));
+    assert!(view(&built.report)["detail"].get("forwarded").is_none());
+    assert!(!built.report.text(&plain()).contains("passed through"));
 }
 
 #[test]
@@ -167,7 +175,9 @@ fn an_unnamed_rejection_with_an_operand_only_explicit_tail_is_correlated() {
     let explicit = ProviderTail::new(Vec::new(), Some(vec!["stray".into()]));
     let built = report(Provider::Codex, &stderr_exit(2, "error: unexpected argument found"), &explicit);
     assert!(built.correlated);
-    assert!(view(&built.report)["detail"]["reason"].as_str().unwrap().contains("an opaque argument tail (passed after --)"));
+    let event = view(&built.report);
+    assert_eq!(event["detail"]["forwarded"], true);
+    assert!(event["detail"].get("option").is_none(), "{event:#}");
 }
 
 #[test]
@@ -221,6 +231,7 @@ fn a_line_the_user_already_saw_is_not_repeated() {
         let built = report(Provider::Codex, &exit, &tail(&["--badflag"]));
         assert!(built.correlated);
         assert_eq!(view(&built.report)["detail"]["native_line"], line);
+        assert_eq!(view(&built.report)["detail"]["line_shown"], true);
         assert!(view(&built.report)["detail"].get("context").is_none());
         let rendered = built.report.text(&plain());
         assert!(!rendered.contains("unexpected argument"), "{rendered}");
@@ -289,26 +300,29 @@ fn classify_provider_model_not_found_error() {
     let event = view(&report);
     assert_eq!(event["code"], "parameters/invalid-value");
     assert_eq!(event["detail"]["suggestions"], serde_json::json!(["abc/one", "abc/two"]));
-    assert_eq!(event["detail"]["via"], "the --model CLI switch");
+    assert_eq!(event["detail"]["via"], "caller");
     let rendered = report.text(&plain());
     assert!(rendered.contains("Did you mean: abc/one, abc/two"), "{rendered}");
-    assert!(rendered.contains("Model source: the --model CLI switch."), "{rendered}");
+    assert!(rendered.contains("does not know the model chosen by the caller"), "{rendered}");
 }
 
 #[test]
 fn classify_model_not_found_from_env_and_config_sources() {
     let source = ModelSource::ProviderEnv { var: "OPENCODE_MODEL", model: "bad".into() };
-    assert_eq!(view(&opencode_report("model not found: invalid model name", Some(&source)))["detail"]["via"], "the OPENCODE_MODEL environment variable");
+    let event = view(&opencode_report("model not found: invalid model name", Some(&source)));
+    assert_eq!((&event["detail"]["via"], &event["detail"]["variable"]), (&"environment".into(), &"OPENCODE_MODEL".into()));
+    assert!(event["message"].as_str().unwrap().contains("The environment variable `OPENCODE_MODEL` chose it."), "{event:#}");
     let source = ModelSource::ConfigDefault(ConfiguredModel {
         model: "bad".into(), source: claudine::provider::DefaultModelSource::File("/home/u/.config/opencode/opencode.jsonc".into()),
     });
-    assert_eq!(view(&opencode_report("invalid model specified", Some(&source)))["detail"]["via"], "the config file /home/u/.config/opencode/opencode.jsonc");
+    let event = view(&opencode_report("invalid model specified", Some(&source)));
+    assert_eq!((&event["detail"]["via"], &event["detail"]["file"]), (&"config".into(), &"/home/u/.config/opencode/opencode.jsonc".into()));
 }
 
 #[test]
 fn model_not_found_without_source_uses_default_location() {
     let event = view(&opencode_report("ProviderModelNotFoundError: nope\nsuggestions: [\"a\"]", None));
-    assert_eq!(event["detail"]["via"], "the command line");
+    assert_eq!(event["detail"]["via"], "caller");
     assert_eq!(event["detail"]["suggestions"], serde_json::json!(["a"]));
     assert!(view(&opencode_report("ProviderModelNotFoundError: model xyz not found", None))["detail"].get("suggestions").is_none());
 }
@@ -332,10 +346,11 @@ fn no_model_provided_report_has_expected_content() {
 
 #[test]
 fn invalid_model_report_has_suggestions_and_location() {
-    let report = AgentErrorReport::invalid_model(Provider::OpenCode, 1, "the --model CLI switch".into(), vec!["suggestion/a".into(), "suggestion/b".into()]);
+    let source = ModelSource::CliSwitch("bad".into());
+    let report = AgentErrorReport::invalid_model(Provider::OpenCode, 1, Some(&source), vec!["suggestion/a".into(), "suggestion/b".into()]);
     let event = view(&report);
     assert_eq!(event["code"], "parameters/invalid-value");
-    assert_eq!(event["detail"]["via"], "the --model CLI switch");
+    assert_eq!(event["detail"]["via"], "caller");
     assert_eq!(event["detail"]["suggestions"].as_array().unwrap().len(), 2);
     assert!(report.text(&plain()).contains("Did you mean: suggestion/a, suggestion/b"));
 }

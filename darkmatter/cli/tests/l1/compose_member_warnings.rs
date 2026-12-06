@@ -30,7 +30,7 @@ fn an_undeclared_member_composes_with_a_located_warning() {
     assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
     assert_eq!(stdout.trim_end(), "x", "the missing member renders empty; stderr: {stderr}");
     assert_eq!(stderr.matches(&format!("■ Warning: Undefined Member: nmae of server ({CODE})")).count(), 1, "one warning entry: {stderr}");
-    assert!(stderr.contains("While substituting values into the document, Darkmatter found a member that its object's known type does not declare"), "{stderr}");
+    assert!(stderr.contains("A substitution reads `nmae` of `server`, but `server` is declared as `{name: string,port: number} | null`, which has no such member."), "{stderr}");
     assert_eq!(stderr.matches("doc.md:6:13").count(), 1, "the selector's position: {stderr}");
 }
 
@@ -55,7 +55,7 @@ fn the_warning_is_one_plain_entry_on_stderr() {
     assert!(!stderr.contains('\x1b'), "a piped stderr is plain: {stderr:?}");
     let rows: Vec<&str> = stderr.lines().collect();
     assert_eq!(rows.first().copied(), Some(format!("■ Warning: Undefined Member: nmae of server ({CODE})").as_str()), "{stderr}");
-    assert!(rows.contains(&"┃ While substituting values into the document, Darkmatter found a member that its object's known type does not declare."), "{stderr}");
+    assert!(rows.contains(&"┃ A substitution reads `nmae` of `server`, but `server` is declared as `{name: string,port: number} | null`, which has"), "{stderr}");
     assert!(rows.contains(&"┃ doc.md:6:13"), "{stderr}");
 }
 
@@ -143,7 +143,8 @@ fn a_failed_composition_keeps_the_earlier_member_warning() {
     assert_eq!(warnings[0]["location"]["column"], 33, "{report}");
     assert!(
         diagnostics.iter().any(|diagnostic| diagnostic["severity"] == "error"
-            && diagnostic["detail"]["reason"].as_str().is_some_and(|reason| reason.contains("absent.yaml"))),
+            && diagnostic["code"] == "transclude/missing-file"
+            && diagnostic["detail"]["reference"] == "absent.yaml"),
         "the original error names the absent file: {report}"
     );
 }
@@ -172,7 +173,8 @@ fn a_reference_check_failure_reports_no_member_warning() {
     assert!(!diagnostics.iter().any(|diagnostic| diagnostic["code"] == CODE), "{report}");
     assert!(
         diagnostics.iter().any(|diagnostic| diagnostic["severity"] == "error"
-            && diagnostic["detail"]["reason"].as_str().is_some_and(|reason| reason.contains("absent.yaml"))),
+            && diagnostic["code"] == "transclude/missing-file"
+            && diagnostic["detail"]["reference"] == "absent.yaml"),
         "the reference check's error names the absent file: {report}"
     );
 }

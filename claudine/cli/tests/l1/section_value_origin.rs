@@ -61,8 +61,7 @@ fn assert_file_only(row: &Value, file: &str, supplier: &str) {
     assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
     assert!(row["location"]["line"].is_null() && row["location"]["column"].is_null(), "{row:#?}");
     assert!(row.get("span").is_none(), "no legacy span or excerpt of the displaced value: {row:#?}");
-    let supplied_by = row["detail"]["via"].as_str().unwrap_or_else(|| row["detail"]["reason"].as_str().unwrap());
-    assert!(supplied_by.contains(supplier), "{row:#?}");
+    assert_eq!(row["detail"]["supplier"], supplier, "{row:#?}");
 }
 
 fn assert_authored(row: &Value, file: &str) {
@@ -104,7 +103,7 @@ fn an_inline_prompt_blank_section_keeps_its_code_and_line() {
     assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with("inl.md")), "{row:#?}");
     assert_eq!(row["location"]["line"], 3, "{row:#?}");
     assert_eq!(row["detail"]["reason"], "section_shape", "{row:#?}");
-    assert!(row["message"].as_str().is_some_and(|message| message.contains("list of section names") && !message.contains("::file")), "{row:#?}");
+    assert!(row["message"].as_str().is_some_and(|message| message.contains("`prologue: []`") && !message.contains("::file")), "{row:#?}");
     assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "3 │ prologue:"]);
 }
 

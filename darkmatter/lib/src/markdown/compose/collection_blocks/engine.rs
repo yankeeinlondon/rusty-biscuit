@@ -756,6 +756,8 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 return Err(failed(CollectionError::InvalidSortKey {
                     site: self.site(located.span.clone(), path),
                     message: format!("the sort key is {}; a key must be a number or a string", describe(other)),
+                    found: describe(other).trim_start_matches("an ").trim_start_matches("a ").to_string(),
+                    earlier: None,
                 }));
             }
         };
@@ -769,6 +771,8 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                     key.kind(),
                     first.kind()
                 ),
+                found: key.kind().to_string(),
+                earlier: Some(first.kind()),
             }));
         }
         Ok(key)

@@ -1,73 +1,25 @@
 ---
-title: 'Unknown Expression{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: '{{ err.detail.reason == "unknown_function" ? "Unknown Function: " + err.detail.name : err.detail.reason == "unknown_error_code" ? "Unknown Error Code: " + err.detail.name : "Unknown Name" + (err.detail.name ? ": " + err.detail.name : "") }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
+        reason: enum(unknown_function, reserved_root_path_unknown, unknown_context_variable, unknown_error_code, undeclared_event_member, unknown_root, undeclared_member; required) -> what could not be resolved, as a token a lifecycle handler can match
+        name: string -> the function, variable, path, or error code as written
+        suggestion: string -> the nearest known name, when one is close
+        root: string -> the reserved root the path was read under
+        host_registered: boolean -> whether the compared codes are the selected host's registered codes rather than Darkmatter's list codes
+        property: string -> the authored path that holds the expression
+        expression: string -> the expression as authored
+        via: enum(body, frontmatter, condition) -> whether the expression sits in the document body, a frontmatter value, or a `when=` condition
+        certain: boolean -> whether the problem is proven rather than predicted by the editor
+        list:
             $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+            key: string -> the list key whose template holds the expression
+            row: number -> the list row being rendered
+            id: string -> that row's identifier
 example:
     code: expression/unknown
     origin: author
@@ -77,9 +29,66 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Expression failed its unknown check.
+        reason: unknown_function
+        name: minn
+        suggestion: min
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'unknown_function'"
+No expression function is named `{{ err.detail.name }}`, so the call can never run.{{ err.detail.suggestion ? " Did you mean `" + err.detail.suggestion + "`?" : "" }}
 
-Correct the expression at the indicated position using the available values and functions.
+::block when="err.app == 'claudine'"
+Claudine documents can call Darkmatter's built-in functions plus the functions Claudine registers as their host. If the function is meant to come from Claudine's registration, run `claudine doctor --fix` to reinstall that registration, then run the document again.
+::end-block
+
+::block when="err.app == 'md'"
+`md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function.
+::end-block
+
+::block when="err.app == 'dmls'"
+Completion inside the expression lists every function the document's selected host provides.
+::end-block
+::end-block
+
+::block when="err.detail.reason == 'reserved_root_path_unknown'"
+`{{ err.detail.name }}` is not a member of the reserved `{{ err.detail.root }}` root, so it can never resolve. `{{ err.detail.root }}` holds the `ctx` variables by name, plus any members the selected host adds; write `{{ err.detail.root }}.branch`, not `{{ err.detail.root }}.ctx.branch`.
+::end-block
+
+::block when="err.detail.reason == 'unknown_context_variable'"
+`{{ err.detail.name }}` is not a context variable, so it reads as empty.{{ err.detail.suggestion ? " Did you mean `ctx." + err.detail.suggestion + "`?" : "" }} Check the spelling against the list of `ctx` variables.
+::end-block
+
+::block when="err.detail.reason == 'unknown_error_code'"
+`{{ err.detail.name }}` is not {{ err.detail.host_registered ? "an error code the selected host registers" : "a Darkmatter list error code" }}, so a comparison with it never holds.{{ err.detail.suggestion ? " Did you mean `" + err.detail.suggestion + "`?" : "" }}
+::end-block
+
+::block when="err.detail.reason == 'undeclared_event_member'"
+`{{ err.detail.name }}` is not declared by the event schema of the codes this handler can receive, so it reads `null`. Narrow the handler with a `when` that compares `err.code`, or read a declared field.
+::end-block
+
+::block when="err.detail.reason == 'unknown_root'"
+The template reads `{{ err.detail.name }}`, but a template can read only the `err` record. Prefix the read with `err.`, such as `err.detail.name`.
+::end-block
+
+::block when="err.detail.reason == 'undeclared_member'"
+The template reads `{{ err.detail.name }}`, which its `$schema.detail` does not declare. Declare the field, or read one that is declared.
+::end-block
+
+::block when="err.detail.property"
+The expression is at `{{ err.detail.property }}`{{ err.detail.expression ? ": `" + err.detail.expression + "`" : "" }}.
+::end-block
+
+::block when="err.detail.via == 'condition'"
+The expression is the condition of a `when=` option.
+::end-block
+
+::block when="err.detail.list"
+The expression is in the template of the list key `{{ err.detail.list.key }}`{{ err.detail.list.id ? ", in the row `" + err.detail.list.id + "`" : "" }}.
+
+::block when="err.detail.list.row"
+The failing row is number {{ err.detail.list.row }}.
+::end-block
+::end-block
+
+::code {{ err.location }}

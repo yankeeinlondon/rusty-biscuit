@@ -122,11 +122,11 @@ const LOOP_NOT_OBJECT: &str = "must be an object with `until` or `while`";
 /// An empty `loop: {}`.
 const LOOP_EMPTY: &str = "must define either `while` or `until`";
 /// A guard that is not a string.
-const WHEN_NOT_STRING: &str = "`when` must be an expression string";
+const WHEN_NOT_STRING: &str = "not an expression string";
 /// An empty guard.
-const WHEN_EMPTY: &str = "`when` must not be an empty expression";
+const WHEN_EMPTY: &str = "is empty. Remove the key to run the task unconditionally";
 /// A guard that does not parse.
-const WHEN_UNPARSABLE: &str = "`when` is not a valid expression";
+const WHEN_UNPARSABLE: &str = "is not valid expression syntax";
 /// `when:` where it guards no action (a sequence document's root, a group
 /// object): the `lifecycle/not-allowed` template's `misplaced_when` wording.
 const MISPLACED_WHEN: &str = "A `when:` condition is written where it does not guard an action";
@@ -204,7 +204,7 @@ mod yaml_inline_containers {
         // Strict equality: an absent value is `null`, never `''`.
         step_when_absent_not_equal_to_empty_runs_the_step: edit(FIRST, "  - name: first\n    when: \"missing != ''\"\n") => Expect::Runs(3);
         step_when_absent_not_equal_to_null_skips_the_step: edit(FIRST, "  - name: first\n    when: \"missing != null\"\n") => Expect::Runs(2);
-        step_when_that_raises_fails_the_step: edit(FIRST, "  - name: first\n    when: \"nope(1)\"\n") => Expect::FailsAfter { effects: 0, says: "Unknown function: nope" };
+        step_when_that_raises_fails_the_step: edit(FIRST, "  - name: first\n    when: \"nope(1)\"\n") => Expect::FailsAfter { effects: 0, says: "Unknown Function: nope" };
         step_when_null_is_rejected: edit(FIRST, "  - name: first\n    when: null\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
         step_when_boolean_is_rejected: edit(FIRST, "  - name: first\n    when: false\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
         step_when_number_is_rejected: edit(FIRST, "  - name: first\n    when: 1\n") => Expect::Rejects { file: "seq.yaml", says: WHEN_NOT_STRING };
@@ -365,7 +365,7 @@ macro_rules! json_family {
                 group_file_loop_unknown_key_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"colour\": \"red\"}")) => Expect::Rejects { file: $group_name, says: "unknown `loop.colour` key" };
                 group_file_loop_fail_fast_is_removed: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"fail_fast\": null}")) => Expect::Rejects { file: $group_name, says: FAIL_FAST };
                 group_file_loop_on_rate_limit_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"on_rate_limit\": \"abort\"}")) => Expect::Rejects { file: $group_name, says: RATE_LIMIT };
-                group_file_loop_duplicate_key_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"max\": 2, \"max\": 3}")) => Expect::Rejects { file: $group_name, says: "duplicate key `max` at `loop`" };
+                group_file_loop_duplicate_key_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"max\": 2, \"max\": 3}")) => Expect::Rejects { file: $group_name, says: "The key `max` appears twice in the object at loop" };
                 group_file_when_is_rejected: group($gname, &after($gname, "\"when\": \"true\"")) => Expect::Rejects { file: $group_name, says: MISPLACED_WHEN };
                 group_file_leg_not_an_object_is_rejected: group($leg_body, "\"leg\"") => Expect::Rejects { file: $group_name, says: LEG_NOT_OBJECT };
                 group_file_start_break_outside_a_loop_fails_when_it_fires: group($gname, &after($gname, "\"start\": [\"break\"]")) => Expect::FailsAfter { effects: 1, says: BREAK_OUTSIDE_LOOP };
@@ -373,7 +373,7 @@ macro_rules! json_family {
                 leg_when_true_runs_the_leg: group($leg, &after($leg, "\"when\": \"true\"")) => Expect::Runs(2);
                 leg_when_false_skips_the_leg: group($leg, &after($leg, "\"when\": \"false\"")) => Expect::Runs(1);
                 leg_when_map_is_rejected: group($leg, &after($leg, "\"when\": {\"a\": 1}")) => Expect::Rejects { file: $group_name, says: WHEN_NOT_STRING };
-                leg_duplicate_key_is_rejected: group($leg, &after($leg, "\"name\": \"leg\"")) => Expect::Rejects { file: $group_name, says: "duplicate key `name` at `tasks[0]`" };
+                leg_duplicate_key_is_rejected: group($leg, &after($leg, "\"name\": \"leg\"")) => Expect::Rejects { file: $group_name, says: "The key `name` appears twice in the object at tasks[0]" };
 
                 $($($extra)*)?
             }

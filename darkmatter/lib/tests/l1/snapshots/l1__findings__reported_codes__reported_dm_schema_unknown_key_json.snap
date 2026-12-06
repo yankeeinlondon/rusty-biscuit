@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -21,15 +21,20 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "Additional properties are not allowed ('nmae' was unexpected)",
+        "reason": "unknown_key",
         "property": "/nmae",
         "via": "frontmatter",
         "schema_path": "/additionalProperties",
-        "certain": true,
-        "hint": "did you mean `name`?"
+        "suggestions": [
+          "name"
+        ],
+        "offending_properties": [
+          "nmae"
+        ],
+        "certain": true
       },
       "title": "Unknown Parameter: /nmae",
-      "message": "Additional properties are not allowed ('nmae' was unexpected)\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "The schema does not declare nmae (at `/nmae`). Remove each undeclared key, or rename it to a key the schema declares.\n\nDid you mean:\n\n- `name`\n\nThe value comes from the document's frontmatter."
     }
   ],
   "counts": {

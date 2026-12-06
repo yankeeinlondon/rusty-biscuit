@@ -40,7 +40,8 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                 match shell {
                     ShellBlockError::Command { source, .. } => shell_error(record, source),
                     ShellBlockError::Parse { .. } => attach(record, "shell/malformed", json!({"reason": shell.to_string()})),
-                    ShellBlockError::Unterminated { .. } => attach(record, "directive/unclosed", json!({"reason": shell.to_string(), "directive": "shell-block"})),
+                    ShellBlockError::Unterminated { opening_text, .. } => attach(record, "directive/unclosed",
+                        json!({"reason": "unterminated_block", "directive": "shell-block", "opening": opening_text})),
                 }
                 break;
             }
@@ -141,16 +142,18 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                         attach(record, "parameters/invalid-type", json!({"reason": "invalid_user_ctx", "property": "ctx", "actual_type": kind, "expected_type": "object"}));
                         break;
                     }
-                    MarkdownError::MalformedStoredHash { property, .. } => {
-                        attach(record, "parameters/invalid-value", json!({"reason": "malformed_stored_hash", "property": property}));
+                    // The stored-hash reader's own wording is the quotation:
+                    // it names the component that failed to parse.
+                    MarkdownError::MalformedStoredHash { property, reason } => {
+                        attach(record, "parameters/invalid-value", json!({"reason": "malformed_stored_hash", "property": property, "validator_message": reason}));
                         break;
                     }
                     MarkdownError::DeferredKeyRead { property, dependency } => {
-                        attach(record, "expression/not-allowed", json!({"reason": markdown.to_string(), "property": property, "name": dependency}));
+                        attach(record, "expression/not-allowed", json!({"reason": "deferred_key_read", "property": property, "name": dependency}));
                         break;
                     }
                     MarkdownError::NonPortableLink { reference, resolved } => {
-                        attach(record, "link/malformed", json!({"reason": markdown.to_string(), "reference": reference, "file": biscuit_file::to_forward_slash_string(resolved)}));
+                        attach(record, "link/malformed", json!({"reason": "non_portable_link", "reference": reference, "file": biscuit_file::to_forward_slash_string(resolved)}));
                         break;
                     }
                     MarkdownError::FileLinksTree { source, .. } => {
@@ -160,7 +163,20 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                             FileSystemError::NotADirectory { .. } | FileSystemError::Ignore(_) => "directive/invalid-option",
                             FileSystemError::PermissionDenied { .. } | FileSystemError::IoError(_) => "system/file/not-readable",
                         };
-                        attach(record, code, json!({"reason": markdown.to_string(), "directive": "file-links", "operation": "read"}));
+                        // The missing directory's own verdict; other codes keep
+                        // their family's current detail until it migrates.
+                        let detail = match source.as_ref() {
+                            FileSystemError::PathNotFound { path } => {
+                                json!({"reason": "path_not_found", "directive": "file-links", "reference": biscuit_file::to_forward_slash_string(path)})
+                            }
+                            FileSystemError::NotADirectory { path } => json!({"reason": "not_a_directory", "directive": "file-links",
+                                "option": "dir", "reference": biscuit_file::to_forward_slash_string(path)}),
+                            // The ignore-file reader's words are external to Darkmatter.
+                            FileSystemError::Ignore(error) => json!({"reason": "ignore_rules", "directive": "file-links",
+                                "parser_message": error.to_string()}),
+                            _ => json!({"reason": markdown.to_string(), "directive": "file-links", "operation": "read"}),
+                        };
+                        attach(record, code, detail);
                         break;
                     }
                     MarkdownError::FileLoad(_) => {
@@ -219,12 +235,16 @@ fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
             "system/file/not-allowed"
         }
         EffectError::HostNotAllowed(host) => {
-            detail["host"] = host.clone().into();
+            detail = json!({"reason": "host_not_allowed", "host": host, "operation": "post"});
             "transclude/not-approved/rejected"
         }
         EffectError::InvalidUrl(_) => {
             detail["operation"] = "post".into();
             "command/malformed-url"
+        }
+        EffectError::Network { url, source: biscuit_file::FetchError::PolicyDenied { host } } => {
+            detail = json!({"reason": "host_not_allowed", "host": host, "reference": url, "operation": "post"});
+            "transclude/not-approved/rejected"
         }
         EffectError::Network { url, source } => {
             detail["url"] = url.clone().into();
@@ -388,10 +408,16 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
             detail["exit_code"] = (*code).into();
             if !stderr.is_empty() { detail["stderr"] = stderr.clone().into(); }
         },
-        ShellExpansionError::MissingValue { expression, .. } => detail["name"] = expression.clone().into(),
+        // The `parameters/*` templates state the remedy, so the native hint
+        // would repeat it beneath them.
+        ShellExpansionError::MissingValue { expression, .. } => {
+            detail["name"] = expression.clone().into();
+            record.hint = None;
+        }
         ShellExpansionError::TemplateValueRejected { placeholder, declared_type, .. } => {
             detail["name"] = placeholder.to_string().into();
             detail["expected_type"] = declared_type.to_string().into();
+            record.hint = None;
         }
         ShellExpansionError::PolicyIo { target, source } => {
             detail["operation"] = target.operation().into();
@@ -458,6 +484,11 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleActionOrder { .. } => Some("action_order"),
         LifecycleWithUnsupported { .. } => Some("with_unsupported"),
         LifecycleExpressionFunctionKeyValueUnsupported { .. } => Some("function_key_values_unsupported"),
+        LifecycleNestedSpanInLiteral { .. } => Some("nested_span_in_literal"),
+        LifecycleWhenExpressionInvalid { .. } => Some("when_expression"),
+        LifecycleActionInvalidLongForm { source: Some(crate::lifecycle::error::ActionExprError::Parse(_) | crate::lifecycle::error::ActionExprError::SpanParse(_)), .. } => Some("action_expression"),
+        LifecycleWrongArity { .. } => Some("wrong_arity"),
+        LifecycleInvalidArgs { .. } => Some("invalid_args"),
         _ => None,
     };
     let mut detail = json!({"reason": refusal.map_or_else(|| error.to_string(), str::to_string), "property": property});
@@ -468,6 +499,30 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleSetNotMapping { actual, .. } | LifecycleWithNotMapping { actual, .. } => detail["actual_type"] = actual.clone().into(),
         LifecycleActionPlacement { action, event, .. } => { detail["action"] = action.clone().into(); detail["event"] = event.clone().into(); }
         RemovedGrammar { removed, replacement, .. } => { detail["name"] = removed.clone().into(); detail["replacement"] = replacement.clone().into(); }
+        LifecycleNestedSpanInLiteral { literal, nested, suggestion, .. } => {
+            detail["literal"] = literal.clone().into();
+            detail["expression"] = nested.clone().into();
+            if let Some(suggestion) = suggestion { detail["suggestion"] = suggestion.clone().into(); }
+        }
+        // The expression parser's own wording is the quotation.
+        LifecycleWhenExpressionInvalid { source, .. } => detail["parser_message"] = source.message.clone().into(),
+        LifecycleActionInvalidLongForm { action, source: Some(source), .. } => {
+            detail["action"] = action.clone().into();
+            match source {
+                crate::lifecycle::error::ActionExprError::Parse(parse) => detail["parser_message"] = parse.message.clone().into(),
+                crate::lifecycle::error::ActionExprError::SpanParse(span) => {
+                    detail["parser_message"] = span.source.message.clone().into();
+                    detail["expression"] = span.expression.clone().into();
+                }
+                crate::lifecycle::error::ActionExprError::Invalid(_) => {}
+            }
+        }
+        // The action grammar words its arity and argument rules as untyped
+        // text, which the template quotes.
+        LifecycleWrongArity { verb: action, message, .. } | LifecycleInvalidArgs { action, message, .. } => {
+            detail["action"] = action.clone().into();
+            detail["description"] = message.clone().into();
+        }
         _ => {}
     }
     attach(record, code, detail);

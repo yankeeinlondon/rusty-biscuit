@@ -241,7 +241,7 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
         )
         .expect("send claudine command");
 
-    wait_for_pane_marker(harness, "invalid file path", Duration::from_secs(15));
+    wait_for_pane_marker(harness, "No file exists at", Duration::from_secs(15));
     let frame = biscuit_test_harness::capture_settled(harness).expect("settled reference report");
     assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
     frame
@@ -256,10 +256,10 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
     let staged = stage("claudine-invalid-file-ref-l2");
     let frame = capture_command(&mut harness, &staged);
 
-    // The title names the file-reference verdict. The body retains the failed path read.
+    // The body states the missing file.
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected 'invalid file path' in the entry body. plain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body. plain:\n{}",
         frame.plain
     );
 
@@ -271,7 +271,7 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
         frame.plain
     );
 
-    assert!(frame.plain.contains("■ Error: Missing File for Transclusion: frontmatter (transclude/missing-file)"), "{}", frame.plain);
+    assert!(frame.plain.contains("■ Error: Missing File for Transclusion: does-not-exist-spec.md (transclude/missing-file)"), "{}", frame.plain);
     assert!(frame.plain.contains("4 │ iteration:"), "the proven receiving line: {}", frame.plain);
     assert!(frame.plain.contains("│             ^"), "the proven expression column: {}", frame.plain);
     assert!(!frame.plain.contains("3 │ spec:"), "one authored line: {}", frame.plain);
@@ -329,8 +329,8 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion_in_tmux() {
 
     // The suggestion accompanies the same root-cause verdict.
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected 'invalid file path' in the entry body.\nplain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body.\nplain:\n{}",
         frame.plain
     );
 
@@ -373,8 +373,8 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
 
     // The suggestion accompanies the same root-cause verdict.
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected 'invalid file path' in the entry body.\nplain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body.\nplain:\n{}",
         frame.plain
     );
 
@@ -414,8 +414,8 @@ fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
     // Root cause still wins over the `$schema` type specs (interpolation runs
     // before schema validation in the compose pipeline).
     assert!(
-        frame.plain.contains("invalid file path"),
-        "expected 'invalid file path' in the entry body.\nplain:\n{}",
+        frame.plain.contains("No file exists at"),
+        "expected the missing-file sentence in the entry body.\nplain:\n{}",
         frame.plain
     );
 

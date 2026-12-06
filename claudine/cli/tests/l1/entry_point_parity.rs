@@ -33,7 +33,8 @@
 //! `PATH` that the check never runs, so a clean check exits 0 and its stdout
 //! is the composed preview alone. A run that does not exit 0 is run again
 //! with `--json`: a failure's class is read only from the first diagnostic's
-//! stable `failure` field, never from message text.
+//! typed `failure` field (`detail.failure`, or `detail.reference_details.failure`
+//! outside the parameters family), never from message text.
 
 #[path = "../../../../darkmatter/lib/tests/common/entry_point_parity/mod.rs"]
 mod matrix;
@@ -109,7 +110,10 @@ fn checked_body(
         Err(error) => return Err(Observed::Unexpected(format!("{}: no JSON report ({error}): {human}", json.status))),
     };
     let first = &report["diagnostics"][0];
-    match first["detail"]["reference_details"]["failure"].as_str() {
+    // The parameters templates carry the class as `detail.failure`; the
+    // other reference families still carry it in `reference_details`.
+    let failure = first["detail"]["failure"].as_str().or_else(|| first["detail"]["reference_details"]["failure"].as_str());
+    match failure {
         Some(name) => Err(failure_class(name)
             .map_or_else(|| Observed::Unexpected(format!("unknown failure class {name:?}: {first}")), Observed::Failure)),
         None => Err(Observed::Unexpected(format!("{} without a failure class: {first}\n{human}", output.status))),

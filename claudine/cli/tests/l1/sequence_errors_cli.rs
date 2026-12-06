@@ -181,10 +181,10 @@ macro_rules! malformed_task_with {
 }
 
 malformed_task_with! {
-    a_malformed_task_with_whole_value_is_the_with_family_error_at_the_task: "whole.yaml", "'{{ payload }}'" => "whole-mapping";
+    a_malformed_task_with_whole_value_is_the_with_family_error_at_the_task: "whole.yaml", "'{{ payload }}'" => "computes the whole `with:` mapping from one expression";
     a_malformed_task_with_list_is_the_with_family_error_at_the_task: "list.yaml", "[1]" => "must be a mapping";
     a_malformed_task_with_null_is_the_with_family_error_at_the_task: "null.yaml", "null" => "must be a mapping";
-    a_malformed_task_with_dynamic_key_is_the_with_family_error_at_the_task: "dynamic.yaml", "{ '{{ key }}': 1 }" => "keys must be static";
+    a_malformed_task_with_dynamic_key_is_the_with_family_error_at_the_task: "dynamic.yaml", "{ '{{ key }}': 1 }" => "has the computed key `{{ key }}`. A `with:` mapping must spell each key as a static string";
 }
 
 // ============================================================================

@@ -270,7 +270,7 @@ fn empty_body_explanation(cause: &darkmatter::findings::EmptyBodyCause) -> Prose
         EmptyBodyCause::AuthoredEmpty => Prose::new("The document has no body after its frontmatter."),
         EmptyBodyCause::Whitespace => Prose::new("The document's body contains only whitespace."),
         EmptyBodyCause::ExcludedBlocks { blocks } => {
-            let mut text = String::from("Every block of the body was left out because its condition was false:");
+            let mut text = String::from("Every block was left out because its condition was false:");
             for block in blocks {
                 text.push_str(&format!("\n- line {}: {}", block.line, code_span(&block.condition)));
             }

@@ -78,7 +78,11 @@ Byte offsets count line endings as written, so a CRLF document's offsets
 are larger than its LF twin's. A frontmatter that is not YAML at all is a
 `SchemaDocument` whose `span` is the empty range at the YAML parser's
 position in the whole document (its message's line and column still count
-from the frontmatter's first line). An envelope its definition rejects is
+from the frontmatter's first line). Whenever a schema document's JSON or
+YAML does not parse, `parser_message` holds the parser's own words alone
+(the `message` repeats them after its own opening), so a host can quote
+them without stripping the library's wording; it is `None` for every other
+rejection. An envelope its definition rejects is
 located too ([below](#an-envelope-its-definition-rejects)). Other document
 failures, such as a malformed `categories` entry or a suggestion list that
 cannot be linted, have no `span`; a lint failure keeps its typed cause in
@@ -573,7 +577,7 @@ wraps it; see [above](#simplifiedschemaerror-wraps-schemaerror)):
 | `Baseline`              | Baseline could not be loaded or is not a simple object schema.                                            |
 | `UnresolvedSlots`       | The schema is a [template](./language/slots.md): it holds `{{ … }}` slots and cannot be lowered, validated, or layered yet. Lists every slot (expression, spans, defining file); `pending` is the handle that resolves it when the call that met it can (`None` from lowering alone). |
 | `SlotResult`            | A resolved slot's value cannot fill its position. Carries the `slot` (its `span`, in `slot.origin`'s file when set) and a `SlotResultKind`: `Empty`, `WrongShape { expected, found }`, `Inadmissible(reason)`, or `PatternRejected(reason)` (a slot pattern the linear engine must not take). See [What a Slot's Value Must Be](./language/slots.md#what-a-slots-value-must-be). |
-| `Convert`               | SimplifiedSchema could not be lowered to JSON Schema (e.g. conflicting `default(...)` on a union, contradictory bounds or schemes on one atom, a `$constraints` key the block's object cannot use, an unresolved `@`-import reaching conversion, or a `<pattern::RE>` that cannot be wrapped for literal-key precedence). |
+| `Convert`               | SimplifiedSchema could not be lowered to JSON Schema (e.g. conflicting `default(...)` on a union, contradictory bounds or schemes on one atom, a `$constraints` key the block's object cannot use, an unresolved `@`-import reaching conversion, or a `<pattern::RE>` that cannot be wrapped for literal-key precedence). Carries the `property`, the `message`, and a `cause: Option<ConvertCause>` where the refusal has a typed cause: `ConvertCause::FunctionType` for a description-only `function` type in a position that types a value. |
 | `InvalidDefault`        | A default that a value needs breaks its own property's definition: a definition on its own arm, or every alternative of a union it is declared outside of. Carries the property `path`, the JSON Pointer of the `default` keyword (`pointer`), and the validator's `message`. Reported inside `ValidationFailure::Unprepared`; a default no value needs is never judged. See [Applying defaults](./validation.md#applying-defaults). |
 | `ConflictingDefaults`   | One object location declares different defaults for one property: on two object arms of a union, or in raw JSON Schema. Carries the location's `pointer`, the `property`, and each `default` keyword's pointer (`declarations`). Raised when the schema is lowered or prepared, before any value, except for a key that no schema names and several patterns or catch-alls select with different defaults: that conflict depends on the key, so it is reported by validation, inside `ValidationFailure::Unprepared`, only when the key needs its default. See [Applying defaults](./validation.md#applying-defaults). |
 | `RecursiveDefault`      | Applying defaults would never end: a `$ref` chain returns to itself without describing a child value (`path` is `None`), or a default keeps creating another defaulted parent (`path` names where it repeats). `reference` is the reference, or the `default` keyword's pointer. |

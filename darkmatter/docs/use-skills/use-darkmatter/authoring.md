@@ -255,14 +255,21 @@ list:
   `list/invalid-type`, `list/not-allowed`, or `list/cycle`. `location` points
   to the call and `detail.data_location` holds the list file and pointer.
   `try` can recover a bad row, an invalid row name, a row state failure,
-  or a reserved key in a row. A `failed` handler can match the code and
-  check that the detail it needs is present:
+  or a reserved key in a row. `detail.reason` is a token (`wrong_type`,
+  `unknown_key`, `wrong_rows_key`, `execution_only`, …), never a sentence;
+  `detail.row` is a failing row's number, and an unmet requirement or
+  `$state` quotes the validator in `detail.validator_message`. A `failed`
+  handler can match the code and token and check that the detail it needs
+  is present:
 
   ```yaml
   failed:
       - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value') && err.detail.key != null"
         then:
             - warn: "the list needs `{{ err.detail.key }}`"
+      - when: "err.code == 'list/unknown' && err.detail.reason == 'wrong_rows_key'"
+        then:
+            - warn: "rename the rows key to `{{ err.detail.suggestion }}`"
   ```
 
 - `md schema validate roster.yaml` checks the structure without rendering.

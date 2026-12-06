@@ -519,11 +519,16 @@ impl<'a, L: EvaluationLookup> Evaluator<'a, L> {
                 return;
             }
             let mut message = format!("unknown context variable '{}'", raw);
-            if let Some(descriptor) = suggest(&CONTEXT_VARIABLE_DESCRIPTORS, name, 1).first() {
+            let suggestion = suggest(&CONTEXT_VARIABLE_DESCRIPTORS, name, 1).first().copied();
+            if let Some(descriptor) = suggestion {
                 message.push_str("\n  did you mean: ");
-                message.push_str(&describe_for_error(*descriptor));
+                message.push_str(&describe_for_error(descriptor));
             }
-            warnings.push(ComposeWarning::unknown_context_variable(warning_stage, message, name));
+            let warning = ComposeWarning::unknown_context_variable(warning_stage, message, name);
+            crate::markdown::compose::report_diagnostics::document_events::defer_unknown_context_variable(
+                &warning, raw, suggestion.map(crate::catalog::Described::key),
+            );
+            warnings.push(warning);
         });
         warnings
     }

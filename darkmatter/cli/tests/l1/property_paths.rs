@@ -151,7 +151,7 @@ fn an_index_that_does_not_exist_is_the_same_case_for_every_command() {
         if path.ends_with("-1") || path.ends_with('-') {
             assert!(stderr.contains(&setter) || stderr.contains("path"), "compose {path}: {stderr}");
         } else {
-            assert!(stderr.contains("2 element"), "compose {path}: {stderr}");
+            assert!(stderr.contains("holds 2 items"), "compose {path}: {stderr}");
         }
     }
 }
@@ -193,7 +193,8 @@ fn a_rejected_value_names_its_place_whether_a_number_was_an_index_or_a_key() {
         assert_eq!(set["property"], path);
         let setter = format!("{path}=abc");
         let compose = failure(&["compose", "doc.md", &setter, "--output", "json"]);
-        let message = compose["diagnostics"][0]["detail"]["reason"].as_str().unwrap();
+        assert_eq!(compose["diagnostics"][0]["detail"]["via"], "setter", "{compose:#}");
+        let message = compose["diagnostics"][0]["message"].as_str().unwrap();
         assert!(message.contains(&setter) && message.contains(&format!("`{path}`")), "{message}");
         for report in [&set, &compose] {
             let diagnostic = &report["diagnostics"][0];

@@ -2984,6 +2984,9 @@ pub enum CompositionError {
         property: String,
         /// What is wrong.
         message: String,
+        /// The JSON type of a guard that is not a string; `None` for an
+        /// empty or unparsable string.
+        actual_type: Option<&'static str>,
         /// The expression parse failure, when the guard is a string that
         /// does not parse.
         #[source]

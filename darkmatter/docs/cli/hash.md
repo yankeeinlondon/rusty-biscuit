@@ -250,6 +250,23 @@ The same refusal applies to the other text-preserving frontmatter editors in
 the library, such as property restore, which Claudine's `inline-compose`
 relies on.
 
+As a user event, every such refusal is `frontmatter/malformed` with
+`detail.reason: unsafe_text_edit`. An indented root adds `detail.indent` (the
+number of spaces); a refusal that names a key adds `detail.key` and a
+`detail.cause` token saying why that key blocked the edit:
+
+| `cause` | What blocked the edit |
+| --- | --- |
+| `unmanaged_value_changed` | the edit would also change `key`, a property it does not manage, usually because an alias there resolves to an anchor the edit replaced |
+| `unsupported_value_form` | the managed `key` (such as `last_updated`) is written with an anchor or tag, as a list or mapping, or across several lines |
+| `repeated_key` | the top-level `key` occurs more than once |
+
+A library caller reads the same facts from
+`MarkdownError::FrontmatterTextEdit { refusal, .. }`, whose `refusal` is a
+`TextEditRefusal` (`UnmanagedValueChanged`, `UnsupportedValueForm`,
+`RepeatedKey`, or `IndentedRoot`) when the refusal names one, and
+`MarkdownError::frontmatter_root_indent()` returns the indent alone.
+
 ### `--diff` Behavior
 
 `--diff` reports how the document differs from its stored hash, at the

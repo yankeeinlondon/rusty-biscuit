@@ -113,6 +113,17 @@ pub struct ExcludedBlock {
 }
 
 impl EmptyBodyCause {
+    /// The `body/empty` user-event detail: the cause as a token and, for
+    /// excluded blocks, each block's line and condition.
+    pub fn event_detail(&self) -> serde_json::Value {
+        match self {
+            Self::AuthoredEmpty => serde_json::json!({"reason": "authored_empty"}),
+            Self::Whitespace => serde_json::json!({"reason": "whitespace"}),
+            Self::ExcludedBlocks { blocks } => serde_json::json!({"reason": "excluded_blocks", "blocks": blocks}),
+            Self::EmptyRendered => serde_json::json!({"reason": "empty_rendered"}),
+        }
+    }
+
     /// The cause of an empty `rendered` body composed from `authored`, or
     /// `None` when `rendered` has visible content.
     ///

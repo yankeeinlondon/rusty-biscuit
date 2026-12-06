@@ -182,6 +182,7 @@ pub fn relevel_with_overflow(content: &str, target: HeadingLevel) -> (String, Ve
                 .at_line(*line);
                 warning.code =
                     Some(crate::markdown::compose::report_diagnostics::TRANSCLUSION_HEADING_OVERFLOW_CODE.to_string());
+                crate::markdown::compose::report_diagnostics::document_events::defer_heading_overflow(&warning, title, *new_level_raw);
                 warnings.push(warning);
             }
         }
@@ -2707,7 +2708,7 @@ mod tests {
                     } => {
                         let bold_block = format!("\n\n**{}**\n\n", title.trim());
                         result = format!("{}{}{}", &result[..start], bold_block, &result[end..]);
-                        warnings.push(ComposeWarning {
+                        let warning = ComposeWarning {
                             code: Some(
                                 crate::markdown::compose::report_diagnostics::TRANSCLUSION_HEADING_OVERFLOW_CODE
                                     .to_string(),
@@ -2719,7 +2720,11 @@ mod tests {
                                 ),
                             )
                             .at_line(line)
-                        });
+                        };
+                        crate::markdown::compose::report_diagnostics::document_events::defer_heading_overflow(
+                            &warning, &title, new_level_raw,
+                        );
+                        warnings.push(warning);
                     }
                 }
             }

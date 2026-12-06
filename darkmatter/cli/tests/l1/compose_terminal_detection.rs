@@ -70,7 +70,7 @@ fn compose_verbose_perf_performs_single_terminal_detection() {
     // sites were exercised, not just verbose+perf).
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("unknown context variable 'ctx.toady'"),
+        stderr.contains("Unknown Name: ctx.toady (expression/unknown)"),
         "expected the compose warning branch to render; stderr: {stderr}"
     );
 

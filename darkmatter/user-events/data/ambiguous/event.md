@@ -1,85 +1,78 @@
 ---
-title: 'Ambiguous Data Source{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Contract Cannot Describe Table Rows{{ err.detail.contract ? ": " + err.detail.contract : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(mixed_rows, not_a_row, not_tabular, no_row_mode, headerless_object_rows, named_list_rows; required) -> why the contract cannot describe CSV or TSV rows, as a token a lifecycle handler can match
+        property: string -> the authored path that holds the expression
+        expression: string -> the expression as authored
+        via: enum(body, frontmatter, condition) -> where the expression was written, in the document body, a frontmatter value, or a `when=` condition
+        contract: string(required) -> the `as` contract as written
+        name: string -> the function whose call was checked before it ran
+        object_arm: string -> the first arm that reads rows as objects
+        list_arm: string -> the first arm that reads rows as lists
+        element: string -> the element type that is not a row
+        arm: string -> the arm that is not a collection of rows
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: data/ambiguous
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: report.md
+        line: 4
     detail:
-        reason: Data Source failed its ambiguous check.
+        reason: mixed_rows
+        contract: '{ name: string }[] | string[][]'
+        object_arm: '{ name: string }[]'
+        list_arm: 'string[][]'
+        certain: true
 ---
 
-{{ err.detail.reason }}
+CSV and TSV data is read as rows, and the contract `{{ err.detail.contract }}` must say whether each row is an object (named columns) or a list (columns by position).
 
-Check the data reference, format options, and declared contract at the call site.
+::block when="err.detail.reason == 'mixed_rows'"
+Its arm `{{ err.detail.object_arm }}` reads rows as objects, but `{{ err.detail.list_arm }}` reads them as lists. Keep arms of one row shape.
+::end-block
+
+::block when="err.detail.reason == 'not_a_row'"
+Its element `{{ err.detail.element }}` is not a row: a row is an object or a list. Write the element as an object such as `{ <string>: string }`, or as a `tuple([…])`.
+::end-block
+
+::block when="err.detail.reason == 'not_tabular'"
+Its arm `{{ err.detail.arm }}` is not a collection of rows. Write the arm as an array of rows, such as `{ <string>: string }[]`.
+::end-block
+
+::block when="err.detail.reason == 'no_row_mode'"
+No arm selects a row shape. Describe the rows, such as `{ <string>: string }[]` for object rows or `tuple([string, number])[]` for list rows.
+::end-block
+
+::block when="err.detail.reason == 'headerless_object_rows'"
+`header: false` reads rows by position, but this contract describes rows as objects, which need header names. Use a `tuple([…])[]` contract, or read data that has a header row.
+::end-block
+
+::block when="err.detail.reason == 'named_list_rows'"
+A `header` list names the columns, so rows are objects, but this contract describes rows as lists. Use an object-row contract such as `{ <string>: string }[]`, or `header: false` to read rows by position.
+::end-block
+
+::block when="err.detail.name"
+The call was checked before `{{ err.detail.name }}()` ran.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'frontmatter'"
+The call is in `{{ err.detail.expression }}`, the value of `{{ err.detail.property }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'condition'"
+The call is in the `when=` condition `{{ err.detail.expression }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'body'"
+The call is in `{{ err.detail.expression }}`.
+::end-block
+
+::code {{ err.location }}

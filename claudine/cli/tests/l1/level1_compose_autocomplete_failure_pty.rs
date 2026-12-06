@@ -115,7 +115,7 @@ fn level1_pty_compose_autocomplete_no_match_errors() {
 
     let plain = strip_ansi(&transcript).replace('\r', "");
     assert!(
-        plain.contains("no files matched autocomplete query"),
+        plain.contains("No file matches `nomatch`"),
         "expected no-match message; transcript:\n{plain}"
     );
     assert!(
@@ -161,7 +161,7 @@ fn level1_pty_compose_autocomplete_over_cap_errors() {
         "expected cap value in over-cap error; transcript:\n{plain}"
     );
     assert!(
-        plain.contains("matched autocomplete query"),
+        plain.contains("More than 500 files match `match`"),
         "expected over-cap message body; transcript:\n{plain}"
     );
     assert!(

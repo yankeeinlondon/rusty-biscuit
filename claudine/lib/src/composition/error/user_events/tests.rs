@@ -236,7 +236,7 @@ fn schema_validation_and_wrappers_use_darkmatter_events() {
         assert_eq!(event.facts().classification.as_str(), code);
         assert_eq!(event.facts().detail()["property"], property);
     }
-    let cause = simplified_schema::SchemaError::Convert { property: "count".into(), message: "bad declaration".into() };
+    let cause = simplified_schema::SchemaError::Convert { property: "count".into(), message: "bad declaration".into(), cause: None };
     let wrapper = crate::composition::schema::schema_error_to_composition_error(&file, cause.to_string(), Some(&cause));
     assert_code(&wrapper, "schema/malformed");
     let original = match &wrapper { CompositionError::SchemaParse { diagnostics, .. } => diagnostics[0].user_event().unwrap(), _ => panic!("expected schema parse wrapper") };
@@ -369,7 +369,7 @@ fn baseline_stamp_uses_typed_cause() {
     let directory = tempfile::tempdir().unwrap();
     let file = directory.path().join("prompt.md");
     assert_code(&CompositionError::InlineBaselineUnstampable { path: file.clone(), source: Box::new(MarkdownError::FileLoad(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "write refused"))) }, "system/file/not-writable");
-    let error = CompositionError::InlineBaselineUnstampable { path: file.clone(), source: Box::new(MarkdownError::FrontmatterTextEdit { reason: "missing proven span".into() }) };
+    let error = CompositionError::InlineBaselineUnstampable { path: file.clone(), source: Box::new(MarkdownError::FrontmatterTextEdit { reason: "missing proven span".into(), refusal: None }) };
     assert_code(&error, "frontmatter/malformed");
     assert_eq!(error.code(), "composition.failed");
     let entry = serde_json::to_value(error.user_event_occurrence().unwrap().finished().as_ref()).unwrap();
@@ -431,6 +431,7 @@ fn skipped_trigger_warning_keeps_its_first_typed_occurrence() {
     let findings = crate::composition::TriggerFindings::default();
     let finding = |message: &str| simplified_schema::triggers::InvalidTriggerFinding::new(source.clone(), simplified_schema::SchemaError::Convert {
         property: "count".into(), message: message.into(),
+        cause: None,
     });
     findings.record(&[finding("bad declaration")]);
     let first = findings.warnings();
@@ -807,6 +808,21 @@ mod parameter_facts_proofs {
         for (error, reason) in cases { delivered(&error, reason); }
     }
 
+    /// The resolver class is typed detail: the entry-point parity matrix
+    /// reads it from `detail.failure`, never from the message.
+    #[test]
+    fn an_unresolvable_prompt_argument_sends_its_resolver_class() {
+        let error = CompositionError::InvalidReference {
+            reference: "../outside.md".into(),
+            source: biscuit_file::FileReferenceError::RelativeTreeEscape {
+                base_dir: PathBuf::from("/repo"), candidate: PathBuf::from("/outside.md"), reference: "../outside.md".into(),
+            },
+        };
+        let occurrence = delivered(&error, "invalid_reference");
+        assert_eq!(occurrence.facts().detail()["failure"], "invalid-reference");
+        assert!(occurrence.finished().message().contains("it is not a valid file reference"), "{}", occurrence.finished().message());
+    }
+
     #[test]
     fn a_missing_input_names_the_first_property_its_type_and_description() {
         let error = CompositionError::MissingProperties {
@@ -985,11 +1001,132 @@ fn an_invalid_iteration_cap_names_the_variable_and_its_value() {
         assert_eq!(detail["reason"], reason);
         assert_eq!(detail["name"], "CLAUDINE_MAX_ITERATIONS");
         assert_eq!(detail["value"], value);
+        let location = occurrence.facts().location.as_ref().map(|location| location.file.as_str());
+        assert_eq!(location, Some("loop.md"), "the looping document is the location");
         check_occurrence("claudine.composition_error_config", &occurrence).unwrap_or_else(|mismatch| panic!("{mismatch}"));
         let event = occurrence.finished();
         assert_ne!(event.title(), "config/invalid-value");
         assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
         assert!(!event.message().contains("native prose"), "{}", event.message());
         assert!(event.message().contains("CLAUDINE_MAX_ITERATIONS"), "{}", event.message());
+    }
+}
+
+mod expression_facts_proofs {
+    use std::path::Path;
+
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    use serde_json::json;
+
+    use super::*;
+    use crate::composition::parse_lifecycle_config;
+
+    /// The refusal a lifecycle declaration raises, proven against the
+    /// expression producer index and rendered from its template.
+    fn proven(frontmatter: serde_json::Value, code: &str, reason: &str) -> darkmatter::user_events::catalog::EventOccurrence {
+        let error = parse_lifecycle_config(&frontmatter, Path::new("prompt.md")).expect_err("the lifecycle refuses the expression");
+        proven_error(&error, code, reason)
+    }
+
+    fn proven_error(error: &CompositionError, code: &str, reason: &str) -> darkmatter::user_events::catalog::EventOccurrence {
+        let record = failure_diagnostics(error, &ReportContext::default()).remove(0);
+        let occurrence = record.event.occurrence().cloned().expect("a classified refusal");
+        let detail = occurrence.facts().detail();
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{error:?}: {detail:#}");
+        assert_eq!(detail["reason"], reason, "{detail:#}");
+        check_occurrence("claudine.expression_facts", &occurrence).unwrap_or_else(|mismatch| panic!("{error:?}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        assert!(!event.message().contains(&error.to_string()), "the native message is not quoted: {}", event.message());
+        occurrence
+    }
+
+    #[test]
+    fn a_malformed_when_condition_quotes_the_parser_under_its_token() {
+        let occurrence = proven(json!({"start": [{"when": "(", "then": [{"info": "a"}]}]}), "expression/malformed", "when_expression");
+        assert!(occurrence.facts().detail()["parser_message"].is_string());
+        assert!(occurrence.facts().detail()["property"].is_string());
+    }
+
+    #[test]
+    fn a_malformed_action_expression_names_the_action() {
+        let occurrence = proven(json!({"start": [{"info": {"text": "{{ ( }}"}}]}), "expression/malformed", "action_expression");
+        assert_eq!(occurrence.facts().detail()["action"], "info");
+    }
+
+    #[test]
+    fn reading_err_outside_a_failure_names_the_event() {
+        let error = CompositionError::LifecycleErrNotAvailable {
+            source_path: "prompt.md".into(), property: "start[0].info".into(), event: "start".into(), source: None,
+        };
+        let occurrence = proven_error(&error, "expression/not-allowed", "err_not_available");
+        assert_eq!(occurrence.facts().detail()["property"], "start[0].info");
+        assert_eq!(occurrence.facts().detail()["event"], "start");
+    }
+
+    #[test]
+    fn a_wrong_arity_action_quotes_the_rule_as_a_description() {
+        let error = CompositionError::LifecycleWrongArity {
+            source_path: "prompt.md".into(), property: "start[0].retry".into(), verb: "retry".into(),
+            message: "takes at most one argument".into(),
+        };
+        let occurrence = proven_error(&error, "expression/arguments/invalid-value", "wrong_arity");
+        assert_eq!(occurrence.facts().detail()["action"], "retry");
+        assert_eq!(occurrence.facts().detail()["description"], "takes at most one argument");
+    }
+}
+
+mod document_facts {
+    use darkmatter::user_events::catalog::EventOccurrence;
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+
+    use super::*;
+
+    /// The occurrence of `error`, proven against the
+    /// `claudine.composition_error_documents` claim and its template.
+    fn proven(error: &CompositionError, code: &str, reason: &str) -> EventOccurrence {
+        let record = failure_diagnostics(error, &ReportContext::default()).remove(0);
+        let occurrence = record.event.occurrence().cloned().expect("a classified failure");
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{error:?}");
+        assert_eq!(occurrence.facts().detail()["reason"], reason, "{error:?}");
+        check_occurrence("claudine.composition_error_documents", &occurrence).unwrap_or_else(|mismatch| panic!("{error:?}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code: {:#?}", event.facts());
+        assert!(!event.message().contains(&error.to_string()), "the native message is not quoted: {}", event.message());
+        occurrence
+    }
+
+    #[test]
+    fn an_empty_inline_body_names_its_input_cause_and_overrides() {
+        let error = CompositionError::ComposedBodyEmpty {
+            source_path: "prompt.md".into(),
+            mode: crate::composition::types::CompositionMode::InlineFrontmatterPrompt,
+            inline_input: Some(InlinePromptInput::Frontmatter { position: None }),
+            provided_overrides: vec!["draft".into()],
+            cause: darkmatter::findings::EmptyBodyCause::ExcludedBlocks {
+                blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, authored_column: Some(1), condition: "draft".into() }],
+            },
+        };
+        let occurrence = proven(&error, "body/empty", "excluded_blocks");
+        assert_eq!(occurrence.facts().detail()["input"], "frontmatter");
+        assert_eq!(occurrence.facts().detail()["overrides"], json!(["draft"]));
+        assert_eq!(occurrence.facts().detail()["blocks"][0]["condition"], "draft");
+        assert!(occurrence.finished().message().contains("Write prompt text in the frontmatter `prompt:` value"), "{}", occurrence.finished().message());
+    }
+
+    #[test]
+    fn a_failed_inline_directive_quotes_only_the_directive_parser() {
+        let error = CompositionError::InlinePromptDirectiveFailed {
+            source_path: "prompt.md".into(),
+            property: "prompt".into(),
+            message: "unknown option `--wat` for `::toc`".into(),
+            remedy: "remove the option".into(),
+            command: None,
+            cause: None,
+        };
+        let occurrence = proven(&error, "directive/malformed", "inline_prompt_directive");
+        assert_eq!(occurrence.facts().detail()["property"], "prompt");
+        assert_eq!(occurrence.facts().detail()["parser_message"], "unknown option `--wat` for `::toc`");
     }
 }

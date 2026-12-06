@@ -41,7 +41,7 @@ pub use write::{
     apply_hash_save_text_with_indentation,
     locate_frontmatter_leaves, restore_properties_text,
 };
-pub(crate) use write::{ROOT_INDENT_PREFIX, locate_frontmatter_value_range};
+pub(crate) use write::locate_frontmatter_value_range;
 
 use crate::markdown::Markdown;
 use crate::markdown::FrontmatterMap;

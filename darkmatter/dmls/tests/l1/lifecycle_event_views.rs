@@ -145,10 +145,10 @@ fn hover_on_a_stack_global_shows_the_events_availability() {
     let (document, _) = open_text(&mut fixture, &workspace, "hover.md", text);
 
     let composed = hover_text(&mut fixture, &document, offset_of(text, "composed {{ e", true));
-    assert!(composed.contains("Unavailable Expression") && composed.contains("md.composed") && composed.contains(&err_reason("composed")), "{composed}");
+    assert!(composed.contains("Expression Not Allowed Here") && composed.contains("md.composed") && composed.contains(&err_reason("composed")), "{composed}");
     assert!(!composed.contains("shadow"), "{composed}");
     let member = hover_text(&mut fixture, &document, offset_of(text, "composed {{ err.m", true));
-    assert!(member.contains("Unavailable Expression: err.message"), "{member}");
+    assert!(member.contains("Expression Not Allowed Here: err.message"), "{member}");
 
     let failed = hover_text(&mut fixture, &document, offset_of(text, "failed {{ e", true));
     assert!(failed.contains("In `failed`: available"), "{failed}");

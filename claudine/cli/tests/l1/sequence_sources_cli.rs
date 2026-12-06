@@ -1285,7 +1285,7 @@ mod document_inputs {
         let root = caller_file_list(&workspace);
 
         let stderr = run(&workspace, &["sequence", "--dry-run", root.to_str().unwrap(), "data=missing.json"], false);
-        assert!(stderr.contains("invalid file path: missing.json"), "{stderr}");
+        assert!(stderr.contains("No file exists at `missing.json`, which `load_data()` reads."), "{stderr}");
     }
 }
 
@@ -1431,7 +1431,9 @@ mod frozen_complete_reproduction {
         let errors = errors(&report);
         assert_eq!(errors.len(), 1, "{report:#}");
         assert_eq!(errors[0]["code"], "parameters/missing", "not a step-state verdict: {report:#}");
-        assert!(errors[0]["detail"]["reason"].as_str().unwrap().contains("`spec` (file — the specification to complete)"), "{report:#}");
+        assert_eq!(errors[0]["detail"]["reason"], "missing_input", "{report:#}");
+        assert_eq!(errors[0]["detail"]["property"], "spec", "{report:#}");
+        assert!(errors[0]["message"].as_str().unwrap().contains("`spec` (file — the specification to complete)"), "{report:#}");
         assert!(errors[0]["location"]["file"].as_str().unwrap().ends_with("complete.yaml"), "{report:#}");
         assert_eq!(repro.launches(), 0, "{report:#}");
     }

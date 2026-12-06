@@ -156,7 +156,7 @@ fn collection_failures_keep_source_kind_and_callback_cause() {
         (CollectionError::InvalidSource { site: site(), kind: CollectionKind::Map, reference: "data".into(), message: "not iterable".into() }, "collection/not-iterable"),
         (CollectionError::InvalidCallback { site: site(), message: "protected local name".into() }, "expression/malformed"),
         (CollectionError::PatternMismatch { site: site(), message: "cannot destructure a number".into() }, "collection/invalid-type"),
-        (CollectionError::InvalidSortKey { site: site(), message: "sort key is boolean".into() }, "directive/invalid-option"),
+        (CollectionError::InvalidSortKey { site: site(), message: "sort key is boolean".into(), found: "boolean".into(), earlier: None }, "directive/invalid-option"),
         (CollectionError::CallbackFailed { site: site(), cause: Box::new(ExpressionError::UnknownFunction { name: "unknown_fn".into() }) }, "expression/unknown"),
     ] {
         classified(&MarkdownError::from(error), code);
@@ -185,7 +185,7 @@ fn data_contract_and_option_splits_keep_the_invalid_authored_value() {
     for (error, code) in [
         (DataError::NotAContainer { written: "string".into() }, "data/invalid-type"),
         (DataError::ThisImportRejected { written: "Local@this[]".into(), name: "Local".into() }, "data/not-allowed"),
-        (DataError::InvalidOptions { key: "delimiter", reason: "must be one character".into() }, "data/invalid-option"),
+        (DataError::InvalidOptions { key: "delimiter", reason: darkmatter::markdown::compose::expression::data::InvalidOption::InvalidDelimiter }, "data/invalid-option"),
     ] {
         classified(&ExpressionError::Data(Arc::new(error)), code);
     }
@@ -234,7 +234,7 @@ fn file_read_failures_preserve_written_reference_function_and_discriminator() {
         let records = classified(&error, code);
         let event = records[0].user_event().unwrap();
         assert_eq!(event.facts().detail()["reference"], "./input.md");
-        assert_eq!(event.facts().detail()["failure"], kind.as_str());
+        assert_eq!(event.facts().detail()["reason"], kind.as_str());
         assert_eq!(records[0].reference_details.as_ref().unwrap().reference.as_deref(), Some("./input.md"));
     }
 }
@@ -317,7 +317,7 @@ fn static_arity_uses_the_binders_bounds_before_any_argument_is_evaluated() {
     let check = check_call("min", &[], 0..5, vec![]).unwrap();
     assert_eq!(check.rejection_message(), check.findings()[0].message, "capturing bounds preserves the existing arity message");
     let mut record = check.rejection_diagnostic().unwrap().at(None, None);
-    call(&mut record, &check, false);
+    call(&mut record, &check, None, false);
     let event = record.user_event().unwrap();
     assert_eq!(event.facts().classification.as_str(), "expression/arguments/missing");
     assert_eq!(event.facts().detail()["argument_count"], 0);
@@ -343,7 +343,7 @@ fn raw_reference_failures_and_preserved_directive_causes_keep_their_categories()
 #[test]
 fn raw_data_failure_has_the_same_event_as_its_expression_wrapper() {
     use darkmatter::markdown::compose::expression::data::DataError;
-    let error = DataError::InvalidOptions { key: "format", reason: "unsupported format".into() };
+    let error = DataError::InvalidOptions { key: "format", reason: darkmatter::markdown::compose::expression::data::InvalidOption::UnknownFormat { name: "xlsx".into() } };
     let records = classified(&error, "data/invalid-option");
     assert_eq!(records[0].code, "dm.data.invalid_options");
     assert_eq!(records[0].user_event().unwrap().facts().detail()["option"], "format");
@@ -387,7 +387,7 @@ fn style_problem_codes_keep_each_admission_verdict_and_canonical_property() {
         (simplified_schema::SCHEMA_INVALID_FILE_REFERENCE_CODE, "parameters/malformed-path"),
         (simplified_schema::SCHEMA_CONSTRAINT_CODE, "parameters/invalid-value"),
     ] {
-        let problem = darkmatter::style::StyleProblem { code: legacy, message: "the value was refused".into(), path: "page.margin-left".into(), origin: None };
+        let problem = darkmatter::style::StyleProblem { code: legacy, message: "the value was refused".into(), path: "page.margin-left".into(), origin: None, suggestion: None, kind: Default::default() };
         let mut record = darkmatter::findings::Diagnostic::actionable(legacy, Severity::Error, problem.message.clone(), "correct the property");
         style_problem(&mut record, &problem, true);
         let event = record.user_event().unwrap();
@@ -401,7 +401,7 @@ fn style_problem_codes_keep_each_admission_verdict_and_canonical_property() {
 fn invalid_data_contract_keeps_the_typed_schema_cause_in_raw_and_wrapped_paths() {
     use darkmatter::markdown::compose::expression::data::DataError;
     use std::sync::Arc;
-    let source = Arc::new(simplified_schema::SchemaError::Convert { property: "contract".into(), message: "cannot be lowered".into() });
+    let source = Arc::new(simplified_schema::SchemaError::Convert { property: "contract".into(), message: "cannot be lowered".into(), cause: None });
     let data = DataError::ContractSchema { written: "bad".into(), source };
     classified(&data, "schema/malformed");
     classified(&ExpressionError::Data(Arc::new(data)), "schema/malformed");
@@ -469,7 +469,8 @@ fn supporting_notes_added_after_capture_retain_public_context_and_delivery_ident
     assert_eq!(after["at"], before["at"]);
     assert_eq!(after["code"], before["code"]);
     assert!(before["detail"].get("notes").is_none());
-    assert_eq!(after["detail"]["notes"], serde_json::json!(["a real run stops here: autocomplete requires an interactive terminal"]));
+    // `parameters/missing` declares no `notes`, so a late note stays evidence.
+    assert!(after["detail"].get("notes").is_none(), "{after:#}");
     assert!(record.event.occurrence().unwrap().evidence().notes.iter().any(|note| note.contains("interactive terminal")));
     assert!(original.claim_terminal_delivery());
     assert!(!record.event.occurrence().unwrap().claim_terminal_delivery());

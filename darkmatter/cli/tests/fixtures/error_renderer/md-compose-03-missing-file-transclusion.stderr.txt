@@ -1,15 +1,9 @@
 Broken references in doc.md
 
 doc.md
-  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ create missing.md, or correct the `::file` reference
-  ┃ ::file ./missing.md
-  ┃ resolved to missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or
+  ┃ correct the reference.
   ┃
   ┃ doc.md:6:1
   ┃ 6 │ ::file ./missing.md

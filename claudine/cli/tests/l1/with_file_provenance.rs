@@ -332,7 +332,7 @@ fn an_evaluation_error_installs_no_partial_overlay() {
 
     let stderr = run_compose_failing(&fixture, &router);
 
-    assert!(stderr.contains("■ Error: Unknown Expression: no_such_fn (expression/unknown)"), "stderr:\n{stderr}");
+    assert!(stderr.contains("■ Error: Unknown Function: no_such_fn (expression/unknown)"), "stderr:\n{stderr}");
     assert!(stderr.contains("initialize[0].proxy"), "stderr:\n{stderr}");
     assert!(stderr.contains("no_such_fn"), "stderr:\n{stderr}");
     assert!(!stderr.contains("ROUTE="), "the target was never composed; stderr:\n{stderr}");
@@ -353,7 +353,7 @@ fn a_prep_evaluation_error_calls_no_target() {
 
     let stderr = run_compose_failing(&fixture, &caller);
 
-    assert!(stderr.contains("■ Error: Unknown Expression: no_such_fn (expression/unknown)"), "stderr:\n{stderr}");
+    assert!(stderr.contains("■ Error: Unknown Function: no_such_fn (expression/unknown)"), "stderr:\n{stderr}");
     assert!(stderr.contains("no_such_fn") && stderr.contains("initialize[0].prep"), "stderr:\n{stderr}");
     assert!(!provider_launched(&fixture), "neither the target nor the caller launched");
 }

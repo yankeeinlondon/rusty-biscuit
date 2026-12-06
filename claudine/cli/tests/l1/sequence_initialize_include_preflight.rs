@@ -169,8 +169,8 @@ fn a_dry_run_reports_the_same_preflight_failure_without_side_effects() {
         .collect();
     assert_eq!(errors.len(), 1, "{stdout}");
     assert_eq!(errors[0]["code"], "transclude/missing-file", "{stdout}");
-    assert_eq!(errors[0]["detail"]["reason"], "file not found", "{stdout}");
-    assert_eq!(errors[0]["detail"]["property"], "::file", "{stdout}");
+    assert_eq!(errors[0]["detail"]["reason"], "missing_local_target", "{stdout}");
+    assert_eq!(errors[0]["detail"]["construct"], "::file", "{stdout}");
     assert_eq!(errors[0]["detail"]["failure"], "no-match", "{stdout}");
     assert_eq!(errors[0]["detail"]["reference"], GENERATED, "{stdout}");
     assert_eq!(errors[0]["trail"][0]["label"], "one", "{stdout}");
@@ -190,7 +190,7 @@ fn a_direct_compose_missing_include_carries_no_sequence_note() {
         case.run(&["compose", document.to_str().unwrap(), "-y", "--claude"]);
 
     assert!(!success, "{output}");
-    assert!(output.contains("■ Error: Missing File for Transclusion: ::file (transclude/missing-file)") && output.contains(GENERATED), "{output}");
+    assert!(output.contains(&format!("■ Error: Missing File for Transclusion: {GENERATED} (transclude/missing-file)")), "{output}");
     assert!(!output.contains("note:"), "{output}");
     assert_eq!(code.as_deref(), Some("composition.failed"), "{output}");
 }

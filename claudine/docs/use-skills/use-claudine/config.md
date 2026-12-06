@@ -40,6 +40,19 @@
   `steering` reads as `{ automatic: { enabled: true } }`.
 - **Empty values are errors**: an event list `[]`, a blank matcher `""`, or
   a blank TTS `provider`. Leave the key out instead.
+- **How a bad file is reported.** A configuration problem is `config/*`
+  (`config/invalid-value`, `config/malformed`, `config/malformed-path`,
+  `config/missing-file`), located at the problem. Match its
+  `detail.reason` token, never the message: `unknown_setting`,
+  `invalid_setting`, `syntax`, `yaml_parse`, `json5_parse`,
+  `config_not_found`, `mcp_server_not_found`, and so on, with typed facts such as `property`
+  (the JSON pointer) and a quoted `parser_message` or `validator_message`.
+  A YAML file that does not parse is `config/malformed` with
+  `reason: yaml_syntax` and the YAML parser's own words in
+  `parser_message`.
+  A few checks that have no typed cause yet quote their text in
+  `detail.description`. In a `--dry-run` report, `detail.real_run` says what
+  a real run would do (`refuses_permission` or `refuses_file`).
 
 `preferred_agent` (also spelled `favorite_agent`) seeds provider
 review. For headless selection, supply `agent` through frontmatter,

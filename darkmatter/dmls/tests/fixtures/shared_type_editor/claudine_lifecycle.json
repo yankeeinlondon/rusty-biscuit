@@ -2478,13 +2478,14 @@
           "trail": [],
           "related": [],
           "detail": {
-            "reason": "[\"bad\"] is not valid under any of the schemas listed in the 'anyOf' keyword",
+            "reason": "constraint_violation",
             "property": "/loop/max",
             "schema_path": "/$defs/loop-bundle/properties/max/anyOf",
+            "validator_message": "[\"bad\"] is not valid under any of the schemas listed in the 'anyOf' keyword",
             "certain": false
           },
           "title": "Invalid Value for Parameter: /loop/max",
-          "message": "\\[\"bad\"\\] is not valid under any of the schemas listed in the 'anyOf' keyword\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+          "message": "`/loop/max` breaks a rule its declaration sets. Change the value so it meets the rule.\n\nThe validator reported: `[\"bad\"] is not valid under any of the schemas listed in the 'anyOf' keyword`"
         }
       }
     }

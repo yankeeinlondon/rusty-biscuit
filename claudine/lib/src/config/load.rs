@@ -46,6 +46,9 @@ pub struct ConfigProblem {
     pub message: String,
     /// Which kind of problem this is.
     pub kind: ConfigProblemKind,
+    /// The YAML loader's own report, when it rejected the text; quoted
+    /// verbatim to the reader, unlike [`message`](Self::message).
+    pub parser_message: Option<String>,
 }
 
 /// What kind of problem a [`ConfigProblem`] is, for a caller that reports
@@ -73,6 +76,7 @@ impl ConfigProblem {
             column: None,
             message: message.into(),
             kind,
+            parser_message: None,
         }
     }
 
@@ -160,12 +164,18 @@ pub(crate) fn document_from_bytes(bytes: &[u8], path: &Path, scope: ConfigScope)
             column: Some(column),
             message: "the file is not valid UTF-8".into(),
             kind: ConfigProblemKind::Syntax,
+            parser_message: None,
         }])
     })?;
     let loaded = load_yaml_document(text, path).map_err(|error| {
-        let (message, span) = match error {
-            SchemaError::SchemaDocument { message, span, .. } => (message, span),
-            other => (other.to_string(), None),
+        // As Darkmatter's configuration loader: the YAML loader's message is
+        // the parser's report (with a duplicate key's position corrected).
+        let (message, span, parser_message) = match error {
+            SchemaError::SchemaDocument { message, span, parser_message, .. } => {
+                let quoted = parser_message.unwrap_or_else(|| message.clone());
+                (message, span, Some(quoted))
+            }
+            other => (other.to_string(), None, None),
         };
         let at = span.map(|span| line_column(text, span.start));
         invalid(vec![ConfigProblem {
@@ -175,6 +185,7 @@ pub(crate) fn document_from_bytes(bytes: &[u8], path: &Path, scope: ConfigScope)
             column: at.map(|(_, column)| column),
             message,
             kind: ConfigProblemKind::Syntax,
+            parser_message,
         }])
     })?;
     let locator = Locator { path, text, loaded: &loaded };
@@ -197,6 +208,7 @@ pub(crate) fn project_value(scope: ConfigScope, document: &Value) -> Result<Valu
         column: None,
         message,
         kind,
+        parser_message: None,
     };
     project(scope, document, &unlocated).map(|(effective, _)| effective).map_err(|problems| ClaudineError::ConfigInvalid { problems })
 }
@@ -392,6 +404,7 @@ impl Locator<'_> {
             column: Some(at.map_or(1, |(_, column)| column)),
             message,
             kind,
+            parser_message: None,
         }
     }
 

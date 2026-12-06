@@ -1,73 +1,25 @@
 ---
-title: 'Missing File for Image{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Missing File for Image{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    reason: lifecycle
+    certain: lifecycle
+    failure: lifecycle
+    base: lifecycle
+    resolved: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(missing_local_target, invalid_reference; required) -> the failure, as a token a lifecycle handler can match
+        reference: string -> the source as written
+        construct: string -> the construct that wrote the image, such as `image` or `<video>`
+        failure: string -> the resolver's class of failure, `no-match`
+        literal_glob: boolean -> the source holds a glob character, which an image source reads literally
+        base: string -> the directory the source was resolved from
+        resolved: string -> the path the source resolved to
+        searched: string[] -> every location the resolver checked, in its order
+        suggestions: string[] -> files nearby with a similar name
+        certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: image/missing-file
     origin: author
@@ -77,9 +29,35 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Image failed its missing-file check.
+        reason: missing_local_target
+        reference: ./img/logo.png
+        construct: image
+        failure: no-match
+        base: /work/docs
+        resolved: /work/docs/img/logo.png
+        certain: true
 ---
 
-{{ err.detail.reason }}
+No file exists at the {{ err.detail.construct ? err.detail.construct : "image" }} source `{{ err.detail.reference }}`. Add the image file, or correct the source.
 
-Correct the image target or provide a supported image file.
+::block when="err.detail.searched"
+Locations searched, in order:
+
+::map err.detail.searched
+- `{{ i }}`
+::end-map
+::end-block
+
+::block when="err.detail.suggestions"
+Files with a similar name:
+
+::map err.detail.suggestions
+- `{{ i }}`
+::end-map
+::end-block
+
+::block when="err.detail.literal_glob"
+An image source reads `*`, `?`, and `[` literally. Name one file.
+::end-block
+
+::code {{ err.location }}

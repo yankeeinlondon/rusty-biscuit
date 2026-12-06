@@ -1,50 +1,25 @@
 ---
-title: 'Wrong Type for Data Source{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Data Does Not Match Its Contract{{ err.detail.contract ? ": " + err.detail.contract : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    data_location.file: report
+    data_location.column: report
+    data_location.byte_offset: report
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
+        reason: enum(not_a_container, contract_mismatch; required) -> the failure, as a token a lifecycle handler can match
+        property: string -> the authored path that holds the expression
+        expression: string -> the expression as authored
+        via: enum(body, frontmatter, condition) -> where the expression was written, in the document body, a frontmatter value, or a `when=` condition
+        contract: string(required) -> the `as` contract as written
+        name: string -> the function whose call was checked before it ran
+        file: string -> the data file, local path or URL, as the read set names it
+        format: enum(yaml, json, json5, jsonl, toml, csv, tsv, markdown, pdf, text) -> the format the file was read as
+        expected_type: string -> the type the contract expects at the failing value
+        actual_type: string -> what the data holds there
+        certain: boolean -> whether the failure is proven rather than inferred
         data_location:
             $constraints: {closed: true}
             file: string(required)
@@ -52,34 +27,59 @@ $schema:
             line: number
             column: number
             byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
 example:
     code: data/invalid-type
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: report.md
+        line: 4
     detail:
-        reason: Data Source failed its invalid-type check.
+        reason: contract_mismatch
+        contract: '{ name: string, age: number }[]'
+        file: data/people.yaml
+        format: yaml
+        expected_type: number
+        actual_type: string
+        certain: true
+        data_location:
+            file: data/people.yaml
+            pointer: /1/age
+            line: 5
+            column: 8
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'not_a_container'"
+The contract `{{ err.detail.contract }}` does not describe a container. `load_data()` returns an array, a tuple, an object, or a dictionary, so write its `as` contract as one, such as `string[]` or `{ <string>: number }`.
+::end-block
 
-Check the data reference, format options, and declared contract at the call site.
+::block when="err.detail.reason == 'contract_mismatch' && err.detail.expected_type"
+`{{ err.detail.file }}` does not match its contract `{{ err.detail.contract }}`: the contract expects {{ err.detail.expected_type }}{{ err.detail.data_location.pointer ? " at " + err.detail.data_location.pointer : "" }}, and the data holds {{ err.detail.actual_type == 'missing' ? "no value" : err.detail.actual_type }}{{ is_number(err.detail.data_location.line) ? " (line " : "" }}{{ err.detail.data_location.line }}{{ is_number(err.detail.data_location.line) ? " of the file)" : "" }}. Correct the data, or the contract, so they agree.
+::end-block
+
+::block when="err.detail.reason == 'contract_mismatch' && !err.detail.expected_type"
+`{{ err.detail.file }}` has more values that do not match its contract `{{ err.detail.contract }}` than are listed. Correct the listed values first, then check again.
+::end-block
+
+::block when="err.detail.format"
+The file was read as {{ err.detail.format }}.
+::end-block
+
+::block when="err.detail.name"
+The call was checked before `{{ err.detail.name }}()` ran.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'frontmatter'"
+The call is in `{{ err.detail.expression }}`, the value of `{{ err.detail.property }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'condition'"
+The call is in the `when=` condition `{{ err.detail.expression }}`.
+::end-block
+
+::block when="err.detail.expression && err.detail.via == 'body'"
+The call is in `{{ err.detail.expression }}`.
+::end-block
+
+::code {{ err.location }}

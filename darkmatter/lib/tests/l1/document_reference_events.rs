@@ -76,10 +76,12 @@ fn missing_target_keeps_candidate_evidence_and_identity() {
     let detail = facts.facts().detail();
     assert_eq!(detail["reference"], "./guid.md");
     assert_eq!(detail["failure"], "no-match");
-    let evidence = &detail["reference_details"];
-    assert!(evidence["resolved"].as_str().unwrap().ends_with("guid.md"));
-    assert!(evidence["suggestions"].as_array().unwrap().iter().any(|value| value.as_str().unwrap().ends_with("guide.md")));
-    assert!(records[0].event.occurrence().unwrap().evidence().notes.iter().any(|note| note.contains("create")));
+    assert_eq!(detail["reason"], "missing_local_target");
+    assert!(detail["resolved"].as_str().unwrap().ends_with("guid.md"));
+    assert!(detail["suggestions"].as_array().unwrap().iter().any(|value| value.as_str().unwrap().ends_with("guide.md")));
+    // The template owns the remedy and the nearby files; no note repeats them.
+    assert!(records[0].event.occurrence().unwrap().evidence().notes.is_empty());
+    assert!(facts.message().contains("Create the file") && facts.message().contains("guide.md"), "{}", facts.message());
     let mut sink = darkmatter::findings::FindingSink::new();
     let subject = sink.register_subject(darkmatter::findings::Subject::document("doc", Some(dir.path().join("doc.md"))));
     let first = sink.push(subject, records[0].clone());

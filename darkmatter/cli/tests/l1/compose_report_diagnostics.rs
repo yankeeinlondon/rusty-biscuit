@@ -68,8 +68,8 @@ fn reference_diagnostics_are_authored_under_either_line_ending() {
         assert_eq!(typed["location"]["column"], 5, "{name}");
         assert_eq!(typed["location"]["section"], "intro-root", "{name}");
         assert!(typed["location"].get("inserted").is_none(), "{name}");
-        assert_eq!(typed["detail"]["reason"], "file not found", "{name}");
-        assert_eq!(typed["detail"]["property"], "hyperlink", "{name}");
+        assert_eq!(typed["detail"]["reason"], "missing_local_target", "{name}");
+        assert_eq!(typed["detail"]["construct"], "hyperlink", "{name}");
         assert_eq!(typed["detail"]["failure"], "no-match", "{name}");
         assert_eq!(typed["trail"], json!([]), "{name}");
         assert!(authored_text(&root_text, typed).starts_with("[missing one]"), "{name}: {typed:#}");
@@ -99,8 +99,8 @@ fn only_a_file_resolution_failure_reports_a_class() {
 
     assert_eq!(about(&report, "./nope.md")["detail"]["failure"], "no-match");
     let malformed = about(&report, "http://[");
-    assert_eq!(malformed["detail"]["reason"], "invalid IPv6 address", "{malformed:#}");
-    assert_eq!(malformed["detail"]["reference_details"]["reason"], "malformed URL", "{malformed:#}");
+    assert_eq!(malformed["detail"]["reason"], "invalid_url", "{malformed:#}");
+    assert_eq!(malformed["detail"]["parser_message"], "invalid IPv6 address", "{malformed:#}");
     assert!(malformed["detail"].get("failure").is_none(), "{malformed:#}");
 }
 
@@ -126,7 +126,7 @@ fn a_prologue_problem_is_reported_at_its_value() {
     assert_eq!(status, Some(1));
     let found = about(&report, "./nope.md");
     assert_eq!((&found["location"]["line"], &found["location"]["column"]), (&json!(2), &json!(11)), "{found:#}");
-    assert_eq!(found["detail"]["property"], "prologue:");
+    assert_eq!(found["detail"]["construct"], "prologue:");
 }
 
 /// Each family's failure proves its source position and the absence of
@@ -217,8 +217,7 @@ fn warnings_and_a_typeless_failure_name_the_document() {
     assert_eq!(sources(&warned), [(Some(7), Some(1)), (Some(5), None), (None, None)], "{warned:#}");
     let empty = &warned["diagnostics"][2];
     assert_eq!(empty["code"], "body/empty", "{warned:#}");
-    assert_eq!(empty["detail"]["reason"], "the composed body is empty: the document rendered to nothing", "{empty:#}");
-    assert_eq!(empty["detail"]["what"], "empty-rendered", "{empty:#}");
+    assert_eq!(empty["detail"]["reason"], "empty_rendered", "{empty:#}");
 
     let output = fixture
         .command()
@@ -367,9 +366,7 @@ fn an_unresolvable_link_refuses_the_run_and_keeps_the_earlier_warning() {
         assert_eq!(output.status.code(), Some(1), "{path}: {stderr}");
         assert!(output.stdout.is_empty(), "{path}: no document");
         assert!(stderr.contains("(link/malformed)"), "{path}: {stderr}");
-        assert!(stderr.contains("leaves file tree"), "{path}: {stderr}");
-        assert!(stderr.contains(&format!("{escape}outside.md")), "{path}: {stderr}");
-        assert!(stderr.contains("failure: invalid-reference"), "{path}: {stderr}");
+        assert!(stderr.contains(&format!("destination `{escape}outside.md` is not a file reference that can resolve")), "{path}: {stderr}");
         assert!(stderr.contains(&format!("doc.md:{line}:1")), "{path}: {stderr}");
     }
 }
@@ -408,7 +405,7 @@ fn an_invalid_transclusion_in_a_child_fails_the_check_with_its_class() {
         assert_eq!(status, Some(1), "{path}: {report:#}");
         assert_eq!(report["outcome"], "failure", "{path}: {report:#}");
         assert_eq!(codes(&report), ["transclude/malformed-path"], "{path}: {report:#}");
-        assert_eq!(report["diagnostics"][0]["detail"]["reference_details"]["failure"], "invalid-reference", "{path}: {report:#}");
+        assert_eq!(report["diagnostics"][0]["detail"]["failure"], "invalid-reference", "{path}: {report:#}");
     }
 }
 

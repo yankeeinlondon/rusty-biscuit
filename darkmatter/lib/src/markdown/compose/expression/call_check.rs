@@ -1014,7 +1014,7 @@ pub struct CallCheck {
 ///
 /// Its message is the one execution reports for the same contract or
 /// option, so a literal and a computed value fail alike.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct DataProblem {
     /// The `dm.data.*` code, always an error.
     pub code: &'static str,
@@ -1022,7 +1022,19 @@ pub struct DataProblem {
     /// `dm.data.invalid_options`, `1` (`as`) for every other code.
     pub argument: usize,
     pub message: String,
+    /// The typed failure `message` displays, whose operands a user event
+    /// reports.
+    pub error: std::sync::Arc<super::data::DataError>,
 }
+
+impl PartialEq for DataProblem {
+    /// `error` is the typed source of `message`, so it adds no distinction.
+    fn eq(&self, other: &Self) -> bool {
+        (self.code, self.argument, &self.message) == (other.code, other.argument, &other.message)
+    }
+}
+
+impl Eq for DataProblem {}
 
 /// The diagnostic code of a call that is always `false` because an authored
 /// literal argument is not a well-formed file reference
@@ -1397,7 +1409,7 @@ fn load_data_problem(
     let delimiter = match options.literal("delimiter") {
         Some(Value::String(text)) => match super::data::options::delimiter_byte(text) {
             Ok(byte) => Some(byte),
-            Err(error) if leading_bind => return Some(data_problem(&error)),
+            Err(error) if leading_bind => return Some(data_problem(error)),
             Err(_) => None,
         },
         _ => None,
@@ -1407,7 +1419,7 @@ fn load_data_problem(
         Some(Value::Bool(false)) => Some(HeaderMode::None),
         Some(Value::Array(names)) => match super::data::options::header_names(names) {
             Ok(names) => Some(HeaderMode::Names(names)),
-            Err(error) if leading_bind => return Some(data_problem(&error)),
+            Err(error) if leading_bind => return Some(data_problem(error)),
             Err(_) => None,
         },
         _ => None,
@@ -1428,7 +1440,7 @@ fn load_data_problem(
     // 3. Applicability of literal options to the provable format.
     let chosen = super::data::options::DataOptions { format: Some(format), delimiter, header: header.clone() };
     if let Err(error) = chosen.check_applicability(format) {
-        return Some(data_problem(&error));
+        return Some(data_problem(error));
     }
     // 4. The row rules.
     if !matches!(format, biscuit_file::DataFormat::Csv | biscuit_file::DataFormat::Tsv) {
@@ -1549,7 +1561,7 @@ fn judge_literal_contract(carrier: &Value) -> ContractVerdict {
     };
     match super::data::judge_written_contract(&written) {
         Err(DataError::ContractSchema { .. }) => ContractVerdict::Open,
-        Err(error) => ContractVerdict::Problem(data_problem(&error)),
+        Err(error) => ContractVerdict::Problem(data_problem(error)),
         Ok(parsed) => match super::data::contract::expand_embedded_contract(&parsed, &written) {
             None => ContractVerdict::Rows {
                 written: written.to_string(),
@@ -1562,7 +1574,7 @@ fn judge_literal_contract(carrier: &Value) -> ContractVerdict {
                 definitions: expanded.definitions,
             },
             Some(Err(error)) if matches!(*error, DataError::NotAContainer { .. }) => {
-                ContractVerdict::Problem(data_problem(&error))
+                ContractVerdict::Problem(data_problem(error))
             }
             Some(Err(_)) => ContractVerdict::Open,
         },
@@ -1584,15 +1596,17 @@ fn row_problem(
         (Ok(_), None) => return None,
         (Err(conflict), _) => conflict,
     };
-    Some(data_problem(&DataError::RowShapeConflict { written: written.to_string(), conflict }))
+    Some(data_problem(DataError::RowShapeConflict { written: written.to_string(), conflict }))
 }
 
-fn data_problem(error: &super::data::DataError) -> DataProblem {
-    let argument = if matches!(error, super::data::DataError::InvalidOptions { .. }) { 2 } else { 1 };
+fn data_problem(error: impl Into<std::sync::Arc<super::data::DataError>>) -> DataProblem {
+    let error = error.into();
+    let argument = if matches!(*error, super::data::DataError::InvalidOptions { .. }) { 2 } else { 1 };
     DataProblem {
         code: error.code().unwrap_or(super::data::NOT_A_CONTAINER_CODE),
         argument,
         message: error.to_string(),
+        error,
     }
 }
 

@@ -963,7 +963,7 @@ fn assert_wrong_evaluated_type_fails_before_dispatch(subcommand: &str, own_front
     assert_binding_failure(
         &result,
         "start[0].ensure_file",
-        &["expected string", "received list"],
+        &["argument 1 (`file`) expects string but is list"],
         subcommand,
     );
     assert_eq!(cwd_entries(&fixture), before, "`{subcommand}` dispatched nothing:\n{}", result.stderr);
@@ -1002,7 +1002,7 @@ fn a_failed_expression_verb_conversion_maps_like_any_raising_start_expression() 
     let by_verb = run(&fixture, "compose", &verb, &[]);
     let by_template = run(&fixture, "compose", &template, &[]);
 
-    let reason = "(argument 2): expected number; received text \"three\"";
+    let reason = "argument 2 (`b`) expects number but is text";
     assert_binding_failure(&by_verb, "start[0].min", &[reason], "the verb");
     assert_binding_failure(&by_template, "start[0].info", &[reason], "the template");
     assert!(!fixture.cwd().join("after.log").exists(), "the event stopped at the failed action");
@@ -1026,7 +1026,7 @@ fn no_error_does_not_suppress_a_binding_failure() {
 
     let result = run(&fixture, "compose", &doc, &[]);
 
-    assert_binding_failure(&result, "start[0].ensure_file", &["expected string"], "compose");
+    assert_binding_failure(&result, "start[0].ensure_file", &["expects string"], "compose");
     assert!(!fixture.cwd().join("after.log").exists(), "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }

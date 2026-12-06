@@ -643,8 +643,8 @@ command-scoped memo and read set are in [requests.md](requests.md#data-runtime-a
 - **Container checking is the library's.** Passively and at execution the
   verdict comes from simplified-schema: `narrowing::container_admission`
   on the text (named imports `Provisional`), then `denotes_container` on the
-  resolved definition. A computed scalar `as` reaches `data/invalid-option`
-  through `FunctionBinding::refining_binding_errors`
+  resolved definition. A computed scalar `as` reaches `data/invalid-type`
+  (`detail.reason: not_a_container`) through `FunctionBinding::refining_binding_errors`
   (`load.rs::refine_binding_error`), not the binder's type error. Every `as`
   carrier goes through `contract.rs::written_contract` (a string as written;
   a list or mapping, from frontmatter or an expression literal, as its

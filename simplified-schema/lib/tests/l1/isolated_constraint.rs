@@ -337,7 +337,7 @@ fn a_root_constraints_block_refuses_it() {
         other => panic!("expected a schema error, got {other:?}"),
     };
     match error {
-        SchemaError::Convert { property, message } => {
+        SchemaError::Convert { property, message, .. } => {
             assert_eq!(property, "<root>");
             assert_eq!(message, "`$constraints` key `isolated` is not valid on the root object");
         }

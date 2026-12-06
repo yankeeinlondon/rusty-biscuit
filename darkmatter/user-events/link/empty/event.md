@@ -1,73 +1,15 @@
 ---
-title: 'Empty Link{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Empty Link{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(empty_target, empty_heading; required) -> what is empty, as a token a lifecycle handler can match
+        reference: string -> the link's destination as written
+        construct: string -> the construct that wrote the link, such as `hyperlink` or `wiki link`
+        certain: boolean -> whether the finding is proven rather than inferred
 example:
     code: link/empty
     origin: author
@@ -77,9 +19,18 @@ example:
         file: doc.md
         line: 3
     detail:
-        reason: Link failed its empty check.
+        reason: empty_target
+        reference: ''
+        construct: hyperlink
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'empty_target'"
+The {{ err.detail.construct ? err.detail.construct : "link" }} names no target. Write the file, heading, or URL it should open, or remove the link.
+::end-block
 
-Correct the link target or the heading it names.
+::block when="err.detail.reason == 'empty_heading'"
+The {{ err.detail.construct ? err.detail.construct : "link" }} to `{{ err.detail.reference }}` has a `#` with no heading after it. Write the heading to open, or remove the `#`.
+::end-block
+
+::code {{ err.location }}

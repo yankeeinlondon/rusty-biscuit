@@ -658,7 +658,7 @@ fn a_hash_stamp_that_would_repoint_an_alias_is_refused_without_writing() {
 
     let error = reconcile_inline_artifact(&plan, "2026-09-06T12:00:00Z".parse().unwrap()).unwrap_err();
 
-    let CompositionError::InlineHashMalformed(MarkdownError::FrontmatterTextEdit { reason }) =
+    let CompositionError::InlineHashMalformed(MarkdownError::FrontmatterTextEdit { reason, .. }) =
         &error
     else {
         panic!("expected a refused frontmatter edit, got {error:?}");
@@ -693,7 +693,7 @@ fn an_owned_restoration_that_would_repoint_an_alias_is_refused_without_writing()
 
     let error = reconcile_inline_artifact(&plan, "2026-09-06T12:00:00Z".parse().unwrap()).unwrap_err();
 
-    let CompositionError::InlineArtifactEditFailed(MarkdownError::FrontmatterTextEdit { reason }) =
+    let CompositionError::InlineArtifactEditFailed(MarkdownError::FrontmatterTextEdit { reason, .. }) =
         &error
     else {
         panic!("expected a refused frontmatter edit, got {error:?}");
@@ -1013,7 +1013,7 @@ fn rehearsal_refuses_an_indented_baseline_with_the_editors_reason() {
 
     let error = rehearse_inline_baseline(Path::new("doc.md"), &original, rehearsal_now()).unwrap_err();
 
-    let MarkdownError::FrontmatterTextEdit { reason } = &error else {
+    let MarkdownError::FrontmatterTextEdit { reason, .. } = &error else {
         panic!("expected a refused frontmatter edit, got {error:?}");
     };
     assert!(reason.contains("indented by 4 spaces"), "{reason}");
@@ -1061,7 +1061,7 @@ fn a_rehearsed_baseline_still_refuses_and_rolls_back_an_agent_indented_candidate
 
     let error = reconcile_inline_artifact_with_evidence(&plan, rehearsal_now(), false).unwrap_err();
 
-    let CompositionError::InlineArtifactEditFailed(MarkdownError::FrontmatterTextEdit { reason }) =
+    let CompositionError::InlineArtifactEditFailed(MarkdownError::FrontmatterTextEdit { reason, .. }) =
         &error
     else {
         panic!("expected a refused frontmatter edit, got {error:?}");

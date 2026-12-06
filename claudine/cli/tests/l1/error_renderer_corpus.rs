@@ -307,8 +307,9 @@ fn assert_case(case: &str, files: &[(&str, &str)], expected_code: &str, succeeds
         assert_eq!(records[0]["code"], "expression/malformed");
         let real_entry = normalize(&live_entries, &fixture);
         let dry_entry = normalize(&visible_entries(&text(&human.stderr)), &fixture);
-        assert_eq!(real_entry.lines().map(compact).collect::<Vec<_>>(),
-            dry_entry.lines().map(compact).collect::<Vec<_>>(), "same facts draw the same entry");
+        // The dry entry is indented, so a paragraph may wrap at a different word; compare the text, not the breaks.
+        assert_eq!(real_entry.lines().map(compact).collect::<String>(),
+            dry_entry.lines().map(compact).collect::<String>(), "same facts draw the same entry");
         insta::assert_snapshot!("shared_fact_typed_snapshot", serde_json::to_string_pretty(&normalized_value(&typed, &fixture)).unwrap());
     }
     if case == "10-sequence-missing-prompt" {

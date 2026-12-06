@@ -112,8 +112,8 @@ fn a_standalone_prompt_reference_names_the_terminal_field() {
 #[rstest::rstest]
 #[case("./rows", "- name: moved\n  prompt: ./ok.md\n  with: 3\n", "lifecycle/invalid-type", 3, 9, "`with`", &["[0].with"])]
 #[case("./rows::map(incoming, with)", "- name: moved\n  prompt: ./ok.md\n  with: {}\n  incoming: 3\n", "lifecycle/invalid-type", 4, 13, "`with`", &["[0].incoming"])]
-#[case("./rows::map(incoming, when)", "- name: moved\n  prompt: ./ok.md\n  when: 'true'\n  incoming: 3\n", "expression/malformed", 4, 13, "`when`", &["[0].incoming"])]
-#[case("./rows::map(incoming, group)", "- name: outer\n  incoming: {tasks: [{name: leaf, prompt: ./ok.md, when: 3}]}\n", "expression/malformed", 2, 58, "`when`", &["[0]", "[0].incoming.tasks[0].when"])]
+#[case("./rows::map(incoming, when)", "- name: moved\n  prompt: ./ok.md\n  when: 'true'\n  incoming: 3\n", "expression/malformed", 4, 13, "when guard", &["[0].incoming"])]
+#[case("./rows::map(incoming, group)", "- name: outer\n  incoming: {tasks: [{name: leaf, prompt: ./ok.md, when: 3}]}\n", "expression/malformed", 2, 58, "when guard", &["[0]", "[0].incoming.tasks[0].when"])]
 #[case("./rows::map(incoming, sequence)", "- name: outer\n  incoming: [{name: leaf, prompt: ./ok.md, with: 3}]\n", "lifecycle/invalid-type", 2, 50, "`with`", &["[0]", "[0].incoming[0].with"])]
 fn a_grammar_report_uses_the_authored_address_and_names_the_construct(
     #[case] selector: &str, #[case] rows: &str, #[case] code: &str, #[case] line: u64,
@@ -126,6 +126,10 @@ fn a_grammar_report_uses_the_authored_address_and_names_the_construct(
     assert_eq!(properties(row), expected, "{row:#}");
     let message = message(row);
     assert!(message.contains(construct) && message.contains("number"), "{message}");
+    if code == "expression/malformed" {
+        // The guard's message names the field where the author wrote the value.
+        assert!(message.contains(&format!("at {} is", expected.last().unwrap())), "{message}");
+    }
     assert!(!message.contains("sequence[") && !message.contains("root.yaml"), "{message}");
 }
 

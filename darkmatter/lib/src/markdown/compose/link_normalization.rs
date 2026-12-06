@@ -169,7 +169,7 @@ pub fn normalize_links(
                 {
                     let reason = format!("the destination {destination} was left as a file URL because its filename contains link-suffix syntax");
                     report.add_warning(preserved_destination_warning(
-                        &destination, reason, "filename-suffix",
+                        &destination, reason, "filename_suffix",
                     ));
                     continue;
                 }
@@ -268,21 +268,23 @@ pub fn normalize_links(
 /// The warning for a destination that kept its absolute path because no
 /// portable reference reaches it.
 fn absolute_fallback_warning(destination: &str, path_text: &str) -> ComposeWarning {
-    let reason = if try_forward_slash_string(Path::new(path_text)).is_none() {
-        format!(
+    let (reason, token) = if try_forward_slash_string(Path::new(path_text)).is_none() {
+        (format!(
             "the destination {destination} has no faithful portable spelling and no relative, repository, environment, or home reference reaches it; it was left exactly as authored."
-        )
+        ), "no_faithful_spelling")
     } else {
-        format!(
+        (format!(
             "no relative, repository, environment, or home reference reaches the destination {destination}, so it was left as an absolute path and the composed document still contains a link tied to this host."
-        )
+        ), "no_portable_anchor")
     };
-    preserved_destination_warning(destination, reason, "no-portable-anchor")
+    preserved_destination_warning(destination, reason, token)
 }
 
-fn preserved_destination_warning(destination: &str, reason: String, failure: &str) -> ComposeWarning {
+/// `reason` stays the compatibility warning's sentence; the event carries
+/// only the typed `token`.
+fn preserved_destination_warning(destination: &str, reason: String, token: &str) -> ComposeWarning {
     let detail = serde_json::json!({
-        "reason": reason, "reference": destination, "failure": failure, "consequence": "preserved",
+        "reason": token, "reference": destination, "consequence": "preserved",
     });
     ComposeWarning::new(STAGE, reason).with_event_facts(Classification::Link(Link::NotPortable), detail)
 }
@@ -306,9 +308,23 @@ fn normalization_failure_warning(destination: &str, reason: String, error: &Port
             });
             return ComposeWarning::new(STAGE, reason).with_event_facts(Classification::Config(Config::InvalidValue), detail);
         }
-        InvalidTarget { .. } => Classification::Link(Link::Malformed),
+        InvalidTarget { reason: problem, .. } => {
+            detail["reason"] = match problem {
+                biscuit_file::InvalidTarget::Relative => "relative_target",
+                biscuit_file::InvalidTarget::ForeignAbsolute => "foreign_absolute_target",
+            }.into();
+            Classification::Link(Link::Malformed)
+        }
         NoStrategyMatched { .. } | UnresolvableInput { .. }
-        | NormalizationUnsupported { .. } | UnrenderableTarget { .. } => Classification::Link(Link::NotPortable),
+        | NormalizationUnsupported { .. } | UnrenderableTarget { .. } => {
+            detail["reason"] = match error {
+                NoStrategyMatched { .. } => "no_strategy_matched",
+                UnresolvableInput { .. } => "unresolvable_input",
+                NormalizationUnsupported { .. } => "normalization_unsupported",
+                _ => "unrenderable_target",
+            }.into();
+            Classification::Link(Link::NotPortable)
+        }
     };
     ComposeWarning::new(STAGE, reason).with_event_facts(code, detail)
 }
@@ -415,7 +431,27 @@ mod tests {
             .user_event().expect("normalization warning retains its verdict");
         assert_eq!(event.facts().classification.as_str(), code);
         assert_eq!(event.severity(), crate::user_events::EventSeverity::Warn);
+        if code.starts_with("link/") {
+            let occurrence = crate::user_events::catalog::EventOccurrence::new(event.facts().clone()).unwrap();
+            crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization.links", &occurrence)
+                .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+            assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        }
         event
+    }
+
+    /// A destination that is not absolute on this host keeps its spelling, and
+    /// the event names the typed reason, never the normalizer's sentence.
+    #[test]
+    fn a_relative_normalization_target_is_a_typed_malformed_link() {
+        let error = PortablePathError::InvalidTarget { target: PathBuf::from("notes.md"), reason: biscuit_file::InvalidTarget::Relative };
+        let warning = normalization_failure_warning("notes.md", error.to_string(), &error);
+        let event = crate::markdown::compose::report_diagnostics::warning_diagnostic(&warning).user_event().unwrap();
+        assert_eq!(event.facts().classification.as_str(), "link/malformed");
+        assert_eq!(event.facts().detail()["reason"], "relative_target");
+        crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization.links",
+            &crate::user_events::catalog::EventOccurrence::new(event.facts().clone()).unwrap()).unwrap();
+        assert!(!event.message().contains(&error.to_string()), "{}", event.message());
     }
 
     /// A repository with `docs/source.md` and the named files under `assets/`.
@@ -489,7 +525,7 @@ mod tests {
         assert_eq!(link_warnings(&report).len(), 1);
         let event = link_event(&report, "link/not-portable");
         assert_eq!(event.facts().detail()["reference"], target.as_str());
-        assert_eq!(event.facts().detail()["failure"], "filename-suffix");
+        assert_eq!(event.facts().detail()["reason"], "filename_suffix");
         assert_eq!(event.facts().detail()["consequence"], "preserved");
     }
 
@@ -880,7 +916,7 @@ mod tests {
             assert!(warnings[0].contains(&destination), "{label}: {warnings:?}");
             let event = link_event(&report, "link/not-portable");
             assert_eq!(event.facts().detail()["reference"], destination, "{label}");
-            assert_eq!(event.facts().detail()["failure"], "no-portable-anchor", "{label}");
+            assert_eq!(event.facts().detail()["reason"], "no_portable_anchor", "{label}");
             assert_eq!(event.facts().detail()["consequence"], "preserved", "{label}");
         }
     }

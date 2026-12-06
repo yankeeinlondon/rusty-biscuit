@@ -2556,7 +2556,8 @@ mod side_effect_tasks {
         let err_value = info.to_value();
         assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
         assert_eq!(err_value["code"], json!("expression/unknown"));
-        assert_eq!(err_value["detail"]["reason"], "Unknown function: unknown_root");
+        assert_eq!(err_value["detail"]["reason"], "unknown_function");
+        assert_eq!(err_value["detail"]["name"], "unknown_root");
 
         let restored = crate::diagnostics::RestoredDiagnostic::new((**snapshot).clone());
         let rendered = strip_escape_codes(restored.report_block_error_optimistic(Some(200)));
@@ -3028,7 +3029,8 @@ mod task_stack_diagnostics {
         assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
         assert_eq!(err_value["code"], expected_code);
         if expected_code == "expression/unknown" {
-            assert_eq!(err_value["detail"]["reason"], "Unknown function: unknown_root");
+            assert_eq!(err_value["detail"]["reason"], "unknown_function");
+            assert_eq!(err_value["detail"]["name"], "unknown_root");
         } else {
             assert_eq!(err_value["detail"]["reason"], snapshot.message);
         }
@@ -4066,7 +4068,8 @@ mod group_definitions {
         assert_eq!(snapshot.detail["property"], json!(expected_property));
         assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
         assert_eq!(err_value["code"], json!("expression/unknown"));
-        assert_eq!(err_value["detail"]["reason"], "Unknown function: unknown_root");
+        assert_eq!(err_value["detail"]["reason"], "unknown_function");
+        assert_eq!(err_value["detail"]["name"], "unknown_root");
         assert_eq!(err_value["location"]["file"], source);
         assert!(
             serde_json::to_value(&**snapshot)

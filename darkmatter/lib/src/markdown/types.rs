@@ -23,6 +23,38 @@ use biscuit_terminal::errors::SourceContext;
 /// are serialized in the same order they appeared in the source document.
 pub type FrontmatterMap = IndexMap<String, serde_json::Value>;
 
+/// What a refused frontmatter text edit could not place, when the refusal
+/// can name it ([`MarkdownError::FrontmatterTextEdit`]'s `refusal`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TextEditRefusal {
+    /// The edit would change the parsed value of `key`, a top-level property
+    /// it does not manage: an alias there resolves to another declaration of
+    /// an anchor the edit replaced.
+    UnmanagedValueChanged {
+        /// The top-level property whose value would change.
+        key: String,
+    },
+    /// The managed `key` is written in a form that cannot be rewritten in
+    /// place: a YAML anchor or tag, a sequence or mapping, or a block or
+    /// multi-line scalar.
+    UnsupportedValueForm {
+        /// The managed property being rewritten.
+        key: String,
+    },
+    /// The top-level `key` occurs more than once.
+    RepeatedKey {
+        /// The repeated top-level property.
+        key: String,
+    },
+    /// The top-level keys are indented by `indent` spaces instead of
+    /// starting at column 0.
+    IndentedRoot {
+        /// The indentation of the first top-level key, in spaces.
+        indent: usize,
+    },
+}
+
 /// Where an interpolation error's failing expression physically lives.
 ///
 /// `OnDisk` carries a real [`SourceContext`] for a file, so the renderer can
@@ -206,6 +238,8 @@ pub enum MarkdownError {
     FrontmatterTextEdit {
         /// Why applying the requested textual edit would be ambiguous or unsafe.
         reason: String,
+        /// The key or layout the refusal concerns, typed, when it names one.
+        refusal: Option<TextEditRefusal>,
     },
 
     /// Failed to load file.
@@ -216,8 +250,9 @@ pub enum MarkdownError {
     #[error("Failed to fetch URL: {0}")]
     UrlFetch(#[from] reqwest::Error),
 
-    /// Failed to load theme.
-    #[error("Failed to load theme: {0}")]
+    /// Syntax highlighting failed; the payload is the highlighter's own
+    /// message.
+    #[error("Failed to load theme: Syntax highlighting failed: {0}")]
     ThemeLoad(String),
 
     /// Failed to parse AST.
@@ -421,8 +456,12 @@ pub enum MarkdownError {
         path: String,
         /// Why it failed.
         reason: String,
-        /// The typed value or path verdict that refused the setter.
-        failure: crate::markdown::compose::setters::SetterFailure,
+        /// The typed value or path verdict that refused the setter. Boxed to
+        /// keep `MarkdownError` small.
+        failure: Box<crate::markdown::compose::setters::SetterFailure>,
+        /// The file name of the document the path could not be applied to,
+        /// when the composition knows it.
+        document: Option<String>,
     },
 
     /// A caller-supplied schema-typed file value could not be materialized.
@@ -494,9 +533,10 @@ impl MarkdownError {
     /// How many spaces the frontmatter's top-level keys are indented, when a
     /// text edit was refused for that reason.
     pub fn frontmatter_root_indent(&self) -> Option<usize> {
-        let Self::FrontmatterTextEdit { reason } = self else { return None };
-        let count = reason.strip_prefix(crate::markdown::hash::ROOT_INDENT_PREFIX)?;
-        count.split(' ').next()?.parse().ok()
+        match self {
+            Self::FrontmatterTextEdit { refusal: Some(TextEditRefusal::IndentedRoot { indent }), .. } => Some(*indent),
+            _ => None,
+        }
     }
 
     /// Runs `place` over each list of warnings a policy stop in this failure
@@ -984,7 +1024,7 @@ impl BlockError for MarkdownError {
                 blocks::frontmatter_fence_mismatch_block(ctx.as_ref().clone(), found, *line)
             }
             MarkdownError::FrontmatterMerge(message) => blocks::frontmatter_merge_block(message),
-            MarkdownError::FrontmatterTextEdit { reason } => self.remedy().apply(blocks::transform_block(reason)),
+            MarkdownError::FrontmatterTextEdit { reason, .. } => self.remedy().apply(blocks::transform_block(reason)),
             MarkdownError::FileLoad(source) => blocks::file_load_block(source),
             MarkdownError::UrlFetch(source) => blocks::url_fetch_block(source),
             MarkdownError::ThemeLoad(message) => blocks::theme_load_block(message),

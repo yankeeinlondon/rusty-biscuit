@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -21,15 +21,15 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "key `setup` has been removed",
+        "reason": "removed_key",
         "property": "/setup",
         "via": "frontmatter",
         "schema_path": "/properties/setup",
-        "certain": true,
-        "hint": "use a preceding `side_effect:` task"
+        "replacement": "use a preceding `side_effect:` task",
+        "certain": true
       },
       "title": "Removed Parameter: /setup",
-      "message": "key \\`setup\\` has been removed\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+      "message": "`/setup` has been removed from this schema. Remove it from the document.\n\nThe schema says to use instead: use a preceding \\`side_effect:\\` task\n\nThe value comes from the document's frontmatter."
     }
   ],
   "counts": {

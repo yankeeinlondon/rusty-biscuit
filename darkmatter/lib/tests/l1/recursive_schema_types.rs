@@ -526,7 +526,7 @@ fn a_function_reached_only_through_a_definition_fails_at_the_use_site() {
     );
     let error = resolve_inline(dir.path(), "root: node@./types.yaml\n").expect_err("function type");
     assert!(
-        matches!(&error, SchemaError::Convert { property, message } if property == "root.f" && message.contains("function")),
+        matches!(&error, SchemaError::Convert { property, message, .. } if property == "root.f" && message.contains("function")),
         "{error:?}"
     );
 }

@@ -862,18 +862,22 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Empty Document Body (body/empty)                                02:34:00 -07:00
-┃ The operation requires nonempty body text.
+┃ The body is empty, so there is nothing to render or send.
 ┃
-┃ Add the body text this operation needs.
+┃ Every block was left out because its condition was false:
 ┃
-┃ doc.md:3
+┃ - `env == "prod"` at line 3
+┃
+┃ Supply values that make a condition true, or add text outside the conditional blocks.
+┃
+┃ prompt.md:3
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Document Body (body/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The operation requires nonempty body text.</p><p>Add the body text this operation needs.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The body is empty, so there is nothing to render or send.</p><p>Every block was left out because its condition was false:</p><ul><li><code>env == "prod"</code> at line 3</li></ul><p>Supply values that make a condition true, or add text outside the conditional blocks.</p><p>prompt.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -889,16 +893,24 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "prompt.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation requires nonempty body text."
+    "reason": "excluded_blocks",
+    "blocks": [
+      {
+        "line": 3,
+        "authored_column": 1,
+        "condition": "env == \"prod\""
+      }
+    ],
+    "certain": true
   },
   "title": "Empty Document Body",
-  "message": "The operation requires nonempty body text.\n\nAdd the body text this operation needs."
+  "message": "The body is empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `env == \"prod\"` at line 3\n\nSupply values that make a condition true, or add text outside the conditional blocks."
 }
 ````
 
@@ -916,16 +928,24 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "prompt.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation requires nonempty body text."
+      "reason": "excluded_blocks",
+      "blocks": [
+        {
+          "line": 3,
+          "authored_column": 1,
+          "condition": "env == \"prod\""
+        }
+      ],
+      "certain": true
     },
     "title": "Empty Document Body",
-    "message": "The operation requires nonempty body text.\n\nAdd the body text this operation needs."
+    "message": "The body is empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `env == \"prod\"` at line 3\n\nSupply values that make a condition true, or add text outside the conditional blocks."
   }
 }
 ````
@@ -1067,19 +1087,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Code Block (code-block/unknown)                         02:34:00 -07:00
-┃ Code Block failed its unknown check.
+■ Error: Unknown Code Block Language: rsut (code-block/unknown)          02:34:00 -07:00
+┃ `rsut` is not a language the highlighter knows, so this code block is shown without
+┃ highlighting. Correct the language after the opening fence, or write `text` for a
+┃ block with no language.
 ┃
-┃ Choose a language supported by this renderer.
+┃ Did you mean:
 ┃
-┃ doc.md:3
+┃ - `rust`
+┃
+┃ guide.md:14
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Code Block (code-block/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Code Block failed its unknown check.</p><p>Choose a language supported by this renderer.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Code Block Language: rsut (code-block/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>rsut</code> is not a language the highlighter knows, so this code block is shown without highlighting. Correct the language after the opening fence, or write <code>text</code> for a block with no language.</p><p>Did you mean:</p><ul><li><code>rust</code></li></ul><p>guide.md:14</p></blockquote></div>
 ````
 
 ### JSON
@@ -1095,16 +1119,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 14
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Code Block failed its unknown check."
+    "reason": "unknown_language",
+    "name": "rsut",
+    "suggestions": [
+      "rust"
+    ],
+    "certain": false
   },
-  "title": "Unknown Code Block",
-  "message": "Code Block failed its unknown check.\n\nChoose a language supported by this renderer."
+  "title": "Unknown Code Block Language: rsut",
+  "message": "`rsut` is not a language the highlighter knows, so this code block is shown without highlighting. Correct the language after the opening fence, or write `text` for a block with no language.\n\nDid you mean:\n\n- `rust`"
 }
 ````
 
@@ -1122,16 +1151,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 14
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Code Block failed its unknown check."
+      "reason": "unknown_language",
+      "name": "rsut",
+      "suggestions": [
+        "rust"
+      ],
+      "certain": false
     },
-    "title": "Unknown Code Block",
-    "message": "Code Block failed its unknown check.\n\nChoose a language supported by this renderer."
+    "title": "Unknown Code Block Language: rsut",
+    "message": "`rsut` is not a language the highlighter knows, so this code block is shown without highlighting. Correct the language after the opening fence, or write `text` for a block with no language.\n\nDid you mean:\n\n- `rust`"
   }
 }
 ````
@@ -1141,19 +1175,22 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Collection (collection/invalid-type)             02:34:00 -07:00
-┃ Collection failed its invalid-type check.
+■ Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type)
+  02:34:00 -07:00
+┃ A collection callback destructures its items with a pattern that the items cannot
+┃ satisfy. Use a plain parameter name, or destructure only fields that every item
+┃ declares.
 ┃
-┃ Check the collection source and the type declared for each item.
+┃ The collection check reported: the entry `string` declares no field `title`
 ┃
-┃ doc.md:3
+┃ doc.md:6
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Collection (collection/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Collection failed its invalid-type check.</p><p>Check the collection source and the type declared for each item.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.</p><p>The collection check reported: the entry `string` declares no field `title`</p><p>doc.md:6</p></blockquote></div>
 ````
 
 ### JSON
@@ -1170,15 +1207,17 @@ The `err` view is the classified record shared by public handlers and machine re
   "disposition": "correctable",
   "location": {
     "file": "doc.md",
-    "line": 3
+    "line": 6
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Collection failed its invalid-type check."
+    "reason": "pattern_mismatch",
+    "description": "the entry `string` declares no field `title`",
+    "certain": true
   },
-  "title": "Wrong Type for Collection",
-  "message": "Collection failed its invalid-type check.\n\nCheck the collection source and the type declared for each item."
+  "title": "Collection Pattern Does Not Fit Its Items",
+  "message": "A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.\n\nThe collection check reported: the entry \\`string\\` declares no field \\`title\\`"
 }
 ````
 
@@ -1197,15 +1236,17 @@ The `err` view is the classified record shared by public handlers and machine re
     "disposition": "correctable",
     "location": {
       "file": "doc.md",
-      "line": 3
+      "line": 6
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Collection failed its invalid-type check."
+      "reason": "pattern_mismatch",
+      "description": "the entry `string` declares no field `title`",
+      "certain": true
     },
-    "title": "Wrong Type for Collection",
-    "message": "Collection failed its invalid-type check.\n\nCheck the collection source and the type declared for each item."
+    "title": "Collection Pattern Does Not Fit Its Items",
+    "message": "A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.\n\nThe collection check reported: the entry \\`string\\` declares no field \\`title\\`"
   }
 }
 ````
@@ -1215,19 +1256,21 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Noniterable Collection (collection/not-iterable)                02:34:00 -07:00
-┃ Collection failed its not-iterable check.
+■ Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable)
+  02:34:00 -07:00
+┃ The `::map` source `fm.title` is not a list or an object, so there is nothing to
+┃ iterate. Point the directive at a list or object value, or convert the value first.
 ┃
-┃ Check the collection source and the type declared for each item.
+┃ The collection check reported: `fm.title` is a string, not a list or object
 ┃
-┃ doc.md:3
+┃ doc.md:6
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Noniterable Collection (collection/not-iterable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Collection failed its not-iterable check.</p><p>Check the collection source and the type declared for each item.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>::map</code> source <code>fm.title</code> is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.</p><p>The collection check reported: `fm.title` is a string, not a list or object</p><p>doc.md:6</p></blockquote></div>
 ````
 
 ### JSON
@@ -1244,15 +1287,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "disposition": "correctable",
   "location": {
     "file": "doc.md",
-    "line": 3
+    "line": 6
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Collection failed its not-iterable check."
+    "reason": "invalid_source",
+    "directive": "map",
+    "reference": "fm.title",
+    "description": "`fm.title` is a string, not a list or object",
+    "certain": true
   },
-  "title": "Noniterable Collection",
-  "message": "Collection failed its not-iterable check.\n\nCheck the collection source and the type declared for each item."
+  "title": "Collection Source Cannot Be Iterated: fm.title",
+  "message": "The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.\n\nThe collection check reported: \\`fm.title\\` is a string, not a list or object"
 }
 ````
 
@@ -1271,15 +1318,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "disposition": "correctable",
     "location": {
       "file": "doc.md",
-      "line": 3
+      "line": 6
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Collection failed its not-iterable check."
+      "reason": "invalid_source",
+      "directive": "map",
+      "reference": "fm.title",
+      "description": "`fm.title` is a string, not a list or object",
+      "certain": true
     },
-    "title": "Noniterable Collection",
-    "message": "Collection failed its not-iterable check.\n\nCheck the collection source and the type declared for each item."
+    "title": "Collection Source Cannot Be Iterated: fm.title",
+    "message": "The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.\n\nThe collection check reported: \\`fm.title\\` is a string, not a list or object"
   }
 }
 ````
@@ -1289,19 +1340,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: Untyped Collection (collection/untyped-source)                02:34:00 -07:00
-┃ Collection failed its untyped-source check.
+■ Warning: Untyped Collection Source: fm.items (collection/untyped-source)
+  02:34:00 -07:00
+┃ The `::map` source `fm.items` has no declared iterable type, so its items cannot be
+┃ checked before the document runs. Declare the source in the document's `$schema` as a
+┃ list (for example `items: string[]`) or an object.
 ┃
-┃ Check the collection source and the type declared for each item.
-┃
-┃ doc.md:3
+┃ doc.md:6
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Untyped Collection (collection/untyped-source) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>Collection failed its untyped-source check.</p><p>Check the collection source and the type declared for each item.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Untyped Collection Source: fm.items (collection/untyped-source) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The <code>::map</code> source <code>fm.items</code> has no declared iterable type, so its items cannot be checked before the document runs. Declare the source in the document's <code>$schema</code> as a list (for example <code>items: string[]</code>) or an object.</p><p>doc.md:6</p></blockquote></div>
 ````
 
 ### JSON
@@ -1318,15 +1370,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "disposition": "correctable",
   "location": {
     "file": "doc.md",
-    "line": 3
+    "line": 6
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Collection failed its untyped-source check."
+    "reason": "untyped_source",
+    "directive": "map",
+    "reference": "fm.items",
+    "certain": true
   },
-  "title": "Untyped Collection",
-  "message": "Collection failed its untyped-source check.\n\nCheck the collection source and the type declared for each item."
+  "title": "Untyped Collection Source: fm.items",
+  "message": "The `::map` source `fm.items` has no declared iterable type, so its items cannot be checked before the document runs. Declare the source in the document's `$schema` as a list (for example `items: string[]`) or an object."
 }
 ````
 
@@ -1345,15 +1400,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "disposition": "correctable",
     "location": {
       "file": "doc.md",
-      "line": 3
+      "line": 6
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Collection failed its untyped-source check."
+      "reason": "untyped_source",
+      "directive": "map",
+      "reference": "fm.items",
+      "certain": true
     },
-    "title": "Untyped Collection",
-    "message": "Collection failed its untyped-source check.\n\nCheck the collection source and the type declared for each item."
+    "title": "Untyped Collection Source: fm.items",
+    "message": "The `::map` source `fm.items` has no declared iterable type, so its items cannot be checked before the document runs. Declare the source in the document's `$schema` as a list (for example `items: string[]`) or an object."
   }
 }
 ````
@@ -1629,18 +1687,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````text
 ■ Warning: Undefined Condition Variable: enablde (condition/undefined-untyped)
   02:34:00 -07:00
-┃ While checking a condition, Darkmatter found a variable with no value at run time and
-┃ no type in the document's schema.
+┃ A condition reads `enablde`, which has no value at run time and no type in the
+┃ document's `$schema`. Did you mean `enabled`?
 ┃
-┃ Check the spelling or try enabled. If an absent value is intended, declare the
-┃ variable as optional in the schema and handle the absent case in the condition.
+┃ Check the spelling. If an absent value is intended, declare the variable as optional
+┃ in the `$schema` and handle the absent case in the condition.
+┃
+┃ doc.md:5
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Condition Variable: enablde (condition/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While checking a condition, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><p>Check the spelling or try enabled. If an absent value is intended, declare the variable as optional in the schema and handle the absent case in the condition.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A condition reads <code>enablde</code>, which has no value at run time and no type in the document's <code>$schema</code>. Did you mean `enabled`?</p><p>Check the spelling. If an absent value is intended, declare the variable as optional in the <code>$schema</code> and handle the absent case in the condition.</p><p>doc.md:5</p></blockquote></div>
 ````
 
 ### JSON
@@ -1655,14 +1715,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 5
+  },
   "trail": [],
   "related": [],
   "detail": {
     "name": "enablde",
-    "suggestion": "enabled"
+    "suggestion": "enabled",
+    "site": "condition",
+    "certain": false
   },
   "title": "Undefined Condition Variable: enablde",
-  "message": "While checking a condition, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\nCheck the spelling or try enabled.\nIf an absent value is intended, declare the variable as optional in the\nschema and handle the absent case in the condition."
+  "message": "A condition reads `enablde`, which has no value at run time and no type in the document's `$schema`. Did you mean \\`enabled\\`?\n\nCheck the spelling. If an absent value is intended, declare the variable as optional in the `$schema` and handle the absent case in the condition."
 }
 ````
 
@@ -1679,14 +1745,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 5
+    },
     "trail": [],
     "related": [],
     "detail": {
       "name": "enablde",
-      "suggestion": "enabled"
+      "suggestion": "enabled",
+      "site": "condition",
+      "certain": false
     },
     "title": "Undefined Condition Variable: enablde",
-    "message": "While checking a condition, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\nCheck the spelling or try enabled.\nIf an absent value is intended, declare the variable as optional in the\nschema and handle the absent case in the condition."
+    "message": "A condition reads `enablde`, which has no value at run time and no type in the document's `$schema`. Did you mean \\`enabled\\`?\n\nCheck the spelling. If an absent value is intended, declare the variable as optional in the `$schema` and handle the absent case in the condition."
   }
 }
 ````
@@ -1697,18 +1769,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Invalid Configuration Value (config/invalid-value)              02:34:00 -07:00
-┃ A configuration setting was refused.
-┃
-┃ The operation reported this problem.
-┃
-┃ Correct the indicated setting in its configuration file.
+┃ The pattern `/etc/passwd` is an absolute path; a repository configuration may only
+┃ name files relative to the repository. Correct the pattern, or move it to the user
+┃ configuration.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Configuration Value (config/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A configuration setting was refused.</p><p>The operation reported this problem.</p><p>Correct the indicated setting in its configuration file.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The pattern <code>/etc/passwd</code> is an absolute path; a repository configuration may only name files relative to the repository. Correct the pattern, or move it to the user configuration.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1726,10 +1796,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "absolute_pattern",
+    "revision": "repository_worktree",
+    "property": "/permissions/file-read/0",
+    "value": "/etc/passwd",
+    "certain": true
   },
   "title": "Invalid Configuration Value",
-  "message": "A configuration setting was refused.\n\nThe operation reported this problem.\n\nCorrect the indicated setting in its configuration file."
+  "message": "The pattern `/etc/passwd` is an absolute path; a repository configuration may only name files relative to the repository. Correct the pattern, or move it to the user configuration."
 }
 ````
 
@@ -1749,10 +1823,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "absolute_pattern",
+      "revision": "repository_worktree",
+      "property": "/permissions/file-read/0",
+      "value": "/etc/passwd",
+      "certain": true
     },
     "title": "Invalid Configuration Value",
-    "message": "A configuration setting was refused.\n\nThe operation reported this problem.\n\nCorrect the indicated setting in its configuration file."
+    "message": "The pattern `/etc/passwd` is an absolute path; a repository configuration may only name files relative to the repository. Correct the pattern, or move it to the user configuration."
   }
 }
 ````
@@ -1762,19 +1840,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Configuration (config/malformed)                      02:34:00 -07:00
-┃ The configuration could not be parsed or admitted.
-┃
-┃ The operation reported this problem.
-┃
-┃ Correct the configuration syntax or declaration before retrying.
+■ Error: Configuration Cannot Be Parsed (config/malformed)               02:34:00 -07:00
+┃ The configuration file is not valid YAML. The YAML parser reported: `did not find
+┃ expected node content at line 1 column 14`. Fix the file so it is one YAML mapping.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Configuration (config/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The configuration could not be parsed or admitted.</p><p>The operation reported this problem.</p><p>Correct the configuration syntax or declaration before retrying.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Configuration Cannot Be Parsed (config/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The configuration file is not valid YAML. The YAML parser reported: `did not find expected node content at line 1 column 14`. Fix the file so it is one YAML mapping.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1792,10 +1867,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "yaml_syntax",
+    "revision": "user",
+    "parser_message": "did not find expected node content at line 1 column 14",
+    "certain": true
   },
-  "title": "Malformed Configuration",
-  "message": "The configuration could not be parsed or admitted.\n\nThe operation reported this problem.\n\nCorrect the configuration syntax or declaration before retrying."
+  "title": "Configuration Cannot Be Parsed",
+  "message": "The configuration file is not valid YAML. The YAML parser reported: \\`did not find expected node content at line 1 column 14\\`. Fix the file so it is one YAML mapping."
 }
 ````
 
@@ -1815,10 +1893,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "yaml_syntax",
+      "revision": "user",
+      "parser_message": "did not find expected node content at line 1 column 14",
+      "certain": true
     },
-    "title": "Malformed Configuration",
-    "message": "The configuration could not be parsed or admitted.\n\nThe operation reported this problem.\n\nCorrect the configuration syntax or declaration before retrying."
+    "title": "Configuration Cannot Be Parsed",
+    "message": "The configuration file is not valid YAML. The YAML parser reported: \\`did not find expected node content at line 1 column 14\\`. Fix the file so it is one YAML mapping."
   }
 }
 ````
@@ -1828,19 +1909,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Configuration Reference (config/malformed-path)       02:34:00 -07:00
-┃ A configuration file reference is malformed.
-┃
-┃ The operation reported this problem.
-┃
-┃ Correct the reference relative to the file that declares it.
+■ Error: Malformed Permissions Reference (config/malformed-path)         02:34:00 -07:00
+┃ `https://example.com/policy.yaml` is a URL, but the `permissions` block must be a
+┃ local file. Copy the block into a local file and reference that file.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Configuration Reference (config/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A configuration file reference is malformed.</p><p>The operation reported this problem.</p><p>Correct the reference relative to the file that declares it.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Permissions Reference (config/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>https://example.com/policy.yaml</code> is a URL, but the <code>permissions</code> block must be a local file. Copy the block into a local file and reference that file.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1858,10 +1936,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "remote_reference",
+    "revision": "repository_worktree",
+    "property": "/permissions",
+    "value": "https://example.com/policy.yaml",
+    "certain": true
   },
-  "title": "Malformed Configuration Reference",
-  "message": "A configuration file reference is malformed.\n\nThe operation reported this problem.\n\nCorrect the reference relative to the file that declares it."
+  "title": "Malformed Permissions Reference",
+  "message": "`https://example.com/policy.yaml` is a URL, but the `permissions` block must be a local file. Copy the block into a local file and reference that file."
 }
 ````
 
@@ -1881,10 +1963,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "remote_reference",
+      "revision": "repository_worktree",
+      "property": "/permissions",
+      "value": "https://example.com/policy.yaml",
+      "certain": true
     },
-    "title": "Malformed Configuration Reference",
-    "message": "A configuration file reference is malformed.\n\nThe operation reported this problem.\n\nCorrect the reference relative to the file that declares it."
+    "title": "Malformed Permissions Reference",
+    "message": "`https://example.com/policy.yaml` is a URL, but the `permissions` block must be a local file. Copy the block into a local file and reference that file."
   }
 }
 ````
@@ -1894,19 +1980,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Configuration File Is Missing (config/missing-file)             02:34:00 -07:00
-┃ A referenced configuration file could not be found.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check the reference and make sure the intended configuration file exists.
+■ Error: Permissions Reference Names a Missing File (config/missing-file)
+  02:34:00 -07:00
+┃ The `permissions` reference `./policy.yaml` names `/home/dev/policy.yaml`, which does
+┃ not exist. Create that file with a `permissions` mapping, or point `permissions` at
+┃ another file, or run `md init --inline` to write the block back inline.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Configuration File Is Missing (config/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A referenced configuration file could not be found.</p><p>The operation reported this problem.</p><p>Check the reference and make sure the intended configuration file exists.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Permissions Reference Names a Missing File (config/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>permissions</code> reference <code>./policy.yaml</code> names <code>/home/dev/policy.yaml</code>, which does not exist. Create that file with a <code>permissions</code> mapping, or point <code>permissions</code> at another file, or run `md init --inline` to write the block back inline.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1924,10 +2009,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "target_missing",
+    "revision": "user",
+    "property": "/permissions",
+    "reference": "./policy.yaml",
+    "target": "/home/dev/policy.yaml",
+    "certain": true
   },
-  "title": "Configuration File Is Missing",
-  "message": "A referenced configuration file could not be found.\n\nThe operation reported this problem.\n\nCheck the reference and make sure the intended configuration file exists."
+  "title": "Permissions Reference Names a Missing File",
+  "message": "The `permissions` reference `./policy.yaml` names `/home/dev/policy.yaml`, which does not exist. Create that file with a `permissions` mapping, or point `permissions` at another file, or run \\`md init --inline\\` to write the block back inline."
 }
 ````
 
@@ -1947,10 +2037,15 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "target_missing",
+      "revision": "user",
+      "property": "/permissions",
+      "reference": "./policy.yaml",
+      "target": "/home/dev/policy.yaml",
+      "certain": true
     },
-    "title": "Configuration File Is Missing",
-    "message": "A referenced configuration file could not be found.\n\nThe operation reported this problem.\n\nCheck the reference and make sure the intended configuration file exists."
+    "title": "Permissions Reference Names a Missing File",
+    "message": "The `permissions` reference `./policy.yaml` names `/home/dev/policy.yaml`, which does not exist. Create that file with a `permissions` mapping, or point `permissions` at another file, or run \\`md init --inline\\` to write the block back inline."
   }
 }
 ````
@@ -1960,19 +2055,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Ambiguous Data Source (data/ambiguous)                          02:34:00 -07:00
-┃ Data Source failed its ambiguous check.
+■ Error: Contract Cannot Describe Table Rows: { name: string }[] | string[][]
+  (data/ambiguous)
+  02:34:00 -07:00
+┃ CSV and TSV data is read as rows, and the contract `{ name: string }[] | string[][]`
+┃ must say whether each row is an object (named columns) or a list (columns by
+┃ position).
 ┃
-┃ Check the data reference, format options, and declared contract at the call site.
+┃ Its arm `{ name: string }[]` reads rows as objects, but `string[][]` reads them as
+┃ lists. Keep arms of one row shape.
 ┃
-┃ doc.md:3
+┃ report.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Data Source (data/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Data Source failed its ambiguous check.</p><p>Check the data reference, format options, and declared contract at the call site.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Contract Cannot Describe Table Rows: { name: string }[] | string[][] (data/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>CSV and TSV data is read as rows, and the contract <code>{ name: string }[] | string[][]</code> must say whether each row is an object (named columns) or a list (columns by position).</p><p>Its arm <code>{ name: string }[]</code> reads rows as objects, but <code>string[][]</code> reads them as lists. Keep arms of one row shape.</p><p>report.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -1988,16 +2088,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "report.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Data Source failed its ambiguous check."
+    "reason": "mixed_rows",
+    "contract": "{ name: string }[] | string[][]",
+    "object_arm": "{ name: string }[]",
+    "list_arm": "string[][]",
+    "certain": true
   },
-  "title": "Ambiguous Data Source",
-  "message": "Data Source failed its ambiguous check.\n\nCheck the data reference, format options, and declared contract at the call site."
+  "title": "Contract Cannot Describe Table Rows: { name: string }[] | string[][]",
+  "message": "CSV and TSV data is read as rows, and the contract `{ name: string }[] | string[][]` must say whether each row is an object (named columns) or a list (columns by position).\n\nIts arm `{ name: string }[]` reads rows as objects, but `string[][]` reads them as lists. Keep arms of one row shape."
 }
 ````
 
@@ -2015,16 +2119,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "report.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Data Source failed its ambiguous check."
+      "reason": "mixed_rows",
+      "contract": "{ name: string }[] | string[][]",
+      "object_arm": "{ name: string }[]",
+      "list_arm": "string[][]",
+      "certain": true
     },
-    "title": "Ambiguous Data Source",
-    "message": "Data Source failed its ambiguous check.\n\nCheck the data reference, format options, and declared contract at the call site."
+    "title": "Contract Cannot Describe Table Rows: { name: string }[] | string[][]",
+    "message": "CSV and TSV data is read as rows, and the contract `{ name: string }[] | string[][]` must say whether each row is an object (named columns) or a list (columns by position).\n\nIts arm `{ name: string }[]` reads rows as objects, but `string[][]` reads them as lists. Keep arms of one row shape."
   }
 }
 ````
@@ -2034,19 +2142,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Option for Data Source (data/invalid-option)            02:34:00 -07:00
-┃ Data Source failed its invalid-option check.
+■ Error: Invalid load_data Option: delimiter (data/invalid-option)       02:34:00 -07:00
+┃ The `delimiter` option applies only to CSV and TSV data, but this call reads json.
+┃ Remove the option, or select `format: "csv"` or `format: "tsv"`.
 ┃
-┃ Check the data reference, format options, and declared contract at the call site.
+┃ The call was checked before `load_data()` ran.
 ┃
-┃ doc.md:3
+┃ report.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Option for Data Source (data/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Data Source failed its invalid-option check.</p><p>Check the data reference, format options, and declared contract at the call site.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid load_data Option: delimiter (data/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>delimiter</code> option applies only to CSV and TSV data, but this call reads json. Remove the option, or select <code>format: "csv"</code> or <code>format: "tsv"</code>.</p><p>The call was checked before <code>load_data()</code> ran.</p><p>report.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -2062,16 +2171,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "report.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Data Source failed its invalid-option check."
+    "reason": "not_tabular",
+    "option": "delimiter",
+    "name": "load_data",
+    "format": "json",
+    "certain": true
   },
-  "title": "Invalid Option for Data Source",
-  "message": "Data Source failed its invalid-option check.\n\nCheck the data reference, format options, and declared contract at the call site."
+  "title": "Invalid load_data Option: delimiter",
+  "message": "The `delimiter` option applies only to CSV and TSV data, but this call reads json. Remove the option, or select `format: \"csv\"` or `format: \"tsv\"`.\n\nThe call was checked before `load_data()` ran."
 }
 ````
 
@@ -2089,16 +2202,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "report.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Data Source failed its invalid-option check."
+      "reason": "not_tabular",
+      "option": "delimiter",
+      "name": "load_data",
+      "format": "json",
+      "certain": true
     },
-    "title": "Invalid Option for Data Source",
-    "message": "Data Source failed its invalid-option check.\n\nCheck the data reference, format options, and declared contract at the call site."
+    "title": "Invalid load_data Option: delimiter",
+    "message": "The `delimiter` option applies only to CSV and TSV data, but this call reads json. Remove the option, or select `format: \"csv\"` or `format: \"tsv\"`.\n\nThe call was checked before `load_data()` ran."
   }
 }
 ````
@@ -2108,19 +2225,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Data Source (data/invalid-type)                  02:34:00 -07:00
-┃ Data Source failed its invalid-type check.
+■ Error: Data Does Not Match Its Contract: { name: string, age: number }[]
+  (data/invalid-type)
+  02:34:00 -07:00
+┃ `data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the
+┃ contract expects number at /1/age, and the data holds string (line 5 of the file).
+┃ Correct the data, or the contract, so they agree.
 ┃
-┃ Check the data reference, format options, and declared contract at the call site.
+┃ The file was read as yaml.
 ┃
-┃ doc.md:3
+┃ report.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Data Source (data/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Data Source failed its invalid-type check.</p><p>Check the data reference, format options, and declared contract at the call site.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Data Does Not Match Its Contract: { name: string, age: number }[] (data/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>data/people.yaml</code> does not match its contract <code>{ name: string, age: number }[]</code>: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.</p><p>The file was read as yaml.</p><p>report.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -2136,16 +2257,28 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "report.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Data Source failed its invalid-type check."
+    "reason": "contract_mismatch",
+    "contract": "{ name: string, age: number }[]",
+    "file": "data/people.yaml",
+    "format": "yaml",
+    "expected_type": "number",
+    "actual_type": "string",
+    "certain": true,
+    "data_location": {
+      "file": "data/people.yaml",
+      "pointer": "/1/age",
+      "line": 5,
+      "column": 8
+    }
   },
-  "title": "Wrong Type for Data Source",
-  "message": "Data Source failed its invalid-type check.\n\nCheck the data reference, format options, and declared contract at the call site."
+  "title": "Data Does Not Match Its Contract: { name: string, age: number }[]",
+  "message": "`data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.\n\nThe file was read as yaml."
 }
 ````
 
@@ -2163,16 +2296,28 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "report.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Data Source failed its invalid-type check."
+      "reason": "contract_mismatch",
+      "contract": "{ name: string, age: number }[]",
+      "file": "data/people.yaml",
+      "format": "yaml",
+      "expected_type": "number",
+      "actual_type": "string",
+      "certain": true,
+      "data_location": {
+        "file": "data/people.yaml",
+        "pointer": "/1/age",
+        "line": 5,
+        "column": 8
+      }
     },
-    "title": "Wrong Type for Data Source",
-    "message": "Data Source failed its invalid-type check.\n\nCheck the data reference, format options, and declared contract at the call site."
+    "title": "Data Does Not Match Its Contract: { name: string, age: number }[]",
+    "message": "`data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.\n\nThe file was read as yaml."
   }
 }
 ````
@@ -2182,19 +2327,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Data Source (data/malformed)                          02:34:00 -07:00
-┃ Data Source failed its malformed check.
+■ Error: Malformed Data File: data/people.json (data/malformed)          02:34:00 -07:00
+┃ `load_data()` read `data/people.json` as json, and the file is not valid json.
+┃ Correct the file at the place the parser names, or read it with the `format` option
+┃ that matches its contents.
 ┃
-┃ Check the data reference, format options, and declared contract at the call site.
+┃ The json parser reported: ``expected `,` or `}` at line 3 column 5``
 ┃
-┃ doc.md:3
+┃ The parser stopped at line 3 of the data file.
+┃
+┃ report.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Data Source (data/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Data Source failed its malformed check.</p><p>Check the data reference, format options, and declared contract at the call site.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Data File: data/people.json (data/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> read <code>data/people.json</code> as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the <code>format</code> option that matches its contents.</p><p>The json parser reported: <code>expected `,` or `}` at line 3 column 5</code></p><p>The parser stopped at line 3 of the data file.</p><p>report.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -2210,16 +2359,25 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "report.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Data Source failed its malformed check."
+    "reason": "syntax",
+    "file": "data/people.json",
+    "format": "json",
+    "parser_error": "expected `,` or `}` at line 3 column 5",
+    "certain": true,
+    "data_location": {
+      "file": "data/people.json",
+      "line": 3,
+      "column": 5
+    }
   },
-  "title": "Malformed Data Source",
-  "message": "Data Source failed its malformed check.\n\nCheck the data reference, format options, and declared contract at the call site."
+  "title": "Malformed Data File: data/people.json",
+  "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``\n\nThe parser stopped at line 3 of the data file."
 }
 ````
 
@@ -2237,16 +2395,25 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "report.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Data Source failed its malformed check."
+      "reason": "syntax",
+      "file": "data/people.json",
+      "format": "json",
+      "parser_error": "expected `,` or `}` at line 3 column 5",
+      "certain": true,
+      "data_location": {
+        "file": "data/people.json",
+        "line": 3,
+        "column": 5
+      }
     },
-    "title": "Malformed Data Source",
-    "message": "Data Source failed its malformed check.\n\nCheck the data reference, format options, and declared contract at the call site."
+    "title": "Malformed Data File: data/people.json",
+    "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``\n\nThe parser stopped at line 3 of the data file."
   }
 }
 ````
@@ -2256,19 +2423,21 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unavailable Data Source (data/not-allowed)                      02:34:00 -07:00
-┃ Data Source failed its not-allowed check.
+■ Error: Inline Contract Names a Local Type: Person (data/not-allowed)   02:34:00 -07:00
+┃ The contract `Person[]` names the type `Person` from this document, but an inline
+┃ `as` contract has no document of its own to declare types in. Import the type from a
+┃ file instead, such as `Person@./types.yaml`.
 ┃
-┃ Check the data reference, format options, and declared contract at the call site.
+┃ The call was checked before `load_data()` ran.
 ┃
-┃ doc.md:3
+┃ report.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unavailable Data Source (data/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Data Source failed its not-allowed check.</p><p>Check the data reference, format options, and declared contract at the call site.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Inline Contract Names a Local Type: Person (data/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The contract <code>Person[]</code> names the type <code>Person</code> from this document, but an inline <code>as</code> contract has no document of its own to declare types in. Import the type from a file instead, such as <code>Person@./types.yaml</code>.</p><p>The call was checked before <code>load_data()</code> ran.</p><p>report.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -2284,16 +2453,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "report.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Data Source failed its not-allowed check."
+    "reason": "this_import",
+    "contract": "Person[]",
+    "type_name": "Person",
+    "name": "load_data",
+    "certain": true
   },
-  "title": "Unavailable Data Source",
-  "message": "Data Source failed its not-allowed check.\n\nCheck the data reference, format options, and declared contract at the call site."
+  "title": "Inline Contract Names a Local Type: Person",
+  "message": "The contract `Person[]` names the type `Person` from this document, but an inline `as` contract has no document of its own to declare types in. Import the type from a file instead, such as `Person@./types.yaml`.\n\nThe call was checked before `load_data()` ran."
 }
 ````
 
@@ -2311,16 +2484,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "report.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Data Source failed its not-allowed check."
+      "reason": "this_import",
+      "contract": "Person[]",
+      "type_name": "Person",
+      "name": "load_data",
+      "certain": true
     },
-    "title": "Unavailable Data Source",
-    "message": "Data Source failed its not-allowed check.\n\nCheck the data reference, format options, and declared contract at the call site."
+    "title": "Inline Contract Names a Local Type: Person",
+    "message": "The contract `Person[]` names the type `Person` from this document, but an inline `as` contract has no document of its own to declare types in. Import the type from a file instead, such as `Person@./types.yaml`.\n\nThe call was checked before `load_data()` ran."
   }
 }
 ````
@@ -2330,19 +2507,21 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unsupported Data Source (data/unsupported)                      02:34:00 -07:00
-┃ Data Source failed its unsupported check.
+■ Error: Unsupported Data Format: .xlsx (data/unsupported)               02:34:00 -07:00
+┃ `load_data()` cannot tell how to read `data/people.xlsx`: its extension `.xlsx` names
+┃ no data format.
 ┃
-┃ Check the data reference, format options, and declared contract at the call site.
+┃ Read a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV file, or name its format with
+┃ the `format` option, such as `load_data("data/people.xlsx", null, {format: "csv"})`.
 ┃
-┃ doc.md:3
+┃ report.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unsupported Data Source (data/unsupported) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Data Source failed its unsupported check.</p><p>Check the data reference, format options, and declared contract at the call site.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unsupported Data Format: .xlsx (data/unsupported) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> cannot tell how to read <code>data/people.xlsx</code>: its extension <code>.xlsx</code> names no data format.</p><p>Read a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV file, or name its format with the <code>format</code> option, such as <code>load_data("data/people.xlsx", null, {format: "csv"})</code>.</p><p>report.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -2358,16 +2537,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "report.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Data Source failed its unsupported check."
+    "reason": "unsupported_format",
+    "file": "data/people.xlsx",
+    "extension": "xlsx",
+    "certain": true
   },
-  "title": "Unsupported Data Source",
-  "message": "Data Source failed its unsupported check.\n\nCheck the data reference, format options, and declared contract at the call site."
+  "title": "Unsupported Data Format: .xlsx",
+  "message": "`load_data()` cannot tell how to read `data/people.xlsx`: its extension `.xlsx` names no data format.\n\nRead a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV file, or name its format with the `format` option, such as `load_data(\"data/people.xlsx\", null, {format: \"csv\"})`."
 }
 ````
 
@@ -2385,16 +2567,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "report.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Data Source failed its unsupported check."
+      "reason": "unsupported_format",
+      "file": "data/people.xlsx",
+      "extension": "xlsx",
+      "certain": true
     },
-    "title": "Unsupported Data Source",
-    "message": "Data Source failed its unsupported check.\n\nCheck the data reference, format options, and declared contract at the call site."
+    "title": "Unsupported Data Format: .xlsx",
+    "message": "`load_data()` cannot tell how to read `data/people.xlsx`: its extension `.xlsx` names no data format.\n\nRead a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV file, or name its format with the `format` option, such as `load_data(\"data/people.xlsx\", null, {format: \"csv\"})`."
   }
 }
 ````
@@ -2404,20 +2589,17 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Option for Directive (directive/invalid-option)         02:34:00 -07:00
-┃ Directive failed its invalid-option check.
+■ Error: Invalid Directive Option: depth (directive/invalid-option)      02:34:00 -07:00
+┃ `deep` is not a depth. Write `depth` as a whole number of zero or more.
 ┃
-┃ Correct the directive at the indicated position and check its options and closing
-┃ marker.
-┃
-┃ doc.md:3
+┃ index.md:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Option for Directive (directive/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Directive failed its invalid-option check.</p><p>Correct the directive at the indicated position and check its options and closing marker.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Directive Option: depth (directive/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>deep</code> is not a depth. Write <code>depth</code> as a whole number of zero or more.</p><p>index.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -2433,16 +2615,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "index.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Directive failed its invalid-option check."
+    "reason": "invalid_depth",
+    "directive": "file-links",
+    "option": "depth",
+    "value": "deep",
+    "certain": true
   },
-  "title": "Invalid Option for Directive",
-  "message": "Directive failed its invalid-option check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+  "title": "Invalid Directive Option: depth",
+  "message": "`deep` is not a depth. Write `depth` as a whole number of zero or more."
 }
 ````
 
@@ -2460,16 +2646,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "index.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Directive failed its invalid-option check."
+      "reason": "invalid_depth",
+      "directive": "file-links",
+      "option": "depth",
+      "value": "deep",
+      "certain": true
     },
-    "title": "Invalid Option for Directive",
-    "message": "Directive failed its invalid-option check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+    "title": "Invalid Directive Option: depth",
+    "message": "`deep` is not a depth. Write `depth` as a whole number of zero or more."
   }
 }
 ````
@@ -2479,20 +2669,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Directive (directive/malformed)                       02:34:00 -07:00
-┃ Directive failed its malformed check.
+■ Error: Malformed Directive: ::toc-linking (directive/malformed)        02:34:00 -07:00
+┃ This ::toc-linking directive cannot be read as written. Correct its syntax at the
+┃ place the parser names; the directive's options are listed in its documentation.
 ┃
-┃ Correct the directive at the indicated position and check its options and closing
-┃ marker.
+┃ The parser reported: `` expected a file reference after `::toc-linking` ``
 ┃
-┃ doc.md:3
+┃ guide.md:9
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Directive (directive/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Directive failed its malformed check.</p><p>Correct the directive at the indicated position and check its options and closing marker.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Directive: ::toc-linking (directive/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.</p><p>The parser reported: <code>expected a file reference after `::toc-linking`</code></p><p>guide.md:9</p></blockquote></div>
 ````
 
 ### JSON
@@ -2508,16 +2698,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 9
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Directive failed its malformed check."
+    "reason": "parse_directive",
+    "directive": "toc-linking",
+    "parser_message": "expected a file reference after `::toc-linking`",
+    "certain": true
   },
-  "title": "Malformed Directive",
-  "message": "Directive failed its malformed check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+  "title": "Malformed Directive: ::toc-linking",
+  "message": "This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.\n\nThe parser reported: `` expected a file reference after `::toc-linking` ``"
 }
 ````
 
@@ -2535,16 +2728,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 9
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Directive failed its malformed check."
+      "reason": "parse_directive",
+      "directive": "toc-linking",
+      "parser_message": "expected a file reference after `::toc-linking`",
+      "certain": true
     },
-    "title": "Malformed Directive",
-    "message": "Directive failed its malformed check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+    "title": "Malformed Directive: ::toc-linking",
+    "message": "This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.\n\nThe parser reported: `` expected a file reference after `::toc-linking` ``"
   }
 }
 ````
@@ -2554,20 +2750,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unavailable Directive (directive/not-allowed)                   02:34:00 -07:00
-┃ Directive failed its not-allowed check.
+■ Error: Directive Not Allowed Here: ../../outside/*.md (directive/not-allowed)
+  02:34:00 -07:00
+┃ The glob reference `../../outside/*.md` climbs out of the file tree it is resolved
+┃ in, docs. A relative glob stays below its starting directory: point it at files
+┃ inside that tree, or start it from the repository root with `&`.
 ┃
-┃ Correct the directive at the indicated position and check its options and closing
-┃ marker.
-┃
-┃ doc.md:3
+┃ index.md:5
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unavailable Directive (directive/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Directive failed its not-allowed check.</p><p>Correct the directive at the indicated position and check its options and closing marker.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Directive Not Allowed Here: ../../outside/*.md (directive/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The glob reference <code>../../outside/*.md</code> climbs out of the file tree it is resolved in, docs. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with <code>&amp;</code>.</p><p>index.md:5</p></blockquote></div>
 ````
 
 ### JSON
@@ -2583,16 +2779,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "index.md",
+    "line": 5
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Directive failed its not-allowed check."
+    "reason": "relative_tree_escape",
+    "directive": "file-links",
+    "option": "glob",
+    "reference": "../../outside/*.md",
+    "base_dir": "docs",
+    "certain": true
   },
-  "title": "Unavailable Directive",
-  "message": "Directive failed its not-allowed check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+  "title": "Directive Not Allowed Here: ../../outside/*.md",
+  "message": "The glob reference `../../outside/*.md` climbs out of the file tree it is resolved in, docs. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with `&`."
 }
 ````
 
@@ -2610,16 +2811,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "index.md",
+      "line": 5
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Directive failed its not-allowed check."
+      "reason": "relative_tree_escape",
+      "directive": "file-links",
+      "option": "glob",
+      "reference": "../../outside/*.md",
+      "base_dir": "docs",
+      "certain": true
     },
-    "title": "Unavailable Directive",
-    "message": "Directive failed its not-allowed check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+    "title": "Directive Not Allowed Here: ../../outside/*.md",
+    "message": "The glob reference `../../outside/*.md` climbs out of the file tree it is resolved in, docs. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with `&`."
   }
 }
 ````
@@ -2629,20 +2835,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unclosed Directive (directive/unclosed)                         02:34:00 -07:00
-┃ Directive failed its unclosed check.
+■ Error: Unclosed Directive: ::block (directive/unclosed)                02:34:00 -07:00
+┃ The region opened by `::block when="draft"` is never closed, so the document ends
+┃ inside it. Add `::end-block` where the block should end.
 ┃
-┃ Correct the directive at the indicated position and check its options and closing
-┃ marker.
-┃
-┃ doc.md:3
+┃ guide.md:12
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unclosed Directive (directive/unclosed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Directive failed its unclosed check.</p><p>Correct the directive at the indicated position and check its options and closing marker.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unclosed Directive: ::block (directive/unclosed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The region opened by <code>::block when="draft"</code> is never closed, so the document ends inside it. Add <code>::end-block</code> where the block should end.</p><p>guide.md:12</p></blockquote></div>
 ````
 
 ### JSON
@@ -2658,16 +2862,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 12
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Directive failed its unclosed check."
+    "reason": "unterminated_block",
+    "directive": "block",
+    "opening": "::block when=\"draft\"",
+    "certain": true
   },
-  "title": "Unclosed Directive",
-  "message": "Directive failed its unclosed check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+  "title": "Unclosed Directive: ::block",
+  "message": "The region opened by `::block when=\"draft\"` is never closed, so the document ends inside it. Add `::end-block` where the block should end."
 }
 ````
 
@@ -2685,16 +2892,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 12
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Directive failed its unclosed check."
+      "reason": "unterminated_block",
+      "directive": "block",
+      "opening": "::block when=\"draft\"",
+      "certain": true
     },
-    "title": "Unclosed Directive",
-    "message": "Directive failed its unclosed check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+    "title": "Unclosed Directive: ::block",
+    "message": "The region opened by `::block when=\"draft\"` is never closed, so the document ends inside it. Add `::end-block` where the block should end."
   }
 }
 ````
@@ -2704,20 +2914,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Directive (directive/unknown)                           02:34:00 -07:00
-┃ Directive failed its unknown check.
+■ Error: Unknown Directive: ::fiel (directive/unknown)                   02:34:00 -07:00
+┃ `::fiel` is not a directive Darkmatter knows. Correct its spelling (such as `::file`,
+┃ `::code`, `::block`, or `::map`), or escape the line if it is meant as text.
 ┃
-┃ Correct the directive at the indicated position and check its options and closing
-┃ marker.
-┃
-┃ doc.md:3
+┃ guide.md:7
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Directive (directive/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Directive failed its unknown check.</p><p>Correct the directive at the indicated position and check its options and closing marker.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Directive: ::fiel (directive/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>::fiel</code> is not a directive Darkmatter knows. Correct its spelling (such as <code>::file</code>, <code>::code</code>, <code>::block</code>, or <code>::map</code>), or escape the line if it is meant as text.</p><p>guide.md:7</p></blockquote></div>
 ````
 
 ### JSON
@@ -2733,16 +2941,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 7
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Directive failed its unknown check."
+    "reason": "unknown_directive",
+    "name": "::fiel",
+    "certain": true
   },
-  "title": "Unknown Directive",
-  "message": "Directive failed its unknown check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+  "title": "Unknown Directive: ::fiel",
+  "message": "`::fiel` is not a directive Darkmatter knows. Correct its spelling (such as `::file`, `::code`, `::block`, or `::map`), or escape the line if it is meant as text."
 }
 ````
 
@@ -2760,16 +2970,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 7
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Directive failed its unknown check."
+      "reason": "unknown_directive",
+      "name": "::fiel",
+      "certain": true
     },
-    "title": "Unknown Directive",
-    "message": "Directive failed its unknown check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+    "title": "Unknown Directive: ::fiel",
+    "message": "`::fiel` is not a directive Darkmatter knows. Correct its spelling (such as `::file`, `::code`, `::block`, or `::map`), or escape the line if it is meant as text."
   }
 }
 ````
@@ -2779,20 +2991,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unexpected Close for Directive (directive/unopened)             02:34:00 -07:00
-┃ Directive failed its unopened check.
+■ Error: Closing Directive Without an Opener: ::end-block (directive/unopened)
+  02:34:00 -07:00
+┃ This `::end-block` closes no open region: every `::block` above it is already closed.
+┃ Remove it, or add the `::block when="…"` it was meant to close.
 ┃
-┃ Correct the directive at the indicated position and check its options and closing
-┃ marker.
-┃
-┃ doc.md:3
+┃ guide.md:18
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unexpected Close for Directive (directive/unopened) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Directive failed its unopened check.</p><p>Correct the directive at the indicated position and check its options and closing marker.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Closing Directive Without an Opener: ::end-block (directive/unopened) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This <code>::end-block</code> closes no open region: every <code>::block</code> above it is already closed. Remove it, or add the <code>::block when="…"</code> it was meant to close.</p><p>guide.md:18</p></blockquote></div>
 ````
 
 ### JSON
@@ -2808,16 +3019,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 18
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Directive failed its unopened check."
+    "reason": "unmatched_end",
+    "directive": "end-block",
+    "certain": true
   },
-  "title": "Unexpected Close for Directive",
-  "message": "Directive failed its unopened check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+  "title": "Closing Directive Without an Opener: ::end-block",
+  "message": "This `::end-block` closes no open region: every `::block` above it is already closed. Remove it, or add the `::block when=\"…\"` it was meant to close."
 }
 ````
 
@@ -2835,16 +3048,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 18
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Directive failed its unopened check."
+      "reason": "unmatched_end",
+      "directive": "end-block",
+      "certain": true
     },
-    "title": "Unexpected Close for Directive",
-    "message": "Directive failed its unopened check.\n\nCorrect the directive at the indicated position and check its options and closing marker."
+    "title": "Closing Directive Without an Opener: ::end-block",
+    "message": "This `::end-block` closes no open region: every `::block` above it is already closed. Remove it, or add the `::block when=\"…\"` it was meant to close."
   }
 }
 ````
@@ -2854,10 +3069,15 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Ambiguous Function Arguments (expression/arguments/ambiguous)   02:34:00 -07:00
-┃ Function Arguments failed its ambiguous check.
+■ Error: Ambiguous Function Call: pick (expression/arguments/ambiguous)  02:34:00 -07:00
+┃ More than one signature of `pick` accepts these arguments unchanged, so the call
+┃ cannot choose between them. Convert an argument to the exact type of the signature
+┃ you mean.
 ┃
-┃ Check the function name, argument types, and required arguments.
+┃ `pick` declares:
+┃
+┃ - `pick(a: string, b: string): string`
+┃ - `pick(a: string, b: string | number): string`
 ┃
 ┃ doc.md:3
 ````
@@ -2865,8 +3085,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Function Arguments (expression/arguments/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Function Arguments failed its ambiguous check.</p><p>Check the function name, argument types, and required arguments.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Function Call: pick (expression/arguments/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>More than one signature of <code>pick</code> accepts these arguments unchanged, so the call cannot choose between them. Convert an argument to the exact type of the signature you mean.</p><p><code>pick</code> declares:</p><ul><li><code>pick(a: string, b: string): string</code></li><li><code>pick(a: string, b: string | number): string</code></li></ul><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -2889,10 +3109,17 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Function Arguments failed its ambiguous check."
+    "reason": "ambiguous_overload",
+    "name": "pick",
+    "exact": true,
+    "signatures": [
+      "pick(a: string, b: string): string",
+      "pick(a: string, b: string | number): string"
+    ],
+    "certain": true
   },
-  "title": "Ambiguous Function Arguments",
-  "message": "Function Arguments failed its ambiguous check.\n\nCheck the function name, argument types, and required arguments."
+  "title": "Ambiguous Function Call: pick",
+  "message": "More than one signature of `pick` accepts these arguments unchanged, so the call cannot choose between them. Convert an argument to the exact type of the signature you mean.\n\n`pick` declares:\n\n- `pick(a: string, b: string): string`\n- `pick(a: string, b: string | number): string`"
 }
 ````
 
@@ -2917,10 +3144,17 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Function Arguments failed its ambiguous check."
+      "reason": "ambiguous_overload",
+      "name": "pick",
+      "exact": true,
+      "signatures": [
+        "pick(a: string, b: string): string",
+        "pick(a: string, b: string | number): string"
+      ],
+      "certain": true
     },
-    "title": "Ambiguous Function Arguments",
-    "message": "Function Arguments failed its ambiguous check.\n\nCheck the function name, argument types, and required arguments."
+    "title": "Ambiguous Function Call: pick",
+    "message": "More than one signature of `pick` accepts these arguments unchanged, so the call cannot choose between them. Convert an argument to the exact type of the signature you mean.\n\n`pick` declares:\n\n- `pick(a: string, b: string): string`\n- `pick(a: string, b: string | number): string`"
   }
 }
 ````
@@ -2930,11 +3164,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Function Arguments (expression/arguments/invalid-type)
-  02:34:00 -07:00
-┃ Function Arguments failed its invalid-type check.
+■ Error: Wrong Argument Type: min (expression/arguments/invalid-type)    02:34:00 -07:00
+┃ An argument of `min` has a type the function cannot accept, so the call can never
+┃ succeed. Convert the value, or pass one of the declared type.
 ┃
-┃ Check the function name, argument types, and required arguments.
+┃ - argument 1 (`values`) expects number[] but is string; the value does not convert
+┃   (in `min(values: number[]): number`)
+┃
+┃ `min` declares:
+┃
+┃ - `min(values: number[]): number`
 ┃
 ┃ doc.md:3
 ````
@@ -2942,8 +3181,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Function Arguments (expression/arguments/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Function Arguments failed its invalid-type check.</p><p>Check the function name, argument types, and required arguments.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Argument Type: min (expression/arguments/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>An argument of <code>min</code> has a type the function cannot accept, so the call can never succeed. Convert the value, or pass one of the declared type.</p><ul><li>argument 1 (`values`) expects number[] but is string; the value does not convert (in `min(values: number[]): number`)</li></ul><p><code>min</code> declares:</p><ul><li><code>min(values: number[]): number</code></li></ul><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -2966,10 +3205,25 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Function Arguments failed its invalid-type check."
+    "reason": "type",
+    "name": "min",
+    "signatures": [
+      "min(values: number[]): number"
+    ],
+    "arguments": [
+      {
+        "signature": "min(values: number[]): number",
+        "parameter": "values",
+        "position": 1,
+        "expected_type": "number[]",
+        "actual_type": "string",
+        "problem": "conversion"
+      }
+    ],
+    "certain": true
   },
-  "title": "Wrong Type for Function Arguments",
-  "message": "Function Arguments failed its invalid-type check.\n\nCheck the function name, argument types, and required arguments."
+  "title": "Wrong Argument Type: min",
+  "message": "An argument of `min` has a type the function cannot accept, so the call can never succeed. Convert the value, or pass one of the declared type.\n\n- argument 1 (\\`values\\`) expects number\\[\\] but is string; the value does not convert (in \\`min(values: number\\[\\]): number\\`)\n\n`min` declares:\n\n- `min(values: number[]): number`"
 }
 ````
 
@@ -2994,10 +3248,25 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Function Arguments failed its invalid-type check."
+      "reason": "type",
+      "name": "min",
+      "signatures": [
+        "min(values: number[]): number"
+      ],
+      "arguments": [
+        {
+          "signature": "min(values: number[]): number",
+          "parameter": "values",
+          "position": 1,
+          "expected_type": "number[]",
+          "actual_type": "string",
+          "problem": "conversion"
+        }
+      ],
+      "certain": true
     },
-    "title": "Wrong Type for Function Arguments",
-    "message": "Function Arguments failed its invalid-type check.\n\nCheck the function name, argument types, and required arguments."
+    "title": "Wrong Argument Type: min",
+    "message": "An argument of `min` has a type the function cannot accept, so the call can never succeed. Convert the value, or pass one of the declared type.\n\n- argument 1 (\\`values\\`) expects number\\[\\] but is string; the value does not convert (in \\`min(values: number\\[\\]): number\\`)\n\n`min` declares:\n\n- `min(values: number[]): number`"
   }
 }
 ````
@@ -3007,11 +3276,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Value for Function Arguments (expression/arguments/invalid-value)
+■ Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value)
   02:34:00 -07:00
-┃ Function Arguments failed its invalid-value check.
+┃ `pr_list` was called with a value outside what it accepts, so the document is
+┃ rejected. Correct the argument.
 ┃
-┃ Check the function name, argument types, and required arguments.
+┃ The reported rule: count must be at least 1
 ┃
 ┃ doc.md:3
 ````
@@ -3019,8 +3289,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Value for Function Arguments (expression/arguments/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Function Arguments failed its invalid-value check.</p><p>Check the function name, argument types, and required arguments.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>pr_list</code> was called with a value outside what it accepts, so the document is rejected. Correct the argument.</p><p>The reported rule: count must be at least 1</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3043,10 +3313,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Function Arguments failed its invalid-value check."
+    "reason": "contract_violation",
+    "name": "pr_list",
+    "description": "count must be at least 1",
+    "certain": true
   },
-  "title": "Invalid Value for Function Arguments",
-  "message": "Function Arguments failed its invalid-value check.\n\nCheck the function name, argument types, and required arguments."
+  "title": "Invalid Argument Value: pr_list",
+  "message": "`pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.\n\nThe reported rule: count must be at least 1"
 }
 ````
 
@@ -3071,10 +3344,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Function Arguments failed its invalid-value check."
+      "reason": "contract_violation",
+      "name": "pr_list",
+      "description": "count must be at least 1",
+      "certain": true
     },
-    "title": "Invalid Value for Function Arguments",
-    "message": "Function Arguments failed its invalid-value check.\n\nCheck the function name, argument types, and required arguments."
+    "title": "Invalid Argument Value: pr_list",
+    "message": "`pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.\n\nThe reported rule: count must be at least 1"
   }
 }
 ````
@@ -3084,10 +3360,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing Function Arguments (expression/arguments/missing)       02:34:00 -07:00
-┃ Function Arguments failed its missing check.
+■ Error: Missing Function Arguments: min (expression/arguments/missing)  02:34:00 -07:00
+┃ `min` was called with 0 arguments, fewer than any of its signatures takes. Supply the
+┃ missing arguments.
 ┃
-┃ Check the function name, argument types, and required arguments.
+┃ The fewest arguments any signature takes is 1.
+┃
+┃ `min` declares:
+┃
+┃ - `min(values: number[]): number`
+┃ - `min(a: number, b: number, ...rest: number[]): number`
 ┃
 ┃ doc.md:3
 ````
@@ -3095,8 +3377,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Function Arguments (expression/arguments/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Function Arguments failed its missing check.</p><p>Check the function name, argument types, and required arguments.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Function Arguments: min (expression/arguments/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>min</code> was called with 0 arguments, fewer than any of its signatures takes. Supply the missing arguments.</p><p>The fewest arguments any signature takes is 1.</p><p><code>min</code> declares:</p><ul><li><code>min(values: number[]): number</code></li><li><code>min(a: number, b: number, ...rest: number[]): number</code></li></ul><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3119,10 +3401,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Function Arguments failed its missing check."
+    "reason": "arity",
+    "name": "min",
+    "argument_count": 0,
+    "minimum": 1,
+    "signatures": [
+      "min(values: number[]): number",
+      "min(a: number, b: number, ...rest: number[]): number"
+    ],
+    "certain": true
   },
-  "title": "Missing Function Arguments",
-  "message": "Function Arguments failed its missing check.\n\nCheck the function name, argument types, and required arguments."
+  "title": "Missing Function Arguments: min",
+  "message": "`min` was called with 0 arguments, fewer than any of its signatures takes. Supply the missing arguments.\n\nThe fewest arguments any signature takes is 1.\n\n`min` declares:\n\n- `min(values: number[]): number`\n- `min(a: number, b: number, ...rest: number[]): number`"
 }
 ````
 
@@ -3147,10 +3437,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Function Arguments failed its missing check."
+      "reason": "arity",
+      "name": "min",
+      "argument_count": 0,
+      "minimum": 1,
+      "signatures": [
+        "min(values: number[]): number",
+        "min(a: number, b: number, ...rest: number[]): number"
+      ],
+      "certain": true
     },
-    "title": "Missing Function Arguments",
-    "message": "Function Arguments failed its missing check.\n\nCheck the function name, argument types, and required arguments."
+    "title": "Missing Function Arguments: min",
+    "message": "`min` was called with 0 arguments, fewer than any of its signatures takes. Supply the missing arguments.\n\nThe fewest arguments any signature takes is 1.\n\n`min` declares:\n\n- `min(values: number[]): number`\n- `min(a: number, b: number, ...rest: number[]): number`"
   }
 }
 ````
@@ -3160,10 +3458,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Too Many Function Arguments (expression/arguments/too-many)     02:34:00 -07:00
-┃ Function Arguments failed its too-many check.
+■ Error: Too Many Function Arguments: lower (expression/arguments/too-many)
+  02:34:00 -07:00
+┃ `lower` was called with 2 arguments, more than any of its signatures takes. Remove
+┃ the extra arguments.
 ┃
-┃ Check the function name, argument types, and required arguments.
+┃ The fewest arguments any signature takes is 1.
+┃
+┃ The most arguments any signature takes is 1.
+┃
+┃ `lower` declares:
+┃
+┃ - `lower(text: string): string`
 ┃
 ┃ doc.md:3
 ````
@@ -3171,8 +3477,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Too Many Function Arguments (expression/arguments/too-many) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Function Arguments failed its too-many check.</p><p>Check the function name, argument types, and required arguments.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Too Many Function Arguments: lower (expression/arguments/too-many) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>lower</code> was called with 2 arguments, more than any of its signatures takes. Remove the extra arguments.</p><p>The fewest arguments any signature takes is 1.</p><p>The most arguments any signature takes is 1.</p><p><code>lower</code> declares:</p><ul><li><code>lower(text: string): string</code></li></ul><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3195,10 +3501,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Function Arguments failed its too-many check."
+    "reason": "arity",
+    "name": "lower",
+    "argument_count": 2,
+    "minimum": 1,
+    "maximum": 1,
+    "signatures": [
+      "lower(text: string): string"
+    ],
+    "certain": true
   },
-  "title": "Too Many Function Arguments",
-  "message": "Function Arguments failed its too-many check.\n\nCheck the function name, argument types, and required arguments."
+  "title": "Too Many Function Arguments: lower",
+  "message": "`lower` was called with 2 arguments, more than any of its signatures takes. Remove the extra arguments.\n\nThe fewest arguments any signature takes is 1.\n\nThe most arguments any signature takes is 1.\n\n`lower` declares:\n\n- `lower(text: string): string`"
 }
 ````
 
@@ -3223,10 +3537,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Function Arguments failed its too-many check."
+      "reason": "arity",
+      "name": "lower",
+      "argument_count": 2,
+      "minimum": 1,
+      "maximum": 1,
+      "signatures": [
+        "lower(text: string): string"
+      ],
+      "certain": true
     },
-    "title": "Too Many Function Arguments",
-    "message": "Function Arguments failed its too-many check.\n\nCheck the function name, argument types, and required arguments."
+    "title": "Too Many Function Arguments: lower",
+    "message": "`lower` was called with 2 arguments, more than any of its signatures takes. Remove the extra arguments.\n\nThe fewest arguments any signature takes is 1.\n\nThe most arguments any signature takes is 1.\n\n`lower` declares:\n\n- `lower(text: string): string`"
   }
 }
 ````
@@ -3236,11 +3558,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Expression (expression/invalid-type)             02:34:00 -07:00
-┃ Expression failed its invalid-type check.
+■ Error: Wrong Type in Expression: Multiplication (expression/invalid-type)
+  02:34:00 -07:00
+┃ Multiplication needs number operands, and one operand is not a number. Convert the
+┃ operand first, for example with `number(value, 0)`.
 ┃
-┃ Correct the expression at the indicated position using the available values and
-┃ functions.
+┃ The expression is `true * 2`.
 ┃
 ┃ doc.md:3
 ````
@@ -3248,8 +3571,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Expression (expression/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Expression failed its invalid-type check.</p><p>Correct the expression at the indicated position using the available values and functions.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type in Expression: Multiplication (expression/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Multiplication needs number operands, and one operand is not a number. Convert the operand first, for example with <code>number(value, 0)</code>.</p><p>The expression is <code>true * 2</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3271,10 +3594,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Expression failed its invalid-type check."
+    "reason": "arithmetic",
+    "name": "Multiplication",
+    "expected_type": "number",
+    "expression": "true * 2",
+    "certain": true
   },
-  "title": "Wrong Type for Expression",
-  "message": "Expression failed its invalid-type check.\n\nCorrect the expression at the indicated position using the available values and functions."
+  "title": "Wrong Type in Expression: Multiplication",
+  "message": "Multiplication needs number operands, and one operand is not a number. Convert the operand first, for example with `number(value, 0)`.\n\nThe expression is `true * 2`."
 }
 ````
 
@@ -3298,10 +3625,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Expression failed its invalid-type check."
+      "reason": "arithmetic",
+      "name": "Multiplication",
+      "expected_type": "number",
+      "expression": "true * 2",
+      "certain": true
     },
-    "title": "Wrong Type for Expression",
-    "message": "Expression failed its invalid-type check.\n\nCorrect the expression at the indicated position using the available values and functions."
+    "title": "Wrong Type in Expression: Multiplication",
+    "message": "Multiplication needs number operands, and one operand is not a number. Convert the operand first, for example with `number(value, 0)`.\n\nThe expression is `true * 2`."
   }
 }
 ````
@@ -3312,10 +3643,11 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Expression (expression/malformed)                     02:34:00 -07:00
-┃ Expression failed its malformed check.
+┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
+┃ Check for an unbalanced bracket or quote, a missing operand, or a stray pair of
+┃ double braces inside the expression.
 ┃
-┃ Correct the expression at the indicated position using the available values and
-┃ functions.
+┃ The expression parser reported: ``expected an expression after `+` at position 7``
 ┃
 ┃ doc.md:3
 ````
@@ -3324,7 +3656,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Expression (expression/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Expression failed its malformed check.</p><p>Correct the expression at the indicated position using the available values and functions.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The expression `title +` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.</p><p>The expression parser reported: <code>expected an expression after `+` at position 7</code></p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3346,10 +3678,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Expression failed its malformed check."
+    "reason": "parse",
+    "expression": "title +",
+    "parser_message": "expected an expression after `+` at position 7",
+    "certain": true
   },
   "title": "Malformed Expression",
-  "message": "\nExpression failed its malformed check.\n\nCorrect the expression at the indicated position using the available values and functions."
+  "message": "The expression \\`title +\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: ``expected an expression after `+` at position 7``"
 }
 ````
 
@@ -3373,10 +3708,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Expression failed its malformed check."
+      "reason": "parse",
+      "expression": "title +",
+      "parser_message": "expected an expression after `+` at position 7",
+      "certain": true
     },
     "title": "Malformed Expression",
-    "message": "\nExpression failed its malformed check.\n\nCorrect the expression at the indicated position using the available values and functions."
+    "message": "The expression \\`title +\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: ``expected an expression after `+` at position 7``"
   }
 }
 ````
@@ -3386,20 +3724,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unavailable Expression (expression/not-allowed)                 02:34:00 -07:00
-┃ Expression failed its not-allowed check.
+■ Error: Expression Not Allowed Here: ctx.branch (expression/not-allowed)
+  02:34:00 -07:00
+┃ `ctx.branch` reads the `git` context group, which this composition request did not
+┃ capture. This is a problem with the program that started the composition, not the
+┃ document: it must capture the document's context requirements before composing.
 ┃
-┃ Correct the expression at the indicated position using the available values and
-┃ functions.
-┃
-┃ doc.md:3
+┃ doc.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unavailable Expression (expression/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Expression failed its not-allowed check.</p><p>Correct the expression at the indicated position using the available values and functions.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Expression Not Allowed Here: ctx.branch (expression/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>ctx.branch</code> reads the <code>git</code> context group, which this composition request did not capture. This is a problem with the program that started the composition, not the document: it must capture the document's context requirements before composing.</p><p>doc.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -3416,15 +3754,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "disposition": "correctable",
   "location": {
     "file": "doc.md",
-    "line": 3
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Expression failed its not-allowed check."
+    "reason": "context_not_captured",
+    "name": "ctx.branch",
+    "group": "git",
+    "certain": true
   },
-  "title": "Unavailable Expression",
-  "message": "Expression failed its not-allowed check.\n\nCorrect the expression at the indicated position using the available values and functions."
+  "title": "Expression Not Allowed Here: ctx.branch",
+  "message": "`ctx.branch` reads the `git` context group, which this composition request did not capture. This is a problem with the program that started the composition, not the document: it must capture the document's context requirements before composing."
 }
 ````
 
@@ -3443,15 +3784,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "disposition": "correctable",
     "location": {
       "file": "doc.md",
-      "line": 3
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Expression failed its not-allowed check."
+      "reason": "context_not_captured",
+      "name": "ctx.branch",
+      "group": "git",
+      "certain": true
     },
-    "title": "Unavailable Expression",
-    "message": "Expression failed its not-allowed check.\n\nCorrect the expression at the indicated position using the available values and functions."
+    "title": "Expression Not Allowed Here: ctx.branch",
+    "message": "`ctx.branch` reads the `git` context group, which this composition request did not capture. This is a problem with the program that started the composition, not the document: it must capture the document's context requirements before composing."
   }
 }
 ````
@@ -3461,20 +3805,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Limit Exceeded for Expression (expression/runaway)              02:34:00 -07:00
-┃ Expression failed its runaway check.
+■ Error: Expression Work Limit Exceeded (expression/runaway)             02:34:00 -07:00
+┃ The document's collections used up their allowance of 100000 item visits: 100000 were
+┃ already used and the next step needed 1 more. Nothing recovers from this limit.
+┃ Narrow the collections with a `filter`, read a smaller source, or avoid mapping over
+┃ the same data repeatedly.
 ┃
-┃ Correct the expression at the indicated position using the available values and
-┃ functions.
-┃
-┃ doc.md:3
+┃ doc.md:7
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Limit Exceeded for Expression (expression/runaway) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Expression failed its runaway check.</p><p>Correct the expression at the indicated position using the available values and functions.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Expression Work Limit Exceeded (expression/runaway) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document's collections used up their allowance of 100000 item visits: 100000 were already used and the next step needed 1 more. Nothing recovers from this limit. Narrow the collections with a <code>filter</code>, read a smaller source, or avoid mapping over the same data repeatedly.</p><p>doc.md:7</p></blockquote></div>
 ````
 
 ### JSON
@@ -3491,15 +3835,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "disposition": "correctable",
   "location": {
     "file": "doc.md",
-    "line": 3
+    "line": 7
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Expression failed its runaway check."
+    "reason": "iteration_limit",
+    "limit_kind": "visits",
+    "limit": 100000,
+    "used": 100000,
+    "requested": 1,
+    "certain": true
   },
-  "title": "Limit Exceeded for Expression",
-  "message": "Expression failed its runaway check.\n\nCorrect the expression at the indicated position using the available values and functions."
+  "title": "Expression Work Limit Exceeded",
+  "message": "The document's collections used up their allowance of 100000 item visits: 100000 were already used and the next step needed 1 more. Nothing recovers from this limit. Narrow the collections with a `filter`, read a smaller source, or avoid mapping over the same data repeatedly."
 }
 ````
 
@@ -3518,15 +3867,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "disposition": "correctable",
     "location": {
       "file": "doc.md",
-      "line": 3
+      "line": 7
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Expression failed its runaway check."
+      "reason": "iteration_limit",
+      "limit_kind": "visits",
+      "limit": 100000,
+      "used": 100000,
+      "requested": 1,
+      "certain": true
     },
-    "title": "Limit Exceeded for Expression",
-    "message": "Expression failed its runaway check.\n\nCorrect the expression at the indicated position using the available values and functions."
+    "title": "Expression Work Limit Exceeded",
+    "message": "The document's collections used up their allowance of 100000 item visits: 100000 were already used and the next step needed 1 more. Nothing recovers from this limit. Narrow the collections with a `filter`, read a smaller source, or avoid mapping over the same data repeatedly."
   }
 }
 ````
@@ -3536,11 +3890,13 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Expression (expression/unknown)                         02:34:00 -07:00
-┃ Expression failed its unknown check.
+■ Error: Unknown Function: minn (expression/unknown)                     02:34:00 -07:00
+┃ No expression function is named `minn`, so the call can never run. Did you mean `min`?
 ┃
-┃ Correct the expression at the indicated position using the available values and
-┃ functions.
+┃ `md` provides only Darkmatter's built-in functions. A function that a host such as
+┃ Claudine adds exists only when that host composes the document: run the document
+┃ through that host (for example `claudine compose`) instead of `md`, or use a built-in
+┃ function.
 ┃
 ┃ doc.md:3
 ````
@@ -3548,8 +3904,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Expression (expression/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Expression failed its unknown check.</p><p>Correct the expression at the indicated position using the available values and functions.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Function: minn (expression/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No expression function is named <code>minn</code>, so the call can never run. Did you mean `min`?</p><p><code>md</code> provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example <code>claudine compose</code>) instead of <code>md</code>, or use a built-in function.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3571,10 +3927,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Expression failed its unknown check."
+    "reason": "unknown_function",
+    "name": "minn",
+    "suggestion": "min",
+    "certain": true
   },
-  "title": "Unknown Expression",
-  "message": "Expression failed its unknown check.\n\nCorrect the expression at the indicated position using the available values and functions."
+  "title": "Unknown Function: minn",
+  "message": "No expression function is named `minn`, so the call can never run. Did you mean \\`min\\`?\n\n`md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function."
 }
 ````
 
@@ -3598,10 +3957,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Expression failed its unknown check."
+      "reason": "unknown_function",
+      "name": "minn",
+      "suggestion": "min",
+      "certain": true
     },
-    "title": "Unknown Expression",
-    "message": "Expression failed its unknown check.\n\nCorrect the expression at the indicated position using the available values and functions."
+    "title": "Unknown Function: minn",
+    "message": "No expression function is named `minn`, so the call can never run. Did you mean \\`min\\`?\n\n`md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function."
   }
 }
 ````
@@ -3612,18 +3974,20 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Frontmatter (frontmatter/malformed)                   02:34:00 -07:00
-┃ The frontmatter is not valid YAML.
+┃ The frontmatter is not valid YAML, so none of its properties could be read. The YAML
+┃ parser reported: `mapping values are not allowed in this context at line 2 column 10`
 ┃
-┃ Correct the YAML frontmatter before retrying this operation.
+┃ A plain value that contains `: ` or ` #`, or starts with a character such as `@` or
+┃ `*`, must be quoted.
 ┃
-┃ doc.md:3
+┃ notes.md:2
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Frontmatter (frontmatter/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The frontmatter is not valid YAML.</p><p>Correct the YAML frontmatter before retrying this operation.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: <code>mapping values are not allowed in this context at line 2 column 10</code></p><p>A plain value that contains <code>: </code> or <code> #</code>, or starts with a character such as <code>@</code> or <code>*</code>, must be quoted.</p><p>notes.md:2</p></blockquote></div>
 ````
 
 ### JSON
@@ -3639,16 +4003,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "notes.md",
+    "line": 2
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The frontmatter is not valid YAML."
+    "reason": "yaml_syntax",
+    "parser_message": "mapping values are not allowed in this context at line 2 column 10",
+    "certain": true
   },
   "title": "Malformed Frontmatter",
-  "message": "The frontmatter is not valid YAML.\n\nCorrect the YAML frontmatter before retrying this operation."
+  "message": "The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context at line 2 column 10`\n\nA plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted."
 }
 ````
 
@@ -3666,16 +4032,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "notes.md",
+      "line": 2
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The frontmatter is not valid YAML."
+      "reason": "yaml_syntax",
+      "parser_message": "mapping values are not allowed in this context at line 2 column 10",
+      "certain": true
     },
     "title": "Malformed Frontmatter",
-    "message": "The frontmatter is not valid YAML.\n\nCorrect the YAML frontmatter before retrying this operation."
+    "message": "The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context at line 2 column 10`\n\nA plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted."
   }
 }
 ````
@@ -3685,19 +4053,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Conflicting Heading (heading/conflict)                          02:34:00 -07:00
-┃ Heading failed its conflict check.
+■ Error: Conflicting Headings (heading/conflict)                         02:34:00 -07:00
+┃ The document has 2 H1 headings, and its structure allows one. Keep one H1 as the
+┃ title, and make the others H2 or deeper.
 ┃
-┃ Correct the heading levels or conflicting top-level headings.
-┃
-┃ doc.md:3
+┃ guide.md
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Heading (heading/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Heading failed its conflict check.</p><p>Correct the heading levels or conflicting top-level headings.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Headings (heading/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document has 2 H1 headings, and its structure allows one. Keep one H1 as the title, and make the others H2 or deeper.</p><p>guide.md</p></blockquote></div>
 ````
 
 ### JSON
@@ -3713,16 +4080,17 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md"
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Heading failed its conflict check."
+    "reason": "multiple_h1",
+    "count": 2,
+    "certain": true
   },
-  "title": "Conflicting Heading",
-  "message": "Heading failed its conflict check.\n\nCorrect the heading levels or conflicting top-level headings."
+  "title": "Conflicting Headings",
+  "message": "The document has 2 H1 headings, and its structure allows one. Keep one H1 as the title, and make the others H2 or deeper."
 }
 ````
 
@@ -3740,16 +4108,17 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md"
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Heading failed its conflict check."
+      "reason": "multiple_h1",
+      "count": 2,
+      "certain": true
     },
-    "title": "Conflicting Heading",
-    "message": "Heading failed its conflict check.\n\nCorrect the heading levels or conflicting top-level headings."
+    "title": "Conflicting Headings",
+    "message": "The document has 2 H1 headings, and its structure allows one. Keep one H1 as the title, and make the others H2 or deeper."
   }
 }
 ````
@@ -3759,19 +4128,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Value for Heading (heading/invalid-value)               02:34:00 -07:00
-┃ Heading failed its invalid-value check.
+■ Error: Invalid Heading Level: Options (heading/invalid-value)          02:34:00 -07:00
+┃ The heading `Options` is H4, but the heading before it is H2, so the levels in
+┃ between are skipped. Make it H3, or add the missing levels above it.
 ┃
-┃ Correct the heading levels or conflicting top-level headings.
-┃
-┃ doc.md:3
+┃ guide.md:9
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Value for Heading (heading/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Heading failed its invalid-value check.</p><p>Correct the heading levels or conflicting top-level headings.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Heading Level: Options (heading/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The heading <code>Options</code> is H4, but the heading before it is H2, so the levels in between are skipped. Make it H3, or add the missing levels above it.</p><p>guide.md:9</p></blockquote></div>
 ````
 
 ### JSON
@@ -3787,16 +4155,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 9
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Heading failed its invalid-value check."
+    "reason": "skipped_level",
+    "name": "Options",
+    "position": 9,
+    "level": 4,
+    "previous_level": 2,
+    "certain": true
   },
-  "title": "Invalid Value for Heading",
-  "message": "Heading failed its invalid-value check.\n\nCorrect the heading levels or conflicting top-level headings."
+  "title": "Invalid Heading Level: Options",
+  "message": "The heading `Options` is H4, but the heading before it is H2, so the levels in between are skipped. Make it H3, or add the missing levels above it."
 }
 ````
 
@@ -3814,16 +4187,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 9
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Heading failed its invalid-value check."
+      "reason": "skipped_level",
+      "name": "Options",
+      "position": 9,
+      "level": 4,
+      "previous_level": 2,
+      "certain": true
     },
-    "title": "Invalid Value for Heading",
-    "message": "Heading failed its invalid-value check.\n\nCorrect the heading levels or conflicting top-level headings."
+    "title": "Invalid Heading Level: Options",
+    "message": "The heading `Options` is H4, but the heading before it is H2, so the levels in between are skipped. Make it H3, or add the missing levels above it."
   }
 }
 ````
@@ -3834,9 +4212,8 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Empty Image (image/empty)                                       02:34:00 -07:00
-┃ Image failed its empty check.
-┃
-┃ Correct the image target or provide a supported image file.
+┃ The image names no source. Write the path or URL of the image file, or remove the
+┃ image.
 ┃
 ┃ doc.md:3
 ````
@@ -3845,7 +4222,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Image (image/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Image failed its empty check.</p><p>Correct the image target or provide a supported image file.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The image names no source. Write the path or URL of the image file, or remove the image.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3867,10 +4244,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Image failed its empty check."
+    "reason": "empty_target",
+    "construct": "image",
+    "reference": "",
+    "certain": true
   },
   "title": "Empty Image",
-  "message": "Image failed its empty check.\n\nCorrect the image target or provide a supported image file."
+  "message": "The image names no source. Write the path or URL of the image file, or remove the image."
 }
 ````
 
@@ -3894,10 +4274,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Image failed its empty check."
+      "reason": "empty_target",
+      "construct": "image",
+      "reference": "",
+      "certain": true
     },
     "title": "Empty Image",
-    "message": "Image failed its empty check.\n\nCorrect the image target or provide a supported image file."
+    "message": "The image names no source. Write the path or URL of the image file, or remove the image."
   }
 }
 ````
@@ -3907,10 +4290,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed URL for Image (image/malformed-url)                   02:34:00 -07:00
-┃ Image failed its malformed-url check.
+■ Error: Malformed Image Source: https://exa mple.com/logo.png (image/malformed-url)
+  02:34:00 -07:00
+┃ The image source `https://exa mple.com/logo.png` is not a valid URL. Correct its
+┃ spelling.
 ┃
-┃ Correct the image target or provide a supported image file.
+┃ The URL parser reported: invalid domain character
 ┃
 ┃ doc.md:3
 ````
@@ -3918,8 +4303,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed URL for Image (image/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Image failed its malformed-url check.</p><p>Correct the image target or provide a supported image file.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Image Source: https://exa mple.com/logo.png (image/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The image source <code>https://exa mple.com/logo.png</code> is not a valid URL. Correct its spelling.</p><p>The URL parser reported: invalid domain character</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -3941,10 +4326,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Image failed its malformed-url check."
+    "reason": "invalid_url",
+    "reference": "https://exa mple.com/logo.png",
+    "construct": "image",
+    "parser_message": "invalid domain character",
+    "certain": true
   },
-  "title": "Malformed URL for Image",
-  "message": "Image failed its malformed-url check.\n\nCorrect the image target or provide a supported image file."
+  "title": "Malformed Image Source: https://exa mple.com/logo.png",
+  "message": "The image source `https://exa mple.com/logo.png` is not a valid URL. Correct its spelling.\n\nThe URL parser reported: invalid domain character"
 }
 ````
 
@@ -3968,10 +4357,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Image failed its malformed-url check."
+      "reason": "invalid_url",
+      "reference": "https://exa mple.com/logo.png",
+      "construct": "image",
+      "parser_message": "invalid domain character",
+      "certain": true
     },
-    "title": "Malformed URL for Image",
-    "message": "Image failed its malformed-url check.\n\nCorrect the image target or provide a supported image file."
+    "title": "Malformed Image Source: https://exa mple.com/logo.png",
+    "message": "The image source `https://exa mple.com/logo.png` is not a valid URL. Correct its spelling.\n\nThe URL parser reported: invalid domain character"
   }
 }
 ````
@@ -3981,10 +4374,9 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing File for Image (image/missing-file)                     02:34:00 -07:00
-┃ Image failed its missing-file check.
-┃
-┃ Correct the image target or provide a supported image file.
+■ Error: Missing File for Image: ./img/logo.png (image/missing-file)     02:34:00 -07:00
+┃ No file exists at the image source `./img/logo.png`. Add the image file, or correct
+┃ the source.
 ┃
 ┃ doc.md:3
 ````
@@ -3992,8 +4384,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Image (image/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Image failed its missing-file check.</p><p>Correct the image target or provide a supported image file.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Image: ./img/logo.png (image/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at the image source <code>./img/logo.png</code>. Add the image file, or correct the source.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -4015,10 +4407,16 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Image failed its missing-file check."
+    "reason": "missing_local_target",
+    "reference": "./img/logo.png",
+    "construct": "image",
+    "failure": "no-match",
+    "base": "/work/docs",
+    "resolved": "/work/docs/img/logo.png",
+    "certain": true
   },
-  "title": "Missing File for Image",
-  "message": "Image failed its missing-file check.\n\nCorrect the image target or provide a supported image file."
+  "title": "Missing File for Image: ./img/logo.png",
+  "message": "No file exists at the image source `./img/logo.png`. Add the image file, or correct the source."
 }
 ````
 
@@ -4042,10 +4440,16 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Image failed its missing-file check."
+      "reason": "missing_local_target",
+      "reference": "./img/logo.png",
+      "construct": "image",
+      "failure": "no-match",
+      "base": "/work/docs",
+      "resolved": "/work/docs/img/logo.png",
+      "certain": true
     },
-    "title": "Missing File for Image",
-    "message": "Image failed its missing-file check.\n\nCorrect the image target or provide a supported image file."
+    "title": "Missing File for Image: ./img/logo.png",
+    "message": "No file exists at the image source `./img/logo.png`. Add the image file, or correct the source."
   }
 }
 ````
@@ -4055,10 +4459,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unsupported Image (image/unsupported)                           02:34:00 -07:00
-┃ Image failed its unsupported check.
-┃
-┃ Correct the image target or provide a supported image file.
+■ Error: Unsupported Image Source: ftp://example.com/logo.png (image/unsupported)
+  02:34:00 -07:00
+┃ The image source `ftp://example.com/logo.png` uses a scheme that cannot be checked.
+┃ Use a local path, or an `http` or `https` URL.
 ┃
 ┃ doc.md:3
 ````
@@ -4066,8 +4470,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unsupported Image (image/unsupported) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Image failed its unsupported check.</p><p>Correct the image target or provide a supported image file.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unsupported Image Source: ftp://example.com/logo.png (image/unsupported) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The image source <code>ftp://example.com/logo.png</code> uses a scheme that cannot be checked. Use a local path, or an <code>http</code> or <code>https</code> URL.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -4089,10 +4493,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Image failed its unsupported check."
+    "reason": "unsupported_scheme",
+    "reference": "ftp://example.com/logo.png",
+    "construct": "image",
+    "certain": true
   },
-  "title": "Unsupported Image",
-  "message": "Image failed its unsupported check.\n\nCorrect the image target or provide a supported image file."
+  "title": "Unsupported Image Source: ftp://example.com/logo.png",
+  "message": "The image source `ftp://example.com/logo.png` uses a scheme that cannot be checked. Use a local path, or an `http` or `https` URL."
 }
 ````
 
@@ -4116,10 +4523,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Image failed its unsupported check."
+      "reason": "unsupported_scheme",
+      "reference": "ftp://example.com/logo.png",
+      "construct": "image",
+      "certain": true
     },
-    "title": "Unsupported Image",
-    "message": "Image failed its unsupported check.\n\nCorrect the image target or provide a supported image file."
+    "title": "Unsupported Image Source: ftp://example.com/logo.png",
+    "message": "The image source `ftp://example.com/logo.png` uses a scheme that cannot be checked. Use a local path, or an `http` or `https` URL."
   }
 }
 ````
@@ -4131,18 +4541,17 @@ The `err` view is the classified record shared by public handlers and machine re
 ````text
 ■ Error: Host Identification Matches Every Document (integration/always-true)
   02:34:00 -07:00
-┃ The host identification rule is too broad to distinguish its documents.
-┃
-┃ The operation reported this problem.
-┃
-┃ Narrow the identifying rule to the document properties that establish this host.
+┃ The host registration `./hosts/claude/host.yaml` identifies its documents with a rule
+┃ in `triggers/claude.trigger.yaml` that every document satisfies, so it cannot tell
+┃ this host's documents apart from any other. Narrow the rule to the document
+┃ properties that establish this host.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Host Identification Matches Every Document (integration/always-true) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host identification rule is too broad to distinguish its documents.</p><p>The operation reported this problem.</p><p>Narrow the identifying rule to the document properties that establish this host.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` identifies its documents with a rule in `triggers/claude.trigger.yaml` that every document satisfies, so it cannot tell this host's documents apart from any other. Narrow the rule to the document properties that establish this host.</p></blockquote></div>
 ````
 
 ### JSON
@@ -4160,10 +4569,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "identify_too_broad",
+    "reference": "./hosts/claude/host.yaml",
+    "property": "triggers/claude.trigger.yaml",
+    "certain": true
   },
   "title": "Host Identification Matches Every Document",
-  "message": "The host identification rule is too broad to distinguish its documents.\n\nThe operation reported this problem.\n\nNarrow the identifying rule to the document properties that establish this host."
+  "message": "The host registration \\`./hosts/claude/host.yaml\\` identifies its documents with a rule in \\`triggers/claude.trigger.yaml\\` that every document satisfies, so it cannot tell this host's documents apart from any other. Narrow the rule to the document properties that establish this host."
 }
 ````
 
@@ -4183,10 +4595,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "identify_too_broad",
+      "reference": "./hosts/claude/host.yaml",
+      "property": "triggers/claude.trigger.yaml",
+      "certain": true
     },
     "title": "Host Identification Matches Every Document",
-    "message": "The host identification rule is too broad to distinguish its documents.\n\nThe operation reported this problem.\n\nNarrow the identifying rule to the document properties that establish this host."
+    "message": "The host registration \\`./hosts/claude/host.yaml\\` identifies its documents with a rule in \\`triggers/claude.trigger.yaml\\` that every document satisfies, so it cannot tell this host's documents apart from any other. Narrow the rule to the document properties that establish this host."
   }
 }
 ````
@@ -4197,18 +4612,20 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Ambiguous Host Integration (integration/ambiguous)              02:34:00 -07:00
-┃ More than one host integration matches this document.
+┃ More than one registered host identifies this document:
 ┃
-┃ The operation reported this problem.
+┃ - `claude`
+┃ - `codex`
 ┃
-┃ Select the intended host or narrow the identifying declarations.
+┃ No host's schema applies until exactly one does. Narrow the hosts' identification
+┃ rules, or remove the registration that should not apply here.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Host Integration (integration/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>More than one host integration matches this document.</p><p>The operation reported this problem.</p><p>Select the intended host or narrow the identifying declarations.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>More than one registered host identifies this document:</p><ul><li><code>claude</code></li><li><code>codex</code></li></ul><p>No host's schema applies until exactly one does. Narrow the hosts' identification rules, or remove the registration that should not apply here.</p></blockquote></div>
 ````
 
 ### JSON
@@ -4226,10 +4643,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "ambiguous_hosts",
+    "hosts": [
+      "claude",
+      "codex"
+    ],
+    "certain": true
   },
   "title": "Ambiguous Host Integration",
-  "message": "More than one host integration matches this document.\n\nThe operation reported this problem.\n\nSelect the intended host or narrow the identifying declarations."
+  "message": "More than one registered host identifies this document:\n\n- `claude`\n- `codex`\n\nNo host's schema applies until exactly one does. Narrow the hosts' identification rules, or remove the registration that should not apply here."
 }
 ````
 
@@ -4249,10 +4671,15 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "ambiguous_hosts",
+      "hosts": [
+        "claude",
+        "codex"
+      ],
+      "certain": true
     },
     "title": "Ambiguous Host Integration",
-    "message": "More than one host integration matches this document.\n\nThe operation reported this problem.\n\nSelect the intended host or narrow the identifying declarations."
+    "message": "More than one registered host identifies this document:\n\n- `claude`\n- `codex`\n\nNo host's schema applies until exactly one does. Narrow the hosts' identification rules, or remove the registration that should not apply here."
   }
 }
 ````
@@ -4262,19 +4689,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Conflicting Host Integrations (integration/conflict)            02:34:00 -07:00
-┃ Host integration declarations conflict.
+■ Error: Two Manifests Claim One Host (integration/conflict)             02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` conflicts with another declaration.
 ┃
-┃ The operation reported this problem.
+┃ It claims the host `claude`, which these manifests also claim with different content:
 ┃
-┃ Keep one compatible registration for the affected host or declaration.
+┃ - `vendor/claude/host.yaml`
+┃
+┃ Neither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay
+┃ available, but a kind both define differently cannot be selected. Register only one
+┃ of them.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Host Integrations (integration/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Host integration declarations conflict.</p><p>The operation reported this problem.</p><p>Keep one compatible registration for the affected host or declaration.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Two Manifests Claim One Host (integration/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` conflicts with another declaration.</p><p>It claims the host <code>claude</code>, which these manifests also claim with different content:</p><ul><li><code>vendor/claude/host.yaml</code></li></ul><p>Neither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay available, but a kind both define differently cannot be selected. Register only one of them.</p></blockquote></div>
 ````
 
 ### JSON
@@ -4292,10 +4723,16 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "host_conflict",
+    "reference": "./hosts/claude/host.yaml",
+    "host": "claude",
+    "manifests": [
+      "vendor/claude/host.yaml"
+    ],
+    "certain": true
   },
-  "title": "Conflicting Host Integrations",
-  "message": "Host integration declarations conflict.\n\nThe operation reported this problem.\n\nKeep one compatible registration for the affected host or declaration."
+  "title": "Two Manifests Claim One Host",
+  "message": "The host registration \\`./hosts/claude/host.yaml\\` conflicts with another declaration.\n\nIt claims the host `claude`, which these manifests also claim with different content:\n\n- `vendor/claude/host.yaml`\n\nNeither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay available, but a kind both define differently cannot be selected. Register only one of them."
 }
 ````
 
@@ -4315,10 +4752,16 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "host_conflict",
+      "reference": "./hosts/claude/host.yaml",
+      "host": "claude",
+      "manifests": [
+        "vendor/claude/host.yaml"
+      ],
+      "certain": true
     },
-    "title": "Conflicting Host Integrations",
-    "message": "Host integration declarations conflict.\n\nThe operation reported this problem.\n\nKeep one compatible registration for the affected host or declaration."
+    "title": "Two Manifests Claim One Host",
+    "message": "The host registration \\`./hosts/claude/host.yaml\\` conflicts with another declaration.\n\nIt claims the host `claude`, which these manifests also claim with different content:\n\n- `vendor/claude/host.yaml`\n\nNeither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay available, but a kind both define differently cannot be selected. Register only one of them."
   }
 }
 ````
@@ -4328,20 +4771,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Host Integration (integration/malformed)                02:34:00 -07:00
-┃ A host integration could not be loaded or verified.
+■ Error: Host Integration Is Malformed (integration/malformed)           02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` is not loaded at
+┃ `schemas/prompt.schema.yaml`.
 ┃
-┃ The operation reported this problem.
+┃ The member `schemas/prompt.schema.yaml` has changed since the manifest was written:
+┃ the manifest records `blake3:4f1c0d`, but the file hashes to `blake3:9a77e2`.
+┃ Regenerate the manifest, or restore the file.
 ┃
-┃ Check the integration manifest and its declared artifacts, then republish the host
-┃ registration if necessary.
+┃ Fix the host's manifest or bundle at the location below; the rest of its
+┃ registrations still load.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Host Integration (integration/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A host integration could not be loaded or verified.</p><p>The operation reported this problem.</p><p>Check the integration manifest and its declared artifacts, then republish the host registration if necessary.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Host Integration Is Malformed (integration/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` is not loaded at `schemas/prompt.schema.yaml`.</p><p>The member <code>schemas/prompt.schema.yaml</code> has changed since the manifest was written: the manifest records <code>blake3:4f1c0d</code>, but the file hashes to <code>blake3:9a77e2</code>. Regenerate the manifest, or restore the file.</p><p>Fix the host's manifest or bundle at the location below; the rest of its registrations still load.</p></blockquote></div>
 ````
 
 ### JSON
@@ -4359,10 +4805,16 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "digest_mismatch",
+    "reference": "./hosts/claude/host.yaml",
+    "property": "schemas/prompt.schema.yaml",
+    "value": "schemas/prompt.schema.yaml",
+    "expected_digest": "blake3:4f1c0d",
+    "actual_digest": "blake3:9a77e2",
+    "certain": true
   },
-  "title": "Invalid Host Integration",
-  "message": "A host integration could not be loaded or verified.\n\nThe operation reported this problem.\n\nCheck the integration manifest and its declared artifacts, then republish the host registration if necessary."
+  "title": "Host Integration Is Malformed",
+  "message": "The host registration \\`./hosts/claude/host.yaml\\` is not loaded at \\`schemas/prompt.schema.yaml\\`.\n\nThe member `schemas/prompt.schema.yaml` has changed since the manifest was written: the manifest records `blake3:4f1c0d`, but the file hashes to `blake3:9a77e2`. Regenerate the manifest, or restore the file.\n\nFix the host's manifest or bundle at the location below; the rest of its registrations still load."
 }
 ````
 
@@ -4382,10 +4834,16 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "digest_mismatch",
+      "reference": "./hosts/claude/host.yaml",
+      "property": "schemas/prompt.schema.yaml",
+      "value": "schemas/prompt.schema.yaml",
+      "expected_digest": "blake3:4f1c0d",
+      "actual_digest": "blake3:9a77e2",
+      "certain": true
     },
-    "title": "Invalid Host Integration",
-    "message": "A host integration could not be loaded or verified.\n\nThe operation reported this problem.\n\nCheck the integration manifest and its declared artifacts, then republish the host registration if necessary."
+    "title": "Host Integration Is Malformed",
+    "message": "The host registration \\`./hosts/claude/host.yaml\\` is not loaded at \\`schemas/prompt.schema.yaml\\`.\n\nThe member `schemas/prompt.schema.yaml` has changed since the manifest was written: the manifest records `blake3:4f1c0d`, but the file hashes to `blake3:9a77e2`. Regenerate the manifest, or restore the file.\n\nFix the host's manifest or bundle at the location below; the rest of its registrations still load."
   }
 }
 ````
@@ -4395,19 +4853,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Host Integration File Is Missing (integration/missing-file)     02:34:00 -07:00
-┃ A registered integration file could not be found.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check the manifest reference or reinstall the host integration.
+■ Error: Host Manifest Is Missing (integration/missing-file)             02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` names no existing manifest. Correct
+┃ the `register` entry, or remove it.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Host Integration File Is Missing (integration/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A registered integration file could not be found.</p><p>The operation reported this problem.</p><p>Check the manifest reference or reinstall the host integration.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Host Manifest Is Missing (integration/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` names no existing manifest. Correct the <code>register</code> entry, or remove it.</p></blockquote></div>
 ````
 
 ### JSON
@@ -4425,10 +4880,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "manifest_missing",
+    "reference": "./hosts/claude/host.yaml",
+    "certain": true
   },
-  "title": "Host Integration File Is Missing",
-  "message": "A registered integration file could not be found.\n\nThe operation reported this problem.\n\nCheck the manifest reference or reinstall the host integration."
+  "title": "Host Manifest Is Missing",
+  "message": "The host registration \\`./hosts/claude/host.yaml\\` names no existing manifest. Correct the `register` entry, or remove it."
 }
 ````
 
@@ -4448,10 +4905,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "manifest_missing",
+      "reference": "./hosts/claude/host.yaml",
+      "certain": true
     },
-    "title": "Host Integration File Is Missing",
-    "message": "A registered integration file could not be found.\n\nThe operation reported this problem.\n\nCheck the manifest reference or reinstall the host integration."
+    "title": "Host Manifest Is Missing",
+    "message": "The host registration \\`./hosts/claude/host.yaml\\` names no existing manifest. Correct the `register` entry, or remove it."
   }
 }
 ````
@@ -4462,19 +4921,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Host Integration Is Not Approved (integration/not-approved)     02:34:00 -07:00
-┃ The host integration requires approval that this run does not have.
-┃
-┃ The operation reported this problem.
-┃
-┃ Review the requested access and explicitly approve it through the host's supported
-┃ permission settings.
+┃ The host registration `./hosts/claude/host.yaml` needs approval that this run does
+┃ not have. Review what the host's integration requests, and approve it through the
+┃ permission settings of `md`.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Host Integration Is Not Approved (integration/not-approved) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host integration requires approval that this run does not have.</p><p>The operation reported this problem.</p><p>Review the requested access and explicitly approve it through the host's supported permission settings.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` needs approval that this run does not have. Review what the host's integration requests, and approve it through the permission settings of `md`.</p></blockquote></div>
 ````
 
 ### JSON
@@ -4492,10 +4948,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "registration_not_approved",
+    "reference": "./hosts/claude/host.yaml",
+    "certain": true
   },
   "title": "Host Integration Is Not Approved",
-  "message": "The host integration requires approval that this run does not have.\n\nThe operation reported this problem.\n\nReview the requested access and explicitly approve it through the host's supported permission settings."
+  "message": "The host registration \\`./hosts/claude/host.yaml\\` needs approval that this run does not have. Review what the host's integration requests, and approve it through the permission settings of \\`md\\`."
 }
 ````
 
@@ -4515,10 +4973,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "registration_not_approved",
+      "reference": "./hosts/claude/host.yaml",
+      "certain": true
     },
     "title": "Host Integration Is Not Approved",
-    "message": "The host integration requires approval that this run does not have.\n\nThe operation reported this problem.\n\nReview the requested access and explicitly approve it through the host's supported permission settings."
+    "message": "The host registration \\`./hosts/claude/host.yaml\\` needs approval that this run does not have. Review what the host's integration requests, and approve it through the permission settings of \\`md\\`."
   }
 }
 ````
@@ -4595,18 +5055,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Warning: Unavailable Host Value: agent.model (interpolate/not-allowed) 02:34:00 -07:00
-┃ While substituting values into the document, Darkmatter could not read agent.model
-┃ from claudine because the host runtime is not running.
-┃
-┃ Run the document through the host that supplies this value, or supply a value that is
-┃ available in this composition.
+┃ `agent.model` is supplied by the `claudine` host, which is not running this
+┃ composition, so the value could not be substituted. Run the document through
+┃ `claudine`, or supply a value that is available here.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Unavailable Host Value: agent.model (interpolate/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter could not read agent.model from claudine because the host runtime is not running.</p><p>Run the document through the host that supplies this value, or supply a value that is available in this composition.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>agent.model</code> is supplied by the <code>claudine</code> host, which is not running this composition, so the value could not be substituted. Run the document through <code>claudine</code>, or supply a value that is available here.</p></blockquote></div>
 ````
 
 ### JSON
@@ -4624,12 +5082,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
+    "reason": "host_unavailable",
     "name": "agent.model",
     "host": "claudine",
-    "reason": "the host runtime is not running"
+    "certain": true
   },
   "title": "Unavailable Host Value: agent.model",
-  "message": "While substituting values into the document, Darkmatter could not read\nagent.model from claudine because the host runtime is not running.\n\nRun the document through the host that supplies this value, or supply a\nvalue that is available in this composition."
+  "message": "`agent.model` is supplied by the `claudine` host, which is not running this composition, so the value could not be substituted. Run the document through `claudine`, or supply a value that is available here."
 }
 ````
 
@@ -4649,12 +5108,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
+      "reason": "host_unavailable",
       "name": "agent.model",
       "host": "claudine",
-      "reason": "the host runtime is not running"
+      "certain": true
     },
     "title": "Unavailable Host Value: agent.model",
-    "message": "While substituting values into the document, Darkmatter could not read\nagent.model from claudine because the host runtime is not running.\n\nRun the document through the host that supplies this value, or supply a\nvalue that is available in this composition."
+    "message": "`agent.model` is supplied by the `claudine` host, which is not running this composition, so the value could not be substituted. Run the document through `claudine`, or supply a value that is available here."
   }
 }
 ````
@@ -4665,12 +5125,11 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)      02:34:00 -07:00
-┃ While substituting values into the document, Darkmatter found a variable with no
-┃ value at run time and no type in the document's schema.
+┃ A substitution reads `nmae`, which has no value at run time and no type in the
+┃ document's `$schema`. Did you mean `name`?
 ┃
-┃ - Check the spelling or try name.
-┃ - If the variable is optional, declare it in the document's `$schema` so Darkmatter
-┃   knows an empty value is allowed.
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema`
+┃ so an empty value is expected.
 ┃
 ┃ doc.md:5
 ````
@@ -4679,7 +5138,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling or try name.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>doc.md:5</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>. Did you mean `name`?</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>doc.md:5</p></blockquote></div>
 ````
 
 ### JSON
@@ -4702,10 +5161,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "related": [],
   "detail": {
     "name": "nmae",
-    "suggestion": "name"
+    "suggestion": "name",
+    "site": "interpolation",
+    "certain": false
   },
   "title": "Undefined Variable: nmae",
-  "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling or try name.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+  "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`. Did you mean \\`name\\`?\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected."
 }
 ````
 
@@ -4730,10 +5191,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "related": [],
     "detail": {
       "name": "nmae",
-      "suggestion": "name"
+      "suggestion": "name",
+      "site": "interpolation",
+      "certain": false
     },
     "title": "Undefined Variable: nmae",
-    "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling or try name.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+    "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`. Did you mean \\`name\\`?\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected."
   }
 }
 ````
@@ -5386,10 +5849,11 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: Deprecated Link (link/deprecated)                             02:34:00 -07:00
-┃ Link failed its deprecated check.
+■ Warning: Deprecated Link Title: ./guide.md (link/deprecated)           02:34:00 -07:00
+┃ The link to ./guide.md has a title in the removed `key=value` form, so it is read as
+┃ plain text and none of its attributes apply.
 ┃
-┃ Correct the link target or the heading it names.
+┃ Run `md clean` to rewrite the title as a JSON5 object, such as `{ class: "button" }`.
 ┃
 ┃ doc.md:3
 ````
@@ -5397,8 +5861,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Deprecated Link (link/deprecated) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>Link failed its deprecated check.</p><p>Correct the link target or the heading it names.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Deprecated Link Title: ./guide.md (link/deprecated) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The link to ./guide.md has a title in the removed <code>key=value</code> form, so it is read as plain text and none of its attributes apply.</p><p>Run <code>md clean</code> to rewrite the title as a JSON5 object, such as <code>{ class: "button" }</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -5420,10 +5884,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Link failed its deprecated check."
+    "reason": "legacy_title",
+    "reference": "./guide.md",
+    "certain": true
   },
-  "title": "Deprecated Link",
-  "message": "Link failed its deprecated check.\n\nCorrect the link target or the heading it names."
+  "title": "Deprecated Link Title: ./guide.md",
+  "message": "The link to ./guide.md has a title in the removed `key=value` form, so it is read as plain text and none of its attributes apply.\n\nRun `md clean` to rewrite the title as a JSON5 object, such as `{ class: \"button\" }`."
 }
 ````
 
@@ -5447,10 +5913,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Link failed its deprecated check."
+      "reason": "legacy_title",
+      "reference": "./guide.md",
+      "certain": true
     },
-    "title": "Deprecated Link",
-    "message": "Link failed its deprecated check.\n\nCorrect the link target or the heading it names."
+    "title": "Deprecated Link Title: ./guide.md",
+    "message": "The link to ./guide.md has a title in the removed `key=value` form, so it is read as plain text and none of its attributes apply.\n\nRun `md clean` to rewrite the title as a JSON5 object, such as `{ class: \"button\" }`."
   }
 }
 ````
@@ -5461,9 +5929,8 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Empty Link (link/empty)                                         02:34:00 -07:00
-┃ Link failed its empty check.
-┃
-┃ Correct the link target or the heading it names.
+┃ The hyperlink names no target. Write the file, heading, or URL it should open, or
+┃ remove the link.
 ┃
 ┃ doc.md:3
 ````
@@ -5472,7 +5939,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Link (link/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Link failed its empty check.</p><p>Correct the link target or the heading it names.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -5494,10 +5961,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Link failed its empty check."
+    "reason": "empty_target",
+    "reference": "",
+    "construct": "hyperlink",
+    "certain": true
   },
   "title": "Empty Link",
-  "message": "Link failed its empty check.\n\nCorrect the link target or the heading it names."
+  "message": "The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link."
 }
 ````
 
@@ -5521,10 +5991,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Link failed its empty check."
+      "reason": "empty_target",
+      "reference": "",
+      "construct": "hyperlink",
+      "certain": true
     },
     "title": "Empty Link",
-    "message": "Link failed its empty check.\n\nCorrect the link target or the heading it names."
+    "message": "The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link."
   }
 }
 ````
@@ -5534,10 +6007,14 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Link (link/malformed)                                 02:34:00 -07:00
-┃ Link failed its malformed check.
+■ Error: Malformed Link: ./guide.md (link/malformed)                     02:34:00 -07:00
+┃ The link to ./guide.md has a title that starts with `{` but some of its properties
+┃ have values a title cannot hold, so they were ignored:
 ┃
-┃ Correct the link target or the heading it names.
+┃ - `qp.page`
+┃ - `qp.tags`
+┃
+┃ Write the title as a JSON5 object whose values are strings, numbers, or booleans.
 ┃
 ┃ doc.md:3
 ````
@@ -5545,8 +6022,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Link (link/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Link failed its malformed check.</p><p>Correct the link target or the heading it names.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Link: ./guide.md (link/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The link to ./guide.md has a title that starts with <code>{</code> but some of its properties have values a title cannot hold, so they were ignored:</p><ul><li><code>qp.page</code></li><li><code>qp.tags</code></li></ul><p>Write the title as a JSON5 object whose values are strings, numbers, or booleans.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -5568,10 +6045,16 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Link failed its malformed check."
+    "reason": "malformed_title",
+    "reference": "./guide.md",
+    "ignored": [
+      "qp.page",
+      "qp.tags"
+    ],
+    "certain": true
   },
-  "title": "Malformed Link",
-  "message": "Link failed its malformed check.\n\nCorrect the link target or the heading it names."
+  "title": "Malformed Link: ./guide.md",
+  "message": "The link to ./guide.md has a title that starts with `{` but some of its properties have values a title cannot hold, so they were ignored:\n\n- `qp.page`\n- `qp.tags`\n\nWrite the title as a JSON5 object whose values are strings, numbers, or booleans."
 }
 ````
 
@@ -5595,10 +6078,16 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Link failed its malformed check."
+      "reason": "malformed_title",
+      "reference": "./guide.md",
+      "ignored": [
+        "qp.page",
+        "qp.tags"
+      ],
+      "certain": true
     },
-    "title": "Malformed Link",
-    "message": "Link failed its malformed check.\n\nCorrect the link target or the heading it names."
+    "title": "Malformed Link: ./guide.md",
+    "message": "The link to ./guide.md has a title that starts with `{` but some of its properties have values a title cannot hold, so they were ignored:\n\n- `qp.page`\n- `qp.tags`\n\nWrite the title as a JSON5 object whose values are strings, numbers, or booleans."
   }
 }
 ````
@@ -5608,10 +6097,13 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed URL for Link (link/malformed-url)                     02:34:00 -07:00
-┃ Link failed its malformed-url check.
+■ Error: Malformed URL for Link: https://exa mple.com (link/malformed-url)
+  02:34:00 -07:00
+┃ The hyperlink destination `https://exa mple.com` is not a valid URL.
 ┃
-┃ Correct the link target or the heading it names.
+┃ Correct the URL's spelling.
+┃
+┃ The URL parser reported: invalid domain character
 ┃
 ┃ doc.md:3
 ````
@@ -5619,8 +6111,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed URL for Link (link/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Link failed its malformed-url check.</p><p>Correct the link target or the heading it names.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed URL for Link: https://exa mple.com (link/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The hyperlink destination <code>https://exa mple.com</code> is not a valid URL.</p><p>Correct the URL's spelling.</p><p>The URL parser reported: invalid domain character</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -5642,10 +6134,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Link failed its malformed-url check."
+    "reason": "invalid_url",
+    "reference": "https://exa mple.com",
+    "construct": "hyperlink",
+    "parser_message": "invalid domain character",
+    "certain": true
   },
-  "title": "Malformed URL for Link",
-  "message": "Link failed its malformed-url check.\n\nCorrect the link target or the heading it names."
+  "title": "Malformed URL for Link: https://exa mple.com",
+  "message": "The hyperlink destination `https://exa mple.com` is not a valid URL.\n\nCorrect the URL's spelling.\n\nThe URL parser reported: invalid domain character"
 }
 ````
 
@@ -5669,10 +6165,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Link failed its malformed-url check."
+      "reason": "invalid_url",
+      "reference": "https://exa mple.com",
+      "construct": "hyperlink",
+      "parser_message": "invalid domain character",
+      "certain": true
     },
-    "title": "Malformed URL for Link",
-    "message": "Link failed its malformed-url check.\n\nCorrect the link target or the heading it names."
+    "title": "Malformed URL for Link: https://exa mple.com",
+    "message": "The hyperlink destination `https://exa mple.com` is not a valid URL.\n\nCorrect the URL's spelling.\n\nThe URL parser reported: invalid domain character"
   }
 }
 ````
@@ -5682,10 +6182,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing Heading for Link (link/missing-anchor)                  02:34:00 -07:00
-┃ Link failed its missing-anchor check.
+■ Error: Missing Heading for Link: ./guide.md#instalation (link/missing-anchor)
+  02:34:00 -07:00
+┃ The hyperlink `./guide.md#instalation` names the heading `#instalation`, and no
+┃ heading of the target matches it.
 ┃
-┃ Correct the link target or the heading it names.
+┃ Correct the anchor to a heading the target has, or add that heading.
 ┃
 ┃ doc.md:3
 ````
@@ -5693,8 +6195,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Heading for Link (link/missing-anchor) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Link failed its missing-anchor check.</p><p>Correct the link target or the heading it names.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Heading for Link: ./guide.md#instalation (link/missing-anchor) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The hyperlink <code>./guide.md#instalation</code> names the heading <code>#instalation</code>, and no heading of the target matches it.</p><p>Correct the anchor to a heading the target has, or add that heading.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -5716,10 +6218,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Link failed its missing-anchor check."
+    "reason": "missing_fragment_target",
+    "reference": "./guide.md#instalation",
+    "construct": "hyperlink",
+    "anchor": "instalation",
+    "certain": true
   },
-  "title": "Missing Heading for Link",
-  "message": "Link failed its missing-anchor check.\n\nCorrect the link target or the heading it names."
+  "title": "Missing Heading for Link: ./guide.md#instalation",
+  "message": "The hyperlink `./guide.md#instalation` names the heading `#instalation`, and no heading of the target matches it.\n\nCorrect the anchor to a heading the target has, or add that heading."
 }
 ````
 
@@ -5743,10 +6249,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Link failed its missing-anchor check."
+      "reason": "missing_fragment_target",
+      "reference": "./guide.md#instalation",
+      "construct": "hyperlink",
+      "anchor": "instalation",
+      "certain": true
     },
-    "title": "Missing Heading for Link",
-    "message": "Link failed its missing-anchor check.\n\nCorrect the link target or the heading it names."
+    "title": "Missing Heading for Link: ./guide.md#instalation",
+    "message": "The hyperlink `./guide.md#instalation` names the heading `#instalation`, and no heading of the target matches it.\n\nCorrect the anchor to a heading the target has, or add that heading."
   }
 }
 ````
@@ -5756,10 +6266,13 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing File for Link (link/missing-file)                       02:34:00 -07:00
-┃ Link failed its missing-file check.
+■ Error: Missing File for Link: ./guide.md (link/missing-file)           02:34:00 -07:00
+┃ No file exists at the hyperlink destination `./guide.md`. Create the file, or correct
+┃ the link.
 ┃
-┃ Correct the link target or the heading it names.
+┃ Files with a similar name:
+┃
+┃ - `/work/docs/guides.md`
 ┃
 ┃ doc.md:3
 ````
@@ -5767,8 +6280,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Link (link/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Link failed its missing-file check.</p><p>Correct the link target or the heading it names.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Link: ./guide.md (link/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at the hyperlink destination <code>./guide.md</code>. Create the file, or correct the link.</p><p>Files with a similar name:</p><ul><li><code>/work/docs/guides.md</code></li></ul><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -5790,10 +6303,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Link failed its missing-file check."
+    "reason": "missing_local_target",
+    "reference": "./guide.md",
+    "construct": "hyperlink",
+    "failure": "no-match",
+    "base": "/work/docs",
+    "resolved": "/work/docs/guide.md",
+    "suggestions": [
+      "/work/docs/guides.md"
+    ],
+    "certain": true
   },
-  "title": "Missing File for Link",
-  "message": "Link failed its missing-file check.\n\nCorrect the link target or the heading it names."
+  "title": "Missing File for Link: ./guide.md",
+  "message": "No file exists at the hyperlink destination `./guide.md`. Create the file, or correct the link.\n\nFiles with a similar name:\n\n- `/work/docs/guides.md`"
 }
 ````
 
@@ -5817,10 +6339,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Link failed its missing-file check."
+      "reason": "missing_local_target",
+      "reference": "./guide.md",
+      "construct": "hyperlink",
+      "failure": "no-match",
+      "base": "/work/docs",
+      "resolved": "/work/docs/guide.md",
+      "suggestions": [
+        "/work/docs/guides.md"
+      ],
+      "certain": true
     },
-    "title": "Missing File for Link",
-    "message": "Link failed its missing-file check.\n\nCorrect the link target or the heading it names."
+    "title": "Missing File for Link: ./guide.md",
+    "message": "No file exists at the hyperlink destination `./guide.md`. Create the file, or correct the link.\n\nFiles with a similar name:\n\n- `/work/docs/guides.md`"
   }
 }
 ````
@@ -5830,19 +6361,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: Link Has No Portable Destination (link/not-portable)          02:34:00 -07:00
-┃ No portable reference reaches this destination, so the absolute path was preserved.
+■ Warning: Link Has No Portable Destination: /external/guide.md (link/not-portable)
+  02:34:00 -07:00
+┃ No relative, repository, environment, or home reference reaches `/external/guide.md`,
+┃ so the composed document still links to a path tied to this host.
 ┃
-┃ To make the link portable, choose a destination under a repository, home, or portable
-┃ environment anchor. If the original destination is intentional, keep the link as it
-┃ is.
+┃ The link was left exactly as written. To make it portable, choose a destination under
+┃ a repository, home, or portable environment anchor. If the original destination is
+┃ intentional, keep the link as it is.
+┃
+┃ doc.md:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Link Has No Portable Destination (link/not-portable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>No portable reference reaches this destination, so the absolute path was preserved.</p><p>To make the link portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is.</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Link Has No Portable Destination: /external/guide.md (link/not-portable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>No relative, repository, environment, or home reference reaches <code>/external/guide.md</code>, so the composed document still links to a path tied to this host.</p><p>The link was left exactly as written. To make it portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -5857,16 +6392,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 3
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "No portable reference reaches this destination, so the absolute path was preserved.",
+    "reason": "no_portable_anchor",
     "reference": "/external/guide.md",
-    "failure": "no-portable-anchor",
-    "consequence": "preserved"
+    "consequence": "preserved",
+    "certain": true
   },
-  "title": "Link Has No Portable Destination",
-  "message": "No portable reference reaches this destination, so the absolute path was preserved.\n\nTo make the link portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is."
+  "title": "Link Has No Portable Destination: /external/guide.md",
+  "message": "No relative, repository, environment, or home reference reaches `/external/guide.md`, so the composed document still links to a path tied to this host.\n\nThe link was left exactly as written. To make it portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is."
 }
 ````
 
@@ -5883,16 +6422,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 3
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "No portable reference reaches this destination, so the absolute path was preserved.",
+      "reason": "no_portable_anchor",
       "reference": "/external/guide.md",
-      "failure": "no-portable-anchor",
-      "consequence": "preserved"
+      "consequence": "preserved",
+      "certain": true
     },
-    "title": "Link Has No Portable Destination",
-    "message": "No portable reference reaches this destination, so the absolute path was preserved.\n\nTo make the link portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is."
+    "title": "Link Has No Portable Destination: /external/guide.md",
+    "message": "No relative, repository, environment, or home reference reaches `/external/guide.md`, so the composed document still links to a path tied to this host.\n\nThe link was left exactly as written. To make it portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is."
   }
 }
 ````
@@ -5903,18 +6446,25 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Circular List (list/cycle)                                      02:34:00 -07:00
-┃ List failed its cycle check.
+┃ The list reads itself through `load_data`, directly or through other lists, so it can
+┃ never finish:
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ - `lists/tasks.yaml`
+┃ - `lists/subtasks.yaml`
+┃ - `lists/tasks.yaml`
 ┃
-┃ doc.md:3
+┃ Remove the read that leads back to a list already being read.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Circular List (list/cycle) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its cycle check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The list reads itself through <code>load_data</code>, directly or through other lists, so it can never finish:</p><ul><li><code>lists/tasks.yaml</code></li><li><code>lists/subtasks.yaml</code></li><li><code>lists/tasks.yaml</code></li></ul><p>Remove the read that leads back to a list already being read.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -5930,16 +6480,24 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its cycle check."
+    "reason": "cycle",
+    "property": "",
+    "file": "lists/tasks.yaml",
+    "trail": [
+      "lists/tasks.yaml",
+      "lists/subtasks.yaml",
+      "lists/tasks.yaml"
+    ],
+    "certain": true
   },
   "title": "Circular List",
-  "message": "List failed its cycle check.\n\nCorrect the indicated list property before retrying the read."
+  "message": "The list reads itself through `load_data`, directly or through other lists, so it can never finish:\n\n- `lists/tasks.yaml`\n- `lists/subtasks.yaml`\n- `lists/tasks.yaml`\n\nRemove the read that leads back to a list already being read.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -5957,16 +6515,24 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its cycle check."
+      "reason": "cycle",
+      "property": "",
+      "file": "lists/tasks.yaml",
+      "trail": [
+        "lists/tasks.yaml",
+        "lists/subtasks.yaml",
+        "lists/tasks.yaml"
+      ],
+      "certain": true
     },
     "title": "Circular List",
-    "message": "List failed its cycle check.\n\nCorrect the indicated list property before retrying the read."
+    "message": "The list reads itself through `load_data`, directly or through other lists, so it can never finish:\n\n- `lists/tasks.yaml`\n- `lists/subtasks.yaml`\n- `lists/tasks.yaml`\n\nRemove the read that leads back to a list already being read.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -5976,19 +6542,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Empty List (list/empty)                                         02:34:00 -07:00
-┃ List failed its empty check.
+■ Error: Empty List Value: /tasks/0/name (list/empty)                    02:34:00 -07:00
+┃ The value at `/tasks/0/name` is empty or only whitespace. Write a nonblank value.
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ The failing key is `name`.
 ┃
-┃ doc.md:3
+┃ This is row 1 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty List (list/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its empty check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty List Value: /tasks/0/name (list/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The value at <code>/tasks/0/name</code> is empty or only whitespace. Write a nonblank value.</p><p>The failing key is <code>name</code>.</p><p>This is row 1 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6004,16 +6574,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its empty check."
+    "reason": "blank",
+    "property": "/tasks/0/name",
+    "file": "lists/tasks.yaml",
+    "key": "name",
+    "row": 1,
+    "certain": true
   },
-  "title": "Empty List",
-  "message": "List failed its empty check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "Empty List Value: /tasks/0/name",
+  "message": "The value at `/tasks/0/name` is empty or only whitespace. Write a nonblank value.\n\nThe failing key is `name`.\n\nThis is row 1 of the list.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -6031,16 +6606,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its empty check."
+      "reason": "blank",
+      "property": "/tasks/0/name",
+      "file": "lists/tasks.yaml",
+      "key": "name",
+      "row": 1,
+      "certain": true
     },
-    "title": "Empty List",
-    "message": "List failed its empty check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "Empty List Value: /tasks/0/name",
+    "message": "The value at `/tasks/0/name` is empty or only whitespace. Write a nonblank value.\n\nThe failing key is `name`.\n\nThis is row 1 of the list.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -6050,19 +6630,22 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for List (list/invalid-type)                         02:34:00 -07:00
-┃ List failed its invalid-type check.
+■ Error: Wrong Type in List: /tasks/1 (list/invalid-type)                02:34:00 -07:00
+┃ The value at `/tasks/1` has the wrong type for its place. Write a value of the type
+┃ the list expects.
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ This is row 2 of the list.
 ┃
-┃ doc.md:3
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for List (list/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its invalid-type check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type in List: /tasks/1 (list/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The value at <code>/tasks/1</code> has the wrong type for its place. Write a value of the type the list expects.</p><p>This is row 2 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6078,16 +6661,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its invalid-type check."
+    "reason": "wrong_type",
+    "property": "/tasks/1",
+    "file": "lists/tasks.yaml",
+    "row": 2,
+    "certain": true
   },
-  "title": "Wrong Type for List",
-  "message": "List failed its invalid-type check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "Wrong Type in List: /tasks/1",
+  "message": "The value at `/tasks/1` has the wrong type for its place. Write a value of the type the list expects.\n\nThis is row 2 of the list.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -6105,16 +6692,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its invalid-type check."
+      "reason": "wrong_type",
+      "property": "/tasks/1",
+      "file": "lists/tasks.yaml",
+      "row": 2,
+      "certain": true
     },
-    "title": "Wrong Type for List",
-    "message": "List failed its invalid-type check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "Wrong Type in List: /tasks/1",
+    "message": "The value at `/tasks/1` has the wrong type for its place. Write a value of the type the list expects.\n\nThis is row 2 of the list.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -6124,19 +6715,26 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Value for List (list/invalid-value)                     02:34:00 -07:00
-┃ List failed its invalid-value check.
+■ Error: Invalid List Value: /tasks/0/priority (list/invalid-value)      02:34:00 -07:00
+┃ A finished row does not satisfy the list's `$state`.
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ The schema refused the value at `/tasks/0/priority`. Correct the value or the
+┃ declaration so they agree.
 ┃
-┃ doc.md:3
+┃ The failing key is `priority`.
+┃
+┃ This is row 1 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Value for List (list/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its invalid-value check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid List Value: /tasks/0/priority (list/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A finished row does not satisfy the list's <code>$state</code>.</p><p>The schema refused the value at <code>/tasks/0/priority</code>. Correct the value or the declaration so they agree.</p><p>The failing key is <code>priority</code>.</p><p>This is row 1 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6152,16 +6750,22 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its invalid-value check."
+    "reason": "invalid",
+    "property": "/tasks/0/priority",
+    "file": "lists/tasks.yaml",
+    "key": "priority",
+    "row": 1,
+    "position": "state",
+    "certain": true
   },
-  "title": "Invalid Value for List",
-  "message": "List failed its invalid-value check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "Invalid List Value: /tasks/0/priority",
+  "message": "A finished row does not satisfy the list's `$state`.\n\nThe schema refused the value at `/tasks/0/priority`. Correct the value or the declaration so they agree.\n\nThe failing key is `priority`.\n\nThis is row 1 of the list.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -6179,16 +6783,22 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its invalid-value check."
+      "reason": "invalid",
+      "property": "/tasks/0/priority",
+      "file": "lists/tasks.yaml",
+      "key": "priority",
+      "row": 1,
+      "position": "state",
+      "certain": true
     },
-    "title": "Invalid Value for List",
-    "message": "List failed its invalid-value check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "Invalid List Value: /tasks/0/priority",
+    "message": "A finished row does not satisfy the list's `$state`.\n\nThe schema refused the value at `/tasks/0/priority`. Correct the value or the declaration so they agree.\n\nThe failing key is `priority`.\n\nThis is row 1 of the list.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -6198,19 +6808,22 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed List (list/malformed)                                 02:34:00 -07:00
-┃ List failed its malformed check.
+■ Error: Malformed List: /$schema (list/malformed)                       02:34:00 -07:00
+┃ The schema refused the value at `/$schema`. Correct the value or the declaration so
+┃ they agree.
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ The failing key is `$schema`.
 ┃
-┃ doc.md:3
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed List (list/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its malformed check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed List: /$schema (list/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema refused the value at <code>/$schema</code>. Correct the value or the declaration so they agree.</p><p>The failing key is <code>$schema</code>.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6226,16 +6839,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its malformed check."
+    "reason": "invalid",
+    "property": "/$schema",
+    "file": "lists/tasks.yaml",
+    "key": "$schema",
+    "certain": true
   },
-  "title": "Malformed List",
-  "message": "List failed its malformed check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "Malformed List: /$schema",
+  "message": "The schema refused the value at `/$schema`. Correct the value or the declaration so they agree.\n\nThe failing key is `$schema`.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -6253,16 +6870,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its malformed check."
+      "reason": "invalid",
+      "property": "/$schema",
+      "file": "lists/tasks.yaml",
+      "key": "$schema",
+      "certain": true
     },
-    "title": "Malformed List",
-    "message": "List failed its malformed check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "Malformed List: /$schema",
+    "message": "The schema refused the value at `/$schema`. Correct the value or the declaration so they agree.\n\nThe failing key is `$schema`.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -6272,19 +6893,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing List (list/missing)                                     02:34:00 -07:00
-┃ List failed its missing check.
+■ Error: Missing List Value: /tasks/2/name (list/missing)                02:34:00 -07:00
+┃ A required value is missing at `/tasks/2/name`. Add it.
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ The failing key is `name`.
 ┃
-┃ doc.md:3
+┃ This is row 3 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing List (list/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its missing check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing List Value: /tasks/2/name (list/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A required value is missing at <code>/tasks/2/name</code>. Add it.</p><p>The failing key is <code>name</code>.</p><p>This is row 3 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6300,16 +6925,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its missing check."
+    "reason": "missing",
+    "property": "/tasks/2/name",
+    "file": "lists/tasks.yaml",
+    "key": "name",
+    "row": 3,
+    "certain": true
   },
-  "title": "Missing List",
-  "message": "List failed its missing check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "Missing List Value: /tasks/2/name",
+  "message": "A required value is missing at `/tasks/2/name`. Add it.\n\nThe failing key is `name`.\n\nThis is row 3 of the list.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -6327,16 +6957,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its missing check."
+      "reason": "missing",
+      "property": "/tasks/2/name",
+      "file": "lists/tasks.yaml",
+      "key": "name",
+      "row": 3,
+      "certain": true
     },
-    "title": "Missing List",
-    "message": "List failed its missing check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "Missing List Value: /tasks/2/name",
+    "message": "A required value is missing at `/tasks/2/name`. Add it.\n\nThe failing key is `name`.\n\nThis is row 3 of the list.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -6346,19 +6981,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unavailable List (list/not-allowed)                             02:34:00 -07:00
-┃ List failed its not-allowed check.
+■ Error: List Key Not Allowed: /tasks/0/index (list/not-allowed)         02:34:00 -07:00
+┃ `index` at `/tasks/0/index` is generated for every row, so it cannot be written.
+┃ Remove it.
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ The failing key is `index`.
 ┃
-┃ doc.md:3
+┃ This is row 1 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unavailable List (list/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its not-allowed check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: List Key Not Allowed: /tasks/0/index (list/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>index</code> at <code>/tasks/0/index</code> is generated for every row, so it cannot be written. Remove it.</p><p>The failing key is <code>index</code>.</p><p>This is row 1 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6374,16 +7014,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its not-allowed check."
+    "reason": "generated",
+    "property": "/tasks/0/index",
+    "file": "lists/tasks.yaml",
+    "key": "index",
+    "row": 1,
+    "certain": true
   },
-  "title": "Unavailable List",
-  "message": "List failed its not-allowed check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "List Key Not Allowed: /tasks/0/index",
+  "message": "`index` at `/tasks/0/index` is generated for every row, so it cannot be written. Remove it.\n\nThe failing key is `index`.\n\nThis is row 1 of the list.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -6401,16 +7046,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its not-allowed check."
+      "reason": "generated",
+      "property": "/tasks/0/index",
+      "file": "lists/tasks.yaml",
+      "key": "index",
+      "row": 1,
+      "certain": true
     },
-    "title": "Unavailable List",
-    "message": "List failed its not-allowed check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "List Key Not Allowed: /tasks/0/index",
+    "message": "`index` at `/tasks/0/index` is generated for every row, so it cannot be written. Remove it.\n\nThe failing key is `index`.\n\nThis is row 1 of the list.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -6420,19 +7070,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Limit Exceeded for List (list/runaway)                          02:34:00 -07:00
-┃ List failed its runaway check.
+■ Error: List Nesting Too Deep (list/runaway)                            02:34:00 -07:00
+┃ Lists read other lists more than 8 levels deep:
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ - `lists/l1.yaml`
+┃ - `lists/l9.yaml`
 ┃
-┃ doc.md:3
+┃ Flatten the chain of nested `load_data` reads.
+┃
+┃ The list is `lists/l9.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Limit Exceeded for List (list/runaway) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its runaway check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: List Nesting Too Deep (list/runaway) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Lists read other lists more than 8 levels deep:</p><ul><li><code>lists/l1.yaml</code></li><li><code>lists/l9.yaml</code></li></ul><p>Flatten the chain of nested <code>load_data</code> reads.</p><p>The list is <code>lists/l9.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6448,16 +7103,24 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its runaway check."
+    "reason": "depth",
+    "property": "",
+    "file": "lists/l9.yaml",
+    "limit": 8,
+    "trail": [
+      "lists/l1.yaml",
+      "lists/l9.yaml"
+    ],
+    "certain": true
   },
-  "title": "Limit Exceeded for List",
-  "message": "List failed its runaway check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "List Nesting Too Deep",
+  "message": "Lists read other lists more than 8 levels deep:\n\n- `lists/l1.yaml`\n- `lists/l9.yaml`\n\nFlatten the chain of nested `load_data` reads.\n\nThe list is `lists/l9.yaml`."
 }
 ````
 
@@ -6475,16 +7138,24 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its runaway check."
+      "reason": "depth",
+      "property": "",
+      "file": "lists/l9.yaml",
+      "limit": 8,
+      "trail": [
+        "lists/l1.yaml",
+        "lists/l9.yaml"
+      ],
+      "certain": true
     },
-    "title": "Limit Exceeded for List",
-    "message": "List failed its runaway check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "List Nesting Too Deep",
+    "message": "Lists read other lists more than 8 levels deep:\n\n- `lists/l1.yaml`\n- `lists/l9.yaml`\n\nFlatten the chain of nested `load_data` reads.\n\nThe list is `lists/l9.yaml`."
   }
 }
 ````
@@ -6494,19 +7165,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown List (list/unknown)                                     02:34:00 -07:00
-┃ List failed its unknown check.
+■ Error: Unknown List Key: /task (list/unknown)                          02:34:00 -07:00
+┃ `task` at `/task` is not a key this list declares. Remove it, or correct its spelling.
 ┃
-┃ Correct the indicated list property before retrying the read.
+┃ The list is `lists/tasks.yaml`.
 ┃
-┃ doc.md:3
+┃ lists/tasks.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown List (list/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>List failed its unknown check.</p><p>Correct the indicated list property before retrying the read.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown List Key: /task (list/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>task</code> at <code>/task</code> is not a key this list declares. Remove it, or correct its spelling.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -6522,16 +7193,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "lists/tasks.yaml",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "List failed its unknown check."
+    "reason": "unknown_key",
+    "property": "/task",
+    "file": "lists/tasks.yaml",
+    "key": "task",
+    "certain": true
   },
-  "title": "Unknown List",
-  "message": "List failed its unknown check.\n\nCorrect the indicated list property before retrying the read."
+  "title": "Unknown List Key: /task",
+  "message": "`task` at `/task` is not a key this list declares. Remove it, or correct its spelling.\n\nThe list is `lists/tasks.yaml`."
 }
 ````
 
@@ -6549,16 +7224,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "lists/tasks.yaml",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "List failed its unknown check."
+      "reason": "unknown_key",
+      "property": "/task",
+      "file": "lists/tasks.yaml",
+      "key": "task",
+      "certain": true
     },
-    "title": "Unknown List",
-    "message": "List failed its unknown check.\n\nCorrect the indicated list property before retrying the read."
+    "title": "Unknown List Key: /task",
+    "message": "`task` at `/task` is not a key this list declares. Remove it, or correct its spelling.\n\nThe list is `lists/tasks.yaml`."
   }
 }
 ````
@@ -6899,19 +7578,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Ambiguous Parameter (parameters/ambiguous)                      02:34:00 -07:00
-┃ Parameter failed its invalid-value check.
+■ Error: Ambiguous Parameter: agent (parameters/ambiguous)               02:34:00 -07:00
+┃ The agent `cl` matches more than one provider. Name one of them exactly.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+┃ The candidates are:
 ┃
-┃ doc.md:3
+┃ - `claude`
+┃ - `claudish`
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Parameter (parameters/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its invalid-value check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Parameter: agent (parameters/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent <code>cl</code> matches more than one provider. Name one of them exactly.</p><p>The candidates are:</p><ul><li><code>claude</code></li><li><code>claudish</code></li></ul></blockquote></div>
 ````
 
 ### JSON
@@ -6922,21 +7602,24 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "parameters",
   "subtype": "ambiguous",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
-  "location": {
-    "file": "doc.md",
-    "line": 3
-  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its invalid-value check."
+    "reason": "agent_hint_ambiguous",
+    "property": "agent",
+    "value": "cl",
+    "suggestions": [
+      "claude",
+      "claudish"
+    ],
+    "certain": true
   },
-  "title": "Ambiguous Parameter",
-  "message": "Parameter failed its invalid-value check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Ambiguous Parameter: agent",
+  "message": "The agent `cl` matches more than one provider. Name one of them exactly.\n\nThe candidates are:\n\n- `claude`\n- `claudish`"
 }
 ````
 
@@ -6949,21 +7632,24 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "parameters",
     "subtype": "ambiguous",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
-    "location": {
-      "file": "doc.md",
-      "line": 3
-    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its invalid-value check."
+      "reason": "agent_hint_ambiguous",
+      "property": "agent",
+      "value": "cl",
+      "suggestions": [
+        "claude",
+        "claudish"
+      ],
+      "certain": true
     },
-    "title": "Ambiguous Parameter",
-    "message": "Parameter failed its invalid-value check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Ambiguous Parameter: agent",
+    "message": "The agent `cl` matches more than one provider. Name one of them exactly.\n\nThe candidates are:\n\n- `claude`\n- `claudish`"
   }
 }
 ````
@@ -6973,10 +7659,13 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Parameter (parameters/invalid-type)              02:34:00 -07:00
-┃ Parameter failed its invalid-type check.
+■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)      02:34:00 -07:00
+┃ `/count` has the wrong type for its declaration. Change the value to the declared
+┃ type.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+┃ The validator reported: `"three" is not of type "integer"`
+┃
+┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:3
 ````
@@ -6984,8 +7673,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Parameter (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its invalid-type check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Parameter: /count (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/count</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The validator reported: <code>"three" is not of type "integer"</code></p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7007,10 +7696,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its invalid-type check."
+    "reason": "type_mismatch",
+    "property": "/count",
+    "via": "frontmatter",
+    "validator_message": "\"three\" is not of type \"integer\"",
+    "certain": true
   },
-  "title": "Wrong Type for Parameter",
-  "message": "Parameter failed its invalid-type check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Wrong Type for Parameter: /count",
+  "message": "`/count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"three\" is not of type \"integer\"`\n\nThe value comes from the document's frontmatter."
 }
 ````
 
@@ -7034,10 +7727,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its invalid-type check."
+      "reason": "type_mismatch",
+      "property": "/count",
+      "via": "frontmatter",
+      "validator_message": "\"three\" is not of type \"integer\"",
+      "certain": true
     },
-    "title": "Wrong Type for Parameter",
-    "message": "Parameter failed its invalid-type check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Wrong Type for Parameter: /count",
+    "message": "`/count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"three\" is not of type \"integer\"`\n\nThe value comes from the document's frontmatter."
   }
 }
 ````
@@ -7047,10 +7744,11 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Value for Parameter (parameters/invalid-value)          02:34:00 -07:00
-┃ Parameter failed its invalid-value check.
+■ Error: Invalid Value for Parameter: /count (parameters/invalid-value)  02:34:00 -07:00
+┃ `/count` breaks a rule its declaration sets: the least value allowed is 1. Change the
+┃ value so it meets the rule.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:3
 ````
@@ -7058,8 +7756,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Value for Parameter (parameters/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its invalid-value check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Value for Parameter: /count (parameters/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/count</code> breaks a rule its declaration sets: the least value allowed is 1. Change the value so it meets the rule.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7081,10 +7779,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its invalid-value check."
+    "reason": "constraint_violation",
+    "property": "/count",
+    "via": "frontmatter",
+    "minimum": 1,
+    "certain": true
   },
-  "title": "Invalid Value for Parameter",
-  "message": "Parameter failed its invalid-value check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Invalid Value for Parameter: /count",
+  "message": "`/count` breaks a rule its declaration sets: the least value allowed is 1. Change the value so it meets the rule.\n\nThe value comes from the document's frontmatter."
 }
 ````
 
@@ -7108,10 +7810,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its invalid-value check."
+      "reason": "constraint_violation",
+      "property": "/count",
+      "via": "frontmatter",
+      "minimum": 1,
+      "certain": true
     },
-    "title": "Invalid Value for Parameter",
-    "message": "Parameter failed its invalid-value check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Invalid Value for Parameter: /count",
+    "message": "`/count` breaks a rule its declaration sets: the least value allowed is 1. Change the value so it meets the rule.\n\nThe value comes from the document's frontmatter."
   }
 }
 ````
@@ -7121,10 +7827,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Path for Parameter (parameters/malformed-path)        02:34:00 -07:00
-┃ Parameter failed its malformed-path check.
+■ Error: Malformed Path for Parameter: /source (parameters/malformed-path)
+  02:34:00 -07:00
+┃ `/source` names `https://example.com/a.md`, which cannot be used as a file: it names
+┃ a remote location, which is not supported here. Write a path to a local file.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:3
 ````
@@ -7132,8 +7840,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Path for Parameter (parameters/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its malformed-path check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Path for Parameter: /source (parameters/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/source</code> names <code>https://example.com/a.md</code>, which cannot be used as a file: it names a remote location, which is not supported here. Write a path to a local file.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7155,10 +7863,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its malformed-path check."
+    "reason": "invalid_file_reference",
+    "property": "/source",
+    "reference": "https://example.com/a.md",
+    "failure": "unsupported-remote",
+    "via": "frontmatter",
+    "certain": true
   },
-  "title": "Malformed Path for Parameter",
-  "message": "Parameter failed its malformed-path check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Malformed Path for Parameter: /source",
+  "message": "`/source` names `https://example.com/a.md`, which cannot be used as a file: it names a remote location, which is not supported here. Write a path to a local file.\n\nThe value comes from the document's frontmatter."
 }
 ````
 
@@ -7182,10 +7895,15 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its malformed-path check."
+      "reason": "invalid_file_reference",
+      "property": "/source",
+      "reference": "https://example.com/a.md",
+      "failure": "unsupported-remote",
+      "via": "frontmatter",
+      "certain": true
     },
-    "title": "Malformed Path for Parameter",
-    "message": "Parameter failed its malformed-path check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Malformed Path for Parameter: /source",
+    "message": "`/source` names `https://example.com/a.md`, which cannot be used as a file: it names a remote location, which is not supported here. Write a path to a local file.\n\nThe value comes from the document's frontmatter."
   }
 }
 ````
@@ -7195,10 +7913,11 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing Parameter (parameters/missing)                          02:34:00 -07:00
-┃ Parameter failed its missing check.
+■ Error: Missing Parameter: /title (parameters/missing)                  02:34:00 -07:00
+┃ The schema requires `/title`, but no value was given for it. Supply a value, or give
+┃ its declaration a default.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+┃ The value was expected from the document's frontmatter.
 ┃
 ┃ doc.md:3
 ````
@@ -7206,8 +7925,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Parameter (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its missing check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Parameter: /title (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema requires <code>/title</code>, but no value was given for it. Supply a value, or give its declaration a default.</p><p>The value was expected from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7229,10 +7948,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its missing check."
+    "reason": "missing_required",
+    "property": "/title",
+    "via": "frontmatter",
+    "certain": true
   },
-  "title": "Missing Parameter",
-  "message": "Parameter failed its missing check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Missing Parameter: /title",
+  "message": "The schema requires `/title`, but no value was given for it. Supply a value, or give its declaration a default.\n\nThe value was expected from the document's frontmatter."
 }
 ````
 
@@ -7256,10 +7978,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its missing check."
+      "reason": "missing_required",
+      "property": "/title",
+      "via": "frontmatter",
+      "certain": true
     },
-    "title": "Missing Parameter",
-    "message": "Parameter failed its missing check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Missing Parameter: /title",
+    "message": "The schema requires `/title`, but no value was given for it. Supply a value, or give its declaration a default.\n\nThe value was expected from the document's frontmatter."
   }
 }
 ````
@@ -7269,10 +7994,11 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing File for Parameter (parameters/missing-file)            02:34:00 -07:00
-┃ Parameter failed its missing-file check.
+■ Error: Missing File for Parameter: /source (parameters/missing-file)   02:34:00 -07:00
+┃ `/source` names `notes/missing.md`, and no file exists there. Create the file, or
+┃ correct the path.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:3
 ````
@@ -7280,8 +8006,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Parameter (parameters/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its missing-file check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Parameter: /source (parameters/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/source</code> names <code>notes/missing.md</code>, and no file exists there. Create the file, or correct the path.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7303,10 +8029,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its missing-file check."
+    "reason": "invalid_file_reference",
+    "property": "/source",
+    "reference": "notes/missing.md",
+    "failure": "no-match",
+    "via": "frontmatter",
+    "certain": true
   },
-  "title": "Missing File for Parameter",
-  "message": "Parameter failed its missing-file check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Missing File for Parameter: /source",
+  "message": "`/source` names `notes/missing.md`, and no file exists there. Create the file, or correct the path.\n\nThe value comes from the document's frontmatter."
 }
 ````
 
@@ -7330,10 +8061,15 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its missing-file check."
+      "reason": "invalid_file_reference",
+      "property": "/source",
+      "reference": "notes/missing.md",
+      "failure": "no-match",
+      "via": "frontmatter",
+      "certain": true
     },
-    "title": "Missing File for Parameter",
-    "message": "Parameter failed its missing-file check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Missing File for Parameter: /source",
+    "message": "`/source` names `notes/missing.md`, and no file exists there. Create the file, or correct the path.\n\nThe value comes from the document's frontmatter."
   }
 }
 ````
@@ -7343,10 +8079,9 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Removed Parameter (parameters/removed)                          02:34:00 -07:00
-┃ Parameter failed its removed check.
-┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+■ Error: Removed Parameter: pre_checks (parameters/removed)              02:34:00 -07:00
+┃ `pre_checks` has been removed. Run checks in the initialize or start lifecycle event
+┃ instead.
 ┃
 ┃ doc.md:3
 ````
@@ -7354,8 +8089,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Removed Parameter (parameters/removed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its removed check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Removed Parameter: pre_checks (parameters/removed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>pre_checks</code> has been removed. Run checks in the initialize or start lifecycle event instead.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7366,7 +8101,7 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "parameters",
   "subtype": "removed",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
@@ -7377,10 +8112,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its removed check."
+    "reason": "removed_validation_key",
+    "property": "pre_checks",
+    "certain": true
   },
-  "title": "Removed Parameter",
-  "message": "Parameter failed its removed check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Removed Parameter: pre_checks",
+  "message": "`pre_checks` has been removed. Run checks in the initialize or start lifecycle event instead."
 }
 ````
 
@@ -7393,7 +8130,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "parameters",
     "subtype": "removed",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
@@ -7404,10 +8141,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its removed check."
+      "reason": "removed_validation_key",
+      "property": "pre_checks",
+      "certain": true
     },
-    "title": "Removed Parameter",
-    "message": "Parameter failed its removed check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Removed Parameter: pre_checks",
+    "message": "`pre_checks` has been removed. Run checks in the initialize or start lifecycle event instead."
   }
 }
 ````
@@ -7417,10 +8156,11 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Parameter (parameters/unknown)                          02:34:00 -07:00
-┃ Parameter failed its unknown check.
+■ Error: Unknown Parameter: /titel (parameters/unknown)                  02:34:00 -07:00
+┃ The schema does not declare titel (at `/titel`). Remove each undeclared key, or
+┃ rename it to a key the schema declares.
 ┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:3
 ````
@@ -7428,8 +8168,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Parameter (parameters/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Parameter failed its unknown check.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Parameter: /titel (parameters/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema does not declare titel (at <code>/titel</code>). Remove each undeclared key, or rename it to a key the schema declares.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7451,10 +8191,16 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Parameter failed its unknown check."
+    "reason": "unknown_key",
+    "property": "/titel",
+    "offending_properties": [
+      "titel"
+    ],
+    "via": "frontmatter",
+    "certain": true
   },
-  "title": "Unknown Parameter",
-  "message": "Parameter failed its unknown check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "Unknown Parameter: /titel",
+  "message": "The schema does not declare titel (at `/titel`). Remove each undeclared key, or rename it to a key the schema declares.\n\nThe value comes from the document's frontmatter."
 }
 ````
 
@@ -7478,10 +8224,16 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Parameter failed its unknown check."
+      "reason": "unknown_key",
+      "property": "/titel",
+      "offending_properties": [
+        "titel"
+      ],
+      "via": "frontmatter",
+      "certain": true
     },
-    "title": "Unknown Parameter",
-    "message": "Parameter failed its unknown check.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "Unknown Parameter: /titel",
+    "message": "The schema does not declare titel (at `/titel`). Remove each undeclared key, or rename it to a key the schema declares.\n\nThe value comes from the document's frontmatter."
   }
 }
 ````
@@ -7491,19 +8243,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Conflicting Schema (schema/conflict)                            02:34:00 -07:00
-┃ Schema failed its conflict check.
+■ Error: Conflicting Schema: status (schema/conflict)                    02:34:00 -07:00
+┃ The property `status` declares different defaults at schema location
+┃ `/properties/status`, usually on different union arms. A default is never chosen by
+┃ arm, so a property may declare only one; keep one default.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ schemas/task.yaml:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Schema (schema/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its conflict check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Schema: status (schema/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The property <code>status</code> declares different defaults at schema location <code>/properties/status</code>, usually on different union arms. A default is never chosen by arm, so a property may declare only one; keep one default.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7519,16 +8271,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "schemas/task.yaml",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its conflict check."
+    "reason": "conflicting_defaults",
+    "property": "status",
+    "schema_path": "/properties/status",
+    "certain": true
   },
-  "title": "Conflicting Schema",
-  "message": "Schema failed its conflict check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Conflicting Schema: status",
+  "message": "The property `status` declares different defaults at schema location `/properties/status`, usually on different union arms. A default is never chosen by arm, so a property may declare only one; keep one default."
 }
 ````
 
@@ -7546,16 +8301,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "schemas/task.yaml",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its conflict check."
+      "reason": "conflicting_defaults",
+      "property": "status",
+      "schema_path": "/properties/status",
+      "certain": true
     },
-    "title": "Conflicting Schema",
-    "message": "Schema failed its conflict check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Conflicting Schema: status",
+    "message": "The property `status` declares different defaults at schema location `/properties/status`, usually on different union arms. A default is never chosen by arm, so a property may declare only one; keep one default."
   }
 }
 ````
@@ -7566,18 +8324,18 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Circular Schema (schema/cycle)                                  02:34:00 -07:00
-┃ Schema failed its cycle check.
+┃ The `$schema` file references lead back to a file already being resolved:
+┃ `schemas/a.yaml -> schemas/b.yaml -> schemas/a.yaml`. Break the loop by making one
+┃ file define its schema instead of referencing another.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ schemas/task.yaml:3
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Circular Schema (schema/cycle) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its cycle check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>$schema</code> file references lead back to a file already being resolved: <code>schemas/a.yaml -&gt; schemas/b.yaml -&gt; schemas/a.yaml</code>. Break the loop by making one file define its schema instead of referencing another.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7593,16 +8351,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "schemas/task.yaml",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its cycle check."
+    "reason": "reference_cycle",
+    "chain": "schemas/a.yaml -> schemas/b.yaml -> schemas/a.yaml",
+    "certain": true
   },
   "title": "Circular Schema",
-  "message": "Schema failed its cycle check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "message": "The `$schema` file references lead back to a file already being resolved: `schemas/a.yaml -> schemas/b.yaml -> schemas/a.yaml`. Break the loop by making one file define its schema instead of referencing another."
 }
 ````
 
@@ -7620,16 +8380,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "schemas/task.yaml",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its cycle check."
+      "reason": "reference_cycle",
+      "chain": "schemas/a.yaml -> schemas/b.yaml -> schemas/a.yaml",
+      "certain": true
     },
     "title": "Circular Schema",
-    "message": "Schema failed its cycle check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "message": "The `$schema` file references lead back to a file already being resolved: `schemas/a.yaml -> schemas/b.yaml -> schemas/a.yaml`. Break the loop by making one file define its schema instead of referencing another."
   }
 }
 ````
@@ -7639,19 +8401,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Empty Schema (schema/empty)                                     02:34:00 -07:00
-┃ Schema failed its empty check.
+■ Error: Empty Schema: status (schema/empty)                             02:34:00 -07:00
+┃ The slot `enum_values("states")` at status produced no element, and the list it fills
+┃ has no literal element, so the schema would be empty. Make the slot produce at least
+┃ one element, or write one in the list beside it.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ schemas/task.yaml:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Schema (schema/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its empty check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Schema: status (schema/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The slot <code>enum_values("states")</code> at status produced no element, and the list it fills has no literal element, so the schema would be empty. Make the slot produce at least one element, or write one in the list beside it.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7667,16 +8429,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "schemas/task.yaml",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its empty check."
+    "reason": "slot_empty",
+    "expression": "enum_values(\"states\")",
+    "property": "status",
+    "certain": true
   },
-  "title": "Empty Schema",
-  "message": "Schema failed its empty check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Empty Schema: status",
+  "message": "The slot `enum_values(\"states\")` at status produced no element, and the list it fills has no literal element, so the schema would be empty. Make the slot produce at least one element, or write one in the list beside it."
 }
 ````
 
@@ -7694,16 +8459,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "schemas/task.yaml",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its empty check."
+      "reason": "slot_empty",
+      "expression": "enum_values(\"states\")",
+      "property": "status",
+      "certain": true
     },
-    "title": "Empty Schema",
-    "message": "Schema failed its empty check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Empty Schema: status",
+    "message": "The slot `enum_values(\"states\")` at status produced no element, and the list it fills has no literal element, so the schema would be empty. Make the slot produce at least one element, or write one in the list beside it."
   }
 }
 ````
@@ -7713,19 +8481,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Schema (schema/invalid-type)                     02:34:00 -07:00
-┃ Schema failed its invalid-type check.
+■ Error: Wrong Type for Schema: status (schema/invalid-type)             02:34:00 -07:00
+┃ The slot `shape("status")` at status produced a array, but its position takes a
+┃ string. Change the slot so its value has that shape.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ schemas/task.yaml:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Schema (schema/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its invalid-type check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Schema: status (schema/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The slot <code>shape("status")</code> at status produced a array, but its position takes a string. Change the slot so its value has that shape.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7741,16 +8508,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "schemas/task.yaml",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its invalid-type check."
+    "reason": "slot_wrong_shape",
+    "expression": "shape(\"status\")",
+    "property": "status",
+    "expected_type": "string",
+    "actual_type": "array",
+    "certain": true
   },
-  "title": "Wrong Type for Schema",
-  "message": "Schema failed its invalid-type check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Wrong Type for Schema: status",
+  "message": "The slot `shape(\"status\")` at status produced a array, but its position takes a string. Change the slot so its value has that shape."
 }
 ````
 
@@ -7768,16 +8540,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "schemas/task.yaml",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its invalid-type check."
+      "reason": "slot_wrong_shape",
+      "expression": "shape(\"status\")",
+      "property": "status",
+      "expected_type": "string",
+      "actual_type": "array",
+      "certain": true
     },
-    "title": "Wrong Type for Schema",
-    "message": "Schema failed its invalid-type check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Wrong Type for Schema: status",
+    "message": "The slot `shape(\"status\")` at status produced a array, but its position takes a string. Change the slot so its value has that shape."
   }
 }
 ````
@@ -7787,19 +8564,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Schema (schema/malformed)                             02:34:00 -07:00
-┃ Schema failed its malformed check.
+■ Error: Malformed Schema: count (schema/malformed)                      02:34:00 -07:00
+┃ The type string for count does not parse. The SimplifiedSchema parser reported: ``
+┃ unknown type `integr` ``
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ schemas/task.yaml:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Schema (schema/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its malformed check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Schema: count (schema/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The type string for count does not parse. The SimplifiedSchema parser reported: <code>unknown type `integr`</code></p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7815,16 +8591,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "schemas/task.yaml",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its malformed check."
+    "reason": "grammar",
+    "property": "count",
+    "parser_message": "unknown type `integr`",
+    "certain": true
   },
-  "title": "Malformed Schema",
-  "message": "Schema failed its malformed check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Malformed Schema: count",
+  "message": "The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``"
 }
 ````
 
@@ -7842,16 +8621,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "schemas/task.yaml",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its malformed check."
+      "reason": "grammar",
+      "property": "count",
+      "parser_message": "unknown type `integr`",
+      "certain": true
     },
-    "title": "Malformed Schema",
-    "message": "Schema failed its malformed check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Malformed Schema: count",
+    "message": "The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``"
   }
 }
 ````
@@ -7861,19 +8643,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Path for Schema (schema/malformed-path)               02:34:00 -07:00
-┃ Schema failed its malformed-path check.
+■ Error: Malformed Schema Path: $schema (schema/malformed-path)          02:34:00 -07:00
+┃ The schema reference `~other/task.yaml` at $schema is not a valid file reference, so
+┃ no file was looked for. Write a relative path, a repository path, or a bare schema
+┃ name.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ task.md:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Path for Schema (schema/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its malformed-path check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Schema Path: $schema (schema/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema reference <code>~other/task.yaml</code> at $schema is not a valid file reference, so no file was looked for. Write a relative path, a repository path, or a bare schema name.</p><p>task.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7889,16 +8671,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "task.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its malformed-path check."
+    "reason": "unresolved",
+    "reference": "~other/task.yaml",
+    "property": "$schema",
+    "certain": true
   },
-  "title": "Malformed Path for Schema",
-  "message": "Schema failed its malformed-path check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Malformed Schema Path: $schema",
+  "message": "The schema reference `~other/task.yaml` at $schema is not a valid file reference, so no file was looked for. Write a relative path, a repository path, or a bare schema name."
 }
 ````
 
@@ -7916,16 +8701,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "task.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its malformed-path check."
+      "reason": "unresolved",
+      "reference": "~other/task.yaml",
+      "property": "$schema",
+      "certain": true
     },
-    "title": "Malformed Path for Schema",
-    "message": "Schema failed its malformed-path check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Malformed Schema Path: $schema",
+    "message": "The schema reference `~other/task.yaml` at $schema is not a valid file reference, so no file was looked for. Write a relative path, a repository path, or a bare schema name."
   }
 }
 ````
@@ -7935,19 +8723,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing File for Schema (schema/missing-file)                   02:34:00 -07:00
-┃ Schema failed its missing-file check.
+■ Error: Missing Schema File: $schema (schema/missing-file)              02:34:00 -07:00
+┃ No file matches the schema reference `./schemas/task.yaml` at $schema. Check the
+┃ path, or create the schema file it names.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ task.md:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Schema (schema/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its missing-file check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Schema File: $schema (schema/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file matches the schema reference <code>./schemas/task.yaml</code> at $schema. Check the path, or create the schema file it names.</p><p>task.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -7963,16 +8750,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "task.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its missing-file check."
+    "reason": "no_match",
+    "reference": "./schemas/task.yaml",
+    "property": "$schema",
+    "certain": true
   },
-  "title": "Missing File for Schema",
-  "message": "Schema failed its missing-file check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Missing Schema File: $schema",
+  "message": "No file matches the schema reference `./schemas/task.yaml` at $schema. Check the path, or create the schema file it names."
 }
 ````
 
@@ -7990,16 +8780,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "task.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its missing-file check."
+      "reason": "no_match",
+      "reference": "./schemas/task.yaml",
+      "property": "$schema",
+      "certain": true
     },
-    "title": "Missing File for Schema",
-    "message": "Schema failed its missing-file check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Missing Schema File: $schema",
+    "message": "No file matches the schema reference `./schemas/task.yaml` at $schema. Check the path, or create the schema file it names."
   }
 }
 ````
@@ -8009,19 +8802,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unavailable Schema (schema/not-allowed)                         02:34:00 -07:00
-┃ Schema failed its not-allowed check.
+■ Error: Schema Not Allowed: https://example.com/task.yaml (schema/not-allowed)
+  02:34:00 -07:00
+┃ The schema reference `https://example.com/task.yaml` is a remote URL; a schema can
+┃ only be read from a local file. Copy the schema into the repository and reference
+┃ that file.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ task.md:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unavailable Schema (schema/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its not-allowed check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Schema Not Allowed: https://example.com/task.yaml (schema/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema reference <code>https://example.com/task.yaml</code> is a remote URL; a schema can only be read from a local file. Copy the schema into the repository and reference that file.</p><p>task.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -8037,16 +8831,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "task.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its not-allowed check."
+    "reason": "remote_unsupported",
+    "reference": "https://example.com/task.yaml",
+    "certain": true
   },
-  "title": "Unavailable Schema",
-  "message": "Schema failed its not-allowed check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Schema Not Allowed: https://example.com/task.yaml",
+  "message": "The schema reference `https://example.com/task.yaml` is a remote URL; a schema can only be read from a local file. Copy the schema into the repository and reference that file."
 }
 ````
 
@@ -8064,16 +8860,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "task.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its not-allowed check."
+      "reason": "remote_unsupported",
+      "reference": "https://example.com/task.yaml",
+      "certain": true
     },
-    "title": "Unavailable Schema",
-    "message": "Schema failed its not-allowed check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Schema Not Allowed: https://example.com/task.yaml",
+    "message": "The schema reference `https://example.com/task.yaml` is a remote URL; a schema can only be read from a local file. Copy the schema into the repository and reference that file."
   }
 }
 ````
@@ -8083,44 +8881,63 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Approval Required for Schema (schema/not-approved)              02:34:00 -07:00
-┃ Schema failed its not-approved check.
+■ Error: Schema Read Not Approved: data/states.yaml
+  (schema/not-approved/non-interactive)
+  02:34:00 -07:00
+┃ Building this schema needs a read of data/states.yaml that this run has not approved,
+┃ and there is no terminal to ask on. Run it interactively to approve the read, or
+┃ grant it in `permissions`.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
+┃ The read was requested by `load_data`.
 ┃
-┃ doc.md:3
+┃ Approving needs these grants:
+┃
+┃ - file `data/states.yaml`, once
+┃
+┃ task.md:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Approval Required for Schema (schema/not-approved) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its not-approved check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Schema Read Not Approved: data/states.yaml (schema/not-approved/non-interactive) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Building this schema needs a read of data/states.yaml that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in <code>permissions</code>.</p><p>The read was requested by <code>load_data</code>.</p><p>Approving needs these grants:</p><ul><li>file <code>data/states.yaml</code>, once</li></ul><p>task.md:3</p></blockquote></div>
 ````
 
 ### JSON
 
 ````json
 {
-  "code": "schema/not-approved",
+  "code": "schema/not-approved/non-interactive",
   "type": "schema",
   "subtype": "not-approved",
+  "kind": "non-interactive",
   "severity": "error",
   "app": "md",
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "task.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its not-approved check."
+    "reason": "approval_required",
+    "name": "load_data",
+    "reference": "data/states.yaml",
+    "grants_needed": [
+      {
+        "kind": "file",
+        "target": "data/states.yaml",
+        "scope": "once"
+      }
+    ],
+    "certain": true
   },
-  "title": "Approval Required for Schema",
-  "message": "Schema failed its not-approved check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Schema Read Not Approved: data/states.yaml",
+  "message": "Building this schema needs a read of data/states.yaml that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in `permissions`.\n\nThe read was requested by `load_data`.\n\nApproving needs these grants:\n\n- file `data/states.yaml`, once"
 }
 ````
 
@@ -8129,25 +8946,36 @@ The `err` view is the classified record shared by public handlers and machine re
 ````json
 {
   "err": {
-    "code": "schema/not-approved",
+    "code": "schema/not-approved/non-interactive",
     "type": "schema",
     "subtype": "not-approved",
+    "kind": "non-interactive",
     "severity": "error",
     "app": "md",
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "task.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its not-approved check."
+      "reason": "approval_required",
+      "name": "load_data",
+      "reference": "data/states.yaml",
+      "grants_needed": [
+        {
+          "kind": "file",
+          "target": "data/states.yaml",
+          "scope": "once"
+        }
+      ],
+      "certain": true
     },
-    "title": "Approval Required for Schema",
-    "message": "Schema failed its not-approved check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Schema Read Not Approved: data/states.yaml",
+    "message": "Building this schema needs a read of data/states.yaml that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in `permissions`.\n\nThe read was requested by `load_data`.\n\nApproving needs these grants:\n\n- file `data/states.yaml`, once"
   }
 }
 ````
@@ -8158,18 +8986,17 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Unreadable Schema (schema/not-readable)                         02:34:00 -07:00
-┃ Schema failed its not-readable check.
+┃ The schema file `schemas/task.yaml` cannot be read. The operating system reported:
+┃ `Permission denied (os error 13)`
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ task.md:3
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unreadable Schema (schema/not-readable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its not-readable check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema file <code>schemas/task.yaml</code> cannot be read. The operating system reported: <code>Permission denied (os error 13)</code></p><p>task.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -8185,16 +9012,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "task.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its not-readable check."
+    "reason": "io",
+    "file": "schemas/task.yaml",
+    "os_error": "Permission denied (os error 13)",
+    "certain": true
   },
   "title": "Unreadable Schema",
-  "message": "Schema failed its not-readable check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "message": "The schema file `schemas/task.yaml` cannot be read. The operating system reported: `Permission denied (os error 13)`"
 }
 ````
 
@@ -8212,16 +9042,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "task.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its not-readable check."
+      "reason": "io",
+      "file": "schemas/task.yaml",
+      "os_error": "Permission denied (os error 13)",
+      "certain": true
     },
     "title": "Unreadable Schema",
-    "message": "Schema failed its not-readable check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "message": "The schema file `schemas/task.yaml` cannot be read. The operating system reported: `Permission denied (os error 13)`"
   }
 }
 ````
@@ -8231,19 +9064,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Schema (schema/unknown)                                 02:34:00 -07:00
-┃ Schema failed its unknown check.
+■ Error: Unknown Schema Type: Priorty (schema/unknown)                   02:34:00 -07:00
+┃ `Priorty`, used at `priority`, is not a named type the schema defines or imports.
+┃ Correct the name, define the type, or import it with `Name@file`.
 ┃
-┃ Correct the schema declaration or its referenced source before retrying validation.
-┃
-┃ doc.md:3
+┃ schemas/task.yaml:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Schema (schema/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Schema failed its unknown check.</p><p>Correct the schema declaration or its referenced source before retrying validation.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Schema Type: Priorty (schema/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>Priorty</code>, used at <code>priority</code>, is not a named type the schema defines or imports. Correct the name, define the type, or import it with <code>Name@file</code>.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -8259,16 +9091,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "schemas/task.yaml",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Schema failed its unknown check."
+    "reason": "unknown_named_type",
+    "name": "Priorty",
+    "property": "priority",
+    "certain": true
   },
-  "title": "Unknown Schema",
-  "message": "Schema failed its unknown check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+  "title": "Unknown Schema Type: Priorty",
+  "message": "`Priorty`, used at `priority`, is not a named type the schema defines or imports. Correct the name, define the type, or import it with `Name@file`."
 }
 ````
 
@@ -8286,16 +9121,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "schemas/task.yaml",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Schema failed its unknown check."
+      "reason": "unknown_named_type",
+      "name": "Priorty",
+      "property": "priority",
+      "certain": true
     },
-    "title": "Unknown Schema",
-    "message": "Schema failed its unknown check.\n\nCorrect the schema declaration or its referenced source before retrying validation."
+    "title": "Unknown Schema Type: Priorty",
+    "message": "`Priorty`, used at `priority`, is not a named type the schema defines or imports. Correct the name, define the type, or import it with `Name@file`."
   }
 }
 ````
@@ -9434,19 +10272,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Conflicting Style (style/conflict)                              02:34:00 -07:00
-┃ Style failed its conflict check.
+■ Error: Conflicting Style Keys: style.page.margin-left (style/conflict) 02:34:00 -07:00
+┃ `style.ml` and `style.page.margin-left` are two spellings of `style.page.margin-
+┃ left`, and one style layer sets both. Keep one.
 ┃
-┃ Correct the style property or choose a supported value.
-┃
-┃ doc.md:3
+┃ guide.md:6
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Style (style/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Style failed its conflict check.</p><p>Correct the style property or choose a supported value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Style Keys: style.page.margin-left (style/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>style.ml</code> and <code>style.page.margin-left</code> are two spellings of <code>style.page.margin-left</code>, and one style layer sets both. Keep one.</p><p>guide.md:6</p></blockquote></div>
 ````
 
 ### JSON
@@ -9462,16 +10299,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 6
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Style failed its conflict check."
+    "reason": "spelling_conflict",
+    "property": "style.page.margin-left",
+    "first": "style.ml",
+    "second": "style.page.margin-left",
+    "via": "frontmatter",
+    "certain": true
   },
-  "title": "Conflicting Style",
-  "message": "Style failed its conflict check.\n\nCorrect the style property or choose a supported value."
+  "title": "Conflicting Style Keys: style.page.margin-left",
+  "message": "`style.ml` and `style.page.margin-left` are two spellings of `style.page.margin-left`, and one style layer sets both. Keep one."
 }
 ````
 
@@ -9489,16 +10331,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 6
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Style failed its conflict check."
+      "reason": "spelling_conflict",
+      "property": "style.page.margin-left",
+      "first": "style.ml",
+      "second": "style.page.margin-left",
+      "via": "frontmatter",
+      "certain": true
     },
-    "title": "Conflicting Style",
-    "message": "Style failed its conflict check.\n\nCorrect the style property or choose a supported value."
+    "title": "Conflicting Style Keys: style.page.margin-left",
+    "message": "`style.ml` and `style.page.margin-left` are two spellings of `style.page.margin-left`, and one style layer sets both. Keep one."
   }
 }
 ````
@@ -9508,19 +10355,21 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: Deprecated Style (style/deprecated)                           02:34:00 -07:00
-┃ Style failed its deprecated check.
+■ Warning: Deprecated Style Key: style.ml (style/deprecated)             02:34:00 -07:00
+┃ `style.ml` is deprecated. It still works for now, but a later release will drop it.
 ┃
-┃ Correct the style property or choose a supported value.
+┃ Write this instead:
 ┃
-┃ doc.md:3
+┃ - `page.margin-left`
+┃
+┃ guide.md:5
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Deprecated Style (style/deprecated) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>Style failed its deprecated check.</p><p>Correct the style property or choose a supported value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Deprecated Style Key: style.ml (style/deprecated) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>style.ml</code> is deprecated. It still works for now, but a later release will drop it.</p><p>Write this instead:</p><ul><li><code>page.margin-left</code></li></ul><p>guide.md:5</p></blockquote></div>
 ````
 
 ### JSON
@@ -9536,16 +10385,22 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 5
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Style failed its deprecated check."
+    "reason": "deprecated_key",
+    "property": "style.ml",
+    "via": "frontmatter",
+    "suggestions": [
+      "page.margin-left"
+    ],
+    "certain": true
   },
-  "title": "Deprecated Style",
-  "message": "Style failed its deprecated check.\n\nCorrect the style property or choose a supported value."
+  "title": "Deprecated Style Key: style.ml",
+  "message": "`style.ml` is deprecated. It still works for now, but a later release will drop it.\n\nWrite this instead:\n\n- `page.margin-left`"
 }
 ````
 
@@ -9563,16 +10418,22 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 5
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Style failed its deprecated check."
+      "reason": "deprecated_key",
+      "property": "style.ml",
+      "via": "frontmatter",
+      "suggestions": [
+        "page.margin-left"
+      ],
+      "certain": true
     },
-    "title": "Deprecated Style",
-    "message": "Style failed its deprecated check.\n\nCorrect the style property or choose a supported value."
+    "title": "Deprecated Style Key: style.ml",
+    "message": "`style.ml` is deprecated. It still works for now, but a later release will drop it.\n\nWrite this instead:\n\n- `page.margin-left`"
   }
 }
 ````
@@ -9582,19 +10443,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Empty Style (style/empty)                                       02:34:00 -07:00
-┃ Style failed its empty check.
+■ Error: Empty Style File (style/empty)                                  02:34:00 -07:00
+┃ This style file, passed with --style, sets no style value once unknown keys and
+┃ `null` values are removed, so it changes nothing. Add the style keys it is meant to
+┃ set, or stop passing it.
 ┃
-┃ Correct the style property or choose a supported value.
-┃
-┃ doc.md:3
+┃ themes/print.yaml
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Style (style/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Style failed its empty check.</p><p>Correct the style property or choose a supported value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Style File (style/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This style file, passed with --style, sets no style value once unknown keys and <code>null</code> values are removed, so it changes nothing. Add the style keys it is meant to set, or stop passing it.</p><p>themes/print.yaml</p></blockquote></div>
 ````
 
 ### JSON
@@ -9610,16 +10471,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "themes/print.yaml"
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Style failed its empty check."
+    "reason": "empty_file",
+    "property": "style",
+    "via": "file",
+    "certain": true
   },
-  "title": "Empty Style",
-  "message": "Style failed its empty check.\n\nCorrect the style property or choose a supported value."
+  "title": "Empty Style File",
+  "message": "This style file, passed with --style, sets no style value once unknown keys and `null` values are removed, so it changes nothing. Add the style keys it is meant to set, or stop passing it."
 }
 ````
 
@@ -9637,16 +10500,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "themes/print.yaml"
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Style failed its empty check."
+      "reason": "empty_file",
+      "property": "style",
+      "via": "file",
+      "certain": true
     },
-    "title": "Empty Style",
-    "message": "Style failed its empty check.\n\nCorrect the style property or choose a supported value."
+    "title": "Empty Style File",
+    "message": "This style file, passed with --style, sets no style value once unknown keys and `null` values are removed, so it changes nothing. Add the style keys it is meant to set, or stop passing it."
   }
 }
 ````
@@ -9656,19 +10521,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Style (style/invalid-type)                       02:34:00 -07:00
-┃ Style failed its invalid-type check.
+■ Error: Style File Is Not a Mapping: themes.yaml#print (style/invalid-type)
+  02:34:00 -07:00
+┃ `themes.yaml#print` selects `print` in its style file, which holds a array, not a
+┃ mapping of style keys. Select a mapping, or correct the offset after `#`.
 ┃
-┃ Correct the style property or choose a supported value.
-┃
-┃ doc.md:3
+┃ themes.yaml
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Style (style/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Style failed its invalid-type check.</p><p>Correct the style property or choose a supported value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Style File Is Not a Mapping: themes.yaml#print (style/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>themes.yaml#print</code> selects <code>print</code> in its style file, which holds a array, not a mapping of style keys. Select a mapping, or correct the offset after <code>#</code>.</p><p>themes.yaml</p></blockquote></div>
 ````
 
 ### JSON
@@ -9684,16 +10549,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "themes.yaml"
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Style failed its invalid-type check."
+    "reason": "offset_not_a_mapping",
+    "reference": "themes.yaml#print",
+    "name": "print",
+    "actual_type": "array",
+    "certain": true
   },
-  "title": "Wrong Type for Style",
-  "message": "Style failed its invalid-type check.\n\nCorrect the style property or choose a supported value."
+  "title": "Style File Is Not a Mapping: themes.yaml#print",
+  "message": "`themes.yaml#print` selects `print` in its style file, which holds a array, not a mapping of style keys. Select a mapping, or correct the offset after `#`."
 }
 ````
 
@@ -9711,16 +10579,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "themes.yaml"
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Style failed its invalid-type check."
+      "reason": "offset_not_a_mapping",
+      "reference": "themes.yaml#print",
+      "name": "print",
+      "actual_type": "array",
+      "certain": true
     },
-    "title": "Wrong Type for Style",
-    "message": "Style failed its invalid-type check.\n\nCorrect the style property or choose a supported value."
+    "title": "Style File Is Not a Mapping: themes.yaml#print",
+    "message": "`themes.yaml#print` selects `print` in its style file, which holds a array, not a mapping of style keys. Select a mapping, or correct the offset after `#`."
   }
 }
 ````
@@ -9730,19 +10601,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Value for Style (style/invalid-value)                   02:34:00 -07:00
-┃ Style failed its invalid-value check.
+■ Error: Invalid Style Value: style.page (style/invalid-value)           02:34:00 -07:00
+┃ `2px` is not a length `style.page` accepts. Write a length in a supported unit.
 ┃
-┃ Correct the style property or choose a supported value.
+┃ The style validator reported: ``unsupported unit `px`; allowed: ch, %``
 ┃
-┃ doc.md:3
+┃ guide.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Value for Style (style/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Style failed its invalid-value check.</p><p>Correct the style property or choose a supported value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Style Value: style.page (style/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>2px</code> is not a length <code>style.page</code> accepts. Write a length in a supported unit.</p><p>The style validator reported: <code>unsupported unit `px`; allowed: ch, %</code></p><p>guide.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -9758,16 +10629,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Style failed its invalid-value check."
+    "reason": "invalid_length",
+    "property": "style.page",
+    "value": "2px",
+    "validator_message": "unsupported unit `px`; allowed: ch, %",
+    "via": "frontmatter",
+    "certain": true
   },
-  "title": "Invalid Value for Style",
-  "message": "Style failed its invalid-value check.\n\nCorrect the style property or choose a supported value."
+  "title": "Invalid Style Value: style.page",
+  "message": "`2px` is not a length `style.page` accepts. Write a length in a supported unit.\n\nThe style validator reported: ``unsupported unit `px`; allowed: ch, %``"
 }
 ````
 
@@ -9785,16 +10661,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Style failed its invalid-value check."
+      "reason": "invalid_length",
+      "property": "style.page",
+      "value": "2px",
+      "validator_message": "unsupported unit `px`; allowed: ch, %",
+      "via": "frontmatter",
+      "certain": true
     },
-    "title": "Invalid Value for Style",
-    "message": "Style failed its invalid-value check.\n\nCorrect the style property or choose a supported value."
+    "title": "Invalid Style Value: style.page",
+    "message": "`2px` is not a length `style.page` accepts. Write a length in a supported unit.\n\nThe style validator reported: ``unsupported unit `px`; allowed: ch, %``"
   }
 }
 ````
@@ -9804,19 +10685,22 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Style (style/unknown)                                   02:34:00 -07:00
-┃ Style failed its unknown check.
+■ Error: Unknown Style Key: style.page.lft-margin (style/unknown)        02:34:00 -07:00
+┃ `style.page.lft-margin` is not a style key, so its value is ignored. Correct its
+┃ spelling, or remove it.
 ┃
-┃ Correct the style property or choose a supported value.
+┃ Did you mean:
 ┃
-┃ doc.md:3
+┃ - `page.left-margin`
+┃
+┃ guide.md:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Style (style/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Style failed its unknown check.</p><p>Correct the style property or choose a supported value.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Style Key: style.page.lft-margin (style/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>style.page.lft-margin</code> is not a style key, so its value is ignored. Correct its spelling, or remove it.</p><p>Did you mean:</p><ul><li><code>page.left-margin</code></li></ul><p>guide.md:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -9832,16 +10716,22 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
-    "line": 3
+    "file": "guide.md",
+    "line": 4
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Style failed its unknown check."
+    "reason": "unknown_key",
+    "property": "style.page.lft-margin",
+    "via": "frontmatter",
+    "suggestions": [
+      "page.left-margin"
+    ],
+    "certain": true
   },
-  "title": "Unknown Style",
-  "message": "Style failed its unknown check.\n\nCorrect the style property or choose a supported value."
+  "title": "Unknown Style Key: style.page.lft-margin",
+  "message": "`style.page.lft-margin` is not a style key, so its value is ignored. Correct its spelling, or remove it.\n\nDid you mean:\n\n- `page.left-margin`"
 }
 ````
 
@@ -9859,16 +10749,22 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
-      "line": 3
+      "file": "guide.md",
+      "line": 4
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Style failed its unknown check."
+      "reason": "unknown_key",
+      "property": "style.page.lft-margin",
+      "via": "frontmatter",
+      "suggestions": [
+        "page.left-margin"
+      ],
+      "certain": true
     },
-    "title": "Unknown Style",
-    "message": "Style failed its unknown check.\n\nCorrect the style property or choose a supported value."
+    "title": "Unknown Style Key: style.page.lft-margin",
+    "message": "`style.page.lft-margin` is not a style key, so its value is ignored. Correct its spelling, or remove it.\n\nDid you mean:\n\n- `page.left-margin`"
   }
 }
 ````
@@ -10424,10 +11320,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Conflicting Transclusion (transclude/conflict)                  02:34:00 -07:00
-┃ Transclusion failed its conflict check.
+■ Error: Property Assigned Twice on Transclusion: title (transclude/conflict)
+  02:34:00 -07:00
+┃ A `::file` directive assigns the property `title` more than once with `set.NAME=` or
+┃ `set=`. Only the rightmost assignment would apply, so the directive is ambiguous.
 ┃
-┃ Check the reference and inclusion options at the indicated source.
+┃ Keep one assignment for each property.
 ┃
 ┃ doc.md:3
 ````
@@ -10435,8 +11333,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Transclusion (transclude/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its conflict check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Property Assigned Twice on Transclusion: title (transclude/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A <code>::file</code> directive assigns the property <code>title</code> more than once with <code>set.NAME=</code> or <code>set=</code>. Only the rightmost assignment would apply, so the directive is ambiguous.</p><p>Keep one assignment for each property.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -10458,10 +11356,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its conflict check."
+    "reason": "reassigned_property",
+    "property": "title",
+    "certain": true
   },
-  "title": "Conflicting Transclusion",
-  "message": "Transclusion failed its conflict check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Property Assigned Twice on Transclusion: title",
+  "message": "A `::file` directive assigns the property `title` more than once with `set.NAME=` or `set=`. Only the rightmost assignment would apply, so the directive is ambiguous.\n\nKeep one assignment for each property."
 }
 ````
 
@@ -10485,10 +11385,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its conflict check."
+      "reason": "reassigned_property",
+      "property": "title",
+      "certain": true
     },
-    "title": "Conflicting Transclusion",
-    "message": "Transclusion failed its conflict check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Property Assigned Twice on Transclusion: title",
+    "message": "A `::file` directive assigns the property `title` more than once with `set.NAME=` or `set=`. Only the rightmost assignment would apply, so the directive is ambiguous.\n\nKeep one assignment for each property."
   }
 }
 ````
@@ -10498,19 +11400,27 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Circular Transclusion (transclude/cycle)                        02:34:00 -07:00
-┃ Transclusion failed its cycle check.
+■ Error: Circular Transclusion: guide.md (transclude/cycle)              02:34:00 -07:00
+┃ The transclusion reaches a document that is already being included, so composing it
+┃ would never finish.
 ┃
-┃ Check the reference and inclusion options at the indicated source.
+┃ The documents on the cycle, in inclusion order:
 ┃
-┃ doc.md:3
+┃ - `guide.md`
+┃ - `intro.md`
+┃ - `guide.md`
+┃
+┃ Remove one of these inclusions, or move the shared content into a file that none of
+┃ them includes.
+┃
+┃ guide.md:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Circular Transclusion (transclude/cycle) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its cycle check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Circular Transclusion: guide.md (transclude/cycle) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The transclusion reaches a document that is already being included, so composing it would never finish.</p><p>The documents on the cycle, in inclusion order:</p><ul><li><code>guide.md</code></li><li><code>intro.md</code></li><li><code>guide.md</code></li></ul><p>Remove one of these inclusions, or move the shared content into a file that none of them includes.</p><p>guide.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -10526,16 +11436,22 @@ The `err` view is the classified record shared by public handlers and machine re
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "doc.md",
+    "file": "guide.md",
     "line": 3
   },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its cycle check."
+    "reason": "cycle_detected",
+    "chain": [
+      "guide.md",
+      "intro.md",
+      "guide.md"
+    ],
+    "certain": true
   },
-  "title": "Circular Transclusion",
-  "message": "Transclusion failed its cycle check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Circular Transclusion: guide.md",
+  "message": "The transclusion reaches a document that is already being included, so composing it would never finish.\n\nThe documents on the cycle, in inclusion order:\n\n- `guide.md`\n- `intro.md`\n- `guide.md`\n\nRemove one of these inclusions, or move the shared content into a file that none of them includes."
 }
 ````
 
@@ -10553,16 +11469,22 @@ The `err` view is the classified record shared by public handlers and machine re
     "origin": "author",
     "disposition": "correctable",
     "location": {
-      "file": "doc.md",
+      "file": "guide.md",
       "line": 3
     },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its cycle check."
+      "reason": "cycle_detected",
+      "chain": [
+        "guide.md",
+        "intro.md",
+        "guide.md"
+      ],
+      "certain": true
     },
-    "title": "Circular Transclusion",
-    "message": "Transclusion failed its cycle check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Circular Transclusion: guide.md",
+    "message": "The transclusion reaches a document that is already being included, so composing it would never finish.\n\nThe documents on the cycle, in inclusion order:\n\n- `guide.md`\n- `intro.md`\n- `guide.md`\n\nRemove one of these inclusions, or move the shared content into a file that none of them includes."
   }
 }
 ````
@@ -10572,10 +11494,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Option for Transclusion (transclude/invalid-option)     02:34:00 -07:00
-┃ Transclusion failed its invalid-option check.
-┃
-┃ Check the reference and inclusion options at the indicated source.
+■ Error: Invalid Option for Transclusion: set (transclude/invalid-option)
+  02:34:00 -07:00
+┃ The `set=` value "draft" is not an object of properties. Write an object such as
+┃ `set={ title: "Draft" }`, or assign one property with `set.title="Draft"`.
 ┃
 ┃ doc.md:3
 ````
@@ -10583,8 +11505,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Option for Transclusion (transclude/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its invalid-option check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Option for Transclusion: set (transclude/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>set=</code> value "draft" is not an object of properties. Write an object such as <code>set={ title: "Draft" }</code>, or assign one property with <code>set.title="Draft"</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -10606,10 +11528,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its invalid-option check."
+    "reason": "assignment_not_object",
+    "option": "set",
+    "value": "\"draft\"",
+    "certain": true
   },
-  "title": "Invalid Option for Transclusion",
-  "message": "Transclusion failed its invalid-option check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Invalid Option for Transclusion: set",
+  "message": "The `set=` value \"draft\" is not an object of properties. Write an object such as `set={ title: \"Draft\" }`, or assign one property with `set.title=\"Draft\"`."
 }
 ````
 
@@ -10633,10 +11558,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its invalid-option check."
+      "reason": "assignment_not_object",
+      "option": "set",
+      "value": "\"draft\"",
+      "certain": true
     },
-    "title": "Invalid Option for Transclusion",
-    "message": "Transclusion failed its invalid-option check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Invalid Option for Transclusion: set",
+    "message": "The `set=` value \"draft\" is not an object of properties. Write an object such as `set={ title: \"Draft\" }`, or assign one property with `set.title=\"Draft\"`."
   }
 }
 ````
@@ -10646,10 +11574,11 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Path for Transclusion (transclude/malformed-path)     02:34:00 -07:00
-┃ Transclusion failed its malformed-path check.
+■ Error: Malformed Path for Transclusion: @ (transclude/malformed-path)  02:34:00 -07:00
+┃ The reference `@` in ::file cannot name a file.
 ┃
-┃ Check the reference and inclusion options at the indicated source.
+┃ Its syntax is not a file reference. Write a relative path such as `./notes.md`, a
+┃ repository path such as `/docs/notes.md`, or another supported reference form.
 ┃
 ┃ doc.md:3
 ````
@@ -10657,8 +11586,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Path for Transclusion (transclude/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its malformed-path check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Path for Transclusion: @ (transclude/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The reference <code>@</code> in ::file cannot name a file.</p><p>Its syntax is not a file reference. Write a relative path such as <code>./notes.md</code>, a repository path such as <code>/docs/notes.md</code>, or another supported reference form.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -10680,10 +11609,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its malformed-path check."
+    "reason": "invalid_reference",
+    "reference": "@",
+    "directive": "file",
+    "certain": true
   },
-  "title": "Malformed Path for Transclusion",
-  "message": "Transclusion failed its malformed-path check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Malformed Path for Transclusion: @",
+  "message": "The reference `@` in ::file cannot name a file.\n\nIts syntax is not a file reference. Write a relative path such as `./notes.md`, a repository path such as `/docs/notes.md`, or another supported reference form."
 }
 ````
 
@@ -10707,10 +11639,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its malformed-path check."
+      "reason": "invalid_reference",
+      "reference": "@",
+      "directive": "file",
+      "certain": true
     },
-    "title": "Malformed Path for Transclusion",
-    "message": "Transclusion failed its malformed-path check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Malformed Path for Transclusion: @",
+    "message": "The reference `@` in ::file cannot name a file.\n\nIts syntax is not a file reference. Write a relative path such as `./notes.md`, a repository path such as `/docs/notes.md`, or another supported reference form."
   }
 }
 ````
@@ -10720,10 +11655,14 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed URL for Transclusion (transclude/malformed-url)       02:34:00 -07:00
-┃ Transclusion failed its malformed-url check.
+■ Error: Malformed URL for Transclusion: https://exa mple.com/guide.md
+  (transclude/malformed-url)
+  02:34:00 -07:00
+┃ The URL `https://exa mple.com/guide.md` in ::file cannot be fetched as written.
 ┃
-┃ Check the reference and inclusion options at the indicated source.
+┃ It is not a valid `http` or `https` URL. Correct its spelling.
+┃
+┃ The URL parser reported: invalid domain character
 ┃
 ┃ doc.md:3
 ````
@@ -10731,8 +11670,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed URL for Transclusion (transclude/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its malformed-url check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed URL for Transclusion: https://exa mple.com/guide.md (transclude/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The URL <code>https://exa mple.com/guide.md</code> in ::file cannot be fetched as written.</p><p>It is not a valid <code>http</code> or <code>https</code> URL. Correct its spelling.</p><p>The URL parser reported: invalid domain character</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -10754,10 +11693,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its malformed-url check."
+    "reason": "invalid_url",
+    "reference": "https://exa mple.com/guide.md",
+    "construct": "::file",
+    "parser_message": "invalid domain character",
+    "certain": true
   },
-  "title": "Malformed URL for Transclusion",
-  "message": "Transclusion failed its malformed-url check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Malformed URL for Transclusion: https://exa mple.com/guide.md",
+  "message": "The URL `https://exa mple.com/guide.md` in ::file cannot be fetched as written.\n\nIt is not a valid `http` or `https` URL. Correct its spelling.\n\nThe URL parser reported: invalid domain character"
 }
 ````
 
@@ -10781,10 +11724,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its malformed-url check."
+      "reason": "invalid_url",
+      "reference": "https://exa mple.com/guide.md",
+      "construct": "::file",
+      "parser_message": "invalid domain character",
+      "certain": true
     },
-    "title": "Malformed URL for Transclusion",
-    "message": "Transclusion failed its malformed-url check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Malformed URL for Transclusion: https://exa mple.com/guide.md",
+    "message": "The URL `https://exa mple.com/guide.md` in ::file cannot be fetched as written.\n\nIt is not a valid `http` or `https` URL. Correct its spelling.\n\nThe URL parser reported: invalid domain character"
   }
 }
 ````
@@ -10794,10 +11741,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing Transclusion (transclude/missing)                       02:34:00 -07:00
-┃ Transclusion failed its missing check.
-┃
-┃ Check the reference and inclusion options at the indicated source.
+■ Error: Missing Transclusion Target: chapter (transclude/missing)       02:34:00 -07:00
+┃ The `::file` target `chapter` may be null when the document runs, and a null target
+┃ includes nothing. Guard the directive with `::block when="file_exists(chapter)"`,
+┃ give `chapter` a value that cannot be null, or make the parameter required.
 ┃
 ┃ doc.md:3
 ````
@@ -10805,8 +11752,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Transclusion (transclude/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its missing check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Transclusion Target: chapter (transclude/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>::file</code> target <code>chapter</code> may be null when the document runs, and a null target includes nothing. Guard the directive with <code>::block when="file_exists(chapter)"</code>, give <code>chapter</code> a value that cannot be null, or make the parameter required.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -10828,10 +11775,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its missing check."
+    "reason": "nullable_target",
+    "name": "chapter",
+    "directive": "file",
+    "certain": false
   },
-  "title": "Missing Transclusion",
-  "message": "Transclusion failed its missing check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Missing Transclusion Target: chapter",
+  "message": "The `::file` target `chapter` may be null when the document runs, and a null target includes nothing. Guard the directive with `::block when=\"file_exists(chapter)\"`, give `chapter` a value that cannot be null, or make the parameter required."
 }
 ````
 
@@ -10855,10 +11805,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its missing check."
+      "reason": "nullable_target",
+      "name": "chapter",
+      "directive": "file",
+      "certain": false
     },
-    "title": "Missing Transclusion",
-    "message": "Transclusion failed its missing check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Missing Transclusion Target: chapter",
+    "message": "The `::file` target `chapter` may be null when the document runs, and a null target includes nothing. Guard the directive with `::block when=\"file_exists(chapter)\"`, give `chapter` a value that cannot be null, or make the parameter required."
   }
 }
 ````
@@ -10868,10 +11821,14 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing File for Transclusion (transclude/missing-file)         02:34:00 -07:00
-┃ Transclusion failed its missing-file check.
+■ Error: Missing File for Transclusion: ./chapters/intro.md (transclude/missing-file)
+  02:34:00 -07:00
+┃ No file exists at `./chapters/intro.md`, which `::file` names. Create the file, or
+┃ correct the reference.
 ┃
-┃ Check the reference and inclusion options at the indicated source.
+┃ Files with a similar name:
+┃
+┃ - `/work/book/chapters/intro.mdx`
 ┃
 ┃ doc.md:3
 ````
@@ -10879,8 +11836,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its missing-file check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion: ./chapters/intro.md (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at <code>./chapters/intro.md</code>, which <code>::file</code> names. Create the file, or correct the reference.</p><p>Files with a similar name:</p><ul><li><code>/work/book/chapters/intro.mdx</code></li></ul><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -10902,10 +11859,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its missing-file check."
+    "reason": "target_not_found",
+    "reference": "./chapters/intro.md",
+    "construct": "::file",
+    "base": "/work/book",
+    "resolved": "/work/book/chapters/intro.md",
+    "suggestions": [
+      "/work/book/chapters/intro.mdx"
+    ],
+    "certain": true
   },
-  "title": "Missing File for Transclusion",
-  "message": "Transclusion failed its missing-file check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Missing File for Transclusion: ./chapters/intro.md",
+  "message": "No file exists at `./chapters/intro.md`, which `::file` names. Create the file, or correct the reference.\n\nFiles with a similar name:\n\n- `/work/book/chapters/intro.mdx`"
 }
 ````
 
@@ -10929,10 +11894,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its missing-file check."
+      "reason": "target_not_found",
+      "reference": "./chapters/intro.md",
+      "construct": "::file",
+      "base": "/work/book",
+      "resolved": "/work/book/chapters/intro.md",
+      "suggestions": [
+        "/work/book/chapters/intro.mdx"
+      ],
+      "certain": true
     },
-    "title": "Missing File for Transclusion",
-    "message": "Transclusion failed its missing-file check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Missing File for Transclusion: ./chapters/intro.md",
+    "message": "No file exists at `./chapters/intro.md`, which `::file` names. Create the file, or correct the reference.\n\nFiles with a similar name:\n\n- `/work/book/chapters/intro.mdx`"
   }
 }
 ````
@@ -10942,10 +11915,14 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Approval Required for Transclusion (transclude/not-approved)    02:34:00 -07:00
-┃ Transclusion failed its not-approved check.
+■ Error: Approval Required for Transclusion: https://example.com/guide.md
+  (transclude/not-approved/non-interactive)
+  02:34:00 -07:00
+┃ `https://example.com/guide.md` was not fetched.
 ┃
-┃ Check the reference and inclusion options at the indicated source.
+┃ The host `example.com` needs an approval, because `permissions.network` is `ask`, and
+┃ nothing could ask for it. Allow it for this run with `--allow host=example.com`, or
+┃ set `permissions.network: allow`.
 ┃
 ┃ doc.md:3
 ````
@@ -10953,17 +11930,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Approval Required for Transclusion (transclude/not-approved) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its not-approved check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Approval Required for Transclusion: https://example.com/guide.md (transclude/not-approved/non-interactive) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>https://example.com/guide.md</code> was not fetched.</p><p>The host <code>example.com</code> needs an approval, because <code>permissions.network</code> is <code>ask</code>, and nothing could ask for it. Allow it for this run with <code>--allow host=example.com</code>, or set <code>permissions.network: allow</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
 
 ````json
 {
-  "code": "transclude/not-approved",
+  "code": "transclude/not-approved/non-interactive",
   "type": "transclude",
   "subtype": "not-approved",
+  "kind": "non-interactive",
   "severity": "error",
   "app": "md",
   "at": "2026-11-30T09:34:00Z",
@@ -10976,10 +11954,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its not-approved check."
+    "reason": "remote_needs_approval",
+    "reference": "https://example.com/guide.md",
+    "host": "example.com",
+    "permission": "network",
+    "certain": true
   },
-  "title": "Approval Required for Transclusion",
-  "message": "Transclusion failed its not-approved check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Approval Required for Transclusion: https://example.com/guide.md",
+  "message": "`https://example.com/guide.md` was not fetched.\n\nThe host `example.com` needs an approval, because `permissions.network` is `ask`, and nothing could ask for it. Allow it for this run with `--allow host=example.com`, or set `permissions.network: allow`."
 }
 ````
 
@@ -10988,9 +11970,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ````json
 {
   "err": {
-    "code": "transclude/not-approved",
+    "code": "transclude/not-approved/non-interactive",
     "type": "transclude",
     "subtype": "not-approved",
+    "kind": "non-interactive",
     "severity": "error",
     "app": "md",
     "at": "2026-11-30T09:34:00Z",
@@ -11003,10 +11986,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its not-approved check."
+      "reason": "remote_needs_approval",
+      "reference": "https://example.com/guide.md",
+      "host": "example.com",
+      "permission": "network",
+      "certain": true
     },
-    "title": "Approval Required for Transclusion",
-    "message": "Transclusion failed its not-approved check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Approval Required for Transclusion: https://example.com/guide.md",
+    "message": "`https://example.com/guide.md` was not fetched.\n\nThe host `example.com` needs an approval, because `permissions.network` is `ask`, and nothing could ask for it. Allow it for this run with `--allow host=example.com`, or set `permissions.network: allow`."
   }
 }
 ````
@@ -11016,10 +12003,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unreadable Transclusion (transclude/not-readable)               02:34:00 -07:00
-┃ Transclusion failed its not-readable check.
+■ Error: Unreadable Transclusion: ./private/notes.md (transclude/not-readable)
+  02:34:00 -07:00
+┃ The file ./private/notes.md, read by frontmatter(), exists or was expected, but could
+┃ not be read. Check its permissions and that it is a readable file.
 ┃
-┃ Check the reference and inclusion options at the indicated source.
+┃ The operating system reported: Permission denied (os error 13)
 ┃
 ┃ doc.md:3
 ````
@@ -11027,8 +12016,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unreadable Transclusion (transclude/not-readable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its not-readable check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unreadable Transclusion: ./private/notes.md (transclude/not-readable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The file ./private/notes.md, read by frontmatter(), exists or was expected, but could not be read. Check its permissions and that it is a readable file.</p><p>The operating system reported: Permission denied (os error 13)</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -11050,10 +12039,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its not-readable check."
+    "reason": "unreadable",
+    "reference": "./private/notes.md",
+    "name": "frontmatter",
+    "os_error": "Permission denied (os error 13)",
+    "certain": true
   },
-  "title": "Unreadable Transclusion",
-  "message": "Transclusion failed its not-readable check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Unreadable Transclusion: ./private/notes.md",
+  "message": "The file ./private/notes.md, read by frontmatter(), exists or was expected, but could not be read. Check its permissions and that it is a readable file.\n\nThe operating system reported: Permission denied (os error 13)"
 }
 ````
 
@@ -11077,10 +12070,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its not-readable check."
+      "reason": "unreadable",
+      "reference": "./private/notes.md",
+      "name": "frontmatter",
+      "os_error": "Permission denied (os error 13)",
+      "certain": true
     },
-    "title": "Unreadable Transclusion",
-    "message": "Transclusion failed its not-readable check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Unreadable Transclusion: ./private/notes.md",
+    "message": "The file ./private/notes.md, read by frontmatter(), exists or was expected, but could not be read. Check its permissions and that it is a readable file.\n\nThe operating system reported: Permission denied (os error 13)"
   }
 }
 ````
@@ -11090,10 +12087,9 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Not Ready Transclusion (transclude/not-ready)                   02:34:00 -07:00
-┃ Transclusion failed its not-ready check.
-┃
-┃ Check the reference and inclusion options at the indicated source.
+■ Error: Transclusion Not Ready (transclude/not-ready)                   02:34:00 -07:00
+┃ The reference names the environment variable `DOCS_HOME`, which is not set. Set it,
+┃ or write the path without it.
 ┃
 ┃ doc.md:3
 ````
@@ -11101,8 +12097,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Not Ready Transclusion (transclude/not-ready) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Transclusion failed its not-ready check.</p><p>Check the reference and inclusion options at the indicated source.</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Transclusion Not Ready (transclude/not-ready) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The reference names the environment variable <code>DOCS_HOME</code>, which is not set. Set it, or write the path without it.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -11124,10 +12120,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "Transclusion failed its not-ready check."
+    "reason": "missing_environment_variable",
+    "variable": "DOCS_HOME",
+    "certain": true
   },
-  "title": "Not Ready Transclusion",
-  "message": "Transclusion failed its not-ready check.\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "Transclusion Not Ready",
+  "message": "The reference names the environment variable `DOCS_HOME`, which is not set. Set it, or write the path without it."
 }
 ````
 
@@ -11151,10 +12149,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "Transclusion failed its not-ready check."
+      "reason": "missing_environment_variable",
+      "variable": "DOCS_HOME",
+      "certain": true
     },
-    "title": "Not Ready Transclusion",
-    "message": "Transclusion failed its not-ready check.\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "Transclusion Not Ready",
+    "message": "The reference names the environment variable `DOCS_HOME`, which is not set. Set it, or write the path without it."
   }
 }
 ````
@@ -11164,10 +12164,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing Parameter: /name (parameters/missing)                   02:34:00 -07:00
-┃ The required name is absent.
-┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+■ Error: parameters/missing (parameters/missing)                         02:34:00 -07:00
+┃ The message for this event could not be prepared.
 ┃
 ┃ doc.md:3:1
 ┃
@@ -11177,8 +12175,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Parameter: /name (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The required name is absent.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:3:1</p><p>contract.yaml:2: The schema declares this input here.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: parameters/missing (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The message for this event could not be prepared.</p><p>doc.md:3:1</p><p>contract.yaml:2: The schema declares this input here.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11212,8 +12210,8 @@ The `err` view is the classified record shared by public handlers and machine re
     "via": "frontmatter",
     "certain": true
   },
-  "title": "Missing Parameter: /name",
-  "message": "The required name is absent.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "parameters/missing",
+  "message": "The message for this event could not be prepared."
 }
 ````
 
@@ -11249,8 +12247,8 @@ The `err` view is the classified record shared by public handlers and machine re
       "via": "frontmatter",
       "certain": true
     },
-    "title": "Missing Parameter: /name",
-    "message": "The required name is absent.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "parameters/missing",
+    "message": "The message for this event could not be prepared."
   }
 }
 ````
@@ -11260,10 +12258,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Wrong Type for Parameter: /port (parameters/invalid-type)       02:34:00 -07:00
-┃ The port must be a number.
-┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+■ Error: parameters/invalid-type (parameters/invalid-type)               02:34:00 -07:00
+┃ The message for this event could not be prepared.
 ┃
 ┃ doc.md:4:1
 ┃
@@ -11273,8 +12269,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Parameter: /port (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The port must be a number.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p><p>doc.md:4:1</p><p>contract.yaml:3: The schema declares this input here.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: parameters/invalid-type (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The message for this event could not be prepared.</p><p>doc.md:4:1</p><p>contract.yaml:3: The schema declares this input here.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11308,8 +12304,8 @@ The `err` view is the classified record shared by public handlers and machine re
     "via": "frontmatter",
     "certain": true
   },
-  "title": "Wrong Type for Parameter: /port",
-  "message": "The port must be a number.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "parameters/invalid-type",
+  "message": "The message for this event could not be prepared."
 }
 ````
 
@@ -11345,8 +12341,8 @@ The `err` view is the classified record shared by public handlers and machine re
       "via": "frontmatter",
       "certain": true
     },
-    "title": "Wrong Type for Parameter: /port",
-    "message": "The port must be a number.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "parameters/invalid-type",
+    "message": "The message for this event could not be prepared."
   }
 }
 ````
@@ -11356,17 +12352,15 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Missing File for Transclusion: ::file (transclude/missing-file) 02:34:00 -07:00
-┃ file not found
-┃
-┃ Check the reference and inclusion options at the indicated source.
+■ Error: transclude/missing-file (transclude/missing-file)               02:34:00 -07:00
+┃ The message for this event could not be prepared.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion: ::file (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>file not found</p><p>Check the reference and inclusion options at the indicated source.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: transclude/missing-file (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The message for this event could not be prepared.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11397,8 +12391,8 @@ The `err` view is the classified record shared by public handlers and machine re
       ]
     }
   },
-  "title": "Missing File for Transclusion: ::file",
-  "message": "file not found\n\nCheck the reference and inclusion options at the indicated source."
+  "title": "transclude/missing-file",
+  "message": "The message for this event could not be prepared."
 }
 ````
 
@@ -11431,8 +12425,8 @@ The `err` view is the classified record shared by public handlers and machine re
         ]
       }
     },
-    "title": "Missing File for Transclusion: ::file",
-    "message": "file not found\n\nCheck the reference and inclusion options at the indicated source."
+    "title": "transclude/missing-file",
+    "message": "The message for this event could not be prepared."
   }
 }
 ````
@@ -11443,12 +12437,13 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)      02:34:00 -07:00
-┃ While substituting values into the document, Darkmatter found a variable with no
-┃ value at run time and no type in the document's schema.
+┃ A substitution reads `nmae`, which has no value at run time and no type in the
+┃ document's `$schema`.
 ┃
-┃ - Check the spelling.
-┃ - If the variable is optional, declare it in the document's `$schema` so Darkmatter
-┃   knows an empty value is allowed.
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema`
+┃ so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
 ┃
 ┃ doc.md:1:10
 ┃ 1 │ Hello {{ nmae }}
@@ -11459,7 +12454,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
 ````
 
 ### JSON
@@ -11488,7 +12483,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "consequence": "null"
   },
   "title": "Undefined Variable: nmae",
-  "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+  "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.\n\nThe read produced `null`, so the substitution rendered as empty text."
 }
 ````
 
@@ -11519,7 +12514,7 @@ The `err` view is the classified record shared by public handlers and machine re
       "consequence": "null"
     },
     "title": "Undefined Variable: nmae",
-    "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+    "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.\n\nThe read produced `null`, so the substitution rendered as empty text."
   }
 }
 ````
@@ -11530,12 +12525,13 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)      02:34:00 -07:00
-┃ While substituting values into the document, Darkmatter found a variable with no
-┃ value at run time and no type in the document's schema.
+┃ A substitution reads `nmae`, which has no value at run time and no type in the
+┃ document's `$schema`.
 ┃
-┃ - Check the spelling.
-┃ - If the variable is optional, declare it in the document's `$schema` so Darkmatter
-┃   knows an empty value is allowed.
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema`
+┃ so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
 ┃
 ┃ doc.md:1:10
 ┃ 1 │ Hello {{ nmae }}
@@ -11546,7 +12542,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
 ````
 
 ### JSON
@@ -11575,7 +12571,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "consequence": "null"
   },
   "title": "Undefined Variable: nmae",
-  "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+  "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.\n\nThe read produced `null`, so the substitution rendered as empty text."
 }
 ````
 
@@ -11606,7 +12602,7 @@ The `err` view is the classified record shared by public handlers and machine re
       "consequence": "null"
     },
     "title": "Undefined Variable: nmae",
-    "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+    "message": "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.\n\nThe read produced `null`, so the substitution rendered as empty text."
   }
 }
 ````
@@ -11619,12 +12615,12 @@ The `err` view is the classified record shared by public handlers and machine re
 ■ Warning: Undefined Variable: [value](https://invalid.example) {{ untouched }}
   <b>literal</b> (interpolate/undefined-untyped)
   02:34:00 -07:00
-┃ While substituting values into the document, Darkmatter found a variable with no
-┃ value at run time and no type in the document's schema.
+┃ A substitution reads `[value](https://invalid.example) {{ untouched }}
+┃ <b>literal</b>`, which has no value at run time and no type in the document's
+┃ `$schema`.
 ┃
-┃ - Check the spelling.
-┃ - If the variable is optional, declare it in the document's `$schema` so Darkmatter
-┃   knows an empty value is allowed.
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema`
+┃ so an empty value is expected.
 ┃
 ┃ supplied.md
 ````
@@ -11633,7 +12629,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: [value](https://invalid.example) {{ untouched }} &lt;b&gt;literal&lt;/b&gt; (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>While substituting values into the document, Darkmatter found a variable with no value at run time and no type in the document's schema.</p><ul><li>Check the spelling.</li><li>If the variable is optional, declare it in the document's <code>$schema</code> so Darkmatter knows an empty value is allowed.</li></ul><p>supplied.md</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>[value](https://invalid.example) {{ untouched }} &lt;b&gt;literal&lt;/b&gt;</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>supplied.md</p></blockquote></div>
 ````
 
 ### JSON
@@ -11657,7 +12653,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "name": "[value](https://invalid.example) {{ untouched }} <b>literal</b>"
   },
   "title": "Undefined Variable: [value](https://invalid.example) {{ untouched }} <b>literal</b>",
-  "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+  "message": "A substitution reads `[value](https://invalid.example) {{ untouched }} <b>literal</b>`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected."
 }
 ````
 
@@ -11683,7 +12679,7 @@ The `err` view is the classified record shared by public handlers and machine re
       "name": "[value](https://invalid.example) {{ untouched }} <b>literal</b>"
     },
     "title": "Undefined Variable: [value](https://invalid.example) {{ untouched }} <b>literal</b>",
-    "message": "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed."
+    "message": "A substitution reads `[value](https://invalid.example) {{ untouched }} <b>literal</b>`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected."
   }
 }
 ````
@@ -11766,17 +12762,15 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: Missing Parameter: /token (parameters/missing)                02:34:00 -07:00
-┃ The input may be absent when this task starts.
-┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+■ Warning: parameters/missing (parameters/missing)                       02:34:00 -07:00
+┃ The message for this event could not be prepared.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Missing Parameter: /token (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The input may be absent when this task starts.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: parameters/missing (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The message for this event could not be prepared.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11799,8 +12793,8 @@ The `err` view is the classified record shared by public handlers and machine re
     "via": "parent",
     "certain": false
   },
-  "title": "Missing Parameter: /token",
-  "message": "The input may be absent when this task starts.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "parameters/missing",
+  "message": "The message for this event could not be prepared."
 }
 ````
 
@@ -11825,8 +12819,8 @@ The `err` view is the classified record shared by public handlers and machine re
       "via": "parent",
       "certain": false
     },
-    "title": "Missing Parameter: /token",
-    "message": "The input may be absent when this task starts.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "parameters/missing",
+    "message": "The message for this event could not be prepared."
   }
 }
 ````
@@ -11836,17 +12830,15 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: Wrong Type for Parameter: /retries (parameters/invalid-type)  02:34:00 -07:00
-┃ The optional retries value is a string, but the schema requires a number.
-┃
-┃ Correct the indicated input or its declaration; check which source supplied the value.
+■ Warning: parameters/invalid-type (parameters/invalid-type)             02:34:00 -07:00
+┃ The message for this event could not be prepared.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The optional retries value is a string, but the schema requires a number.</p><p>Correct the indicated input or its declaration; check which source supplied the value.</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: parameters/invalid-type (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The message for this event could not be prepared.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11872,8 +12864,8 @@ The `err` view is the classified record shared by public handlers and machine re
     "consequence": "dropped",
     "certain": true
   },
-  "title": "Wrong Type for Parameter: /retries",
-  "message": "The optional retries value is a string, but the schema requires a number.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+  "title": "parameters/invalid-type",
+  "message": "The message for this event could not be prepared."
 }
 ````
 
@@ -11901,8 +12893,8 @@ The `err` view is the classified record shared by public handlers and machine re
       "consequence": "dropped",
       "certain": true
     },
-    "title": "Wrong Type for Parameter: /retries",
-    "message": "The optional retries value is a string, but the schema requires a number.\n\nCorrect the indicated input or its declaration; check which source supplied the value."
+    "title": "parameters/invalid-type",
+    "message": "The message for this event could not be prepared."
   }
 }
 ````

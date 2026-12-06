@@ -137,15 +137,8 @@ fn a_true_condition_prints_the_reference_report_alone() {
 Broken references in notes.md
 
 notes.md
-  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ create missing.md, or correct the `::file` reference
-  ┃ ::file ./missing.md
-  ┃ resolved to missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ notes.md:6:1
   ┃ 6 │ ::file ./missing.md
@@ -167,8 +160,8 @@ fn a_later_expression_failure_leaves_the_empty_body_unchecked() {
     assert_eq!(
         rows(&run.stderr),
         [
-            "  ■ Error: Missing File for Link: hyperlink (link/missing-file) file not found",
-            "  ■ Error: Missing File for Link: hyperlink (link/missing-file) file not found",
+            "  ■ Error: Missing File for Link: ./missing-one.md (link/missing-file) No file exists at the hyperlink destination `./missing-one.md`. Create the file, or correct the link.",
+            "  ■ Error: Missing File for Link: ./missing-two.md (link/missing-file) No file exists at the hyperlink destination `./missing-two.md`. Create the file, or correct the link.",
             "  ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)",
         ],
         "{}",
@@ -233,7 +226,7 @@ fn a_broken_inclusion_and_a_failing_expression_report_the_unchecked_body() {
     assert_eq!(plain.stdout, "");
     assert_eq!(
         rows(&plain.stderr),
-        ["  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file) file not found", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
+        ["  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
         "{}",
         plain.stderr
     );
@@ -258,7 +251,7 @@ fn the_lifecycle_route_reports_the_unchecked_body_after_initialize() {
     assert!(initialize < report, "{}", plain.stderr);
     assert_eq!(
         rows(&plain.stderr),
-        ["  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file) file not found", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
+        ["  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.", &format!("  ℹ {UNCHECKED_BY_DIVISION}")],
         "{}",
         plain.stderr
     );
@@ -286,15 +279,8 @@ fn fixing_the_expression_leaves_the_reference_report_alone() {
 Broken references in doc.md
 
 doc.md
-  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Check the reference and inclusion options at the indicated source.
-  ┃
-  ┃ create missing.md, or correct the `::file` reference
-  ┃ ::file ./missing.md
-  ┃ resolved to missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ doc.md:8:1
   ┃ 8 │ ::file ./missing.md
@@ -319,7 +305,7 @@ fn a_missing_required_property_beside_a_broken_reference_reports_both() {
     assert_eq!(plain.status, Some(1), "{}", plain.stderr);
     let rows = rows(&plain.stderr);
     assert_eq!(rows.len(), 3, "{}", plain.stderr);
-    assert_eq!(rows[0], "  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file) file not found", "{}", plain.stderr);
+    assert_eq!(rows[0], "  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.", "{}", plain.stderr);
     assert!(rows[1].starts_with("  ■ Error: ") && rows[1].contains("(parameters/missing)") && rows[1].contains("count"), "{}", plain.stderr);
     assert_eq!(rows[2], "  ℹ not checked: empty body (the frontmatter does not satisfy its schema)", "{}", plain.stderr);
 
@@ -339,7 +325,7 @@ fn a_missing_required_property_beside_a_broken_reference_reports_both() {
 fn a_deferred_condition_leaves_the_empty_body_unchecked() {
     let run = compose("combined-notes-deferred", "notes.md", &notes_with("$(echo false)"), &[]);
     assert_eq!(run.status, Some(1), "{}", run.stderr);
-    assert!(rows(&run.stderr).contains(&"  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file) file not found".to_string()), "{}", run.stderr);
+    assert!(rows(&run.stderr).contains(&"  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.".to_string()), "{}", run.stderr);
     assert!(run.stderr.contains("ℹ not checked: empty body (reads `draft`"), "{}", run.stderr);
     assert!(!run.stderr.contains("would be empty"), "{}", run.stderr);
     assert!(run.stderr.ends_with("Checked notes.md: 1 error, 0 warnings, 1 check not run\n"), "{}", run.stderr);
@@ -357,7 +343,7 @@ fn the_missing_transclusion_recovery_still_composes() {
     );
     assert_eq!(run.status, Some(0), "{}", run.stderr);
     assert_eq!(run.stdout, "\n");
-    assert_eq!(run.stderr.matches("the composed body is empty").count(), 1, "{}", run.stderr);
+    assert_eq!(run.stderr.matches("The body is empty").count(), 1, "{}", run.stderr);
     assert_eq!(run.stderr.matches("notes.md:5:1").count(), 1, "{}", run.stderr);
     assert_eq!(run.stderr.matches(EMPTY_BODY_FIX).count(), 1, "{}", run.stderr);
     assert!(!run.stderr.contains("./missing.md"), "{}", run.stderr);
@@ -367,8 +353,8 @@ fn the_missing_transclusion_recovery_still_composes() {
 const EMPTY_BODY: &str = "---\ndraft: false\n---\n::block when=\"draft\"\nhidden\n::end-block\n";
 const ENABLED_BLOCK: &str = "::block when=\"true\"\n{{ blank }}\n::end-block\n";
 const INITIALIZE: &str = "initialize:\n  - info: initialized\n";
-const EMPTY_BODY_FIX: &str = "pass the values those conditions read, or add body content outside the conditional blocks";
-const RENDERED_BODY_FIX: &str = "add text to the body, `prologue:`, or `epilogue:`";
+const EMPTY_BODY_FIX: &str = "Supply values that make a condition true, or add text outside the conditional blocks.";
+const RENDERED_BODY_FIX: &str = "Add text to the body, `prologue:`, or `epilogue:`";
 
 macro_rules! empty_body_cases {
     ($check:ident; $($name:ident($($arg:literal),+)),+ $(,)?) => {
@@ -407,12 +393,12 @@ fn successful_empty_body_warning(lifecycle: bool, allow_missing: bool, visible: 
     assert_eq!(run.status, Some(0), "{}", run.stderr);
     if visible {
         assert_eq!(run.stdout.trim_end(), "Release notes.", "{}", run.stderr);
-        assert!(!run.stderr.contains("the composed body is empty"), "{}", run.stderr);
+        assert!(!run.stderr.contains("The body is empty"), "{}", run.stderr);
         assert!(!run.stderr.contains(hint), "{}", run.stderr);
         assert_eq!(run.stderr.contains("initialized"), lifecycle, "{}", run.stderr);
     } else {
         assert_eq!(run.stdout, "\n", "{}", run.stderr);
-        assert_eq!(run.stderr.matches("the composed body is empty").count(), 1, "{}", run.stderr);
+        assert_eq!(run.stderr.matches("The body is empty").count(), 1, "{}", run.stderr);
         let location = if lifecycle { "notes.md:6:1" } else { "notes.md:4:1" };
         assert_eq!(run.stderr.matches(location).count(), 1, "{}", run.stderr);
         assert_eq!(run.stderr.matches(hint).count(), 1, "{}", run.stderr);
@@ -420,7 +406,7 @@ fn successful_empty_body_warning(lifecycle: bool, allow_missing: bool, visible: 
         assert!(!run.stderr.contains("Checked notes.md"), "{}", run.stderr);
         if lifecycle {
             let initialize = run.stderr.find("initialized").unwrap();
-            let warning = run.stderr.find("the composed body is empty").unwrap();
+            let warning = run.stderr.find("The body is empty").unwrap();
             assert!(initialize < warning, "{}", run.stderr);
         }
     }
@@ -447,8 +433,8 @@ fn mixed_empty_body_keeps_only_the_established_cause(lifecycle: bool, broken: bo
     let args: &[&str] = if json { &["--output", "json"] } else { &[] };
     let run = compose("mixed-empty-body", "notes.md", &document, args);
     assert_eq!(run.status, Some(if broken { 1 } else { 0 }), "{}", run.stderr);
-    let message = if broken { "the body would be empty" } else { "the composed body is empty" };
-    let message = format!("{message}: the document rendered to nothing");
+    let message = if broken { "The body would be empty" } else { "The body is empty" };
+    let message = format!("{message}, so there is nothing to render or send.");
     if json {
         let report: serde_json::Value = serde_json::from_str(&run.stdout).unwrap();
         assert_eq!(report["outcome"], if broken { "failure" } else { "success" }, "{report}");
@@ -456,10 +442,11 @@ fn mixed_empty_body_keeps_only_the_established_cause(lifecycle: bool, broken: bo
         assert_eq!(records.len(), if broken { 2 } else { 1 }, "{records:#?}");
         let empty = records.iter().find(|row| row["code"] == "body/empty").unwrap();
         assert_eq!(empty["severity"], "warn", "{empty}");
-        assert_eq!(empty["detail"]["reason"], message, "{empty}");
+        assert_eq!(empty["detail"]["reason"], "empty_rendered", "{empty}");
+        assert!(empty["message"].as_str().unwrap().starts_with(&message), "{empty}");
         assert_eq!(empty["location"]["file"], "<WS>/cwd/notes.md", "{empty}");
         assert!(empty["location"]["line"].is_null() && empty["location"]["column"].is_null(), "{empty}");
-        assert_eq!(empty["detail"]["hint"], RENDERED_BODY_FIX, "{empty}");
+        assert!(empty["message"].as_str().unwrap().contains(RENDERED_BODY_FIX), "{empty}");
         if broken {
             let reference = records.iter().find(|row| row["severity"] == "error").unwrap();
             assert_eq!(reference["detail"]["reference"], "./missing.md", "{reference}");
@@ -507,8 +494,8 @@ fn section_empty_body_offers_an_applicable_edit(lifecycle: bool, key: &str, outc
         observed(&fixture, &command.arg(&path).output().unwrap())
     };
     let expected_status = i32::from(outcome != "success");
-    let lead = if outcome == "prospective" { "the body would be empty" } else { "the composed body is empty" };
-    let message = format!("{lead}: the document rendered to nothing");
+    let lead = if outcome == "prospective" { "The body would be empty" } else { "The body is empty" };
+    let message = format!("{lead}, so there is nothing to render or send.");
     let plain = compose(&[]);
     assert_eq!(plain.status, Some(expected_status), "{plain:?}");
     assert_eq!(plain.stdout, if outcome == "success" { "\n" } else { "" }, "{plain:?}");
@@ -528,8 +515,9 @@ fn section_empty_body_offers_an_applicable_edit(lifecycle: bool, key: &str, outc
     let records = report["diagnostics"].as_array().unwrap();
     assert_eq!(records.len(), 1 + usize::from(outcome == "prospective"), "{report:#}");
     let warning = records.iter().find(|row| row["code"] == "body/empty").unwrap();
-    assert_eq!(warning["detail"]["reason"], message, "{warning}");
-    assert_eq!(warning["detail"]["hint"], RENDERED_BODY_FIX, "{warning}");
+    assert_eq!(warning["detail"]["reason"], "empty_rendered", "{warning}");
+    assert!(warning["message"].as_str().unwrap().starts_with(&message), "{warning}");
+    assert!(warning["message"].as_str().unwrap().contains(RENDERED_BODY_FIX), "{warning}");
     assert_eq!(warning["severity"], "warn", "{warning}");
     assert_eq!(warning["location"]["file"], "<WS>/cwd/notes.md", "{warning}");
     assert!(warning["location"]["line"].is_null() && warning["location"]["column"].is_null(), "{warning}");
@@ -543,8 +531,8 @@ fn section_empty_body_offers_an_applicable_edit(lifecycle: bool, key: &str, outc
         let absent = compose(&["--output", "json"]);
         let report: serde_json::Value = serde_json::from_str(&absent.stdout).unwrap();
         let [warning] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report:#}") };
-        assert_eq!(warning["detail"]["reason"], "the composed body is empty: the document has no body", "{warning}");
-        assert_eq!(warning["detail"]["hint"], "add text after the frontmatter", "{warning}");
+        assert_eq!(warning["detail"]["reason"], "authored_empty", "{warning}");
+        assert!(warning["message"].as_str().unwrap().contains("Nothing is written after the frontmatter"), "{warning}");
     } else {
         assert!(report["document"].is_null(), "{report:#}");
     }
@@ -559,7 +547,7 @@ fn the_first_excluded_block_uses_its_authored_column() {
     let [warning] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("{report}") };
     assert_eq!(warning["location"]["line"], 4, "{warning}");
     assert_eq!(warning["location"]["column"], 3, "{warning}");
-    assert!(warning["message"].as_str().unwrap().contains("every block was left out"), "{warning}");
+    assert!(warning["message"].as_str().unwrap().contains("Every block was left out"), "{warning}");
 }
 
 empty_body_cases!(
@@ -588,7 +576,8 @@ fn prospective_emptiness_distinguishes_false_and_unread_inclusions(target: &str,
     let warning = records.iter().find(|row| row["code"] == "body/empty");
     if empty {
         let warning = warning.unwrap();
-        assert_eq!(warning["detail"]["reason"], "the body would be empty: the document rendered to nothing", "{warning}");
+        assert_eq!(warning["detail"]["reason"], "empty_rendered", "{warning}");
+        assert_eq!(warning["detail"]["certain"], false, "{warning}");
         assert!(warning["location"]["line"].is_null(), "{warning}");
     } else {
         assert!(warning.is_none(), "{records:#?}");
@@ -664,7 +653,7 @@ fn empty_body_json_keeps_the_finding(lifecycle: bool, denied: bool) {
     assert_eq!(record["location"]["file"], "<WS>/cwd/empty.md", "{record:#}");
     assert_eq!(record["location"]["line"], if lifecycle { 6 } else { 4 }, "{record:#}");
     assert_eq!(record["location"]["column"], 1, "{record:#}");
-    assert_eq!(record["detail"]["hint"], EMPTY_BODY_FIX, "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains(EMPTY_BODY_FIX), "{record:#}");
     assert_eq!(run.stderr, "");
 }
 
@@ -688,14 +677,14 @@ fn empty_body_denial_keeps_the_finding(lifecycle: bool, visible: bool) {
     if visible {
         assert_eq!(run.status, Some(0), "{}", run.stderr);
         assert_eq!(run.stdout.trim_end(), "hidden", "{}", run.stderr);
-        assert!(!run.stderr.contains("the composed body is empty"), "{}", run.stderr);
+        assert!(!run.stderr.contains("The body is empty"), "{}", run.stderr);
         assert_eq!(run.stderr.contains("initialized"), lifecycle, "{}", run.stderr);
         return;
     }
     assert_eq!(run.status, Some(1), "{}", run.stderr);
     assert_eq!(run.stdout, "");
     let stderr = common::unwrapped(&run.stderr);
-    assert_eq!(stderr.matches("the composed body is empty").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("The body is empty").count(), 1, "{stderr}");
     // The denied warning keeps its grade; the status says the run failed.
     assert_eq!(stderr.matches("■ Warning: Empty Document Body (body/empty)").count(), 1, "{stderr}");
     assert!(!stderr.contains("■ Error"), "{stderr}");
@@ -718,13 +707,16 @@ fn a_call_refusal_beside_a_broken_reference_reports_both() {
     assert_eq!(
         rows(&run.stderr),
         [
-            "  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file) file not found",
-            "  ■ Error: Too Many Function Arguments: upper (expression/arguments/too-many) upper: no signature takes 3 arguments   upper(x: string | null): string | null     expected 1 argument, received 3",
+            "  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.",
+            "  ■ Error: Too Many Function Arguments: upper (expression/arguments/too-many) `upper` was called with 3 arguments, more than any of its signatures takes. Remove the extra arguments.",
             "  ℹ not checked: schema, empty body (a call the check proves wrong stops the document first)",
         ],
         "{}",
         run.stderr
     );
+    // The binder's facts: the signature and the bound it proves.
+    assert!(run.stderr.contains("- `upper(x: string | null): string | null`"), "{}", run.stderr);
+    assert!(run.stderr.contains("The most arguments any signature takes is 1."), "{}", run.stderr);
     assert!(run.stderr.ends_with("Checked call.md: 2 errors, 0 warnings, 2 checks not run\n"), "{}", run.stderr);
 }
 
@@ -807,7 +799,7 @@ fn the_lifecycle_route_reports_the_combined_findings_after_initialize() {
     let report = run.stderr.find("Checked notes.md: 1 error, 1 warning").expect("the combined report");
     let failed = run.stderr.find("event:failed").expect("failed ran");
     assert!(initialize < report && report < failed, "{}", run.stderr);
-    assert!(run.stderr.contains("■ Warning: Empty Document Body (body/empty)\n  ┃ the body would be empty"), "{}", run.stderr);
+    assert!(run.stderr.contains("■ Warning: Empty Document Body (body/empty)\n  ┃ The body would be empty"), "{}", run.stderr);
     assert!(run.stderr.contains("┃ notes.md:9:1"), "{}", run.stderr);
     assert_eq!(run.stderr.matches(EMPTY_BODY_FIX).count(), 1, "{}", run.stderr);
 }
@@ -831,7 +823,7 @@ const EXCLUDED_AND_WARNED: &str =
 /// The rows of the report a reference stop prints with the hyperlink
 /// warning, the missing inclusion, and the unchecked body.
 const WARNED_ROWS: [&str; 3] =
-    ["  ■ Warning: Empty Link: hyperlink (link/empty) no target", "  ■ Error: Missing File for Transclusion: ::file (transclude/missing-file) file not found", "  ℹ not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)"];
+    ["  ■ Warning: Empty Link: [x]() (link/empty) The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.", "  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.", "  ℹ not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)"];
 
 /// The walk's inclusion stop keeps the reference check's warnings, as a
 /// refused check's report keeps them; a data output holds each once.
@@ -988,7 +980,7 @@ fn recovered_target_reports_once(lifecycle: bool, fields: &str, directive: &str,
     assert!(plain.stdout.contains("Visible text."), "{plain:?}");
     assert_eq!(plain.stderr.lines().filter(|line| line.trim_start().starts_with("■ Error: ") && line.contains("(transclude/missing-file)")).count(), 1, "the target is reported once: {plain:?}");
     assert!(plain.stderr.contains(target), "{plain:?}");
-    assert!(plain.stderr.contains(&format!("create {}", &target[2..])), "{plain:?}");
+    assert!(plain.stderr.contains("Create the file, or correct the reference."), "{plain:?}");
     assert!(plain.stderr.contains("1 broken"), "{plain:?}");
     if lifecycle {
         assert!(plain.stderr.find("initialized").unwrap() < plain.stderr.find(target).unwrap(), "{plain:?}");
@@ -1007,7 +999,7 @@ fn recovered_target_reports_once(lifecycle: bool, fields: &str, directive: &str,
     assert_eq!(row["location"]["line"], line, "{row}");
     let column = if fields.is_empty() { 1 } else { fields.find("./").unwrap() + 1 };
     assert_eq!(row["location"]["column"], column, "{row}");
-    assert!(row["detail"]["hint"].as_str().is_some_and(|hint| hint.contains(&target[2..])), "{row}");
+    assert!(row["message"].as_str().is_some_and(|message| message.contains(target) && message.contains("Create the file")), "{row}");
     assert_eq!(report["summary"]["broken"], 1);
     assert!(report["document"].as_str().unwrap().contains("Visible text."));
 
@@ -1035,7 +1027,7 @@ fn recovered_references_survive_a_later_stop(lifecycle: bool, stop: &str) {
     fixture.write_file("cwd/child.md", "{{ 1 / 0 }}\n");
     let init = if lifecycle { INITIALIZE } else { "" };
     let (fields, body, code, reason, deny) = match stop {
-        "empty" => ("", "::file ./gone.md\n", "body/empty", "the composed body is empty", true),
+        "empty" => ("", "::file ./gone.md\n", "body/empty", "The body is empty", true),
         "child" => ("", "Visible.\n\n::file ./gone.md\n\n::file ./child.md\n", "expression/arguments/invalid-value", "Division by zero", true),
         "approval" => ("prologue: '$(echo ./section.md)'\n", "Visible.\n\n::file ./gone.md\n", "transclude/not-ready", "before approval", false),
         _ => unreachable!(),
@@ -1093,7 +1085,7 @@ fn repeated_recoveries_keep_their_occurrences(lifecycle: bool, shape: &str) {
     let misses = included_misses(&report);
     let names: Vec<_> = misses.iter().map(|row| row["detail"]["reference"].as_str().unwrap()).collect();
     assert_eq!(names, targets, "{report}");
-    assert!(misses.iter().all(|row| row["severity"] == "error" && row["detail"]["hint"].is_string()), "{report}");
+    assert!(misses.iter().all(|row| row["severity"] == "error" && row["message"].as_str().is_some_and(|message| message.contains("Create the file"))), "{report}");
     assert_eq!(report["summary"]["broken"], targets.len(), "{report}");
     if trails.is_empty() {
         assert!(misses.iter().all(|row| row["location"]["file"] == "<WS>/cwd/doc.md" && row["trail"] == serde_json::json!([])), "{report}");
@@ -1157,7 +1149,7 @@ fn combined_stop_preserves_reference_occurrences(children: bool) {
     let plain = compose_fixture(&fixture, &doc, &[]);
     assert_eq!(plain.status, Some(1), "{plain:?}");
     assert!(plain.stdout.is_empty(), "{plain:?}");
-    assert_eq!(plain.stderr.matches("┃ file not found\n").count(), targets.len(), "{plain:?}");
+    assert_eq!(plain.stderr.matches("┃ No file exists at ").count(), targets.len(), "{plain:?}");
     let json = compose_fixture(&fixture, &doc, &["--output", "json"]);
     assert_eq!(json.status, Some(1), "{json:?}");
     let report: serde_json::Value = serde_json::from_str(&json.stdout).unwrap();

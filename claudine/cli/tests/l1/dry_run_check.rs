@@ -611,7 +611,8 @@ fn a_nested_lifecycle_literal_is_a_finding() {
         let run = run(&fixture, args);
         let stderr = prose(&run.stderr);
         assert_eq!(run.status.code(), Some(2), "{args:?}; stderr:\n{}", run.stderr);
-        assert!(stderr.contains("nests `{{area}}` inside the string literal"), "{args:?}; stderr:\n{}", run.stderr);
+        assert!(stderr.contains("Expression Not Allowed Here: success.say.text"), "{args:?}; stderr:\n{}", run.stderr);
+        assert!(stderr.contains("`{{area}}` sits inside the quoted string `'done in {{area}}'`, where it is literal text"), "{args:?}; stderr:\n{}", run.stderr);
     }
 }
 
@@ -781,11 +782,14 @@ fn an_empty_body_names_the_blocks_that_were_left_out() {
 
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
     let report = prose(&run.stderr);
+    assert!(report.contains("Empty Document Body (body/empty)"), "{report}");
+    // A passive check predicts the emptiness; it does not claim to have seen it.
+    assert!(report.contains("The body would be empty"), "{report}");
     assert!(
-        report.contains("the prompt for this task is empty: rendered to nothing: every block was left out because its condition was false: `review` (line 5)"),
+        report.contains("Every block was left out because its condition was false: - `review` at line 5"),
         "{report}"
     );
-    assert!(report.contains("pass the values those conditions read"), "{report}");
+    assert!(report.contains("Supply values that make a condition true"), "{report}");
     assert!(run.stdout.trim().is_empty(), "stdout:\n{}", run.stdout);
 }
 

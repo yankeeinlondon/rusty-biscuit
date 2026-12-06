@@ -3,55 +3,32 @@ exit: 1
 Broken references in root.md
 
 docs/root.md
-  ■ Error: Missing File for Link: hyperlink (link/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ create gone.md, or correct the hyperlink reference
-  ┃ hyperlink ./gone.md
-  ┃ resolved to docs/gone.md (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/root.md:3:1
   ┃ 3 │ [gone](./gone.md)
   ┃   │ ^
 
-  ■ Error: Missing File for Image: image (image/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the image target or provide a supported image file.
-  ┃
-  ┃ create image.png, or correct the image reference
-  ┃ image ./image.png
-  ┃ resolved to docs/image.png (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Image: ./image.png (image/missing-file)
+  ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
   ┃
   ┃ docs/root.md:7:1
   ┃ 7 │ ![image](./image.png)
   ┃   │ ^
 
-  ■ Info: Malformed URL for Link: hyperlink (link/malformed-url)
-  ┃ unsupported scheme
+  ■ Info: Malformed URL for Link: mailto:a@example.com (link/malformed-url)
+  ┃ The hyperlink destination `mailto:a@example.com` uses a scheme that cannot be checked.
   ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ hyperlink mailto:a@example.com
+  ┃ Use an `http` or `https` URL, or a local path, if the link should be checked.
   ┃
   ┃ docs/root.md:8:1
   ┃ 8 │ [mail](mailto:a@example.com)
   ┃   │ ^
 
 docs/child.md (transcluded at root.md:5)
-  ■ Error: Missing File for Link: hyperlink (link/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ create child-gone.md, or correct the hyperlink reference
-  ┃ hyperlink ./child-gone.md
-  ┃ resolved to docs/child-gone.md (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/child.md:3:1
   ┃ 3 │ [gone](./child-gone.md)

@@ -75,6 +75,9 @@ pub struct SimplifiedSchema {
     /// The validators prepared for `revision`, built on first validation.
     /// `None` until then, and again after a definition change.
     prepared: Mutex<Option<Arc<PreparedState>>>,
+    /// Prepare through a private cache, never the process-wide shared one
+    /// ([`Self::with_private_validator_cache`]).
+    private_cache: bool,
 }
 
 /// The committed definition: replaced as a whole, never edited in place.
@@ -121,6 +124,7 @@ impl Clone for SimplifiedSchema {
             definition: Arc::clone(&self.definition),
             revision: self.revision,
             prepared: Mutex::new(self.prepared_slot().clone()),
+            private_cache: self.private_cache,
         }
     }
 }
@@ -156,7 +160,19 @@ impl SimplifiedSchema {
             definition: Arc::new(Definition::new(vec![Arc::new(layer)], 0, None)),
             revision: 0,
             prepared: Mutex::new(None),
+            private_cache: false,
         }
+    }
+
+    /// This schema with its validators prepared through a private cache
+    /// instead of the process-wide shared one, for a schema compiled into a
+    /// program: it lives for the process, so it must not occupy, or evict
+    /// a host's documents from, the cache a host bounds and resets.
+    #[must_use]
+    pub fn with_private_validator_cache(mut self) -> Self {
+        self.private_cache = true;
+        *self.prepared_slot() = None;
+        self
     }
 
     /// Whether the schema is concrete: no layer holds an unresolved
@@ -254,6 +270,7 @@ impl SimplifiedSchema {
                         message: other.to_string(),
                         source: None,
                         span: None,
+                        parser_message: None,
                     });
                 }
             };
@@ -388,11 +405,16 @@ impl SimplifiedSchema {
             .iter()
             .flat_map(|layer| layer.provenance.advisories.iter().cloned())
             .collect();
+        let compile = |base_dir, context| if self.private_cache {
+            Prepared::compiled_through(json_schema, base_dir, context, &crate::validate::ValidatorCache::new())
+        } else {
+            Prepared::new(json_schema, base_dir, context)
+        };
         let prepared = match &self.receiver().binding {
-            Some(binding) => Prepared::new(json_schema, Some(binding.base_dir.clone()), binding.context.clone()),
+            Some(binding) => compile(Some(binding.base_dir.clone()), binding.context.clone()),
             // Content has no file context: file checks are unavailable, and
             // the placeholder context reads no process state.
-            None => Prepared::new(json_schema, None, layer::content_context()).map(Prepared::without_file_checks),
+            None => compile(None, layer::content_context()).map(Prepared::without_file_checks),
         };
         prepared.map(|prepared| prepared.with_advisories(advisories)).map_err(Arc::new)
     }

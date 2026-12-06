@@ -95,16 +95,13 @@ fn an_unknown_current_path_is_an_error(#[case] path: &str) {
     let [diagnostic] = report["diagnostics"].as_array().unwrap().as_slice() else { panic!("one diagnostic: {report:#}") };
     assert_eq!(diagnostic["severity"], "error", "{diagnostic:#}");
     assert_eq!(diagnostic["code"], "expression/unknown", "{diagnostic:#}");
-    assert_eq!(diagnostic["detail"]["reason"], format!(
-        "`{path}` is not a member of the reserved `current` root: `current` holds the `ctx` variables by name, \
-         plus any members the selected host adds, so there is no `current.ctx.*` or `current.env.*` nesting"
-    ), "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["reason"], "reserved_root_path_unknown", "{diagnostic:#}");
+    assert_eq!(diagnostic["detail"]["root"], "current", "{diagnostic:#}");
     assert_eq!(diagnostic["detail"]["name"], path);
-    assert_eq!(diagnostic["detail"]["what"], "member");
     assert_eq!(diagnostic["location"]["line"], 4);
     assert_eq!(diagnostic["location"]["column"], 4);
     let message = diagnostic["message"].as_str().unwrap();
-    assert!(message.contains(path) && message.contains("nesting"), "{message}");
+    assert!(message.contains(path) && message.contains("variables by name"), "{message}");
     assert!(!message.contains("could not be prepared"), "{message}");
 }
 

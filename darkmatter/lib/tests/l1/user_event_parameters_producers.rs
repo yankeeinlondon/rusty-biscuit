@@ -121,10 +121,11 @@ fn an_aggregated_validation_event_lists_one_token_per_problem() {
 
 #[test]
 fn setter_and_caller_verdicts_send_tokens() {
-    let setter = |failure| MarkdownError::Setter { argument: "a.0=1".into(), path: "a.0".into(), reason: "refused".into(), failure };
+    let setter = |failure| MarkdownError::Setter { argument: "a.0=1".into(), path: "a.0".into(), reason: "refused".into(), failure: Box::new(failure), document: Some("child.md".into()) };
     let cases = [
         (setter(SetterFailure::Value(simplified_schema::SetterValueError::Number { message: "1e999 is not finite".into() })), "parameters/invalid-value", "setter_number"),
         (setter(SetterFailure::Ancestor), "parameters/invalid-type", "ancestor_not_container"),
+        (setter(SetterFailure::Path(PathEditError::ParentNotContainer { path: "a".into(), found: simplified_schema::coercion::ValueKind::Null })), "parameters/invalid-type", "parent_not_container"),
         (setter(SetterFailure::Path(PathEditError::NumberUnderMissingParent { path: "a.0".into() })), "parameters/ambiguous", "number_under_missing_parent"),
         (setter(SetterFailure::Path(PathEditError::IndexOutOfRange { path: "a.0".into(), len: 0 })), "parameters/invalid-value", "index_out_of_range"),
         (setter(SetterFailure::Path(PathEditError::Missing { path: "a.0".into() })), "parameters/invalid-value", "path_missing"),
@@ -136,6 +137,17 @@ fn setter_and_caller_verdicts_send_tokens() {
         let (occurrence, _) = proven("darkmatter.document_events.parameters", &error, code, reason);
         let via = &occurrence.facts().detail()["via"];
         assert!(via == "setter" || via == "caller", "{code}: {via}");
+        if reason == "index_out_of_range" {
+            assert_eq!(occurrence.facts().detail()["length"], 0);
+        }
+        if reason == "parent_not_container" {
+            assert_eq!((&occurrence.facts().detail()["parent"], &occurrence.facts().detail()["actual_type"]), (&json!("a"), &json!("null")));
+            assert!(rendered(&occurrence).message().contains("parent `a` is null"), "{}", rendered(&occurrence).message());
+        }
+        if via == "setter" {
+            assert_eq!(occurrence.facts().detail()["file"], "child.md", "{code}");
+            assert!(rendered(&occurrence).message().contains("The setter was applied to `child.md`."), "{code}");
+        }
     }
 }
 
@@ -158,7 +170,7 @@ fn style_schema_problems_send_the_problem_token() {
         (simplified_schema::SCHEMA_REMOVED_KEY_CODE, "parameters/removed", "removed_key"),
         (simplified_schema::SCHEMA_INVALID_FILE_REFERENCE_CODE, "parameters/malformed-path", "invalid_file_reference"),
     ] {
-        let problem = darkmatter::style::StyleProblem { code: legacy, message: "the value was refused".into(), path: "page.margin-left".into(), origin: None };
+        let problem = darkmatter::style::StyleProblem { code: legacy, message: "the value was refused".into(), path: "page.margin-left".into(), origin: None, suggestion: None, kind: Default::default() };
         let mut record = Diagnostic::actionable(legacy, Severity::Error, problem.message.clone(), "correct the property");
         style_problem(&mut record, &problem, true);
         let occurrence = record.event.occurrence().unwrap().clone();
@@ -167,6 +179,18 @@ fn style_schema_problems_send_the_problem_token() {
         check_occurrence("darkmatter.document_events.parameters", &occurrence).unwrap_or_else(|mismatch| panic!("{code}: {mismatch}"));
         rendered(&occurrence);
     }
+
+    // A setter typo carries the key it most likely meant.
+    let problem = darkmatter::style::StyleProblem {
+        code: simplified_schema::SCHEMA_UNKNOWN_KEY_CODE, message: "`acent` is not a valid property under `style`".into(),
+        path: "acent".into(), origin: None, suggestion: Some("style.accent".into()), kind: Default::default(),
+    };
+    let mut record = Diagnostic::actionable(problem.code, Severity::Error, problem.message.clone(), "correct the property");
+    style_problem(&mut record, &problem, true);
+    let occurrence = record.event.occurrence().unwrap().clone();
+    assert_eq!(occurrence.facts().detail()["suggestions"], serde_json::json!(["style.accent"]));
+    check_occurrence("darkmatter.document_events.parameters", &occurrence).unwrap();
+    assert!(rendered(&occurrence).message().contains("`style.accent`"));
 }
 
 #[test]
@@ -221,7 +245,10 @@ fn effect_and_context_failures_send_tokens() {
         (Box::new(MarkdownError::MalformedStoredHash { property: "hash".into(), reason: "invalid digest".into() }), "parameters/invalid-value", "malformed_stored_hash"),
     ];
     for (error, code, reason) in cases {
-        proven("darkmatter.execution", error.as_ref(), code, reason);
+        let (_, event) = proven("darkmatter.execution", error.as_ref(), code, reason);
+        if reason == "malformed_stored_hash" {
+            assert!(event.message().contains("The hash reader reported: `invalid digest`"), "{}", event.message());
+        }
     }
 }
 
@@ -239,4 +266,25 @@ fn a_missing_caller_document_sends_missing_document() {
     check_occurrence("darkmatter.missing_document", &occurrence).unwrap();
     let event = rendered(&occurrence);
     assert!(event.message().contains("./absent.md"), "{}", event.message());
+    assert!(occurrence.facts().detail().get("literal_glob").is_none());
+
+    // A glob-looking name is read literally; the event says so.
+    let resolution = FileReference::new("docs/*.md").unwrap().resolve_detailed(&context);
+    let finding = missing_document(construct, &resolution, &mut ListingMemo::new()).expect("a no-match builds the finding");
+    let occurrence = finding.record().event.occurrence().unwrap().clone();
+    assert_eq!(occurrence.facts().detail()["literal_glob"], true);
+    check_occurrence("darkmatter.missing_document", &occurrence).unwrap();
+    let event = rendered(&occurrence);
+    assert!(event.message().contains("such as `::file-links`"), "{}", event.message());
+}
+
+#[test]
+fn a_loaded_value_the_schema_refuses_names_its_data_location() {
+    let doc = "---\n$schema:\n    direct: \"{ name: string(required), age: number }[]\"\ndirect: \"{{ load_data('data.yaml') }}\"\n---\nBody\n";
+    let data = "- name: Ada\n  age: 36\n- name: Grace\n  age: \"old\"\n";
+    let error = compose_error(&[("doc.md", doc), ("data.yaml", data)]);
+    let (occurrence, event) = proven("darkmatter.validation_detail", &error, "parameters/invalid-type", "type_mismatch");
+    let location = &occurrence.facts().detail()["data_location"];
+    assert_eq!((&location["pointer"], &location["line"]), (&"/1/age".into(), &4.into()), "{location:#}");
+    assert!(event.message().contains("at /1/age, line 4"), "{}", event.message());
 }

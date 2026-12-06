@@ -38,44 +38,23 @@ fn graph_and_validate_refs_print_the_same_report_body() {
 Broken references in root.md
 
 docs/root.md
-  ■ Error: Missing File for Link: hyperlink (link/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ create gone.md, or correct the hyperlink reference
-  ┃ hyperlink ./gone.md
-  ┃ resolved to docs/gone.md (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/root.md:3:1
   ┃ 3 │ [gone](./gone.md)
   ┃   │ ^
 
-  ■ Error: Missing File for Image: image (image/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the image target or provide a supported image file.
-  ┃
-  ┃ create image.png, or correct the image reference
-  ┃ image ./image.png
-  ┃ resolved to docs/image.png (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Image: ./image.png (image/missing-file)
+  ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
   ┃
   ┃ docs/root.md:7:1
   ┃ 7 │ ![image](./image.png)
   ┃   │ ^
 
 docs/child.md (transcluded at root.md:5)
-  ■ Error: Missing File for Link: hyperlink (link/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ create child-gone.md, or correct the hyperlink reference
-  ┃ hyperlink ./child-gone.md
-  ┃ resolved to docs/child-gone.md (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/child.md:3:1
   ┃ 3 │ [gone](./child-gone.md)
@@ -118,7 +97,7 @@ fn validate_refs_shows_every_severity_and_graph_shows_errors() {
     let input = fixture.write_file("cwd/doc.md", "[mail](mailto:a@example.com) [gone](./gone.md)\n");
 
     let refs = stdout_of(&fixture.command().args(["validate", "refs"]).arg(&input).output().unwrap());
-    assert!(refs.contains("unsupported scheme"), "{refs}");
+    assert!(refs.contains("uses a scheme that cannot be checked"), "{refs}");
     assert!(refs.ends_with("1 ok, 1 broken\n  1 info\n"), "{refs}");
 
     let refs_only_info = fixture.write_file("cwd/info.md", "[mail](mailto:a@example.com)\n");
@@ -128,12 +107,12 @@ fn validate_refs_shows_every_severity_and_graph_shows_errors() {
         .arg(&refs_only_info)
         .assert()
         .success()
-        .stdout(predicate::str::contains("unsupported scheme"))
+        .stdout(predicate::str::contains("uses a scheme that cannot be checked"))
         .stdout(predicate::str::contains("Broken references").not())
         .stdout(predicate::str::ends_with("all ok\n  1 info\n"));
 
     let graph = stdout_of(&fixture.command().arg("graph").arg(&input).arg("--validate").output().unwrap());
-    assert!(!graph.contains("unsupported scheme"), "{graph}");
+    assert!(!graph.contains("uses a scheme that cannot be checked"), "{graph}");
 }
 
 #[test]
@@ -264,10 +243,10 @@ fn compose_reports_broken_references_on_stderr_without_the_old_wording() {
         .code(1)
         .stdout("")
         .stderr(predicate::str::contains("Broken references in doc.md"))
-        .stderr(predicate::str::contains("■ Error: Missing File for Link: hyperlink (link/missing-file)\n"))
-        .stderr(predicate::str::contains("┃ hyperlink ./gone*.md\n"))
+        .stderr(predicate::str::contains("■ Error: Missing File for Link: ./gone*.md (link/missing-file)\n"))
+        .stderr(predicate::str::contains("┃ No file exists at the hyperlink destination `./gone*.md`."))
         .stderr(predicate::str::contains("┃ doc.md:3:1\n"))
-        .stderr(predicate::str::contains("are literal in a file reference"))
+        .stderr(predicate::str::contains("reads `*`, `?`, and `[` literally"))
         .stderr(predicate::str::contains("Checked 1 reference across 1 document: 0 ok, 1 broken"))
         .stderr(predicate::str::contains("is not valid").not())
         .stderr(predicate::str::contains("Invalid Hyperlink").not());
@@ -288,7 +267,8 @@ fn compose_warning_row_names_the_inserting_construct() {
         .assert()
         .success()
         .stderr(predicate::str::contains("Checked").not())
-        .stderr(predicate::str::contains("■ Warning: Missing File for Link: hyperlink (link/missing-file)\n"))
+        .stderr(predicate::str::contains("■ Warning: Missing File for Link: ./nope.md (link/missing-file)\n"))
+        .stderr(predicate::str::contains("the hyperlink destination `./nope.md`"))
         .stderr(predicate::str::contains("┃ doc.md:4:5\n"));
 }
 

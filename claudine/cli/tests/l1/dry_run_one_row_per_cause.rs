@@ -259,8 +259,8 @@ fn assert_rows(actual: &[Value], expected: &[Row]) {
             }
         };
         if expected.code == REFERENCE {
-            assert_eq!(actual["detail"]["property"], expected.noun, "{actual:#?}");
-            assert_eq!(message, "file not found", "{actual:#?}");
+            assert_eq!(actual["detail"]["construct"], expected.noun, "{actual:#?}");
+            assert!(message.starts_with("No file exists at "), "{actual:#?}");
         } else {
             assert!(message.contains(expected.noun), "`{}` names `{}`: {actual:#?}", expected.code, expected.noun);
         }
@@ -335,13 +335,13 @@ one_row_per_cause! {
 
     // R2-F3.5: an illegal slot is the slot's own row, once per occurrence.
     direct_slot_is_one_typed_row: bad_slot(single("doc.md", SLOT_DIRECT)), ["compose", "doc.md"] => 2, [
-        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
+        row(FORBIDDEN_BINDING, "reads a value that a schema slot may not use", Some(("s.yaml", 3, 20)), None),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),
     ];
     inline_slot_is_one_typed_row: bad_slot(single("notes.md", SLOT_INLINE)), ["inline-compose", "notes.md"] => 2, [
-        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
+        row(FORBIDDEN_BINDING, "reads a value that a schema slot may not use", Some(("s.yaml", 3, 20)), None),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
         row(NOT_CHECKED, INLINE_UNCHECKED, None, None),
@@ -349,17 +349,17 @@ one_row_per_cause! {
     ];
     prompt_task_slot_is_one_typed_row_per_occurrence: bad_slot(tasks(&["doc.md", "doc.md"], "doc.md", SLOT_DIRECT)),
         ["sequence", "seq.yaml"] => 2, [
-        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), Some("sequence[0]")),
+        row(FORBIDDEN_BINDING, "reads a value that a schema slot may not use", Some(("s.yaml", 3, 20)), Some("sequence[0]")),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[0]")),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[0]")),
-        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), Some("sequence[1]")),
+        row(FORBIDDEN_BINDING, "reads a value that a schema slot may not use", Some(("s.yaml", 3, 20)), Some("sequence[1]")),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[1]")),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, Some("sequence[1]")),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[1]")),
     ];
     sequence_root_slot_is_one_typed_row: bad_slot(single("seq.yaml", SLOT_ROOT)), ["sequence", "seq.yaml"] => 2, [
-        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
+        row(FORBIDDEN_BINDING, "reads a value that a schema slot may not use", Some(("s.yaml", 3, 20)), None),
         // Phase 1c composes the root against that verdict (R7-F1.2).
         row(NOT_CHECKED, "composition (seq.yaml failed its own checks)", None, None),
         row(NOT_CHECKED, "inputs and preview", None, Some("sequence[0]")),
@@ -400,7 +400,7 @@ one_row_per_cause! {
     // R2-F3.7: a body step does not meet its own document's failed verdict
     // again.
     body_step_of_a_root_with_a_bad_slot_is_not_previewed: bad_slot(single("seq.md", SLOT_BODY)), ["sequence", "seq.md"] => 2, [
-        row(FORBIDDEN_BINDING, "cannot read `choices`", Some(("s.yaml", 3, 20)), None),
+        row(FORBIDDEN_BINDING, "reads a value that a schema slot may not use", Some(("s.yaml", 3, 20)), None),
         row(NO_EXECUTABLE, "composes the body", None, Some("sequence[0]")),
         row(NOT_CHECKED, "preview (seq.md failed its own checks)", None, Some("sequence[0]")),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, Some("sequence[0]")),

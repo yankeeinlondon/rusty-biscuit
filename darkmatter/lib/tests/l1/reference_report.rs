@@ -159,40 +159,24 @@ fn a_report_reads_as_title_group_rows_and_summary() {
 Broken references in types.md
 
 docs/types.md
-  ■ Error: Missing File for Link: hyperlink (link/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ create one.md, or correct the hyperlink reference
-  ┃ hyperlink ./one.md
-  ┃ resolved to docs/one.md (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./one.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./one.md`. Create the file, or correct the link.
   ┃
   ┃ docs/types.md:3:1
   ┃ 3 │ [one](./one.md)
   ┃   │ ^
 
-  ■ Error: Missing File for Image: image (image/missing-file)
-  ┃ file not found
-  ┃
-  ┃ Correct the image target or provide a supported image file.
-  ┃
-  ┃ create two.png, or correct the image reference
-  ┃ image ./two.png
-  ┃ resolved to docs/two.png (relative to docs)
-  ┃ failure: no-match
+  ■ Error: Missing File for Image: ./two.png (image/missing-file)
+  ┃ No file exists at the image source `./two.png`. Add the image file, or correct the source.
   ┃
   ┃ docs/types.md:7:1
   ┃ 7 │ ![two](./two.png) [frag](#nope)
   ┃   │ ^
 
-  ■ Error: Missing Heading for Link: hyperlink (link/missing-anchor)
-  ┃ no matching heading
+  ■ Error: Missing Heading for Link: #nope (link/missing-anchor)
+  ┃ The hyperlink `#nope` names the heading `#nope`, and no heading of the target matches it.
   ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ hyperlink #nope
+  ┃ Correct the anchor to a heading the target has, or add that heading.
   ┃
   ┃ docs/types.md:7:19
   ┃ 7 │ ![two](./two.png) [frag](#nope)
@@ -203,8 +187,8 @@ Checked 3 references across 1 document: 0 ok, 3 broken
     );
 }
 
-/// The failure class is the entry's evidence, shown once; the remedy the
-/// published message already carries is not repeated as a hint.
+/// The published message carries the remedy and the glob advice once; no
+/// evidence row or hint repeats them.
 #[test]
 fn a_report_has_no_verdict_or_kind_heading_and_says_each_fact_once() {
     let fixture = Fixture::new();
@@ -213,8 +197,9 @@ fn a_report_has_no_verdict_or_kind_heading_and_says_each_fact_once() {
     for banned in ["is not valid", "Invalid Hyperlink", "references scanned"] {
         assert!(!text.contains(banned), "{banned}: {text}");
     }
-    assert_eq!(rows_with(&text, "failure: no-match").len(), 1, "{text}");
-    assert_eq!(rows_with(&text, "are literal in a file reference").len(), 1, "{text}");
+    assert!(rows_with(&text, "failure: no-match").is_empty(), "{text}");
+    assert_eq!(rows_with(&text, "literally").len(), 1, "{text}");
+    assert_eq!(rows_with(&text, "Create the file").len(), 1, "{text}");
     assert_eq!(serde_json::to_value(fixture.view(&path).as_data()).unwrap()["issues"][0]["code"], "MissingLocalTarget");
 }
 
@@ -365,12 +350,10 @@ fn a_remote_group_shows_its_url_unlinked() {
 Broken references in https://example.com/page.md
 
 https://example.com/page.md
-  ■ Error: Missing Heading for Link: hyperlink (link/missing-anchor)
-  ┃ no matching heading
+  ■ Error: Missing Heading for Link: #x (link/missing-anchor)
+  ┃ The hyperlink `#x` names the heading `#x`, and no heading of the target matches it.
   ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ hyperlink #x
+  ┃ Correct the anchor to a heading the target has, or add that heading.
   ┃
   ┃ https://example.com/page.md
 
@@ -390,7 +373,7 @@ fn an_in_memory_row_shows_its_source_name_without_a_position() {
     assert_eq!(report.issues[0].code, ReferenceIssueCode::InvalidUrl);
     let text = plain(&ValidationReportView::new(report));
     assert_eq!(rows_with(&text, "invalid IPv6 address").len(), 1, "{text}");
-    assert_eq!(entry_headers(&text), ["■ Error: Malformed URL for Link: hyperlink (link/malformed-url)"], "{text}");
+    assert_eq!(entry_headers(&text), ["■ Error: Malformed URL for Link: https://[bad (link/malformed-url)"], "{text}");
     // The group heading names the input; the entry claims no position in it.
     assert!(!text.contains("<stdin>:"), "{text}");
     assert!(!text.contains(" │ "), "no authored line to show: {text}");
@@ -399,23 +382,26 @@ fn an_in_memory_row_shows_its_source_name_without_a_position() {
 
 #[test]
 fn every_issue_code_has_its_reason() {
+    // A `link/*` or `style/*` template words its own message from the
+    // issue's token, so only the families that still read the phrase show it.
     let reasons = [
-        (ReferenceIssueCode::MissingLocalTarget, "file not found"),
-        (ReferenceIssueCode::MissingFragmentTarget, "no matching heading"),
-        (ReferenceIssueCode::UnreadableTarget, "unreadable target"),
-        (ReferenceIssueCode::InvalidUrl, "malformed URL"),
-        (ReferenceIssueCode::RemoteUnreachable, "unreachable"),
-        (ReferenceIssueCode::UnsupportedScheme, "unsupported scheme"),
-        (ReferenceIssueCode::MissingSourceContext, "no document context"),
-        (ReferenceIssueCode::RemoteDisallowed, "remote check disabled"),
-        (ReferenceIssueCode::MalformedHtmlTag, "malformed HTML tag"),
-        (ReferenceIssueCode::MalformedCssImport, "malformed CSS import"),
-        (ReferenceIssueCode::MalformedMetaTag, "malformed meta tag"),
+        (ReferenceIssueCode::MissingLocalTarget, "file not found", false),
+        (ReferenceIssueCode::MissingFragmentTarget, "no matching heading", false),
+        (ReferenceIssueCode::UnreadableTarget, "unreadable target", true),
+        (ReferenceIssueCode::InvalidUrl, "malformed URL", false),
+        (ReferenceIssueCode::RemoteUnreachable, "unreachable", true),
+        (ReferenceIssueCode::UnsupportedScheme, "unsupported scheme", false),
+        (ReferenceIssueCode::MissingSourceContext, "no document context", true),
+        (ReferenceIssueCode::RemoteDisallowed, "remote check disabled", true),
+        (ReferenceIssueCode::MalformedHtmlTag, "malformed HTML tag", false),
+        (ReferenceIssueCode::MalformedCssImport, "malformed CSS import", false),
+        (ReferenceIssueCode::MalformedMetaTag, "malformed meta tag", false),
     ];
-    for (code, reason) in reasons {
+    for (code, reason, shown) in reasons {
         assert_eq!(code.reason_phrase(), reason);
         let report = report_of(vec![issue(code, ReferenceSeverity::Error, file_source("a.md"), "x")], 1);
-        assert!(plain(&ValidationReportView::new(report)).contains(reason), "{reason}");
+        let text = plain(&ValidationReportView::new(report));
+        if shown { assert!(text.contains(reason), "{reason}: {text}"); } else { assert!(!text.contains("could not be prepared"), "{reason}: {text}"); }
     }
 }
 
@@ -449,8 +435,8 @@ fn every_syntax_has_its_construct() {
         let mut only = issue(ReferenceIssueCode::MissingLocalTarget, ReferenceSeverity::Error, file_source("a.md"), "x");
         only.origin.syntax = syntax;
         let text = plain(&ValidationReportView::new(report_of(vec![only], 1)));
-        let evidence = format!("┃ {} x\n", construct.trim_start_matches("in "));
-        assert!(text.contains(&evidence), "{construct}: {text}");
+        let named = format!("the {} destination `x`", construct.trim_start_matches("in "));
+        assert!(text.contains(&named), "{construct}: {text}");
     }
 }
 
@@ -488,9 +474,9 @@ fn all_visibility_lists_every_severity_and_counts_them_apart() {
     assert_eq!(
         entry_headers(&text),
         [
-            "■ Error: Missing File for Link: hyperlink (link/missing-file)",
-            "■ Warning: Missing File for Link: hyperlink (link/missing-file)",
-            "■ Info: Malformed URL for Link: hyperlink (link/malformed-url)",
+            "■ Error: Missing File for Link: ./gone.md (link/missing-file)",
+            "■ Warning: Missing File for Link: ./data.md (link/missing-file)",
+            "■ Info: Malformed URL for Link: mailto:x (link/malformed-url)",
         ],
         "{text}"
     );
@@ -498,8 +484,8 @@ fn all_visibility_lists_every_severity_and_counts_them_apart() {
     // Each entry's bar takes its severity's color.
     let colored = osc8(&view);
     let bar = |reference: &str| -> String {
-        let row = rows_with(&colored, reference)[0];
-        row[..row.find('┃').expect("an entry body row")].to_string()
+        let row = rows_with(&colored, reference).into_iter().find(|row| row.contains('┃')).expect("an entry body row");
+        row[..row.find('┃').unwrap()].to_string()
     };
     let (red, orange, blue) = (bar("./gone.md"), bar("./data.md"), bar("mailto:x"));
     assert!(red.starts_with("  \x1b[38;2;"), "{red:?}");
@@ -581,7 +567,8 @@ fn detail_lines_sit_in_their_own_entries_once() {
     let records = darkmatter::markdown::compose::report_diagnostics::reference_issue_diagnostics(&report.issues);
     let malformed = serde_json::to_value(&records[1]).unwrap();
     assert_eq!(malformed["code"], "link/malformed-url");
-    assert_eq!(malformed["detail"]["reason"], "invalid IPv6 address");
+    assert_eq!(malformed["detail"]["reason"], "invalid_url");
+    assert_eq!(malformed["detail"]["parser_message"], "invalid IPv6 address");
     assert!(malformed["message"].as_str().unwrap().contains("invalid IPv6 address"));
     let view = ValidationReportView::new(report).with_launch_dir(&fixture.root);
     let text = plain(&view);
@@ -591,26 +578,21 @@ fn detail_lines_sit_in_their_own_entries_once() {
 Broken references in doc.md
 
 doc.md
-  ■ Error: Missing File for Link: hyperlink (link/missing-file)
-  ┃ file not found
+  ■ Error: Missing File for Link: ./a*.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./a*.md`. Create the file, or correct the link.
   ┃
-  ┃ Correct the link target or the heading it names.
-  ┃
-  ┃ `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
-  ┃ hyperlink ./a*.md
-  ┃ resolved to a*.md
-  ┃ failure: no-match
+  ┃ A link target reads `*`, `?`, and `[` literally. To link a set of files, use `::file-links`, which accepts a glob.
   ┃
   ┃ doc.md:1:1
   ┃ 1 │ [glob](./a*.md) [url](https://[bad)
   ┃   │ ^
 
-  ■ Error: Malformed URL for Link: hyperlink (link/malformed-url)
-  ┃ invalid IPv6 address
+  ■ Error: Malformed URL for Link: https://[bad (link/malformed-url)
+  ┃ The hyperlink destination `https://[bad` is not a valid URL.
   ┃
-  ┃ Correct the link target or the heading it names.
+  ┃ Correct the URL's spelling.
   ┃
-  ┃ hyperlink https://[bad
+  ┃ The URL parser reported: invalid IPv6 address
   ┃
   ┃ doc.md:1:17
   ┃ 1 │ [glob](./a*.md) [url](https://[bad)
@@ -628,7 +610,7 @@ fn a_detail_line_wraps_at_a_bounded_width() {
     let options = OutputOptions::new(Width::Columns(60), TerminalProfile::plain());
     let text = render_output(&fixture.view(&path), OutputTarget::Plain, &options).unwrap().text;
     assert!(text.lines().all(|line| line.chars().count() <= 60), "{text}");
-    assert!(text.contains("are literal in"), "{text}");
+    assert!(text.contains("literally"), "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -738,7 +720,7 @@ fn markdown_writes_the_exact_location_link() {
     for target in [OutputTarget::Markdown, OutputTarget::MarkdownPlus] {
         let text = fold(&view, target, 0);
         assert!(text.contains(&expected), "{target:?}: {text}");
-        assert!(text.contains("hyperlink ./one.md"), "{target:?}: {text}");
+        assert!(text.contains("hyperlink destination `./one.md`"), "{target:?}: {text}");
     }
     let text = fold(&view, OutputTarget::Markdown, 0);
     assert!(text.contains(&format!("[docs/types.md]({})", fixture.path_text("docs/types.md"))), "{text}");
@@ -885,7 +867,7 @@ fn a_width_too_narrow_for_the_reference_keeps_every_entry() {
         assert!(text.contains("doc.md:3:1\n"), "{columns}: {text}");
         assert!(text.contains(&second), "{columns}: {text}");
         assert!(text.contains("./gone.md"), "{columns}: {text}");
-        assert!(text.contains("file not found"), "{columns}: {text}");
+        assert!(text.contains("Create"), "{columns}: {text}");
         assert_carets_aligned(&text);
     }
 }
@@ -909,9 +891,8 @@ fn a_glob_hint_wraps_between_words_at_every_width() {
     }
 }
 
-/// The evidence row is 26 columns, plus the indent and bar. Every width keeps
-/// the reference and the location whole, on one row with its construct when
-/// they fit, and no body row is wider than the width.
+/// The entry's title names the reference. Every width keeps the reference and
+/// the location whole on one row, and no body row is wider than the width.
 #[test]
 fn a_reference_is_never_split_at_any_width() {
     let fixture = Fixture::new();
@@ -919,14 +900,14 @@ fn a_reference_is_never_split_at_any_width() {
 
     for columns in [30, 40, 50, 60, 61, 62, 70, 80, 120, 200] {
         let text = plain_at(&fixture.view(&path), columns);
-        assert!(text.contains("┃ hyperlink ./missing-one.md\n"), "{columns}: {text}");
+        assert!(text.lines().any(|line| line.contains("./missing-one.md") && !line.contains("│")), "{columns}: {text}");
         assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
         // An entry's header holds its whole code, which may be the wider.
         let body = text.lines().filter(|line| !line.trim_start().starts_with("■ "));
         assert!(body.into_iter().all(|line| line.chars().count() <= columns as usize), "{columns}: {text}");
         assert_carets_aligned(&text);
     }
-    // Narrower than the evidence row, the location and caret still hold.
+    // Narrower than the location row, the location and caret still hold.
     for columns in [20, 24] {
         let text = plain_at(&fixture.view(&path), columns);
         assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");

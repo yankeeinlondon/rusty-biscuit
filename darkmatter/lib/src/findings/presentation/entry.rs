@@ -404,14 +404,23 @@ impl PreparedExcerpt {
 impl PlacedExcerpt {
     /// `context` lines around `site`, with paths under `launch_dir` shown
     /// relative to it; `linked` says whether to show the site's location.
-    pub(crate) fn new(site: &CapturedSite, context: usize, launch_dir: Option<&Path>, linked: bool) -> Self {
+    /// `proven` is a location the record proves inside the site: the link
+    /// then names its line and column, since only the excerpt drops numbers.
+    pub(crate) fn new(
+        site: &CapturedSite,
+        context: usize,
+        launch_dir: Option<&Path>,
+        linked: bool,
+        proven: Option<&DiagnosticSource>,
+    ) -> Self {
         let cut = excerpt(site, context);
         let location = linked
             .then(|| {
+                let proven = proven.filter(|source| site.proves(source.file.as_deref(), source.line));
                 let source = DiagnosticSource {
                     file: site.file().map(Path::to_path_buf),
-                    line: Some(cut.link_line),
-                    column: None,
+                    line: Some(proven.and_then(|source| source.line).unwrap_or(cut.link_line)),
+                    column: proven.and_then(|source| source.column),
                     section: None,
                     inserted: false,
                 };

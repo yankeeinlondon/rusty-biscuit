@@ -128,6 +128,16 @@ pub fn network_remedy() -> NetworkRemedy {
 }
 
 impl NetworkRemedy {
+    /// The snake_case token a user event's `remedy` fact carries, which
+    /// its template words.
+    #[must_use]
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::PerRunHost => "per_run_host",
+            Self::Setting => "setting",
+        }
+    }
+
     /// The remedy clause for a URL `permissions.network: deny` refused.
     #[must_use]
     pub fn when_denied(self) -> &'static str {

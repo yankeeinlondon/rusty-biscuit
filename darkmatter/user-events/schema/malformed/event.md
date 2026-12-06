@@ -31,7 +31,7 @@ $schema:
         field: string -> the place in the trigger, written from `match` down
         value: string -> the rejected value as written
         suggestion: string -> the spelling to use instead
-        cause: enum(types_only, no_schema_property, not_a_mapping, json_missing_dialect, selected_by_kind, namespace_catalog, callable_catalog, trigger_envelope, root_union_import, reference_import) -> why the file is not a schema here
+        cause: enum(types_only, no_schema_property, not_a_mapping, json_missing_dialect, selected_by_kind, namespace_catalog, callable_catalog, trigger_envelope, root_union_import, reference_import, function_type) -> why the file is not a schema here, or why a declaration cannot become a JSON Schema
         parser_message: string -> the parser's own words, quoted
         validator_message: string -> the JSON Schema validator's own words, quoted
         via: string -> the operation that judged the value
@@ -67,7 +67,11 @@ example:
 The type string{{ err.detail.property ? " for " + err.detail.property + "" : "" }} does not parse. The SimplifiedSchema parser reported: `{{ err.detail.parser_message }}`
 ::end-block
 
-::block when="err.detail.reason == 'convert'"
+::block when="err.detail.reason == 'convert' && err.detail.cause == 'function_type'"
+`{{ err.detail.property }}` is a `function` type, which is description-only: it describes a callable and cannot type a value in a document schema. Declare a value type here instead.
+::end-block
+
+::block when="err.detail.reason == 'convert' && err.detail.cause != 'function_type'"
 The type string{{ err.detail.property ? " for " + err.detail.property + "" : "" }} parses, but cannot become a JSON Schema: a constraint does not fit its type, or union arms declare different defaults. Correct the declaration shown below.
 ::end-block
 
@@ -115,8 +119,12 @@ The slot `{{ err.detail.expression }}` returned a value that cannot fill its pos
 `{{ err.detail.file }}` is not a valid Draft 2020-12 JSON Schema. The validator reported: `{{ err.detail.validator_message }}`
 ::end-block
 
-::block when="err.detail.reason == 'schema_document'"
+::block when="err.detail.reason == 'schema_document' && !err.detail.parser_message"
 The standalone schema document{{ err.detail.file ? " " + err.detail.file + "" : "" }} is malformed at the place shown below. Correct its envelope or its text so it reads as a schema.
+::end-block
+
+::block when="err.detail.reason == 'schema_document' && err.detail.parser_message"
+The schema document{{ err.detail.file ? " " + err.detail.file + "" : "" }} does not parse, so it cannot be read as a schema. The parser reported: `{{ err.detail.parser_message }}`
 ::end-block
 
 ::block when="err.detail.reason == 'callable_catalog'"

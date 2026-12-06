@@ -1,85 +1,49 @@
 ---
-title: 'Conflicting Style{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Conflicting Style Keys{{ err.detail.property ? ": " + err.detail.property : "" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(spelling_conflict, width_conflict; required) -> the failure, as a token a lifecycle handler can match
+        property: string(required) -> the style field both keys set, `style.`-prefixed
+        first: string -> the spelling met first, as written
+        second: string -> the other spelling, as written
+        via: enum(frontmatter, file, caller) -> where the keys were written
+        argument: string -> the setter argument that wrote the second key
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: style/conflict
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     location:
-        file: doc.md
-        line: 3
+        file: guide.md
+        line: 6
     detail:
-        reason: Style failed its conflict check.
+        reason: spelling_conflict
+        property: style.page.margin-left
+        first: style.ml
+        second: style.page.margin-left
+        via: frontmatter
+        certain: true
 ---
 
-{{ err.detail.reason }}
+::block when="err.detail.reason == 'spelling_conflict'"
+`{{ err.detail.first }}` and `{{ err.detail.second }}` are two spellings of `{{ err.detail.property }}`, and one style layer sets both. Keep one.
+::end-block
 
-Correct the style property or choose a supported value.
+::block when="err.detail.reason == 'width_conflict'"
+`{{ err.detail.property }}` and its `max-width` sibling are both set in one style layer, but a component takes one width rule. Keep `width` or `max-width`.
+::end-block
+
+::block when="err.detail.via == 'file'"
+Both keys are written in one `--style` file.
+::end-block
+
+::block when="err.detail.argument"
+The second key comes from the setter `{{ err.detail.argument }}`.
+::end-block
+
+::code {{ err.location }}

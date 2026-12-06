@@ -91,6 +91,12 @@ pub enum CollectionError {
         site: CollectionSite,
         /// What is wrong with the key.
         message: String,
+        /// The key's type: a JSON type reached at run time, or the declared
+        /// type a static check proved.
+        found: String,
+        /// The type of the earlier keys, when this key's type differs from
+        /// theirs.
+        earlier: Option<&'static str>,
     },
 
     /// A reached callback failed and nothing handled it.

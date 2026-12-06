@@ -680,7 +680,7 @@ mod tests {
             assert_eq!(event.facts().at, at);
             assert_eq!(event.severity(), EventSeverity::Warn);
             assert_eq!(event.facts().location.as_ref().unwrap().line.unwrap().get(), 1);
-            assert!(!event.message().contains("could not be prepared"));
+            assert!(!event.message().contains("could not be prepared"), "{input}: {:#}", event.facts().detail());
             assert!(Arc::ptr_eq(&event, &warning.user_event().unwrap()));
             let error = MarkdownError::BlockedDiagnostics { blocking: vec![warning.clone()], earlier: vec![] };
             let denied = error_diagnostics(&error);

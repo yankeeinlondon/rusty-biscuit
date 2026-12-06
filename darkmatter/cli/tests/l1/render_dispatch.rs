@@ -186,7 +186,7 @@ fn a_style_file_failure_names_the_style_file_never_the_document() {
     assert_eq!(missing["outcome"], "failure");
     let record = &records(&missing)[0];
     assert_eq!(record["code"], "parameters/missing-file", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["failure"], "no-match", "{record:#}");
+    assert_eq!(record["detail"]["failure"], "no-match", "{record:#}");
     assert!(record["location"].is_null(), "{record:#}");
 
     fixture.write_file("cwd/bad.yaml", "page:\n  margin-left: [\n");
@@ -220,7 +220,7 @@ fn a_formatted_source_output_shows_no_warning_of_the_document_style() {
     assert_eq!(markdown.status.code(), Some(0), "{}", stderr(&markdown));
     assert_eq!(stderr(&markdown), "");
     let plain = run(&fixture, &["doc.md", "--output", "plain"]);
-    assert!(stderr(&plain).contains("unknown style key `style.page.bogus`"), "{}", stderr(&plain));
+    assert!(stderr(&plain).contains("Unknown Style Key: style.page.bogus (style/unknown)"), "{}", stderr(&plain));
 }
 
 #[test]
@@ -312,7 +312,7 @@ fn a_non_unicode_input_is_an_invalid_reference_not_a_lossy_file() {
     let value = one_value(&output);
     let record = &records(&value)[0];
     assert_eq!(record["code"], "parameters/malformed-path", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["failure"], "invalid-reference", "{record:#}");
+    assert_eq!(record["detail"]["failure"], "invalid-reference", "{record:#}");
 }
 
 /// No input with a terminal on stdin, decided in process from the captured

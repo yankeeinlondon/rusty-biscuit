@@ -38,7 +38,7 @@ use serde_json::Value;
 use tracing::field::Empty;
 
 use super::contract::{PreparedContract, RowClassification, RowMode, judge_written_contract, require_header_rows, written_contract};
-use super::error::{DataError, TabularSource};
+use super::error::{DataError, HeaderNameProblem, MalformedKind, TabularSource};
 use super::options::{DataOptions, HeaderMode, effective_delimiter, effective_header};
 use super::parse::{decode_bytes, located_at, parse_text, strip_bom, utf8_failure};
 use super::runtime::{
@@ -846,6 +846,7 @@ fn tabular_source(
                 return Err(malformed(
                     source,
                     identity,
+                    MalformedKind::HeaderWidth { names: names.len(), fields: first.fields.len(), line: first.line },
                     format!(
                         "the `header` list names {} column{}, but the first record on line {} has {} field{}",
                         names.len(),
@@ -902,15 +903,18 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     let mut seen: HashMap<String, (usize, &str)> = HashMap::new();
     let mut keys = Vec::with_capacity(header.fields.len());
     let mut problems = Vec::new();
+    let mut typed = Vec::new();
     let mut first_offset = None;
     for (index, field) in header.fields.iter().enumerate() {
         let column = index + 1;
         let key = crate::markdown::compose::expression::functions::strings::to_camel_case(&field.text);
+        let mut collides_with = None;
         let problem = if field.text.is_empty() {
             Some(format!("column {column} has no name"))
         } else if key.is_empty() {
             Some(format!("column {column} (`{}`) has no letters or digits to name a field", field.text))
         } else if let Some((earlier, original)) = seen.get(&key) {
+            collides_with = Some((*earlier, key.clone()));
             Some(format!("columns {earlier} (`{original}`) and {column} (`{}`) both name the field `{key}`", field.text))
         } else {
             seen.insert(key.clone(), (column, &field.text));
@@ -919,6 +923,7 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
         if let Some(problem) = problem {
             first_offset.get_or_insert(field.offset);
             problems.push(problem);
+            typed.push(HeaderNameProblem { column, name: field.text.clone(), collides_with });
         }
         keys.push(key);
     }
@@ -928,6 +933,7 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     Err(malformed(
         source,
         identity,
+        MalformedKind::HeaderNames(typed),
         format!(
             "the header on line {} cannot name object fields: {}; name the columns with a `header` list, or read rows by position with `header: false` or a `tuple([…])[]` contract",
             header.line,
@@ -937,12 +943,13 @@ fn header_keys(header: &DelimitedRecord, source: &LoadedSource, identity: &DataS
     ))
 }
 
-fn malformed(source: &LoadedSource, identity: &DataSourceIdentity, message: String, offset: usize) -> Arc<DataError> {
+fn malformed(source: &LoadedSource, identity: &DataSourceIdentity, kind: MalformedKind, message: String, offset: usize) -> Arc<DataError> {
     Arc::new(DataError::Malformed {
         identity: identity.clone(),
         format: source.format,
+        kind: Box::new(kind),
         message,
-        location: located_at(&source.text, offset),
+        location: Box::new(located_at(&source.text, offset)),
     })
 }
 

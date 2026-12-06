@@ -4,12 +4,18 @@ expression: "portable(&plain, &root)"
 ---
 doc.md
   ■ Error: Unknown Parameter: /nmae (parameters/unknown)
-  ┃ Additional properties are not allowed ('nmae' was unexpected)
+  ┃ The schema does not declare nmae (at `/nmae`). Remove each undeclared key, or rename it to a key the schema declares.
   ┃
-  ┃ Correct the indicated input or its declaration; check which source supplied the value.
+  ┃ Did you mean:
   ┃
-  ┃ did you mean `name`?
+  ┃ - `name`
+  ┃
+  ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:5:1
-  ┃ 5 │ nmae: x
-  ┃   │ ^
+  ┃     name: string
+  ┃     $constraints: { closed: true }
+  ┃ ▶ nmae: x
+  ┃   ---
+  ┃
+  ┃ did you mean `name`?

@@ -125,8 +125,10 @@ macro_rules! invalid_interpolate_values {
                     same_file(diagnostic["location"]["file"].as_str().expect("a file"), &mid),
                     "the including file, not the root: {diagnostic:#}"
                 );
-                let message = diagnostic["detail"]["reason"].as_str().expect("message");
-                assert!(message.contains("line 3") && message.contains($reason), "{message}");
+                assert_eq!(diagnostic["location"]["line"], 3, "the directive's line: {diagnostic:#}");
+                assert_eq!(diagnostic["detail"]["reason"], "parse_directive", "{diagnostic:#}");
+                let message = diagnostic["detail"]["parser_message"].as_str().expect("the parser's words");
+                assert!(message.contains($reason), "{message}");
             }
 
             #[test]

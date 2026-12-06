@@ -121,6 +121,9 @@ struct Advisory {
     order: Order,
     function: String,
     finding: ExpressionDiagnostic,
+    /// The call the finding belongs to; `None` for an incomplete-analysis
+    /// warning, which no call check produced.
+    check: Option<CallCheck>,
     routine: bool,
     /// The frontmatter key path whose string leaf holds it, and that string;
     /// `None` for the body.
@@ -182,11 +185,11 @@ impl Advisories {
     ) {
         for check in checks {
             for finding in check.diagnostics(false) {
-                self.push(&check.function, finding, (rank, offset), leaf, key, false);
+                self.push(&check.function, finding, Some(check), (rank, offset), leaf, key, false);
             }
         }
         for call in incomplete {
-            self.push(&call.function, call.diagnostic(), (rank, offset), leaf, key, true);
+            self.push(&call.function, call.diagnostic(), None, (rank, offset), leaf, key, true);
         }
     }
 
@@ -222,10 +225,12 @@ impl Advisories {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         function: &str,
         finding: ExpressionDiagnostic,
+        check: Option<&CallCheck>,
         (rank, offset): Order,
         leaf: Option<(&[Segment], &str)>,
         key: Option<&str>,
@@ -235,6 +240,7 @@ impl Advisories {
             order: (rank, offset + finding.span.start),
             function: function.to_string(),
             origin: offset + finding.span.start..offset + finding.span.end,
+            check: check.filter(|_| [super::expression::UNCERTAIN_CALL_CODE, super::expression::ALWAYS_FALSE_CALL_CODE].contains(&finding.code)).cloned(),
             finding,
             routine,
             leaf: leaf.map(|(path, text)| (path.to_vec(), text.to_string())),
@@ -505,6 +511,9 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
                 routine: advisory.routine,
                 ..ComposeWarning::new("interpolation", message)
             };
+            if let Some(check) = &advisory.check {
+                super::report_diagnostics::document_events::defer_call(&warning, check, &advisory.finding);
+            }
             (order, warning)
         })
         .collect();
@@ -520,8 +529,7 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
             None => format!(" at line {line}"),
         };
         crate::user_events::document::attach(&mut diagnostic, "collection/untyped-source", serde_json::json!({
-            "reason": found_message(&found.reference, found.kind),
-            "reference": found.reference, "directive": found.kind.opener(),
+            "reason": "untyped_source", "reference": found.reference, "directive": found.kind.opener(),
         }), true);
         let warning = ComposeWarning {
             event: diagnostic.event.clone(),

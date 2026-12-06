@@ -1235,6 +1235,23 @@ also report the selection warnings of the documents they judge.
 | `dm.host.foreign_document` | `md compose` composes a document a registered host identifies; an `info` notice, once per run, naming the host's own command (see [below](#md-compose-of-a-hosts-document)) |
 | `lifecycle/unknown` | DMLS only: a root key of a document no registered host identifies is a lifecycle event only a registered host has (see [below](#in-the-editor-dmls)) |
 
+A script tells `integration/*` refusals apart by
+`detail.reason`, a token such as `manifest_missing`, `member_missing`,
+`digest_mismatch`, `identify_too_broad`, `ambiguous_hosts`, or
+`function_name_conflict`, never by the message text. The entry is identified
+by `detail.reference` (the `register` entry as written), `detail.name` (the
+member's display label), and `detail.property` (the manifest field, such as
+`files[1]`), and each token adds its own facts: `expected_digest` and
+`actual_digest` for a changed member, `importer` for a broken library another
+member imports, `hosts` for an ambiguous document, `manifests` for two
+manifests claiming one host. Text from outside, such as a YAML parser's
+error, is quoted under `parser_message`, `validator_message`, or `os_error`.
+
+```sh
+md compose doc.md --output json \
+  | jq '.diagnostics[] | select(.code == "integration/malformed" and .detail.reason == "digest_mismatch") | .detail.property'
+```
+
 ## Selecting a document's host
 
 Every document is analyzed as exactly one host. Selection is passive: it

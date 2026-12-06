@@ -313,7 +313,8 @@ fn inline_document_failure_preserves_expression_and_proven_source() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(stderr.matches("(expression/malformed)").count(), 1, "{stderr}");
     assert!(stderr.contains("`toupper(`"), "{stderr}");
-    assert!(stderr.contains("2 │ prompt: \"Hello {{ toupper( }}.\""), "retained prompt source proves its authored line: {stderr}");
+    assert!(stderr.lines().any(|line| line.trim_end().ends_with("inline.md:2")), "the authored line: {stderr}");
+    assert!(stderr.contains("▶ prompt: \"Hello {{ toupper( }}.\""), "retained prompt source proves its authored line: {stderr}");
     assert!(!stderr.lines().any(|line| line.trim_end().ends_with('^')), "the field location proves no column: {stderr}");
     assert!(!marker.exists(), "document failure must stop before launch");
     assert!(!stderr.split("(expression/malformed)").nth(1).unwrap().contains('\x1b'), "piped entry must be plain: {stderr}");

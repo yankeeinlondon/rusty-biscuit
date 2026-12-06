@@ -142,9 +142,10 @@ fn compose_fails_fast_with_schema_block_before_shell_expansion() {
         "expected failing property `spec` to appear on stderr, got:\n{stderr}",
     );
     // Shell expansion must not have run — the rendered block must not contain
-    // any `dirname` message and the sentinel file must not exist.
+    // any `dirname` message and the sentinel file must not exist. The
+    // entry's source excerpt quotes the authored command itself.
     assert!(
-        !stderr.contains("dirname") && !stdout.contains("dirname"),
+        !stderr.lines().any(|line| line.contains("dirname") && !line.contains("$(touch")) && !stdout.contains("dirname"),
         "expected shell expansion to never run, but `dirname` leaked into output:\nstderr:\n{stderr}\nstdout:\n{stdout}",
     );
     assert!(
@@ -466,7 +467,8 @@ fn compose_reports_the_engine_reason_for_a_failed_conversion() {
         .replace('┃', " ");
     let words = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(words.contains("the number cannot be represented exactly"), "{stderr}");
-    assert!(!words.contains("flag"), "only the failing value is reported: {stderr}");
+    // The source excerpt shows neighboring lines; no entry names `/flag`.
+    assert!(!words.contains("/flag"), "only the failing value is reported: {stderr}");
     assert_eq!(read_to_string(&doc), source);
 }
 

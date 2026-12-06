@@ -92,9 +92,9 @@ const ALLOWLIST: &[(&str, usize)] = &[
     // them apart.
     ("claudine/cli/tests/level2/level2_lifecycle_control.rs", 1),
     // Negative CLI tests: both nested spellings fail a Claudine document
-    // with the reserved-root error, whose asserted text names them; the doc
-    // comment names them too.
-    ("claudine/cli/tests/l1/current_boundaries.rs", 6),
+    // with the reserved-root error; the test cases and the doc comment name
+    // them.
+    ("claudine/cli/tests/l1/current_boundaries.rs", 4),
     // Negative test: `{{current.ctx.branch}}` fails under Claudine.
     ("claudine/lib/src/composition/lifecycle/context/tests.rs", 2),
     // Negative test through the `md` binary.

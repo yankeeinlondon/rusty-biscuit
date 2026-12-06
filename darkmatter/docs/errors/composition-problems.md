@@ -353,7 +353,10 @@ The advice never offers a fix that cannot work:
 A section key that holds neither a string nor a list (`prologue:` with no
 value) is fixed in that key: "write `prologue:` as a string (a file
 reference or inline text) or a list of strings, or write `prologue: []`
-(or remove the key) to include nothing". A body that composes empty asks
+(or remove the key) to include nothing". The event is
+`parameters/invalid-type` with `detail.reason: section_shape` and the key in
+`detail.property`, and its message gives the same `prologue: []` remedy. A
+body that composes empty asks
 for text after the frontmatter; a Claudine prompt file's empty body names
 the prompt file.
 
@@ -497,20 +500,24 @@ What each family reports:
 | A `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` setter that cannot be applied | `null`, whatever the document; the message names the argument, its path, and the document a path could not reach |
 
 A value on the command line was never in a file, so neither form points into one.
-Both name your argument, so you can tell which setter to fix:
+Both name your argument in `detail.value`, and `detail.reason` says what went
+wrong as a token, so you can tell which setter to fix (records abridged):
 
 ```text
-$ md compose doc.md items.9.name=z
-■ Error (parameters/malformed-path)
-┃ Invalid setter `items.9.name=z` at `items.9.name`: `items.9` is out of range: the array has 2 element(s) in `/work/doc.md`
-┃
-┃ hint: correct the `key=value` setter argument so its path and value fit the document's schema
+$ md compose doc.md items.9=z --output json
+"code": "parameters/invalid-value",
+"detail": { "reason": "index_out_of_range", "property": "items.9", "value": "items.9=z", "length": 2, "via": "setter", "file": "/work/doc.md" },
+"location": null
 
 $ md compose doc.md count=abc --output json
 "code": "parameters/invalid-type",
-"message": "\"abc\" is not of type \"number\" (from the setter `count=abc` at `count`)",
+"detail": { "reason": "type_mismatch", "value": "count=abc", "via": "setter", "validator_message": "\"abc\" is not of type \"number\"" },
 "location": { "file": "doc.md" }
 ```
+
+The message is written from those facts: the first says the setter path
+names a list position past the end of a list that holds 2 items, and the
+second quotes the validator and names `count=abc`.
 
 Apart from `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value`, `location` is omitted when no file is known: input read from stdin or built in
 memory, or a lifecycle `error:` step, whose message is the author's own text.
@@ -528,7 +535,7 @@ and `count: 3`:
 ```text
 $ md compose doc.md --set '{"count":"abc"}' --output json
 "code": "parameters/invalid-type",
-"message": "\"abc\" is not of type \"number\" (the value came from a command-line override (`--set`))",
+"detail": { "reason": "type_mismatch", "property": "/count", "via": "caller", "validator_message": "\"abc\" is not of type \"number\"" },
 "location": { "file": "doc.md" }
 ```
 
@@ -538,11 +545,13 @@ likewise reported without a line.
 
 ### Telling directive failures apart
 
-Every failure has its own code, so a script branches on `code` and never on
-the message. A `::toc-linking` or `::file-links` directive reports what was
-wrong with it: for example, a level outside `h1`–`h6` is
-`directive/invalid-option`, and a `--depth` that is not a number is
-`directive/invalid-option`. The full list is in
+Every failure has its own code and, in `detail.reason`, a token that names
+what went wrong, so a script branches on those and never on the message. A
+`::toc-linking` or `::file-links` directive reports what was wrong with it:
+a level outside `h1`–`h6` is `directive/invalid-option` with
+`detail.reason: invalid_level`, and a `--depth` that is not a number is
+`directive/invalid-option` with `invalid_depth`. `detail.option` names the
+option and `detail.value` the value as written. The full list of codes is in
 [Data contracts](../cli/data-contracts.md#codes).
 
 ```md
@@ -565,18 +574,25 @@ wrong with it: for example, a level outside `h1`–`h6` is
   },
   "trail": [],
   "related": [],
-  "detail": {}
+  "detail": {
+    "reason": "invalid_level",
+    "option": "level",
+    "value": "h9",
+    "directive": "toc-linking",
+    "certain": true
+  }
 }
 ```
 
-A CI step that fixes a level automatically but stops on anything else can
-read the code from the data output:
+A CI step that explains a bad level or depth but stops on anything else can
+read the code and the reason from the data output:
 
 ```sh
 md compose doc.md --output json > result.json || {
-    case "$(jq -r '.diagnostics[0].code' result.json)" in
-        directive/invalid-option) echo "use a level from h1 to h6 in ::toc-linking" ;;
-        directive/invalid-option) echo "give ::file-links --depth a whole number" ;;
+    first='.diagnostics[0] | .code + " " + (.detail.reason // "")'
+    case "$(jq -r "$first" result.json)" in
+        "directive/invalid-option invalid_level") echo "use a level from h1 to h6 in ::toc-linking" ;;
+        "directive/invalid-option invalid_depth") echo "give ::file-links --depth a whole number" ;;
         *) jq -r '.diagnostics[0].message' result.json ;;
     esac
     exit 1
@@ -613,9 +629,18 @@ stops a run, so the script above works for both:
   },
   "trail": [],
   "related": [],
-  "detail": {}
+  "detail": {
+    "reason": "invalid_glob",
+    "parser_message": "unclosed character class; missing ']'",
+    "reference": "./notes/[.md",
+    "option": "glob",
+    "directive": "file-links",
+    "certain": true
+  }
 }
 ```
+
+`detail.parser_message` quotes the glob parser in its own words.
 
 To make such a failure stop the run instead, deny its code:
 `md compose doc.md --deny directive/invalid-option --deny directive/not-allowed`. See
@@ -653,7 +678,11 @@ draft
   },
   "trail": [],
   "related": [],
-  "detail": {}
+  "detail": {
+    "reason": "parse_directive",
+    "parser_message": "Expected value, found end of directive",
+    "certain": true
+  }
 }
 ```
 
@@ -827,20 +856,30 @@ H7, becomes `**Details**`:
   },
   "trail": [],
   "related": [],
-  "detail": {}
+  "detail": {
+    "reason": "transclusion_overflow",
+    "name": "Details",
+    "would_become": 7,
+    "certain": true
+  }
 }
 ```
 
-The line in the message is the heading's line in `steps.md`; `location` names
+`detail.name` is the heading's text and `detail.would_become` the level it
+would have had. The line in the message is the heading's line in `steps.md`; `location` names
 the composed document, with no line, because the bold text is not where the
 author wrote the heading. To stop the run instead, deny the code:
 `md compose doc.md --deny heading/invalid-value`.
 
 The library's `Markdown::normalize` and `Markdown::relevel` return a
 `NormalizationError` when a target level would push a heading past H6.
-`error_diagnostics` reports it as `heading/invalid-value`
-(`heading/conflict`, `heading/invalid-value` for a heading structure rule), so a
-caller branches on the code, never on the message:
+`error_diagnostics` reports it as `heading/invalid-value` with
+`detail.reason: level_overflow`. A heading structure rule that failed is
+`heading/conflict` with `multiple_h1`, or `heading/invalid-value` with
+`hierarchy_violation` or `skipped_level`; `detail.level` is the heading's
+level and `detail.root_level` or `detail.previous_level` the level it is
+measured against. A caller branches on the code and the reason, never on the
+message:
 
 ```rust
 use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;

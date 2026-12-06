@@ -74,6 +74,6 @@ fn a_missing_nested_transclusion_is_reported_with_slash_paths_and_crlf_keeps_its
     let missing = &envelope["diagnostics"][0];
     assert_eq!(missing["code"], "transclude/missing-file", "{envelope:#}");
     assert_eq!(missing["detail"]["reference"], "./parts/missing.md");
-    assert!(missing["detail"]["reference_details"]["resolved"].as_str().is_some_and(|path| path.ends_with("/cwd/docs/parts/missing.md")), "{envelope:#}");
+    assert!(missing["detail"]["resolved"].as_str().is_some_and(|path| path.ends_with("/cwd/docs/parts/missing.md")), "{envelope:#}");
     assert_eq!((&missing["location"]["line"], &missing["location"]["column"]), (&Value::from(9), &Value::from(1)), "{envelope:#}");
 }

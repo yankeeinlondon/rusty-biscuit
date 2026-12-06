@@ -11,6 +11,25 @@ pub(crate) fn attach(ctx: &DocumentContext, diagnostic: Diagnostic, code: &str, 
     project(ctx, diagnostic, |finding| darkmatter::user_events::document::attach(finding, code, detail, false))
 }
 
+/// A call to a name the function catalog does not declare, with the
+/// library's own typed facts.
+pub(crate) fn unknown_function(ctx: &DocumentContext, diagnostic: Diagnostic, name: &str) -> Diagnostic {
+    let error = darkmatter::markdown::compose::expression::ExpressionError::UnknownFunction { name: name.to_string() };
+    project(ctx, diagnostic, |finding| darkmatter::markdown::compose::report_diagnostics::document_events::expression(finding, &error, false))
+}
+
+/// A read of a global the selected host declares unavailable here, with the
+/// library's own typed facts.
+pub(crate) fn unavailable_global(
+    ctx: &DocumentContext,
+    diagnostic: Diagnostic,
+    read: darkmatter::markdown::compose::expression::binding::UnavailableBinding,
+) -> Diagnostic {
+    use darkmatter::markdown::compose::expression::{ExpressionError, binding::BindingError};
+    let error = ExpressionError::Binding(Box::new(BindingError::Unavailable(Box::new(read))));
+    project(ctx, diagnostic, |finding| darkmatter::markdown::compose::report_diagnostics::document_events::expression(finding, &error, false))
+}
+
 pub(crate) fn problem(
     ctx: &DocumentContext,
     diagnostic: Diagnostic,

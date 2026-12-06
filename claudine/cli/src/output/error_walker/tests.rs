@@ -153,9 +153,8 @@ fn renders_transclusion_cycle_chain() {
 
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("a.md"), "got:\n{plain}");
-    assert!(plain.contains("b.md"), "got:\n{plain}");
-    assert!(plain.contains("cycle detected"), "got:\n{plain}");
+    assert!(plain.contains("(transclude/cycle)"), "got:\n{plain}");
+    assert!(plain.contains("- a.md\n┃ - b.md\n┃ - a.md"), "the chain is listed in inclusion order:\n{plain}");
 }
 
 const LEAK_DOC: &str = concat!(
@@ -189,7 +188,7 @@ fn a_frontmatter_wrapper_appends_no_yaml_block() {
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
     // The primary diagnostic still renders from the inner leak error.
-    assert!(plain.contains("expression/not-allowed") && plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ").contains("string literal") && plain.contains("{{area}}"), "got:\n{plain}");
+    assert!(plain.contains("expression/not-allowed") && plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ").contains("sits inside the quoted string `'at {{area}}'`, where it is literal text"), "got:\n{plain}");
     let rows: Vec<_> = plain.lines().map(str::trim).collect();
     assert!(!rows.contains(&"yaml"), "{plain}");
     assert!(!plain.contains("- info: before"), "{plain}");
@@ -200,7 +199,7 @@ fn withholds_frontmatter_yaml_block_when_not_tty() {
     let report: Report = eyre!(leak_with_frontmatter(false));
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.contains("expression/not-allowed") && plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ").contains("string literal") && plain.contains("{{area}}"), "got:\n{plain}");
+    assert!(plain.contains("expression/not-allowed") && plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ").contains("sits inside the quoted string `'at {{area}}'`, where it is literal text"), "got:\n{plain}");
     // Non-TTY output must not expose the frontmatter body.
     assert!(!plain.contains("- info: before"), "yaml leaked to non-tty:\n{plain}");
 }
@@ -357,7 +356,9 @@ fn renders_lifecycle_evaluation_error_for_success_when() {
     assert!(plain.contains("expression/invalid-type"), "header missing:\n{plain}");
     assert!(plain.contains("success"), "event name missing:\n{plain}");
     assert!(plain.contains("success.when"), "surface label missing:\n{plain}");
-    assert!(plain.contains("did not resolve"), "reason missing:\n{plain}");
+    // Producer prose is not rendered; without a typed cause the template
+    // gives its fallback guidance.
+    assert!(plain.contains("could not be evaluated"), "fallback missing:\n{plain}");
     assert!(plain.starts_with("■ Error:"), "an evaluation failure is an error entry:\n{plain}");
 }
 
@@ -383,7 +384,9 @@ fn renders_lifecycle_evaluation_error_for_finalize() {
     assert!(plain.contains("expression/invalid-type"), "header missing:\n{plain}");
     assert!(plain.contains("finalize"), "event name missing:\n{plain}");
     assert!(plain.contains("finalize.interpolation"), "surface label missing:\n{plain}");
-    assert!(plain.contains("missing_root"), "reason missing:\n{plain}");
+    // Producer prose is not rendered; without a typed cause the template
+    // gives its fallback guidance.
+    assert!(plain.contains("could not be evaluated"), "fallback missing:\n{plain}");
 }
 
 #[test]
@@ -618,7 +621,8 @@ fn duration_and_retired_flags_are_caller_entries_at_the_parse_boundary() {
         assert_eq!(value["code"], "parameters/removed");
         assert_eq!(value["origin"], "caller");
         assert_eq!(value["detail"]["option"], flag);
-        assert!(value["detail"]["reason"].as_str().unwrap().contains("has been retired"));
+        assert_eq!(value["detail"]["reason"], "removed_option");
+        assert!(value["message"].as_str().unwrap().contains("has been removed"));
         assert!(value.get("location").is_none());
     }
 }

@@ -3,13 +3,9 @@ source: claudine/cli/tests/l1/error_renderer_corpus.rs
 expression: report
 ---
 real entries:
-■ Error: Unclosed Directive (directive/unclosed)                 [TIME]
-┃ Unterminated ::block starting at line 5
-┃
-┃ Correct the directive at the indicated position and check its options and
-┃ closing marker.
-┃
-┃ add a matching `::end-block` directive to close the block
+■ Error: Unclosed Directive: ::block (directive/unclosed)        [TIME]
+┃ The region opened by `::block when="name == 'World'"` is never closed, so the
+┃ document ends inside it. Add `::end-block` where the block should end.
 ┃
 ┃ doc.md:5:1
 ┃ 5 │ ::block when="name == 'World'"
@@ -19,13 +15,9 @@ dry report:
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Unclosed Directive (directive/unclosed)               [TIME]
-  ┃ Unterminated ::block starting at line 5
-  ┃
-  ┃ Correct the directive at the indicated position and check its options and
-  ┃ closing marker.
-  ┃
-  ┃ add a matching `::end-block` directive to close the block
+  ■ Error: Unclosed Directive: ::block (directive/unclosed)      [TIME]
+  ┃ The region opened by `::block when="name == 'World'"` is never closed, so
+  ┃ the document ends inside it. Add `::end-block` where the block should end.
   ┃
   ┃ doc.md:5:1
   ┃ 5 │ ::block when="name == 'World'"
@@ -61,13 +53,13 @@ dry JSON:
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "Unterminated ::block starting at line 5",
-        "directive": "::block when=\"name == 'World'\"",
-        "certain": true,
-        "hint": "add a matching `::end-block` directive to close the block"
+        "reason": "unterminated_block",
+        "directive": "block",
+        "opening": "::block when=\"name == 'World'\"",
+        "certain": true
       },
-      "title": "Unclosed Directive",
-      "message": "Unterminated ::block starting at line 5\n\nCorrect the directive at the indicated position and check its options and closing marker."
+      "title": "Unclosed Directive: ::block",
+      "message": "The region opened by `::block when=\"name == 'World'\"` is never closed, so the document ends inside it. Add `::end-block` where the block should end."
     }
   ],
   "summary": {

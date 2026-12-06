@@ -265,11 +265,14 @@ $schema:
     os: "enum({{ load_data('https://example.com/os.yaml', 'string[]') }})"
 ```
 
-A refused slot stops the run with the typed cause classification, whose
-`slot_code` detail is the slot's own code, so a `failure` handler can tell
-the cases apart (`when: "err.detail.slot_code == 'schema/not-approved/rejected'"`).
+A refused slot stops the run with `schema/not-approved/non-interactive` or
+`schema/not-approved/rejected`, and `err.detail.reason` is a slot token
+(`slot_approval_required`, `slot_denied`, or `slot_network_denied`), so a
+`failure` handler can tell the cases apart
+(`when: "err.detail.reason == 'slot_network_denied'"`).
 Claudine has no per-run host allowance, so its refusals name the
-`permissions.network` setting as the remedy.
+`permissions.network` setting as the remedy, and a `slot_network_denied`
+refusal carries `err.detail.remedy: setting`.
 
 A `--dry-run` reports a refused slot by the slot's own code, at the slot in
 the schema file, once for each task that reads the schema (for example

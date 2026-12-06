@@ -288,6 +288,9 @@ fn refusal(text: &str) -> Value {
     if only["code"].as_str().is_some_and(|code| code.starts_with("schema/")) {
         crate::common::assert_claimed("dmls.schema_documents", only);
     }
+    if only["code"].as_str().is_some_and(|code| code.starts_with("directive/")) {
+        crate::common::assert_claimed("dmls.template_directives", only);
+    }
     only.clone()
 }
 

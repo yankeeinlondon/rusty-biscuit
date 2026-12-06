@@ -152,7 +152,7 @@ fn the_same_lifecycle_command_outside_a_guard_still_fails_pre_flight() {
     let outcome = document.run("compose", &[]);
 
     assert!(!outcome.success);
-    assert!(outcome.stderr.contains("commit_message") && outcome.stderr.contains("which is missing"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("reads `commit_message`, which has no value when the command runs"), "{}", outcome.stderr);
     assert!(document.runs().is_empty());
 }
 
@@ -310,7 +310,7 @@ fn a_guard_on_one_value_defers_neither_another_value_nor_an_unguarded_read() {
 
         assert!(!outcome.success, "{row}: {}", outcome.stderr);
         assert!(
-            outcome.stderr.contains(&format!("reads '{placeholder}', which is missing")),
+            outcome.stderr.contains(&format!("reads `{placeholder}`, which has no value when the command runs")),
             "{row}: {}",
             outcome.stderr
         );
@@ -324,7 +324,7 @@ fn a_guard_on_one_value_defers_neither_another_value_nor_an_unguarded_read() {
 #[test]
 fn a_non_null_declaration_does_not_hide_an_actual_null() {
     for (declaration, refusal) in [
-        ("string", "reads 'msg', which is missing"),
+        ("string", "reads `msg`, which has no value when the command runs"),
         ("string(required)", "null is not of type \"string\""),
     ] {
         let document = Run::new(
@@ -392,7 +392,7 @@ fn write_invalidation_case(index: usize) {
 
     assert!(!outcome.success, "{row}: {}", outcome.stderr);
     assert!(
-        outcome.stderr.contains(&format!("reads '{placeholder}', which is missing")),
+        outcome.stderr.contains(&format!("reads `{placeholder}`, which has no value when the command runs")),
         "{row}: {}",
         outcome.stderr
     );
@@ -437,7 +437,7 @@ Body.
     let outcome = document.run("compose", &[]);
 
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.stderr.contains("the command did not run"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("only a single value can go into a command"), "{}", outcome.stderr);
     assert!(!outcome.stderr.contains("SECRET-ITEM"), "{}", outcome.stderr);
     assert_eq!(document.runs(), vec![argv(&["first"])], "no segment of the refused chain ran");
 }
@@ -473,7 +473,7 @@ fn a_list_written_in_one_pass_refuses_the_next_passes_guarded_command() {
     let outcome = document.run("compose", &[]);
 
     assert!(!outcome.success, "{}", outcome.stderr);
-    assert!(outcome.stderr.contains("the command did not run"), "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("only a single value can go into a command"), "{}", outcome.stderr);
     assert!(!outcome.stderr.contains("SECRET-ITEM"), "{}", outcome.stderr);
     assert_eq!(document.runs(), vec![argv(&["guarded", "msg-1"])], "pass 2 launched nothing");
 }

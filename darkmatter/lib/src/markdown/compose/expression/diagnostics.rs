@@ -101,6 +101,9 @@ pub struct ExpressionDiagnostic {
     pub expected_type: Option<String>,
     /// The argument's design-time type, for an argument finding.
     pub actual_type: Option<String>,
+    /// The zero-based argument a call finding is ranged at; `None` for a
+    /// finding of the whole call or of no call.
+    pub argument: Option<usize>,
 }
 
 impl ExpressionDiagnostic {
@@ -855,6 +858,7 @@ impl CallCheck {
                     span: finding.span,
                     expected_type: argument.map(|argument| argument.parameter_type.clone()),
                     actual_type: argument.map(|argument| argument.argument_type.to_string()),
+                    argument: finding.argument,
                 })
             })
             .collect();
@@ -865,6 +869,7 @@ impl CallCheck {
             span: finding.span,
             expected_type: None,
             actual_type: None,
+            argument: Some(finding.argument),
         }));
         found
     }
@@ -887,6 +892,7 @@ impl IncompleteHostCall {
             span: self.span.clone(),
             expected_type: None,
             actual_type: None,
+            argument: None,
         }
     }
 }

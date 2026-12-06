@@ -330,9 +330,9 @@ fn a_contract_mismatch_in_markdown_mode_is_reported_on_stderr() {
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
     // The data source is named by its portable spelling on every OS.
     for expected in [
-        "■ Error: Wrong Type for Data Source (data/invalid-type)".to_owned(),
-        format!("`{}` does not match `number[]`", read_entry(&data)),
-        "[1]: expected number".to_owned(),
+        "■ Error: Data Does Not Match Its Contract: number[] (data/invalid-type)".to_owned(),
+        format!("`{}` does not match its contract `number[]`", read_entry(&data)),
+        "the contract expects number at /1".to_owned(),
         "┃ doc.md:1:8".to_owned(),
     ] {
         assert!(stderr.contains(&expected), "{expected:?} in: {stderr}");
@@ -443,8 +443,8 @@ fn validate_refs_reports_a_malformed_data_file_in_its_schema() {
 
 // ── 7. File-reference fields of a missing data file ────────────────────────
 
-/// A missing data file is a transclusion failure carrying the four reference
-/// fields, and no `data_location`.
+/// A missing data file is a transclusion failure naming its reference, the
+/// function that read it, and the resolver's failure, and no `data_location`.
 #[test]
 fn a_missing_data_file_reports_its_reference_details() {
     let fixture = CliProcessFixture::named("load_data_missing_file");
@@ -455,10 +455,10 @@ fn a_missing_data_file_reports_its_reference_details() {
     assert_failed(&envelope);
     let record = only_record(&envelope);
     assert_eq!(record["code"], "transclude/missing-file", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["reason"], "file not found", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["construct"], "load_data()", "{record:#}");
+    assert_eq!(record["detail"]["reason"], "not_found", "{record:#}");
+    assert_eq!(record["detail"]["name"], "load_data", "{record:#}");
     assert_eq!(record["detail"]["reference"], "gone.json", "{record:#}");
-    assert_eq!(record["detail"]["reference_details"]["failure"], "no-match", "{record:#}");
+    assert_eq!(record["detail"]["failure"], "no-match", "{record:#}");
     assert!(record["detail"].get("data_location").is_none(), "{record:#}");
     assert!(envelope["read_set"].is_array(), "{envelope:#}");
 }
@@ -520,11 +520,9 @@ fn compose_invalid_option_json_envelope() {
     let record = only_record(&envelope);
     assert_eq!(record["code"], "data/invalid-option", "{record:#}");
     assert_eq!(record["severity"], "error", "{record:#}");
-    assert_eq!(
-        record["detail"]["reason"],
-        "load_data(): option `delimiter` is invalid: must be one ASCII character other than a double quote, CR, or LF (write a tab as \"\\t\")",
-        "{record:#}"
-    );
+    assert_eq!(record["detail"]["reason"], "invalid_delimiter", "{record:#}");
+    assert_eq!(record["detail"]["option"], "delimiter", "{record:#}");
+    assert!(record["message"].as_str().unwrap().contains("A `delimiter` is one ASCII character"), "{record:#}");
     assert_eq!((&record["location"]["line"], &record["location"]["column"]), (&json!(1), &json!(55)), "{record:#}");
     assert!(record["location"].get("inserted").is_none(), "{record:#}");
     assert_eq!(
@@ -555,7 +553,9 @@ fn an_explicit_name_list_of_the_wrong_width_is_located() {
     assert_failed(&envelope);
     let record = only_record(&envelope);
     assert_eq!(record["code"], "data/malformed", "{record:#}");
-    assert!(record["message"].as_str().unwrap_or_default().contains("names 2 columns, but the first record on line 2 has 3 fields"), "{record:#}");
+    assert_eq!((&record["detail"]["reason"], &record["detail"]["names"], &record["detail"]["fields"], &record["detail"]["line"]),
+        (&json!("header_width"), &json!(2), &json!(3), &json!(2)), "{record:#}");
+    assert!(record["message"].as_str().unwrap_or_default().contains("names 2 columns, but the first record of"), "{record:#}");
     let data = fixture.cwd().join("data.csv");
     assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
     assert!(!fixture.cwd().join("sentinel").exists(), "the later command must not run: {envelope:#}");
@@ -584,6 +584,8 @@ fn a_destination_schema_failure_names_the_expression_and_the_data() {
         json!({ "file": read_entry(&data), "pointer": "/1/age", "line": 4, "column": 8 }),
         "{record:#}"
     );
+    let message = record["message"].as_str().unwrap();
+    assert!(message.contains("at /1/age, line 4"), "{message}");
 }
 
 /// The Markdown-mode report shows the same two positions.

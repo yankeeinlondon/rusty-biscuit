@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -21,13 +21,12 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "[ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin",
+        "reason": "unsupported_file_type",
         "file": "[ROOT]/work/data.bin",
-        "certain": true,
-        "hint": "include a Markdown file (`.md` or `.markdown`) with `::file`, or include [ROOT]/work/data.bin as text with `::code`"
+        "certain": true
       },
-      "title": "Invalid Option for Transclusion",
-      "message": "[ROOT]/work/doc.md:3:1: Unsupported file type for transclusion: [ROOT]/work/data.bin\n\nCheck the reference and inclusion options at the indicated source."
+      "title": "Invalid Option for Transclusion: [ROOT]/work/data.bin",
+      "message": "`[ROOT]/work/data.bin` is not a file type that can be transcluded as Markdown. Include it with `::code` instead, or point the directive at a Markdown file."
     }
   ],
   "counts": {

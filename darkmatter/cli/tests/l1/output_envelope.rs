@@ -335,7 +335,7 @@ fn the_schema_refuses_a_payload_outside_the_contract() {
         json!({ "outcome": "failure", "diagnostics": [{ "code": "data/malformed", "type":"data", "subtype":"malformed",
             "severity": "error", "app": "md", "title":"Malformed Data", "message": "m", "at":"2026-11-30T09:34:00Z",
             "origin":"author", "disposition":"correctable", "trail":[], "related":[],
-            "detail": { "reason":"bad data", "data_location": data_location } }], "lifecycle_output": [], "read_set": [] })
+            "detail": { "reason":"syntax", "file":"/d.json", "format":"json", "data_location": data_location } }], "lifecycle_output": [], "read_set": [] })
     };
     assert!(schema.validate_strict(&located(json!({ "file": "/d.json", "pointer": "/0", "line": 1, "column": 2 }))).is_ok());
     assert!(schema.validate_strict(&located(json!({ "file": "/d.csv", "byte_offset": 7 }))).is_ok());
@@ -985,8 +985,8 @@ fn a_style_warning_goes_to_stderr_in_a_formatted_output() {
     for target in ["plain", "html"] {
         let output = run(&fixture, &["doc.md", "--output", target]);
         assert_eq!(output.status.code(), Some(0), "{target}: {}", stderr_of(&output));
-        assert!(stderr_of(&output).contains("unknown style key `style.page.bogus`"), "{target}: {}", stderr_of(&output));
-        assert!(!stdout_of(&output).contains("unknown style key"), "{target}");
+        assert!(stderr_of(&output).contains("Unknown Style Key: style.page.bogus (style/unknown)"), "{target}: {}", stderr_of(&output));
+        assert!(!stdout_of(&output).contains("Unknown Style Key"), "{target}");
     }
 }
 
@@ -1094,7 +1094,7 @@ fn an_unresolved_file_argument_is_one_entry_with_its_hint() {
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.starts_with("■ Error: Missing File for Parameter: nope.md (parameters/missing-file)\n┃ Failed to load file: \"nope.md\"\n"), "{stderr}");
+    assert!(stderr.starts_with("■ Error: Missing File for Parameter: nope.md (parameters/missing-file)\n┃ No file exists at `nope.md`. Pass the path of an existing file.\n"), "{stderr}");
     assert!(stderr.contains("┃ failure: no-match\n"), "{stderr}");
     assert!(common::unwrapped(&stderr).contains("hint: Check the path, or the sigil"), "{stderr}");
 }
@@ -1196,10 +1196,10 @@ fn a_failed_frontmatter_read_reports_its_reference_details() {
     assert!(envelope["read_set"].is_array(), "{envelope:#}");
     let record = &envelope["diagnostics"][0];
     assert_eq!(record["code"], "transclude/missing-file", "{envelope:#}");
-    assert_eq!(record["detail"]["reference_details"]["construct"], "frontmatter()", "{record:#}");
+    assert_eq!(record["detail"]["name"], "frontmatter", "{record:#}");
     assert_eq!(record["detail"]["reference"], "missing.md", "{record:#}");
     assert!(record["detail"]["reason"].is_string(), "{record:#}");
-    assert!(record["detail"]["reference_details"]["failure"].is_string(), "{record:#}");
+    assert!(record["detail"]["failure"].is_string(), "{record:#}");
 }
 
 /// The reference check reads the data before composition starts, so its
@@ -1288,14 +1288,10 @@ fn a_missing_frontmatter_file_reports_its_entry_on_stderr() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr_of(&output));
     assert!(output.stdout.is_empty(), "{}", stdout_of(&output));
     let expected = concat!(
-        "■ Error: Missing File for Transclusion: frontmatter (transclude/missing-file)\n",
-        "┃ interpolation of `frontmatter(\"missing.md\").title` failed: invalid file path: missing.md\n",
+        "■ Error: Missing File for Transclusion: missing.md (transclude/missing-file)\n",
+        "┃ No file exists at `missing.md`, which `frontmatter()` reads. Create the file, or correct the reference.\n",
         "┃\n",
-        "┃ Check the reference and inclusion options at the indicated source.\n",
-        "┃\n",
-        "┃ confirm the path is correct, or guard an optional reference with `file_exists(...)` so a missing file is not treated as an error\n",
-        "┃ frontmatter() missing.md\n",
-        "┃ failure: no-match\n",
+        "┃ The call is in `frontmatter(\"missing.md\").title`.\n",
         "┃\n",
         "┃ doc.md:4:8\n",
         "┃ 4 │ Value: {{ frontmatter(\"missing.md\").title }}\n",

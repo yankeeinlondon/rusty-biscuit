@@ -70,12 +70,12 @@ fn compose_json_diagnostics_carry_the_removed_key_code_and_hint() {
         .iter()
         .find(|diagnostic| diagnostic["code"] == "parameters/removed")
         .unwrap_or_else(|| panic!("{diagnostics:#?}"));
-    assert_eq!(removed["detail"]["hint"], "use a preceding `side_effect:` task");
+    assert_eq!(removed["detail"]["replacement"], "use a preceding `side_effect:` task");
     let unknown = diagnostics
         .iter()
         .find(|diagnostic| diagnostic["code"] == "parameters/unknown")
         .unwrap_or_else(|| panic!("{diagnostics:#?}"));
-    assert_eq!(unknown["detail"]["hint"], "did you mean `name`?");
+    assert_eq!(unknown["detail"]["suggestions"], serde_json::json!(["name"]));
 }
 
 #[test]
@@ -97,8 +97,8 @@ fn compose_reports_near_miss_advice_as_a_warning_and_still_succeeds() {
         diagnostics.iter().filter(|diagnostic| diagnostic["code"] == "parameters/unknown").collect();
     let [advice] = advised.as_slice() else { panic!("one advice for `promt` only: {diagnostics:#?}") };
     assert_eq!(advice["severity"], "warn");
-    assert_eq!(advice["detail"]["hint"], "did you mean `prompt`?");
-    assert_eq!(advice["detail"]["reason"], "key `promt` is not a declared field, so it is kept as data");
+    assert_eq!(advice["detail"]["suggestions"], serde_json::json!(["prompt"]));
+    assert_eq!(advice["detail"]["reason"], "near_miss_key");
     assert_eq!(advice["location"]["line"], 6, "{advice:#}");
 }
 
@@ -112,7 +112,7 @@ fn compose_near_miss_advice_shows_the_authored_key_and_edit_once() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), "Body");
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(stderr.matches("key `promt` is not a declared field").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("`/promt` is not a declared key").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:6:1\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("did you mean `prompt`?").count(), 1, "{stderr}");
 }
@@ -128,7 +128,7 @@ fn denied_near_miss_advice_shows_the_authored_key_and_edit_once() {
     let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert!(output.stdout.is_empty(), "{output:?}");
-    assert_eq!(stderr.matches("key `promt` is not a declared field").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("`/promt` is not a declared key").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("(parameters/unknown)").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("doc.md:6:1").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("did you mean `prompt`?").count(), 1, "{stderr}");

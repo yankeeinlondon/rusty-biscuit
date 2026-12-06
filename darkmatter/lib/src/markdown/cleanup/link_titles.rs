@@ -34,6 +34,8 @@ pub(crate) struct LinkTitleFinding {
     pub title: Option<Range<usize>>,
     /// The link as a code span, for a message: its text and destination.
     pub name: String,
+    /// The link's destination as parsed.
+    pub destination: String,
     pub notice: LinkTitleNotice,
 }
 
@@ -85,6 +87,7 @@ pub(crate) fn scan(content: &str) -> Vec<LinkTitleFinding> {
                         span: link.start + bom..link.end + bom,
                         title: link.title.map(|title| title.start + bom..title.end + bom),
                         name: code_span(&format!("[{}]({})", link.display, link.dest)),
+                        destination: link.dest.to_string(),
                         notice,
                     });
                 }

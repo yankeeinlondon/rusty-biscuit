@@ -93,7 +93,7 @@ fn located(value: &Value, code: &str) -> Vec<(Option<u64>, Option<u64>, String)>
         .iter()
         .map(|record| {
             let source = &record["location"];
-            (source["line"].as_u64(), source["column"].as_u64(), record["detail"]["reason"].as_str().unwrap_or_default().to_string())
+            (source["line"].as_u64(), source["column"].as_u64(), record["message"].as_str().unwrap_or_default().to_string())
         })
         .collect()
 }
@@ -123,7 +123,7 @@ fn a_call_that_cannot_bind_is_rejected_and_one_that_binds_needs_the_host_runtime
     let rejected = located(&wrong, INCOMPATIBLE);
     assert_eq!(rejected.len(), 1, "{wrong:#}");
     assert_eq!((rejected[0].0, rejected[0].1), (Some(7), Some(16)), "at the argument: {wrong:#}");
-    assert!(rejected[0].2.contains("expected number"), "{wrong:#}");
+    assert!(rejected[0].2.contains("expects number but is boolean"), "{wrong:#}");
     // `'2'` converts to a number; the companion refuses a text source first.
     assert_eq!(excluded_code, Some(1), "{excluded:#}");
     let rejected = located(&excluded, INCOMPATIBLE);
@@ -170,7 +170,7 @@ fn every_transcluded_child_of_a_host_document_inherits_its_functions() {
     let (_, value) = compose(&fixture, "parent.md");
 
     let text = value["diagnostics"].to_string();
-    assert_eq!(value["diagnostics"].as_array().unwrap().iter().filter(|event| event["detail"]["reason"].as_str().is_some_and(|reason| reason.contains(RUNTIME))).count(), 3, "each child sees the host function: {value:#}");
+    assert_eq!(value["diagnostics"].as_array().unwrap().iter().filter(|event| event["detail"]["reason"] == "function_error" && event["detail"]["description"] == RUNTIME).count(), 3, "each child sees the host function: {value:#}");
     assert!(!text.contains("Unknown function"), "{value:#}");
 }
 

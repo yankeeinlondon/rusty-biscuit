@@ -1031,7 +1031,7 @@ The cause the expression failed with is kept:
 | the slot text is not an expression | `expression/malformed` | |
 | a refused binding or function | `expression/not-allowed`, `expression/not-allowed` | the refused read's position |
 | a read no approval covers, or one denied for this run | `schema/not-approved/non-interactive`, `schema/not-approved/rejected` | `detail.grants_needed` (approval only): the approvals any one of which would allow the read |
-| a URL read under `permissions.network: deny` that no `--allow host` covers | `schema/not-approved/rejected` | |
+| a URL read under `permissions.network: deny` that no `--allow host` covers | `schema/not-approved/rejected` | `detail.remedy`: `per_run_host` when the program offers `--allow host=HOST` (as `md` does), `setting` when only `permissions.network` can allow it (as in Claudine) |
 | the configuration's `permissions` failed to load | `config/invalid-value`, `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file` | the configuration error's own fields |
 | a malformed data file, a contract mismatch | the `load_data` code (`data/malformed`, …) | `detail.data_location`, the position inside the data file |
 | a missing or unreadable file | the typed cause classification | resolver evidence in `detail.reference_details` |
@@ -1062,6 +1062,7 @@ file to `permissions.file-read` and running again:
   "code": "schema/not-approved/non-interactive",
   "location": { "file": "/work/options.md", "line": 3, "column": 19 },
   "detail": {
+    "reason": "slot_approval_required",
     "grants_needed": [
       { "kind": "file", "target": "/work/secret.dat", "scope": "once" },
       { "kind": "file", "target": "/work/secret.dat", "scope": "persisted" }

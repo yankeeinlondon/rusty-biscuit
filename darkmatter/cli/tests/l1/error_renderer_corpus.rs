@@ -632,7 +632,7 @@ fn md_compose_01_undeclared_property_json() {
         &[Record {
             code: "interpolate/undefined-untyped",
             severity: "warn",
-            message: "While substituting values into the document, Darkmatter found\na variable with no value at run time and no type in the document's schema.\n\n- Check the spelling.\n- If the variable is optional, declare it in the document's `$schema` so\n  Darkmatter knows an empty value is allowed.",
+            message: "A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.\n\nCheck the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.\n\nThe read produced `null`, so the substitution rendered as empty text.",
             line: 5,
             column: None,
             hint: None,
@@ -664,7 +664,7 @@ fn md_compose_02_expression_parse_error_json() {
         &[Record {
             code: "expression/malformed",
             severity: "error",
-            message: "Expression: \\`upper(name\\`\n\nparse error: Expected ')', found '\\<EOF>' at position 10\n\nCorrect the expression at the indicated position using the available values and functions.",
+            message: "The expression \\`upper(name\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: `Expected ')', found '<EOF>' at position 10`",
             line: 5,
             column: Some(7),
             hint: Some("review the expression and the values it references"),
@@ -678,7 +678,7 @@ fn md_compose_02_expression_parse_error_json() {
 #[test]
 fn md_compose_02_expression_parse_error_unlimited_pipe() {
     let input = include_str!("../../../lib/tests/fixtures/error_renderer_corpus/02-expression-parse-error/doc.md");
-    let message = "┃ Correct the expression at the indicated position using the available values and functions.";
+    let message = "┃ The expression `upper(name` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.";
     assert!(message.chars().count() > 80);
 
     let fixture = fixture_with("erc02u", input);
@@ -717,10 +717,10 @@ fn md_compose_03_missing_file_transclusion_json() {
         &[Record {
             code: "transclude/missing-file",
             severity: "error",
-            message: "file not found\n\nCheck the reference and inclusion options at the indicated source.",
+            message: "No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.",
             line: 6,
             column: Some(1),
-            hint: Some("create missing.md, or correct the `::file` reference"),
+            hint: Some("Create the file, or correct the reference."),
         }],
     );
 }
@@ -749,10 +749,10 @@ fn md_compose_04_missing_prologue_json() {
         &[Record {
             code: "transclude/missing-file",
             severity: "error",
-            message: "file not found\n\nCheck the reference and inclusion options at the indicated source.",
+            message: "No file exists at `./intro.md`, which `prologue:` names. Create the file, or correct the reference.",
             line: 3,
             column: Some(11),
-            hint: Some("create intro.md, or correct the `prologue:` reference"),
+            hint: Some("Create the file, or correct the reference."),
         }],
     );
 }
@@ -813,10 +813,10 @@ fn md_compose_06_unterminated_block_json() {
         &[Record {
             code: "directive/unclosed",
             severity: "error",
-            message: "Unterminated ::block starting at line 5\n\nCorrect the directive at the indicated position and check its options and closing marker.",
+            message: "The region opened by `::block when=\"name == 'World'\"` is never closed, so the document ends inside it. Add `::end-block` where the block should end.",
             line: 5,
             column: Some(1),
-            hint: Some("add a matching `::end-block` directive to close the block"),
+            hint: None,
         }],
     );
 }
@@ -845,7 +845,7 @@ fn md_compose_07_invalid_block_condition_json() {
         &[Record {
             code: "expression/malformed",
             severity: "error",
-            message: "Expression: \\`name \\== \\`\n\nFailed to parse condition 'name \\== ' at line 5: Expected expression, found '\\<EOF>'\n\nCorrect the expression at the indicated position using the available values and functions.",
+            message: "The expression \\`name \\== \\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression is the condition of a `when=` option.\n\nThe expression parser reported: `Expected expression, found '<EOF>'`",
             line: 5,
             column: Some(1),
             hint: Some("correct the `when=` condition's expression syntax"),
@@ -877,7 +877,7 @@ fn md_compose_08_required_input_missing_json() {
         &[Record {
             code: "parameters/missing",
             severity: "error",
-            message: "\"topic\" is a required property\n\nCorrect the indicated input or its declaration; check which source supplied the value.",
+            message: "The schema requires `/topic`, but no value was given for it. Supply a value, or give its declaration a default.\n\nThe value was expected from the document's frontmatter.",
             line: 2,
             column: Some(1),
             hint: Some(SCHEMA_HINT),
@@ -909,7 +909,7 @@ fn md_compose_09_schema_type_mismatch_json() {
         &[Record {
             code: "parameters/invalid-type",
             severity: "error",
-            message: "\"abc\" is not of type \"number\"\n\nCorrect the indicated input or its declaration; check which source supplied the value.",
+            message: "`/count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"abc\" is not of type \"number\"`\n\nThe value comes from the document's frontmatter.",
             line: 5,
             column: Some(8),
             hint: Some(SCHEMA_HINT),

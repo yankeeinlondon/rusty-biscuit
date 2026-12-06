@@ -477,7 +477,7 @@ fn a_page_block_directive_failure_publishes_no_body_line() {
 fn a_transclusion_failure_with_a_context_names_its_file() {
     for error in [
         TransclusionError::ParseDirective { ctx: context(), line: 40, message: "m".into(), caret_col: None, authored: None },
-        TransclusionError::InvalidFrontmatterAssignment { ctx: context(), line: 40, raw: "r".into(), reason: "m".into() },
+        TransclusionError::InvalidFrontmatterAssignment { ctx: context(), line: 40, raw: "r".into(), reason: darkmatter::markdown::compose::transclusion::AssignmentProblem::NotAnObject },
         TransclusionError::InvalidReassignedFrontmatterProperty { ctx: context(), line: 40, name: "n".into() },
         TransclusionError::ConditionParse { ctx: context(), expr: "e".into(), line: 40, message: "m".into(), authored: None },
         TransclusionError::ConditionEval { ctx: context(), expr: "e".into(), line: 40, authored: None, cause: expression_failure() },

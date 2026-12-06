@@ -1,6 +1,16 @@
 use darkmatter::user_events::template::PreparedTemplate;
 use serde_json::{Value, json};
 
+/// The shipped undefined-variable frontmatter cut down to the two facts its
+/// title reads, for a test that replaces the body: the shipped body reads
+/// every other fact, so a replaced body would leave them unread.
+fn title_facts_only(mut data: Value) -> Value {
+    data.as_object_mut().expect("frontmatter mapping").remove("detail-usage");
+    data["$schema"]["detail"] = json!({"$constraints": {"closed": true}, "name": "string(required)", "member": "string"});
+    data["example"]["detail"] = json!({"name": "nmae"});
+    data
+}
+
 #[test]
 fn shipped_template_prepares_without_evaluation_and_renders_optional_facts() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
@@ -204,12 +214,12 @@ fn nested_optional_nulls_and_action_pair_are_checked() {
         facts["severity"] = json!(severity);
         template.validate_facts(&facts).unwrap();
     }
-    let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
+    let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
     data["$schema"]["detail"]["rows"] = json!("{ value: string }[]");
     data["$schema"]["detail"]["nullable"] = json!(["null", "string"]);
     data["example"]["detail"]["rows"] = json!([]);
     data["example"]["detail"]["nullable"] = Value::Null;
-    let text = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
+    let text = format!("---\n{}---\nBody {{{{ err.detail.nullable ? 'nullable' : '' }}}}\n\n::map err.detail.rows\n- {{{{ i.value }}}}\n::end-map\n", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     let mut facts = template.example().clone();
     facts["detail"]["rows"] = json!([{"value":null}]);
@@ -223,6 +233,7 @@ fn empty_closed_detail_and_quoted_yaml_are_valid() {
     let mut data = data;
     data["title"] = json!("A fixed title");
     data["$schema"]["detail"] = json!({"$constraints":{"closed":true}});
+    data.as_object_mut().unwrap().remove("detail-usage");
     data["example"]["detail"] = json!({});
     let text = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
@@ -242,9 +253,11 @@ fn empty_closed_detail_and_quoted_yaml_are_valid() {
 #[test]
 fn title_result_and_expression_syntax_fail_only_on_their_own_boundary() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
-    let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
+    let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
+    data["$schema"]["detail"]["suggestion"] = json!("string");
+    data["example"]["detail"]["suggestion"] = json!("name");
     data["title"] = json!("{{ err.detail.suggestion ? '' : '' }}");
-    let text = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
+    let text = format!("---\n{}---\nBody {{{{ err.detail.name }}}} {{{{ err.detail.member }}}}", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     let error = template.render_value(template.example()).unwrap_err();
     assert_eq!(error.path, "title");
@@ -267,7 +280,7 @@ fn title_result_and_expression_syntax_fail_only_on_their_own_boundary() {
 #[test]
 fn example_cause_uses_own_classification_and_rejects_nested_cause_and_unknown_fields() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
-    let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
+    let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
     data["example"]["cause"] = json!({"code":"internal/bug","severity":"error","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"reason":"missing classification"}});
     let text = format!("---\n{}---\nCause: {{{{ err.cause.code }}}}", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
@@ -283,7 +296,7 @@ fn example_cause_uses_own_classification_and_rejects_nested_cause_and_unknown_fi
 fn passive_authoring_uses_the_cause_templates_detail_contract() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let _ = include_str!("../../../user-events/internal/bug/event.md");
-    let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
+    let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
     data["example"]["cause"] = json!({
         "code":"internal/bug", "origin":"internal", "disposition":"unrecoverable",
         "at":"2026-11-30T09:34:00Z", "detail":{"reason":"missing classification"}
@@ -465,15 +478,17 @@ fn detail_usage_metadata_matrix_fails_whole_and_keeps_absent_distinct() {
 
 #[test]
 fn legacy_templates_report_unread_declarations_and_strict_ones_fail() {
-    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
-    let legacy = PreparedTemplate::parse("interpolate/undefined-untyped", source).unwrap();
+    let source = include_str!("../../../user-events/session/runaway/event.md");
+    let legacy = PreparedTemplate::parse("session/runaway", source).unwrap();
     let unread = legacy.migration_findings().iter().map(|finding| finding.problem.as_ref().unwrap().subject.clone().unwrap()).collect::<Vec<_>>();
     assert!(unread.contains(&"hint".to_string()) && unread.contains(&"reference_details.searched".to_string()), "{unread:?}");
-    assert!(!unread.contains(&"name".to_string()));
+    assert!(!unread.contains(&"reason".to_string()));
     assert!(legacy.migration_findings().iter().all(|finding| finding.classification.as_str() == "schema/not-allowed" && finding.offset > 0));
-    assert!(PreparedTemplate::parse_declaration("interpolate/undefined-untyped", source).unwrap().migration_findings().is_empty());
-    let invalid_usage = source.replacen("severity: warn", "severity: warn\ndetail-usage:\n    name: report", 1);
-    assert_eq!(reason_of(&PreparedTemplate::parse("interpolate/undefined-untyped", &invalid_usage).unwrap_err()), "read_usage_entry");
+    assert!(PreparedTemplate::parse_declaration("session/runaway", source).unwrap().migration_findings().is_empty());
+    let invalid_usage = source.replacen("severity: error", "severity: error\ndetail-usage:\n    reason: report", 1);
+    assert_eq!(reason_of(&PreparedTemplate::parse("session/runaway", &invalid_usage).unwrap_err()), "read_usage_entry");
+    let strict = include_str!("../../../user-events/interpolate/undefined-untyped/event.md").replace("{{ err.detail.declared_type }}", "the type");
+    assert_eq!(reason_of(&PreparedTemplate::parse("interpolate/undefined-untyped", &strict).unwrap_err()), "unread_detail");
 }
 
 #[test]
@@ -635,7 +650,7 @@ fn coordinates_are_never_read_or_printed() {
 fn cause_detail_reads_need_an_exact_code_guard() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let _cause = include_str!("../../../user-events/internal/bug/event.md");
-    let mut data: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
+    let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
     data["example"]["cause"] = json!({"code":"internal/bug","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"reason":"missing classification"}});
     let with = |body: &str| PreparedTemplate::parse("interpolate/undefined-untyped", &format!("---\n{}---\n{body}", serde_yaml_ng::to_string(&data).unwrap()));
     let guarded = with("{{ err.cause.code == 'internal/bug' ? err.cause.detail.reason : '' }}\n::block when=\"('internal/bug' == err.cause.code)\"\nBlock: {{ err.cause.detail.reason }}\n::end-block").unwrap();

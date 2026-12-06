@@ -430,6 +430,9 @@ pub enum LinkTitleNotice {
     Malformed {
         /// What was wrong, in plain words.
         reason: String,
+        /// The properties whose unsupported values were ignored, in title
+        /// order; empty when the title is not a JSON5 object at all.
+        ignored: Vec<String>,
     },
     /// The title uses the removed `key=value` syntax; `md clean` migrates it.
     Legacy,
@@ -503,6 +506,7 @@ pub fn parse_link_title(raw: &str) -> ParsedLinkTitle {
                 title: LinkTitle::Plain(raw.to_owned()),
                 notice: Some(LinkTitleNotice::Malformed {
                     reason: "the title starts with `{` but is not a JSON5 object".to_owned(),
+                    ignored: Vec::new(),
                 }),
             },
         };
@@ -606,6 +610,7 @@ fn structured_from_entries(entries: Vec<(String, OrderedJson)>) -> ParsedLinkTit
             if ignored.len() == 1 { "a property" } else { "properties" },
             ignored.join(", ")
         ),
+        ignored: ignored.clone(),
     });
     ParsedLinkTitle {
         title: LinkTitle::Structured(structured),
@@ -819,12 +824,13 @@ mod tests {
             structured("{ qp: { line: 3, a: null, b: [1], c: { d: 1 }, e: Infinity } }");
         assert_eq!(title.query.len(), 1);
         assert_eq!(title.query.get("line"), Some(&QueryValue::from(3_u64)));
-        let Some(LinkTitleNotice::Malformed { reason }) = notice else {
+        let Some(LinkTitleNotice::Malformed { reason, ignored }) = notice else {
             panic!("expected a malformed notice, got {notice:?}");
         };
         for name in ["qp.a", "qp.b", "qp.c", "qp.e"] {
             assert!(reason.contains(name), "{reason} names {name}");
         }
+        assert_eq!(ignored, ["qp.a", "qp.b", "qp.c", "qp.e"]);
     }
 
     #[test]

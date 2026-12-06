@@ -249,7 +249,7 @@ fn a_specific_recovery_beats_deny_all_in_either_order() {
         assert_eq!(output.status.code(), Some(0), "{args:?}: {stderr}");
         assert_eq!(String::from_utf8_lossy(&output.stdout).trim_end(), "Body", "{args:?}");
         // The recovery is still reported; it just does not block.
-        assert!(stderr.contains("Document ctx was not an object"), "{args:?}: {stderr}");
+        assert!(stderr.contains("`ctx` is not a mapping"), "{args:?}: {stderr}");
     }
 }
 
@@ -387,7 +387,7 @@ fn deny_all_fails_a_category_3_document_with_no_document_in_any_mode() {
     // The denied warning keeps its grade; the status says the run failed.
     assert!(stderr.starts_with("■ Warning: "), "{stderr}");
     assert_eq!(stderr.matches("(expression/arguments/invalid-type)").count(), 1, "{stderr}");
-    assert!(stderr.contains("category 3"), "the warning keeps its message: {stderr}");
+    assert!(stderr.contains("might not have a type the function accepts"), "the warning keeps its message: {stderr}");
     assert!(!stderr.contains("Failed to open"), "no viewer launch: {stderr}");
     // No temp viewer file was published either.
     let published = std::fs::read_dir(fixture.tmp_dir())
@@ -404,7 +404,7 @@ fn deny_all_fails_a_category_3_document_with_no_document_in_any_mode() {
     assert_eq!(envelope["outcome"], "failure", "{envelope:#}");
     assert_eq!(envelope["document"], serde_json::Value::Null, "{envelope:#}");
     assert_eq!(envelope["diagnostics"][0]["code"], "expression/arguments/invalid-type", "{envelope:#}");
-    assert!(envelope["diagnostics"][0]["message"].as_str().unwrap().contains("category 3"), "{envelope:#}");
+    assert!(envelope["diagnostics"][0]["message"].as_str().unwrap().contains("might not have a type the function accepts"), "{envelope:#}");
 }
 
 #[test]

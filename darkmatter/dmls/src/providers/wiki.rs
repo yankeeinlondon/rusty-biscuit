@@ -480,10 +480,17 @@ fn push_resolution_diagnostic(
             Vec::new(),
         ),
     };
-    let detail = serde_json::json!({
-        "reason": message, "reference": payload.target,
-        "property": "wiki link", "value": payload.heading,
-    });
+    let token = match &payload.resolution {
+        WikiResolution::Resolved(_) | WikiResolution::OutsideGraph => unreachable!("returned above"),
+        WikiResolution::Unresolved => "unresolved",
+        WikiResolution::Ambiguous(_) => "ambiguous",
+        WikiResolution::HeadingMissing(_) => "heading_missing",
+        WikiResolution::EmptyTarget => "empty_target",
+        WikiResolution::EmptyHeading(_) => "empty_heading",
+        WikiResolution::Unsupported => "unsupported",
+    };
+    let mut detail = serde_json::json!({"reason": token, "reference": payload.target, "construct": "wiki link"});
+    if let Some(heading) = payload.heading.as_deref().filter(|heading| !heading.is_empty()) { detail["anchor"] = heading.into(); }
     out.push(crate::diagnostics::document_events::attach(ctx, Diagnostic {
         range,
         severity: Some(severity),
@@ -514,7 +521,12 @@ fn push_info_diagnostic(ctx: &DocumentContext, payload: &WikiLinkPayload, range:
         message: info_message(info).to_string(),
         ..Default::default()
     }, "link/malformed", serde_json::json!({
-        "reason": info_message(info), "reference": payload.target, "property": "wiki link",
+        "reason": match info {
+            WikiInfo::InvalidPercentEscape => "invalid_percent_escape",
+            WikiInfo::ConfusingExtension => "confusing_extension",
+            WikiInfo::HeadingSpellingConflict => "heading_spelling_conflict",
+        },
+        "reference": payload.target, "construct": "wiki link",
     })));
 }
 
@@ -546,7 +558,7 @@ fn push_portability_diagnostic(
         finding.source = Some(darkmatter::findings::DiagnosticSource::file_only(Some(ctx.path.to_path_buf())));
         finding.display.excerpt = None;
         darkmatter::user_events::document::attach(finding, "link/malformed", serde_json::json!({
-            "reason": finding.message, "property": "wiki path",
+            "reason": "portability_collision", "construct": "wiki path",
         }), false);
     }));
 }

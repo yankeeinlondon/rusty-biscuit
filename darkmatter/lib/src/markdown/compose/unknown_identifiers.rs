@@ -137,7 +137,7 @@ pub(crate) fn undeclared_warnings(
             });
             UndefinedValue {
                 name: candidate.root.clone(), suggestion: None, member: None, declared_type: None,
-                site, consequence: Some("null".to_string()), certain: true,
+                site, consequence: Some(crate::user_events::interpolation::ReadConsequence::Null), certain: true,
             }.occurrence(location).with_evidence(warning.display.clone())
         });
         warning.event = candidate.event.clone();

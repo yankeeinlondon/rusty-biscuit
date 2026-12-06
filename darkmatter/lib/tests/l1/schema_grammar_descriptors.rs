@@ -404,7 +404,7 @@ fn a_document_schema_that_reaches_a_function_fails_to_load_naming_the_path() {
     for (body, path) in cases {
         let document = format!("---\n$schema:\n{body}\n---\nBody\n");
         match validate_in(dir.path(), &document) {
-            Err(SchemaError::Convert { property, message }) => {
+            Err(SchemaError::Convert { property, message, .. }) => {
                 assert_eq!(property, path, "{body}");
                 assert!(message.contains("description-only"), "{body}: {message}");
             }
@@ -430,7 +430,7 @@ fn a_document_schema_that_reaches_a_narrowing_function_fails_naming_the_path() {
     ] {
         let document = format!("---\n$schema:\n{body}\n---\nBody\n");
         match validate_in(dir.path(), &document) {
-            Err(SchemaError::Convert { property, message }) => {
+            Err(SchemaError::Convert { property, message, .. }) => {
                 assert_eq!(property, path, "{body}");
                 assert!(message.contains("description-only"), "{body}: {message}");
             }

@@ -373,7 +373,8 @@ fn reference_commands_refuse_a_malformed_inclusion() {
                     diagnostic["location"]["file"].as_str().is_some_and(|file| file.ends_with("doc.md")),
                     "{args:?}: {diagnostic}"
                 );
-                assert!(diagnostic["detail"]["reason"].as_str().is_some_and(|m| m.contains("line 3")), "{args:?}: {diagnostic}");
+                assert_eq!(diagnostic["location"]["line"], 3, "{args:?}: {diagnostic}");
+                assert_eq!(diagnostic["detail"]["reason"], "parse_directive", "{args:?}: {diagnostic}");
             }
         }
     }
@@ -443,7 +444,7 @@ fn commands_keep_specific_codes_for_tolerated_failures_conditions_and_references
             assert_eq!(status, Some(1), "{content:?} {args:?}: {json:#}");
             let record = only(&json, content);
             assert_eq!(record["code"], "transclude/malformed-path", "{content:?} {args:?}: {record:#}");
-            assert_eq!(record["detail"]["reference_details"]["failure"], "invalid-reference", "{content:?} {args:?}: {record:#}");
+            assert_eq!(record["detail"]["failure"], "invalid-reference", "{content:?} {args:?}: {record:#}");
         }
     }
 }
@@ -537,10 +538,10 @@ fn reference_commands_accept_inline_frontmatter_and_suppressed_toc_chains() {
                 let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
                 let missing = json["diagnostics"]
                     .as_array()
-                    .and_then(|all| all.iter().find(|d| d["detail"]["reference_details"]["failure"] == "no-match"))
+                    .and_then(|all| all.iter().find(|d| d["detail"]["failure"] == "no-match"))
                     .unwrap_or_else(|| panic!("{content:?} {args:?}: no missing-target record: {stdout}"));
                 assert_eq!(missing["detail"]["reference"], "./missing.md", "{content:?} {args:?}: {missing:#}");
-                assert_eq!(missing["detail"]["reference_details"]["construct"], construct, "{content:?} {args:?}: {missing:#}");
+                assert_eq!(missing["detail"]["construct"], construct, "{content:?} {args:?}: {missing:#}");
             }
         }
     }
@@ -549,7 +550,7 @@ fn reference_commands_accept_inline_frontmatter_and_suppressed_toc_chains() {
 /// R11-F2: a malformed body directive after a frontmatter header and a false
 /// page block is reported at its line in the file by `md compose` (its
 /// command scan and composition), `md graph`, and `md validate refs`, in the
-/// message and in the record's `source.line`; the valid spelling passes.
+/// record's `location.line`; the valid spelling passes.
 #[test]
 fn directive_parse_failures_report_their_authored_line() {
     let fixture = CliProcessFixture::named("directive_parse_failures_authored_line");
@@ -579,7 +580,10 @@ fn directive_parse_failures_report_their_authored_line() {
             };
             assert_eq!(record["code"], code, "{directive} {args:?}: {record:#}");
             assert_eq!(record["location"]["line"], 10, "{directive} {args:?}: {record:#}");
-            assert!(record["detail"]["reason"].as_str().unwrap().contains("line 10"), "{directive} {args:?}: {record:#}");
+            // The line is the location's alone: the reason is a token, never
+            // prose that could restate a body-relative line.
+            let reason = record["detail"]["reason"].as_str().unwrap_or_default();
+            assert!(!reason.is_empty() && reason.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'), "{directive} {args:?}: {record:#}");
         }
     }
 }
@@ -654,7 +658,7 @@ fn missing_references(stdout: &str) -> Vec<String> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|diagnostic| diagnostic["detail"]["reference_details"]["failure"] == "no-match")
+        .filter(|diagnostic| diagnostic["detail"]["failure"] == "no-match")
         .map(|diagnostic| diagnostic["detail"]["reference"].as_str().unwrap_or_default().to_string())
         .collect()
 }
@@ -797,20 +801,20 @@ fn an_invalid_link_target_is_reported_at_its_position() {
                     record["code"].as_str().unwrap_or_default().to_string(),
                     record["location"]["line"].as_u64(),
                     record["location"]["column"].as_u64(),
-                    record["detail"]["reference_details"]["reason"].as_str().unwrap_or_default().to_string(),
-                    record["detail"]["reference_details"]["failure"].as_str().unwrap_or_default().to_string(),
+                    record["detail"]["reason"].as_str().unwrap_or_default().to_string(),
+                    record["detail"]["failure"].as_str().unwrap_or_default().to_string(),
                 )
             })
             .collect();
         let invalid = |code: &str, line, column| {
-            (code.to_string(), Some(line), Some(column), "invalid file reference".to_string(), "invalid-reference".to_string())
+            (code.to_string(), Some(line), Some(column), "invalid_reference".to_string(), "invalid-reference".to_string())
         };
         assert_eq!(
             records,
             vec![
                 invalid("link/malformed", 3, 1),
                 invalid("image/malformed-url", 5, 1),
-                ("link/missing-file".to_string(), Some(7), Some(1), "file not found".to_string(), "no-match".to_string()),
+                ("link/missing-file".to_string(), Some(7), Some(1), "missing_local_target".to_string(), "no-match".to_string()),
             ],
             "{args:?}: {stdout}"
         );
@@ -854,7 +858,7 @@ fn validating_commands_refuse_a_text_file_inclusion_at_its_directive() {
     assert_eq!(output.status.code(), Some(1), "{human}");
     assert!(output.stdout.is_empty(), "{human}");
     assert!(human.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(transclude/invalid-option)")), "{human}");
-    assert!(human.contains("Unsupported file type") && human.contains("┃ doc.md:7:1\n"), "{human}");
+    assert!(human.contains("is not a file type that can be transcluded as Markdown") && human.contains("┃ doc.md:7:1\n"), "{human}");
 
     let control = fixture.write_file("cwd/doc.md", "---\ntitle: x\n---\n\n# Doc\n\n::file ./side.md\n");
     for args in [&["validate", "refs"][..], &["graph", "--validate"]] {
@@ -913,7 +917,8 @@ fn commands_report_an_unreadable_toc_target_at_its_directive() {
             panic!("{args:?}: one record: {stdout}");
         };
         assert_eq!(record["code"], "transclude/not-readable", "{args:?}: {record:#}");
-        assert!(record["detail"]["reason"].as_str().unwrap_or_default().contains("utf16.md"), "{args:?}: {record:#}");
+        assert_eq!(record["detail"]["reason"], "io", "{args:?}: {record:#}");
+        assert!(record["detail"]["os_error"].as_str().unwrap_or_default().contains("utf16.md"), "{args:?}: {record:#}");
         let named = record["location"]["file"].as_str().unwrap_or_default();
         assert!(std::path::Path::new(named).ends_with("nested.md"), "{args:?}: {record:#}");
         assert_eq!(record["location"]["line"], 11, "{args:?}: {record:#}");

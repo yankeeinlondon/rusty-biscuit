@@ -946,8 +946,10 @@ A `{{ … }}` slot in the list's `$state` or `$schema` that reads a file or
 URL is decided like a document `$schema` slot. Under `permissions` that
 `ask` about the read, `claudine sequence` asks you once for the whole run,
 on a terminal that can prompt. A read nobody allowed fails the run with
-the typed cause classification, and `err.detail.slot_code` names the
-slot's own code. A dry run never asks; it reports the list as not checked.
+`schema/not-approved/non-interactive` (or `schema/not-approved/rejected`
+when it was refused), and `err.detail.reason` is a slot token:
+`slot_approval_required`, `slot_denied`, or `slot_network_denied`. A dry run
+never asks; it reports the list as not checked.
 The same holds when a `{{ … }}` sequence source or a `::map`/`::template`
 operator reads the list with `load_data`
 (`sequence: "{{ map(load_data('./roster.yaml'), row => row.name) }}"`):
@@ -961,14 +963,9 @@ the limit.
 
 ```yaml
 blocked:
-    - when: "(err.code == 'data/ambiguous' || err.code == 'data/invalid-option' || err.code == 'data/invalid-type' || err.code == 'data/malformed' || err.code == 'data/not-allowed' || err.code == 'data/unsupported' || err.code == 'directive/invalid-option' || err.code == 'directive/not-allowed' || err.code == 'expression/arguments/ambiguous' || err.code == 'expression/arguments/invalid-type' || err.code == 'expression/arguments/invalid-value' || err.code == 'expression/arguments/missing' || err.code == 'expression/arguments/too-many' || err.code == 'expression/invalid-type' || err.code == 'expression/malformed' || err.code == 'expression/not-allowed' || err.code == 'expression/runaway' || err.code == 'expression/unknown' || err.code == 'internal/bug' || err.code == 'list/cycle' || err.code == 'list/empty' || err.code == 'list/invalid-type' || err.code == 'list/invalid-value' || err.code == 'list/malformed' || err.code == 'list/missing' || err.code == 'list/not-allowed' || err.code == 'list/runaway' || err.code == 'list/unknown' || err.code == 'schema/conflict' || err.code == 'schema/cycle' || err.code == 'schema/empty' || err.code == 'schema/invalid-type' || err.code == 'schema/malformed' || err.code == 'schema/malformed-path' || err.code == 'schema/missing-file' || err.code == 'schema/not-allowed' || err.code == 'schema/not-approved/non-interactive' || err.code == 'schema/not-approved/rejected' || err.code == 'schema/not-readable' || err.code == 'schema/unknown' || err.code == 'transclude/malformed-path' || err.code == 'transclude/malformed-url' || err.code == 'transclude/missing-file' || err.code == 'transclude/not-approved' || err.code == 'transclude/not-approved/non-interactive' || err.code == 'transclude/not-approved/rejected' || err.code == 'transclude/not-readable' || err.code == 'transclude/not-ready') && err.detail.slot_code == 'schema/not-approved/non-interactive'"
+    - when: "err.code == 'schema/not-approved/non-interactive' && err.detail.reason == 'slot_approval_required'"
       then:
           - say: "The roster's schema needs a file read approved; run it on a terminal."
-```
-
-A list is rendered before any task starts, so its failure runs the root's
-`blocked` and `finalize` stacks, never `failure`:
-
 ```yaml
 blocked:
     - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
