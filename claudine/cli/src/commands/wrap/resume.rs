@@ -135,12 +135,12 @@ mod tests {
 
     #[test]
     fn carries_opencode_structured_stream_flags() {
-        let base = args(&["run", "--format", "json", "--print-logs", "--log-level", "INFO"]);
+        let base = args(&["run", "--format", "json", "--print-logs", "--log-level", "info"]);
         assert_eq!(
             assemble_resume_args(args(&["run", "--session", "ses_123"]), &base, &[]),
             args(&[
                 "run", "--session", "ses_123", "--format", "json", "--print-logs", "--log-level",
-                "INFO",
+                "info",
             ])
         );
     }

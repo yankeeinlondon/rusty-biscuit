@@ -157,11 +157,12 @@ impl WrapperProfile for OpencodeWrapper {
     }
 
     // Kept as an override (ratified 2026-07-04): these flags bundle the
-    // stderr log-promotion contract (--print-logs --log-level INFO) with
+    // stderr log-promotion contract (--print-logs --log-level info) with
     // the stream selector — behavior, not catalog data.
     fn apply_structured_stream(&self, args: &mut Vec<String>) {
         // OpenCode uses --format json (cataloged) plus --print-logs and
-        // --log-level INFO for reliable structured streaming. INFO provides
+        // --log-level info for reliable structured streaming. The value is
+        // lowercase because OpenCode 2.x rejects `INFO`. Info provides
         // enough signal (sessions, LLM calls, step loops, HTTP responses)
         // for the stderr bridge to detect progress during NDJSON silence
         // windows, while the aggressive `service=bus` filter in the bridge
@@ -170,7 +171,7 @@ impl WrapperProfile for OpencodeWrapper {
         args.push("json".to_string());
         args.push("--print-logs".to_string());
         args.push("--log-level".to_string());
-        args.push("INFO".to_string());
+        args.push("info".to_string());
     }
 }
 
