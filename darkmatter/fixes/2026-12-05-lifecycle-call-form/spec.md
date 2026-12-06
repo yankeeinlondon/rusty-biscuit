@@ -1,7 +1,7 @@
 ---
 kind: fix
 created: 2026-12-05
-status: human-in-the-loop
+status: finalized-spec
 area: darkmatter
 owner: Ken Snyder <ken@ken.net>
 packages:
@@ -9,17 +9,14 @@ packages:
 - dmls
 - claudine
 - claudine-cli
-needs-rulings: true
-required-rulings:
-- Choose where a single call can stand for a lifecycle stack or branch.
-- Choose whether shell calls are accepted and how command approval applies.
-- Choose whether calls accept named options or leave them to mappings.
-- Choose whether set calls are accepted and how their destination is written.
+needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-05
 review-iterations: 0
 implemented: false
+depends-on:
+- 2026-12-05-event-templates-own-their-messages
 $schema:
   status: |-
     enum(
@@ -40,11 +37,6 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented-by: string -> the agent who implemented the plan
-open-rulings:
-- Where can a call stand for a whole stack or branch? (list items and whole stack roots, list items only, or list items, stack roots, and branch values)
-- Should shell(…) be accepted in call form, and how is it approved? (byte approval only, mapping form only, or both byte and shape approval)
-- Should calls accept named options? (existing positions with mappings for options, or new named arguments)
-- Should set(key, value) be a lifecycle action? (one literal destination, mapping-only, or a computed destination)
 ---
 
 # Accept the call form for lifecycle actions
@@ -112,8 +104,8 @@ initialize:
   catalog verbs, use the same overloads, optional parameters, variadic
   rules, and type constraints as the positional mapping. For verbs such
   as `info` and `edit`, use the positional operands the lifecycle parser
-  already defines. The open questions cover named options and the special
-  handling of `shell` and `set`.
+  already defines. Named options stay in the mapping form, and `shell` and
+  `set` follow the rulings below.
 - Ordinary operands resolve when their action runs. They see the current
   document state, the event's available globals, and the same expression
   services as the equivalent mapping. Passive checking uses the same
@@ -131,8 +123,8 @@ initialize:
 - A scalar call is one action. Write several calls as list items. Keep
   the mapping form for flags such as `no_error` and for an action written
   directly beside `when:`. In a conditional, a call can be a list item
-  under `then:` or `else:`. The placement ruling determines whether the
-  entire branch value can also be a call.
+  under `then:` or `else:`, but not the entire branch value. A call can
+  also be the entire value of a stack root.
 - Use the document's existing file reference context and the same
   permission and mutation boundaries as the mapping form. A call to
   `proxy` or `prep` uses the existing child-document state rule, including
@@ -173,9 +165,41 @@ reports the error.
 | A valid expression fills the action slot without being one call | `lifecycle/invalid-value/call-shape` (new) | The action scalar and its lifecycle property |
 | The host rejects an unknown outer verb | `lifecycle/unknown` | The verb name, the action name in detail, and the lifecycle property |
 | Required arguments are missing | `expression/arguments/missing` | The closing parenthesis or call name, with the supplied count and applicable signatures |
-| Too many arguments are present | `expression/arguments/too-many` | The first extra argument when identifiable, otherwise the call |
+| Too many arguments are present | `expression/arguments/too-many` | The first extra argument when identifiable, otherwise the call; for a lifecycle verb with mapping-only options, `mapping_options` lists their names |
 | An argument has the wrong type | `expression/arguments/invalid-type` | The offending argument when identifiable, with its name or index and expected and actual types where known |
 | Multiple overloads remain valid when values are known | `expression/arguments/ambiguous` | The call and the competing signatures |
+| A `set` call's destination is not a string literal | `lifecycle/invalid-value/set-destination` (new) | The action's property, with a caret on the first operand when proven; `property`, `event`, `action` |
+| A `shell` call's command reads a value unavailable at approval | `lifecycle/not-allowed/shell-call` (new) | The action's property, with a caret on the read when proven; the parent's `reason` (new token `late_bound_shell_call`), `property`, `action`, `event`, `certain`, plus `name` (the value read); the existing unavailable-read error is kept as `cause` |
+
+The new and extended codes follow
+`2026-12-05-event-templates-own-their-messages`, which is being implemented
+first:
+
+- Producers supply typed facts only. No producer sends a hint, remedy, or
+  explanation; each code's template writes what happened and what to do.
+  The pointer to the mapping form is the template's wording, built from
+  facts such as `err.detail.name`, with the authored call quoted through
+  `template_value(err.location)` and shown by the `::code` excerpt.
+- The location is an anchor: the file that authored the action plus its
+  property path, such as `composed[0]`. A caret inside the scalar (an
+  operand, a read, an insertion point) is shown only when its position in
+  the captured text is proven, including through quoted and block scalars.
+- `lifecycle/not-allowed/shell-call` is an optional child of the raisable
+  `lifecycle/not-allowed` and keeps its whole detail contract. Add
+  `late_bound_shell_call` to the parent's `reason` values, as
+  `initialize_shell` was for `lifecycle/not-allowed/shell`. Its `cause` is
+  the classified unavailable-read event and carries no cause of its own.
+- `lifecycle/invalid-value/call-shape` and
+  `lifecycle/invalid-value/set-destination` are children of
+  `lifecycle/invalid-value`. That parent's fact contract must be migrated
+  before or together with them, since a child keeps every parent field.
+- `mapping_options` is an optional `string[]` fact on
+  `expression/arguments/too-many`, supplied only for a lifecycle call. The
+  template names the options and the mapping form under
+  `::block when="err.detail.mapping_options"`; other expression calls
+  render as before.
+- Each new code is documented with a `when: "err.code == '…'"` handling
+  example, completes in DMLS, and has a gallery example.
 
 Nested expressions keep their own error codes. Existing action placement
 and execution failures retain their classifications and recovery routes.
@@ -192,144 +216,105 @@ ordinary expression completion inside the arguments, including while
 the author is still typing the call. Completion and validation must run
 no action.
 
-## Open Questions
+## Rulings
 
-### Where can a call stand for a whole stack or branch?
+The author closed these on 2026-12-06.
 
-Today a list item can be a bare verb, as in `- stop`. Event stacks and
-conditional bodies have their own shape rules. Before the June 2026
-removal, calls were written under a stack item's `action:` key. A call
-as the whole event value is new syntax. In every option, `when:`
-remains the condition and the old `action:` key remains removed.
+### A call can stand for a whole stack root, not a branch value
 
-- **List items and whole stack roots (recommended).** Allow
-  `initialize: set_frontmatter(spec, 'ready', true)` and
-  `gate: info('Checked')` inside `loop:`. Inside a condition, write
-  `then: ["info('Ready')"]` or use an indented list.
-  - Advantage. A single action reads the same as a one-item list at any
-    stack root, including the corresponding sequence and group stacks.
-  - Trade-off. The schema must distinguish stack roots from branch bodies
-    wherever it currently shares their types.
-- **List items only.** Write `initialize: ["info('Ready')"]`, and use
-  the same list syntax inside `then:`.
-  - Advantage. Root and branch schemas keep their current shapes.
-  - Trade-off. Even a single call needs a list at the event root.
-- **List items, stack roots, and branch values.** Also allow
-  `then: info('Ready')` and `else: info('Waiting')`.
-  - Advantage. Anywhere a list can stand for a series of actions, a call
-    can stand for one.
-  - Trade-off. This also extends the branch grammar and editor behavior,
-    which the reported defect does not require.
+A call is accepted as a list item anywhere a list item is accepted, and as
+the whole value of a stack root: every lifecycle event, a `loop:` stack
+such as `gate:`, and the corresponding sequence and group stacks.
 
-The recommended option gives every stack root the same single-action
-shorthand while keeping the current conditional body forms. In all
-options, a bare name such as `stop` remains valid only where the
-current grammar accepts a bare name.
+```yaml
+finalize: info('done')
+initialize:
+    - set_frontmatter(spec, 'status', 'ready')
+    - when: "ready"
+      then: ["info('Ready')"]
+```
 
-### Should `shell(…)` be accepted, and how is it approved?
+`then:` and `else:` keep their current body forms, so `then: info('Ready')`
+is rejected; write the call as a list item. Where the schema shares one
+type between stack roots and branch bodies, split it so only the roots
+admit a scalar call. `when:` remains the condition, the old `action:` key
+remains removed, and a bare name such as `stop` stays valid only where the
+current grammar accepts it.
 
-A lifecycle shell has two approval modes today. Byte approval runs the
-command text resolved before execution. Shape approval keeps a typed
-command template and supplies each placeholder as one argument at
-execution. For example, some sequence commands can take `seq` or
-`group` values only through typed templates. A concatenated string does
-not itself identify those argument boundaries.
+Why: an event that does one thing reads the same as a one-item list, at
+every stack root. Branch values are not needed for the reported defect and
+can be admitted later without breaking a document.
 
-- **Allow call-form shells with byte approval (recommended).**
-  `shell('echo ' + ctx.current_package_area)` uses the byte-approval
-  path. A command that needs late-bound placeholders can use
-  `shell: "echo {{ seq.index }}"` in a sequence under template approval.
-  - Advantage. Calls work for commands the existing approval scope can
-    resolve. The existing mapping form covers shape approval.
-  - Trade-off. Moving a shape-approved mapping to a call can require a
-    different approval. The diagnostic and documentation must point
-    authors to the mapping syntax for typed placeholders.
-- **Keep shells in mapping form.** Use `shell: "echo {{ ctx.current_package_area }}"`.
-  Give `shell(…)` a registered refusal that points to the mapping.
-  - Advantage. There is one command-authoring syntax and no new
-    preflight path to prove.
-  - Trade-off. Authors must remember a special case when writing a stack
-    in call form.
-- **Allow both approval modes in calls.** A proposed shape spelling such
-  as `"shell({program: 'echo', args: [seq.index]})"` would identify the
-  program and each typed argument before approval. A string built by
-  concatenation would still use byte approval.
-  - Advantage. Authors could eventually use late values with a call.
-  - Trade-off. This needs a separate design for command shape, argument
-    boundaries, and how editor and runtime check them.
+### Calls take positional operands only
 
-The recommended option preserves what the user approved and makes the
-timing exception explicit. If selected, the preflight walk resolves call
-commands in both branches using the host's existing byte-approval scope.
-An unavailable read is refused during preparation. Execution uses the
-approved bytes through the existing shell runner, even if state changes
-between approval and execution. Preserve each loop and sequence's existing
-approval checks and the ban on shells in `initialize`.
+Calls bind the existing positional operands of each verb. Options that
+already have a mapping-only spelling, such as `proxy`'s `with`, `retry`'s
+`delay`, and `edit`'s `create_new`, stay in the mapping form:
 
-> The draft originally proposed giving calls both approval modes. Typed
-> templates preserve argument boundaries before substituting values.
-> Inferring those boundaries from a concatenated command could change
-> what the user approved. Byte approval gives the call form a defined
-> meaning while the mapping retains typed templates.
+```yaml
+composed:
+    - proxy('./next.md')
+    - proxy:
+          target: ./next.md
+          with: { spec: "{{ spec }}" }
+```
 
-### Should calls accept named options?
+The shared expression grammar gains no named arguments. When a call
+supplies more operands than the verb's positions accept and the verb has
+named options, the `expression/arguments/too-many` event carries their
+names in `mapping_options`, and its template points the author to the
+mapping form.
 
-Some options already have a mapping-only spelling, including `proxy`'s
-`with`, `retry`'s `delay`, and `edit`'s `create_new`.
+Why: positional calls are enough to make every displayed signature in the
+capability report work. Named arguments would add rules for mixing,
+duplicates, overloads, and literal-only options to the grammar shared with
+`when:` and `{{ … }}`.
 
-- **Use the existing positions (recommended).** Write `proxy('./next.md')`
-  or `retry(3)`. To pass state explicitly, write
-  `proxy: {target: './next.md', with: {spec: '{{ spec }}'}}`.
-  - Advantage. The shared expression grammar and existing parameter
-    meanings are enough. An extra argument can point to the long form
-    when the verb has additional named options.
-  - Trade-off. An action using such an option needs a mapping.
-- **Add named arguments.** For example,
-  `"proxy('./next.md', with: {spec: spec})"` would pass the same overlay.
-  - Advantage. One call could express both positional operands and
-    named options.
-  - Trade-off. The expression grammar has no named arguments today.
-    This requires rules for mixing names and positions, duplicates,
-    overloads, and options that require a literal value.
+### `set` accepts a call with one literal destination
 
-The recommended option restores the syntax needed by the capability
-report and leaves the established mapping spelling for options.
+`set('ready', true)` performs the same single write as
+`set: {ready: true}`. The first operand must be a string literal; a
+computed destination such as `set(key, true)` is refused before the stack
+runs with `lifecycle/invalid-value/set-destination`.
 
-### Should `set(key, value)` be a lifecycle action?
+Route the call through the same lifecycle state-write operation as the
+one-key mapping, with the same destination restrictions, schema checks,
+pre-write snapshot, and `no_error` refusal. Two consecutive calls see two
+successive snapshots; document that a single mapping is the way to compute
+several values from the same pre-write state. An expression that produces
+text resembling `$( … )` stores text. The authored command-reading form
+remains available in `set:` mappings where the event permits it.
 
-The capability report describes `set(key, value)` as an in-memory write.
-Lifecycle `set: {key: value}` declares its destinations before execution,
-evaluates every value against a single snapshot, and uses those
-destinations to track state changes during checks and dry runs.
+Why: the literal destination keeps every existing check that tracks state
+changes during validation and dry runs, and the capability report can show
+a call example that works.
 
-- **Accept a call with one literal destination (recommended).**
-  `set('ready', true)` performs the same single write as
-  `set: {ready: true}`.
-  - Advantage. The destination remains available for the same checks
-    that apply to a mapping. The report can keep a call example.
-  - Trade-off. Authors must quote the destination. Two consecutive
-    calls see two successive snapshots. Use a single mapping when
-    several values must see the same pre-write state.
-- **Keep `set` mapping-only.** Show `set: {ready: true}` as its lifecycle
-  example in the report.
-  - Advantage. The existing snapshot and destination rules need no
-    extension.
-  - Trade-off. The report uses a different lifecycle notation for this
-    capability.
-- **Accept a computed destination.** With `key: ready`, allow
-  `set(key, true)`.
-  - Advantage. An author can select the destination at runtime.
-  - Trade-off. Validation and dry runs cannot always identify the write.
-    The design would need to say when to discard facts about document
-    properties and when to defer checks that depend on them.
+### `shell` accepts a call under byte approval
 
-The recommended option addresses the report mismatch without weakening
-the existing checks. If selected, route the call through the same
-lifecycle state-write operation as the one-key mapping. Apply the same
-destination restrictions, schema checks, pre-write snapshot, and
-`no_error` rule. An expression that produces text resembling `$( … )`
-stores text. The authored command-reading form remains available in
-`set:` mappings where the event permits it.
+`shell('echo ' + ctx.current_package_area)` is accepted and uses the
+byte-approval path. The preflight walk resolves call commands in both
+branches using the host's existing byte-approval scope, and execution runs
+the approved bytes through the existing shell runner, even if state changes
+between approval and execution. A command whose text depends on a value
+available only at execution, such as `seq.index`, cannot be resolved; it is
+refused during preparation with `lifecycle/not-allowed/shell-call`
+(`reason: late_bound_shell_call`), whose template points the author to the
+shape-approved mapping:
+
+```yaml
+composed:
+    - shell('echo ' + ctx.current_package_area)
+    - shell: "echo {{ seq.index }}"
+```
+
+Preserve each loop and sequence's existing approval checks and the ban on
+shells in `initialize`. A structured call for shape approval, such as
+`shell({program: …, args: […]})`, is not part of this fix.
+
+Why: byte approval runs only what the user saw and approved. A concatenated
+string carries no argument boundaries, and inferring them could change
+what the user approved. The mapping keeps typed templates for late-bound
+values.
 
 ## Implementation boundaries
 
@@ -371,13 +356,13 @@ stores text. The authored command-reading form remains available in
   inference and deferral rules as an equivalent whole-value expression.
   Pass the parsed action to the existing write accounting without running
   it. Where a check currently looks only for a YAML `set:` key, teach it
-  to recognize the parsed destination if literal-key calls are approved.
+  to recognize the parsed destination of a literal-key `set` call.
 - In the [Claudine capability report](claudine/cli/src/commands/context/effects.rs),
   distinguish signatures with placeholder parameter names from runnable
   author examples. Check every displayed overload for a supported
   lifecycle spelling and parse and type-check a concrete example for
-  that overload with the Claudine profile. If the author chooses a
-  mapping-only `set`, show and test the mapping as its lifecycle example.
+  that overload with the Claudine profile, including `set('ready', true)`
+  and a byte-approved `shell(…)` example.
   The report describes capabilities. Permission and event placement still
   determine whether a specific invocation can run.
 
@@ -386,8 +371,9 @@ stores text. The authored command-reading form remains available in
 Update the [Darkmatter lifecycle guide](darkmatter/docs/topics/lifecycle/index.md)
 and [Claudine lifecycle guide](claudine/docs/topics/flow-control/lifecycle.md)
 with the permitted call sites, examples of each action form, and the
-evaluation and quoting rules. Cover any shell and state-write exceptions
-selected above. Include a code-based error-handling example for an
+evaluation and quoting rules. Cover the literal destination of `set` calls,
+the snapshot difference from a multi-key mapping, and the byte approval of
+`shell` calls with the pointer to the mapping for late-bound values. Include a code-based error-handling example for an
 execution error and show how a malformed document is diagnosed before
 launch. Update the affected README overviews, repository skills, and
 caller skills. Publish caller skills with `just publish-skills` in each
@@ -418,9 +404,12 @@ area.
   values. Verify passive completion and error-detail validation, plus
   the registered code visible in `err` when the existing lifecycle
   routing exposes the failure.
-- Add focused cases for the author rulings. If shell calls are accepted,
-  prove that a change after approval cannot alter the command and that
-  unavailable reads in an unselected branch are refused before execution.
-  If `set` calls are accepted, compare a one-key mapping with a call and
-  show the snapshot difference between consecutive calls and a
-  multi-key mapping.
+- Add focused cases for the author rulings. For `shell` calls, prove that
+  a change after approval cannot alter the command, that unavailable reads
+  in an unselected branch are refused before execution, and that a
+  late-bound value is refused with a pointer to the mapping. For `set`
+  calls, compare a one-key mapping with a call, refuse a computed
+  destination, and show the snapshot difference between consecutive calls
+  and a multi-key mapping. For placement, accept a call at an event root
+  and a `loop:` gate and reject one as a whole `then:` value. For options,
+  check that an extra operand on `proxy` points to the mapping form.
