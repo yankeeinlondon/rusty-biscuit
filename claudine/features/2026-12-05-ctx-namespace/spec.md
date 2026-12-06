@@ -1,11 +1,14 @@
 ---
 kind: feature
 created: 2026-12-05
-status: draft-spec
+status: finalized-spec
 area: claudine
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
-reviewed: false
+reviewed: true
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-06
+review-iterations: 0
 implemented: false
 depends-on:
     - 2026-12-05-built-in-schema-registration
@@ -32,33 +35,25 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+open-rulings: []
 ---
 
 # Derive `ctx` categories from its namespace schema
 
-> **This is a draft.** The source of truth and presentation rules are settled by
-> the rulings below. Exact Rust API names are implementation choices.
-
 ## Why this exists
 
-`claudine context` gets each variable's name, type, description, constraints,
-and declaration order from Darkmatter's context schema, but its headings still
-come from a second source: the Rust `CONTEXT_VARIABLE_GROUPING` table in
-`darkmatter/lib/src/markdown/compose/context/catalog.rs`.
+Markdown authors use `ctx` to read facts about a composition request, such as
+the current Git branch. `claudine context` lists these variables from
+Darkmatter's context schema. A separate Rust table assigns each variable a
+category and subsection for display.
+[`CONTEXT_VARIABLE_GROUPING`](darkmatter/lib/src/markdown/compose/context/catalog.rs)
 
-That table assigns both a `category` and a `subsection`. The CLI starts a new
-table whenever the pair changes. This produces presentation such as **File
-Changes**, **File Changes — Conflicts**, another **File Changes**, **File
-Changes — Packages**, and **File Changes — Flags**, even though all of these are
-one logical category. Adding or moving a variable requires a matching Rust edit,
-and the `grouping_map_is_total` test exists only to keep that duplicate taxonomy
-in step with the schema.
-
-Simplified Schema already has the required presentation metadata:
-`category(Name)` attaches a category to a property without changing validation,
-and a schema document's ordered `categories:` list gives documentation a stable
-category order. The context catalog should use those facilities instead of
-maintaining a Rust grouping map.
+The CLI starts a new table whenever either label changes. For example, **File
+Changes — Conflicts** falls between two **File Changes** tables. Adding or
+moving a variable also requires editing the Rust table. Simplified Schema
+already supports `category(Name)` as a property annotation and an ordered
+`categories:` list for documentation. Reuse both for the context report so an
+edit to a variable's category takes effect from its schema declaration.
 
 Darkmatter's built-in globals are being moved to individual namespace
 declarations by `2026-12-05-built-in-schema-registration`. That work establishes
@@ -68,13 +63,13 @@ namespace. This feature completes that declaration with categories and makes
 
 ## Outcome
 
-A contributor changes the context report where the namespace is declared:
+The built-in `ctx` namespace declares the headings and their display order.
 
 ```yaml
 # darkmatter/registration/ctx.yaml
 kind: namespace-schema
 namespace: ctx
-description: Context captured once at the start of a composition run.
+description: Context captured for a composition request.
 categories:
     - Invocation
     - Document
@@ -91,7 +86,7 @@ $schema:
     $extends: context@./partials/context-variables.yaml
 ```
 
-The shared context type assigns each property to one of those categories:
+The shared context type assigns each property to one of those headings.
 
 ```yaml
 # darkmatter/registration/partials/context-variables.yaml
@@ -106,8 +101,6 @@ types:
 
 `claudine context` and `claudine context --values` then show one **File Changes**
 table containing `merge_conflicts` beside the other file-change properties.
-There is no **Conflicts** subsection and no second general **File Changes**
-table.
 
 ## Rulings
 
@@ -115,109 +108,135 @@ Decided by the author on 2026-12-05.
 
 1. **The `ctx` namespace is the source of truth for presentation grouping.**
    Its ordered `categories:` list supplies the categories, and each resolved
-   property supplies its own `category(...)`. No Rust grouping sidecar remains.
-2. **Subsections are removed, not relocated.** The six existing subsection
-   labels are discarded. All properties in one category share one table.
+   property supplies its own `category(...)`. Remove the Rust grouping table.
+2. **Each category gets one table.** Remove the six existing subsection labels.
 3. **Category order and property order are declarative.** Categories use
-   `categories:` order; properties retain their resolved declaration order
-   within a category. Adjacent declarations are not a grouping requirement.
-4. **`ctx` remains a Darkmatter built-in.** The declaration is
-   `darkmatter/registration/ctx.yaml`; Claudine consumes it and does not
-   register a competing host namespace.
+   `categories:` order. Properties retain their resolved declaration order
+   within a category, including when they were declared apart.
+4. **`ctx` remains a Darkmatter built-in.** Its declaration in
+   `darkmatter/registration/ctx.yaml` supplies Claudine's report.
 5. **`ctx` and `current` continue to share their base member declarations.**
    The categorized properties stay in the shared context type library rather
    than being copied into two namespace files.
 
 ## Ownership and dependency
 
-`ctx` is a Darkmatter built-in global. Its declaration belongs in
-`darkmatter/registration/ctx.yaml`, not in `claudine/registration/`. Claudine is
-a consumer of that built-in declaration, just as `md` and DMLS are. Do not add a
-Claudine host namespace named `ctx`, and do not relax the existing rule that
-refuses a host's ordinary declaration of a reserved Darkmatter root.
+Claudine, `md`, and the Darkmatter Language Server (DMLS) consume Darkmatter's
+built-in `ctx` declaration. Host registration continues to reserve `ctx` for
+Darkmatter, for both ordinary declarations and extensions.
 
-This feature starts after `2026-12-05-built-in-schema-registration`. That fix
-supplies the namespace source layout, built-in preparation path, and generated
-artifact this feature extends. Paths below are written in that resulting layout;
-before the dependency lands, the shared context type is still
-`darkmatter/schemas/partials/context-variables.yaml`.
+Implement this feature after the namespace relocation and catalog preparation
+in `2026-12-05-built-in-schema-registration` land. Implement and verify it on
+that layout, where `ctx.yaml` and the shared type library are both embedded in
+Darkmatter from `darkmatter/registration/`. The example illustrates the new
+annotations. Carry forward the dependency's namespace description and the
+existing property declarations when applying them.
 
-The properties remain in the shared `context` type because both `ctx` and the
-base `current` namespace use it. A namespace file is a catalog input, not a
-named-type import source, so `current.yaml` cannot import `ctx.yaml`. Putting
-`category(...)` on the shared properties gives both roots identical resolved
-members while only the `ctx` declaration needs the ordered `categories:` list.
+Both `ctx` and the base `current` namespace import the shared `context` type.
+The library owns each member's `category(...)` annotation, so the two roots
+resolve the same members. The ordered `categories:` list belongs to the `ctx`
+namespace alone. It is separate from the member shape used to check that the
+two roots agree. Keep namespace declarations as catalog inputs and the shared
+library as the named-type import source.
+
+**Reader's note.** This feature intentionally replaces the Rust grouping
+decision in `2026-07-08-single-sourcing-schema`. Moving those labels changes how
+reports present context variables. Keep their types, values, and declaration
+order, and migrate the report renderers and their generated reference together
+so the documentation changes with the commands.
+
+The shared type also supplies the `ctx` property in the built-in frontmatter
+schema. JSON Schema derived from that property, from `current`, or from other
+imports of the shared type can therefore carry the new documentation
+annotations. Preserve the frontmatter property's `isolated` constraint and
+the validation rules for the shared type. Only the built-in `ctx` namespace
+supplies report categories in display order.
 
 ## Simplified Schema contract
 
 ### Categories on namespace documents
 
-Extend `kind: namespace-schema` with the same optional `categories:` metadata
-already understood by the other standalone schema envelopes:
+Allow optional `categories:` in the closed `namespace-schema` definition,
+standalone parser, and host-bundle admission. Keep the entries in authored order
+on the parsed and prepared namespace. Reuse Simplified Schema's rules for
+parsing an entry as `Name` or `Name -> description`. Trim the name and
+description and reject a blank name, a blank description after `->`, and a
+duplicate name after trimming. An omitted or `null` list leaves category names
+unrestricted. A present list must be nonempty and contain only written YAML
+strings. Reject `- 5` at its entry and accept `- "5"` as the name `5`. Check
+the written values before any schema coercion so checking a file directly
+agrees with registering the same file in a bundle. Existing rules for other
+document kinds stay in place.
 
-- Add `categories` to the closed envelope definition and admitted-key list.
-- Retain the parsed entries, in authored order, on the namespace document and
-  its prepared representation. Each entry is a `Name` or
-  `Name -> description` and uses the existing `SchemaCategory` rules.
-- An omitted or `null` list means no declared category list. An explicitly empty
-  list, a blank name, and a duplicate name remain errors. Existing namespace
-  files without categories, including Claudine's `seq`, `loop`, `group`, and
-  `current`, remain valid and unchanged.
-- When a list is present, every `category(Name)` used by the namespace's local
-  `types` or resolved `$schema` must name a listed category, with exact,
-  case-sensitive matching. An unknown name is a located schema error.
-- Namespace members live under `$schema`, so category checking must cover that
-  mapping as well as `types`. Perform the resolved-payload check after imports
-  and `$extends` have been assembled. A category inherited from a type library
-  is checked against the importing namespace's list and retains its original
-  declaration location for diagnostics and editor navigation.
-- Categories remain documentation metadata. They add the existing
-  `x-darkmatter-category` annotation and do not change property presence, null
-  handling, coercion, defaults, or runtime values.
+When the list is present, compare names exactly and case-sensitively. Check
+annotations written in local `types`, including unused declarations, and in
+the effective `$schema` after resolving imports and `$extends`. Include nested
+properties, patterns, list elements, union alternatives, and named definitions
+reached by those members. Visit a recursive definition without following it
+indefinitely. Check the annotations that survive composition in the namespace's
+effective schema. An unrelated declaration in an imported library, or an
+imported annotation replaced by a local member, adds no requirement to the
+namespace's list. For example, a shared type's effective
+`category(Repository)` is accepted under `- Repository` and refused under
+`- repository`.
 
-This is general namespace syntax support. The stronger rule that every direct
-member must be categorized is specific to Darkmatter's built-in `ctx` catalog;
-it is not imposed on every host namespace.
+Put these checks in Simplified Schema's shared namespace preparation path so
+`md schema validate`, DMLS, installed and embedded host registration, and
+Darkmatter's built-in preparation agree. A host's `extend: true` declaration
+checks its added members against its own list, independently of the built-in
+namespace. Categories stay optional for host namespaces and for the base
+`current`. The rules for requiring a category on each direct built-in `ctx`
+member belong to Darkmatter's built-in catalog admission.
+
+Category constraints use the existing `x-darkmatter-category` JSON Schema
+annotation. They do not change property presence, null handling, coercion,
+defaults, or runtime values.
 
 ### Prepared catalogs and artifacts
 
-The prepared global declaration must carry the namespace's ordered categories
-as well as its resolved member shape. Reading a prepared artifact and preparing
-the same embedded sources as a fallback must produce equivalent category names,
-descriptions, order, member annotations, and source locations.
+Darkmatter normally loads a generated copy of the prepared catalog that ships
+with the binary. Store each namespace's categories beside its resolved members
+and retain their source locations. Persist the category field explicitly,
+using `null` for a namespace that omits the list. Both the artifact reader and
+the embedded-source preparation enforce the built-in `ctx` rules and yield
+the same category names, descriptions, order, annotations, and locations.
+On a stale or invalid catalog section, use the existing embedded-source
+fallback. Generation prepares from the embedded sources even when the candidate
+artifact is stale. Keep the revision, declared inputs, and freshness checks in
+step with the revised record. Use the existing artifact dependency chain for
+Simplified Schema, Darkmatter, and Claudine.
 
-Do not have `claudine context` reopen or parse `ctx.yaml` directly. It consumes
-Darkmatter's prepared built-in catalog. The generated artifact remains the
-normal read path and must record everything needed to reconstruct the category
-list without a checkout. Regenerate Simplified Schema, Darkmatter, and Claudine
-artifacts through the existing `just shipped-schemas` flow, including identity
-or preparation revisions required by the changed record semantics.
+Prepare the metadata once at the existing catalog scope. Reading it requires
+no checkout, host discovery, network access, or live values. Preserve the
+existing checks that count preparation and capture work where they cover
+these boundaries. Grouping the existing members requires no performance spike.
 
 ## Context descriptor contract
 
-Replace `CONTEXT_VARIABLE_GROUPING` and its totality test with projection from
-the prepared `ctx` declaration:
+Darkmatter describes each context property for the reports and editor. Derive
+the descriptor's category from the resolved property and remove its public
+`subsection` field and the Rust grouping table. Migrate callers and assertions
+that read `subsection` to use or check `category`. Continue to project names,
+types, descriptions, constraints, and defaults from the resolved member
+declarations. [ContextVariableDescriptor](darkmatter/lib/src/markdown/compose/context/catalog.rs)
 
-- `name`, type, description, constraints, default, and declaration order keep
-  their existing schema sources.
-- `ContextVariableDescriptor.category` comes from the direct member's resolved
-  `category(...)` constraint.
-- Remove `ContextVariableDescriptor.subsection` and every grouping rule that
-  reads it. Do not retain it as an optional or deprecated field.
-- The derived context catalog also exposes the namespace's ordered category
-  entries. The descriptors and category entries must come from the same
-  prepared catalog so their order and metadata cannot disagree.
-- Keep `context_variable_descriptors()` as a view over that derived catalog for
-  existing callers. First access still performs no host probe, runtime context
-  capture, network access, or checkout read.
-- Every direct built-in `ctx` member has exactly one category, and that category
-  appears in `ctx.yaml`. A missing, repeated, or undeclared category fails
-  artifact generation and source preparation with the member's location; there
-  is no empty-string or **Uncategorized** fallback at render time.
-- The existing bidirectional check between descriptor names and captured runtime
-  keys remains. Category projection adds no second list of variable names.
+Keep Darkmatter's descriptor list in declaration order for callers that
+enumerate properties. Expose an ordered group view from the same catalog for
+the reports. Each nonempty group follows the namespace list, and its
+properties follow declaration order. Keep the existing check that descriptor
+names and captured runtime keys match in both directions.
+[context_variable_descriptors()](darkmatter/lib/src/markdown/compose/context/catalog.rs)
 
-The initial category assignments are the existing top-level categories:
+Require the built-in `ctx` declaration to supply a category list and exactly
+one listed category on each direct member. For a list property such as
+`merge_conflicts`, count its property-level annotation regardless of how the
+schema stores constraints before and after the array suffix. A category on a
+nested property cannot satisfy this requirement for its parent. Enforce the
+rule before publishing a prepared catalog so report consumers receive a
+complete grouping.
+
+The initial assignments preserve the existing top-level categories. This
+table records the intended migration from the Rust grouping table.
 
 | Category, in display order | Members |
 | --- | --- |
@@ -233,68 +252,72 @@ The initial category assignments are the existing top-level categories:
 | Network | `tailnet`, `gateway`, `gateway_v6` |
 | Agent | `agent`, `model` |
 
-The former subsection labels **Aliases**, **Git**, **Packages**, **Scope**,
-**Conflicts**, and **Flags** are discarded, not promoted to new categories.
-Their members stay in the positions they already occupy within the shared
-property declaration.
+Remove the subsection labels **Aliases**, **Git**, **Packages**, **Scope**,
+**Conflicts**, and **Flags**. Keep their members in place in the shared type.
 
 ## `claudine context` presentation
 
-Both the default report and `--values` use one grouping function over the
-prepared `ctx` category list:
-
-1. Categories appear in `categories:` order.
-2. Each category with members appears once, under its category name alone.
-3. Within a category, properties appear in their resolved declaration order.
-   Group by category membership, not by adjacent category labels, so moving a
-   property cannot accidentally split a category into two tables.
-4. A declared category with no members is omitted, matching the existing
-   expression-function report's treatment of empty categories.
-5. The default report keeps **Property**, **Type**, and **Description**. The
-   values report keeps **Property**, **Type**, and **Value**, and still captures
-   the live context exactly once.
-6. Category descriptions remain catalog metadata; this feature adds no new
-   description line or column to the terminal report.
-
-For example, **Repository** is one table containing its Git-, package-, and
-scope-related properties, and **Date and Time — Aliases** becomes part of the
-single **Date and Time** table. No heading contains an em-dash subsection.
-
-`--expressions`, `--side-effects`, footers, table widths, value formatting, and
-live-value availability are unchanged.
+The default report and `--values` use the same ordered group view. Render
+one table per nonempty group under the category name, using the existing
+terminal components, shared column widths, formatting, and footers. The
+default report shows **Property**, **Type**, and **Description**. The values
+report shows **Property**, **Type**, and **Value** from one live capture. For
+example, `dirty_files`, `merge_conflicts`, and `dirty_source_code_files` appear
+in that order in the same **File Changes** table. Category descriptions are
+available in the catalog for documentation consumers.
 
 ## Other consumers
 
-- `md schema about` reads the same derived category metadata. Its structured
-  context entries continue to report `category`; they never gain a `subsection`
-  field. Its Markdown context reference uses the same one-category-once ordering
-  as `claudine context` rather than emitting nested subsection labels.
-- DMLS completion, hover, and expression checking continue to use the resolved
-  `ctx` members. Their types, descriptions, declaration locations, and ordering
-  do not change. Category metadata must survive preparation without becoming a
-  new completion item or validation rule.
+- `md schema about -v` renders one heading per nonempty context category in the
+  terminal, Markdown, and HTML outputs. The command
+  `md schema about -v --output markdown` includes one **Repository** heading
+  with a flat list of its properties. Use the same grouping as Claudine and
+  regenerate the marked context reference in Darkmatter's docs from that
+  renderer. Formatted output still shows the context section only with `-v`.
+- Structured `md schema about` output always includes the context section. Its
+  `context_variables` entries stay flat with the existing `category` detail.
+  Their order follows the report's category order and then member declaration
+  order. Document the order explicitly for scripts. They can continue to read
+  the same fields and use property names to find individual entries.
+- DMLS completion, hover, expression checking, and source navigation continue
+  to use the resolved `ctx` members in declaration order. In a checkout with
+  the shipped sources, navigation to `ctx.branch` reaches its declaration in
+  the moved shared type library. Report categories do not participate in
+  expression checking or completion for `ctx` members.
 - Base `current` and `ctx` still have equal resolved member shapes. Claudine's
   `current.yaml` continues to add only `claudine_pid` and `agent_pid`; neither
   PID appears in `claudine context`.
-- Context capture groups such as `FileChanges` and `GitHistory` are runtime
-  demand-capture units, not presentation categories. Do not derive one from the
-  other or rename them to match the display labels.
+- Keep the existing demand-driven capture rules. For example, `ctx.branch`
+  and `ctx.recent_commits` share a display heading, but reading only the branch
+  still skips collecting commit history.
 
 ## Failure behavior
 
-Use the existing schema and registration diagnostic paths; do not add a
-CLI-only validation pass.
+Use the existing schema and registration diagnostic paths. Preserve each
+category failure's typed reason and site through whole-file validation and
+host registration so `md` and DMLS can report the same problem. Use the
+existing envelope errors for a wrong list or entry type and an empty list.
+Report a blank name or description at its entry. For a duplicate category
+name, report the second entry with a link to the first.
 
-- An invalid `categories:` carrier or entry is reported at that field or entry.
-- An undeclared category on a direct namespace member or inherited property is
-  reported at the property that uses it.
-- A built-in `ctx` member without exactly one category is reported at that
-  member during built-in preparation or artifact generation.
-- A generated artifact missing the category metadata needed by the new record
-  is refused or regenerated through the existing stale-artifact mechanism; it
-  is not silently rendered as one ungrouped table.
-- A malformed host namespace follows the existing host-registration refusal
-  behavior. This feature does not let a host replace or extend `ctx`.
+Classify an unknown category as `schema/unknown` with
+`detail.reason: undeclared_category` and string fields `detail.category`,
+`detail.property`, and `detail.namespace_file` for the category name, the
+authored member path, and the namespace file whose list was checked. Locate
+the annotation in the file that wrote it. For an inherited annotation, relate
+it to the importing namespace's `categories:` list. A diagnostic shown in
+the importing editor buffer should also let the author navigate to that
+annotation. Carry the locations from resolution using the sources it already
+read. Give DMLS the registered detail contract.
+Show how to fix this error using both locations, and how a lifecycle handler
+receiving the event can match `err.code == 'schema/unknown'` and
+`err.detail.reason == 'undeclared_category'`.
+
+Built-in catalog preparation reports a missing `ctx` list at the namespace
+file and a missing or repeated member annotation at the member declaration.
+These are errors in shipped schema sources or their prepared data. An
+artifact missing the required fields or failing the category checks follows
+the existing catalog refusal and fallback path.
 
 ## Non-goals
 
@@ -305,8 +328,7 @@ CLI-only validation pass.
 - Letting users supply presentation categories through configuration.
 - Replacing subsections with another hierarchy, such as `group(...)`,
   dot-separated category names, or nested tables.
-- Sorting context properties alphabetically or changing expression-function
-  ordering.
+- Changing the `--expressions` or `--side-effects` reports.
 - Adding examples, category-description prose, filters, or search to
   `claudine context`.
 
@@ -314,56 +336,65 @@ CLI-only validation pass.
 
 1. `darkmatter/registration/ctx.yaml` is the built-in `ctx` namespace
    declaration and declares the eleven categories in the order above. Every
-   shared context property has exactly one listed `category(...)`. The initial
-   assignments match the table above, and no former subsection label appears as
-   a second-level grouping.
+   shared context property has exactly one listed `category(...)` and matches
+   the initial assignment above.
 2. Simplified Schema accepts a namespace with categories and preserves their
-   names, descriptions, and order. Cover omitted and `null` categories, an empty
-   list, blank and duplicate names, direct `$schema` properties, local `types`,
-   and an imported property whose category must be declared by the importing
-   namespace. Existing namespace fixtures without categories are unchanged.
-3. The prepared artifact and embedded-source fallback expose identical context
-   descriptors and ordered categories without a checkout. Cover an unknown or
-   missing category with a source-located error and prove that no runtime
-   capture occurs while reading the catalog.
-4. The Rust grouping map, `subsection` descriptor field, and
-   `grouping_map_is_total` test are gone. Descriptor/schema parity now includes
-   category, and the existing descriptor/runtime-key parity still passes.
-5. `claudine context` and `claudine context --values` each render every
-   descriptor exactly once, with one table per nonempty category in declared
-   category order and declaration order within each table. **File Changes**,
-   **Repository**, and **Date and Time** each occur once. No heading contains a
-   former subsection. Include a noncontiguous-category fixture to prove that
-   rendering groups by membership rather than adjacency. The values report
-   retains its one-capture check.
-6. `md schema about` reports the same categories and ordering in its structured
-   and Markdown forms, without subsections. DMLS still completes and checks the
-   same members with the same types, descriptions, and source navigation.
-7. Base `current` still matches `ctx`; Claudine's `current` extension and its
-   two added members still work and remain absent from `ctx` reports. A host's
-   ordinary `ctx` declaration remains refused.
-8. Captured values, types, required/generated/default flags, demand-capture
-   groups, and `--values` output are unchanged apart from table grouping.
-   Regenerate and check all affected shipped artifacts, then run `just test` and
-   `just lint` in `simplified-schema/`, `darkmatter/`, and `claudine/`, including
-   the normal cross-platform evidence for those areas.
+   names, descriptions, and order. Cover omitted and `null` lists, an empty
+   list, a wrong list or entry type, a blank name or description, and a duplicate
+   name. Use a schema with a direct annotation, a local type, and an imported
+   type to check exact matching, the effective schema after an override, and
+   the annotation's source location. Exercise a reachable recursive definition
+   and an unrelated declaration in the imported library. Use the same invalid
+   inherited category in whole-file and host-registration fixtures to verify
+   that the CLI and DMLS report the registered reason and both locations.
+3. The prepared artifact and embedded-source fallback expose identical
+   descriptors, ordered categories, and declaration locations without a
+   checkout. Refuse an outdated catalog section or one with invalid category
+   data. Reject a missing built-in list and a missing or repeated member
+   annotation during source preparation. Check that reading the catalog
+   performs no runtime capture.
+4. The Rust grouping table and public `subsection` field are removed. Check
+   projected categories against the prepared schema and retain the existing
+   checks for runtime keys, declaration order, types, and flags.
+5. Both Claudine reports render every descriptor exactly once in one table per
+   nonempty category. Use a fixture where two properties in one category have
+   a property from a different category between them in the schema. Check that
+   matching properties share a table and retain their relative order. Check
+   that a declared empty category is omitted. The values report retains its
+   existing value formatting and one-capture check.
+6. `md schema about` renders the same order in the verbose terminal, Markdown,
+   and HTML context references and in the flat structured context entries.
+   Verify the headings and row order, the structured field layout, and the
+   generated documentation block. DMLS still completes and checks the same
+   `ctx` members and navigates to the shared member declarations.
+7. Base `current` and `ctx` have equal resolved shapes. Claudine still adds
+   `claudine_pid` and `agent_pid` under `current` alone. A host declaration or
+   extension of `ctx` remains refused. Check that the built-in frontmatter's
+   `ctx` property retains its isolation and validation behavior.
+
+From the root, regenerate the shipped artifacts with `just shipped-schemas`.
+Run `just shipped-schemas --check`, `just test`, and `just lint` in each of
+`simplified-schema/`, `darkmatter/`, and `claudine/`. Use the repository's
+normal CI scope and environment rules for cross-platform verification. Run
+`just user-event-catalog --check` in `darkmatter/` after updating the registered
+diagnostic contract.
 
 ## Documentation drift
 
-Update the canonical documentation and skills in the same implementation:
+Update the reference pages and skills with the implementation.
 
-- `claudine/docs/topics/state-management/context-variables.md`: explain the
-  namespace and property categories, remove the Rust grouping-map instructions,
-  and show the new one-step process for assigning a variable's category.
-- `darkmatter/docs/topics/state-management/context-variables.md` and the schema
-  and host-registration guides: distinguish the built-in `ctx` namespace, its
-  shared type library, and presentation categories.
-- `simplified-schema/docs/topics/language/schema-documents.md` and the type and
-  custom-vocabulary references: document `categories:` on namespace schemas and
-  the resolved-`$schema` check.
-- The affected `claudine`, `darkmatter`, and `simplified-schema` repository
-  skills, plus applicable caller-skill sources, so they no longer describe
-  `CONTEXT_VARIABLE_GROUPING` or subsections.
-- Area overviews only where they show the old catalog layout. Publish affected
-  caller skills through each area's normal `just publish-skills` recipe and
-  inspect composed examples for unintended interpolation.
+- In `claudine/docs/topics/state-management/context-variables.md`, show how to
+  add `category(File Changes)` to a shared property and where to edit the list
+  when adding a heading. Replace the Rust grouping-table instructions.
+- In `darkmatter/docs/topics/state-management/context-variables.md`, regenerate
+  the marked context reference and explain where the built-in `ctx` heading
+  order and the shared member declarations live. In `darkmatter/docs/cli/schema.md`,
+  document which output modes show the context section and their ordering.
+- Update the Darkmatter schema and host-registration guides and the
+  Simplified Schema schema-document, type, custom-vocabulary, and diagnostics
+  references. Show a namespace importing a property with `category(...)`,
+  where the namespace lists the name, and what to fix when they disagree.
+- Update affected repository and caller skills and any area overview that
+  describes the old grouping. Publish changed caller skills with
+  `just publish-skills` in Claudine and Darkmatter and inspect examples for
+  unintended interpolation.
