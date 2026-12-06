@@ -21,8 +21,8 @@ examples live in `darkmatter/lib/tests/fixtures/user_event_gallery.md`.
 | 1 | `lifecycle/not-allowed` (+ `resume`, `shell`) | 1 → 3 | strict |
 | 2 | `parameters`, `schema`, `list`, `frontmatter` | 29 | strict |
 | 2 | `config`, `integration` | 10 | strict |
-| 3 | `expression`, `interpolate`, `condition`, `collection` | 16 | legacy |
-| 3 | `directive`, `transclude`, `data`, `link`, `image`, `code-block`, `heading`, `style`, `body` | 43 | legacy |
+| 3 | `expression`, `interpolate`, `condition`, `collection` | 16 | strict |
+| 3 | `directive`, `transclude`, `data`, `link`, `image`, `code-block`, `heading`, `style`, `body` | 43 | strict |
 | 4 | remaining `lifecycle`, `sequence`, `loop`, `command`, `changes`, `output` | 22 | legacy |
 | 5 | `agent`, `session`, `shell`, `system`, `internal` | 33 | legacy |
 
@@ -196,6 +196,82 @@ its native hint: the template states the remedy.
 | `claudine.document_check_config` | `claudine/cli/tests/l1/dry_run_invocation_prerequisites.rs::network_cell` |
 
 `integration/not-approved` has no active producer; its template is strict and reads every declared leaf.
+
+## `expression`, `interpolate`, `condition`, `collection` families (Phase 3)
+
+### Removed prose fields
+
+| Removed field | Replacement facts |
+| --- | --- |
+| `reason` = native `Display` ("Unknown function: x", "parse error …") | snake_case token (`unknown_function`, `parse`, `type`, `task_when`, `provider_circular`, `iteration_limit`, …) plus `name`, `property`, `expression`, `arguments[].{position,expected_type,actual_type}`, `suggestion`, `limit`/`used`/`requested`/`limit_kind`, `list.{key,row,id}`, `via`, `actual_type`, `task` |
+| parser / callback / OS text | quoted only as `parser_message`, `description`, `os_error` |
+| DMLS `what: error-code` | `reason: unknown_error_code` with `name`, `host_registered`, `suggestion`; undeclared `err.detail` member is `undeclared_event_member` |
+| "did you mean" prose | template wording from `suggestion`; `md` and `claudine` guidance differ via `err.app` |
+| slot refusal host sentence (`admission_detail_reason`), list `TemplateExpression` prose | tokens (Phase 2 carry-over) |
+
+### Producer index entries
+
+| Producer ID | Proving tests |
+| --- | --- |
+| `darkmatter.expression_events`, `darkmatter.expression_lifecycle`, `darkmatter.slot_admission`, `darkmatter.list_template_expression`, `darkmatter.undefined_value`, `darkmatter.collection_recovered` | `darkmatter::l1 user_event_expression_producers::*`; `document_schema_events` (list, slot) |
+| `dmls.expression_events`, `dmls.undefined_value` | DMLS `document_user_events` (`assert_claimed`), `registered_error_codes`, `lifecycle_list_errors` |
+| `claudine.expression_facts` | `claudine composition::error::execution_user_events::expression_facts_proofs::*` |
+
+## `data`, `directive`, `code-block`, `heading`, `style`, `body` families (Phase 3)
+
+### Removed prose fields
+
+| Code | Removed prose | Replacement facts |
+| --- | --- | --- |
+| `data/*` | `DataError` `Display` as `reason` | token + `contract`, `object_arm`/`list_arm`/`element`/`arm`, `type_name`, `file`, `extension`, `format`, `parser_error` (syntax only), `names`/`fields`/`line`, `columns[]{column,name,collides_with,key}`, `option`/`item`/`value`/`expected_type`/`actual_type` |
+| `directive/*` | parser `Display` | token + `directive`, `opening`, `option`, `value`, `reference`, `base_dir`; parser sentences quoted as `parser_message` |
+| `heading/*` | issue `Display` | `name`, `position`, `level`, `root_level`/`previous_level`, `count`, `would_become` |
+| `style/*` | problem `Display` | `StyleProblemKind` operands (`first`/`second`, `actual_type`, `value`, `validator_message`, `suggestions`, `property`, `via`) |
+| `body/empty` | "the composed body is empty: …" + `hint` | `reason`, `blocks[]`, `input`, `overrides`, `certain` |
+
+### Producer index entries
+
+| Producer ID | Proving tests |
+| --- | --- |
+| `darkmatter.document_events.*`, `darkmatter.normalization_records` | `darkmatter::l1 user_event_document_producers::*` |
+| `darkmatter_cli.style_inputs`, `darkmatter_cli.inline_rule`, `darkmatter_cli.empty_body` | `render_style::tests::style_input_failures_send_typed_facts`, `commands::render::inline_rule_tests`, `commands::compose::combined::tests` |
+| `dmls.directives`, `dmls.heading_slugs`, `dmls.style_keys`, `dmls.template_directives` | DMLS `document_user_events`, `user_event_templates::template_refusals_publish_their_typed_reason_at_the_token` |
+| `claudine.composition_error_documents` | `claudine …::user_events::tests::document_facts::*` |
+| `claudine_cli.document_check_body` | `dry_run_empty_inline_prompt::*` (token and input in output) |
+| `darkmatter.execution.directives` | no proof: an unclosed `::shell-block` is caught first by the page-block scan |
+
+## `transclude`, `link`, `image` families (Phase 3)
+
+### Removed prose fields
+
+| Removed field | Replacement facts |
+| --- | --- |
+| `reason` = native `Display` ("file not found", "invalid file path") | snake_case token (`missing_local_target`, `target_not_found`, `relative_tree_escape`, `unsupported_file_type`, `cycle_detected`, `malformed_title`, …) |
+| `property` carrying the construct phrase | `construct` |
+| generic notes and the "Check the reference…" hint | removed; each template writes its own remedy |
+| `resolved to … (relative to …)` row | `base`, `resolved` (lifecycle only) |
+| `failure:` display row | `detail.failure` (lifecycle only) |
+| literal-glob note, supplier note | `literal_glob`, `supplier` |
+| absolute cycle chain with line numbers | `chain`, files relative to the first file's folder |
+| link-title prose | `reference` + `ignored` (new `renderable::LinkTitleNotice::Malformed::ignored`) |
+| unsupported-file-type remedy prose | `construct` (section key only) and `binary` |
+| read-function wrapper context | `expression`, `via`, `property`, `list.{key,row,id}` on the six read-reachable templates |
+
+### Producer index entries
+
+| Producer ID | Proving tests |
+| --- | --- |
+| `darkmatter.document_reference`, `darkmatter.document_events.references`, `darkmatter.link_title`, `darkmatter.execution.references`, `darkmatter.link_normalization.links`, `darkmatter.list_template_references` | `darkmatter::l1 user_event_reference_producers::*` (incl. `binary`/`construct`) |
+| `dmls.dsl_transclusions`, `dmls.wiki_links`, `dmls.link_diagnostics` | DMLS `document_user_events` |
+
+Claudine produces none of these codes.
+
+## Phase 3 fix round (cross-family)
+
+- `expression/not-allowed`: ICMP refusal sends `icmp_not_granted` + `name`, `reference`, `permission`, `consequence` (`darkmatter.icmp_refusal`); a nested span in a quoted lifecycle literal sends `literal` (`darkmatter.expression_lifecycle`, `claudine.expression_facts`).
+- Lifecycle `when` call warnings now seed typed call facts (`lifecycle/validate.rs::surface_warnings` → `defer_call`), restoring `name` and `arguments[]`.
+- `style/invalid-value` gains `malformed_css_import`; an invalid `style.markdown` rule names the rule (`style.markdown.<rule>`) as `property`.
+- Claudine: `TaskWhenInvalid`, `LifecycleNestedSpanInLiteral`, and `InlinePromptDirectiveFailed` fall back to their document file as the location; a selected task's `when` uses the authored trail address as `property`.
 
 ## Remaining families
 
