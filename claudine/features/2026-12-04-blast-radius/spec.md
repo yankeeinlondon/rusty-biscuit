@@ -81,7 +81,9 @@ a person reviewing a change.
 ## Where the work lands
 
 The command is Claudine's because prompts and agents are its main consumer.
-Most of the work is elsewhere, and the command only joins the answers:
+Most of the work is elsewhere. The join itself moved out of Claudine with
+the expression functions (see "Expression functions"), and the command
+renders what the join returns:
 
 | Capability | Owner | Exists today |
 |---|---|---|
@@ -92,7 +94,8 @@ Most of the work is elsewhere, and the command only joins the answers:
 | The package graph and which packages depend on which | sniff | yes |
 | Document links, transclusions, and frontmatter | Darkmatter | yes (`md graph`, `md get`) |
 | Which tests read a repository file | the CI test-input rules | yes, for CI scope only |
-| Joining these and printing the report | Claudine | no |
+| Joining these into one report | a library Darkmatter and Claudine both call; where it lives is not decided | no |
+| Printing the report | Claudine | no |
 
 ## Direction so far
 
@@ -253,9 +256,9 @@ binaries were from November and behave differently.
 - **The slot is evaluated by every command, not only DMLS.** `md compose`,
   `md schema validate`, and `md clean` resolve it, as
   `darkmatter/docs/topics/schemas/schema-slots.md` documents. A missing or
-  unapproved names file fails validation with exit 1. The statement under
-  "Expression functions" that no command other than DMLS evaluates the slot
-  is false today.
+  unapproved names file fails validation with exit 1. "Expression
+  functions" first assumed that no command other than DMLS evaluates the
+  slot; it now records that as intent.
 - **An empty list is an error.** `try(load_data(...), [])` recovers a
   missing file, but a `suggest` whose only candidate is a slot that
   produced nothing fails with `schema/empty`.
@@ -474,35 +477,44 @@ What it changes and what it leaves to design:
   sees only its arguments and does not run under `md` or DMLS, so it could
   not serve a schema slot in the editor. Darkmatter does not depend on
   tree-hugger today (Claudine does not either), so this adds that
-  dependency, with its grammars, to `md` and `dmls`. Measure the build and
-  binary cost.
+  dependency, with its grammars, to `md` and `dmls`. Measured on
+  2026-12-06: 44.7 MB per binary with every grammar, and about 21 MB with
+  the Core tier those binaries ship (ruling 10). See "Spike findings".
 - **Where the join lives.** The report joins tree-hugger, sniff, and
   Darkmatter's own document graph. With the functions in Darkmatter, the
-  join is no longer Claudine's. It belongs in a library both call; the table
-  under "Where the work lands" predates this.
+  join is no longer Claudine's. It belongs in a library both call. Which
+  package area holds that library is not decided.
 - **Function class and caching.** `blast_radius` depends on Git state, like
   the functions Darkmatter treats as volatile and never reuses across
   commands. `symbol` and `find_symbols` read source files, so their reads
   belong in the read set and behind the file-read approvals, and a result
   can be reused while those files are unchanged.
-- **Cost is mostly not a problem** (the author's view, 2026-12-05, which
-  the documented behavior supports):
+- **Cost is mostly not a problem** (the author's view, 2026-12-05; the
+  points below were corrected on 2026-12-06 from "Spike findings"):
     - In the editor, symbol suggestions may be eventually consistent. DMLS
       already resolves a slot in a background worker and completes from the
       last result, and a suggestion is advisory, so a list that is seconds
-      old or still pending harms nothing. What is needed is that the
-      background resolution is allowed the time a symbol scan takes, which
-      the present allowance of about 25 ms of work does not cover.
-    - Everywhere else the symbol list is not relevant at all, validation
-      included. The suggestions exist only so DMLS can offer names. For
-      `md`, Claudine, and any validation, an entry's type is `string` and
-      nothing more, so no command other than DMLS evaluates the `suggest`
-      slot. Confirm that resolving the schema for validation skips it
-      today, and make it so if it does not. Whether an entry names a real
-      symbol is the command's own finding (ruling 4), not schema validation.
+      old or still pending harms nothing. A list of 5,000 names read
+      with `load_data` resolves in 46 ms, and the editor's 25,000-visit
+      limit does not apply to it, because the limit counts callback
+      iterations. Whether a `find_symbols` call that scans source files is
+      charged against the editor's limits has not been tried.
+    - Everywhere else the symbol list should not be relevant at all,
+      validation included. The suggestions exist only so DMLS can offer
+      names. For `md`, Claudine, and any validation, an entry's type is
+      `string` and nothing more. That is the intent, not today's behavior:
+      `md compose`, `md schema validate`, and `md clean` resolve every
+      slot, a `suggest` slot included, and a slot that fails or produces an
+      empty list fails the command. Making commands other than the editor
+      skip `suggest` slots is work this feature needs (see "Still to
+      design"). Whether an entry names a real symbol is the command's own
+      finding (ruling 4), not schema validation.
     - The cost that remains is a document that calls `blast_radius()` in
       its own body or frontmatter. That is evaluated when the document is
-      composed, and took 5 s to 48 s on a large change. Against an
+      composed. On a 129-file change in one package that took 5 s without
+      dependents and 29 s to 48 s with them. On a 1,459-file change across
+      seven packages it took about 133 s warm, and an estimated 45 to 55 s
+      once `2026-12-06-blast-radius-search-loops` lands. Against an
       implementation run measured in hours that is acceptable for a first
       version.
 - **Rendezvous is the intended answer to the remaining cost, later.** The Rendezvous
