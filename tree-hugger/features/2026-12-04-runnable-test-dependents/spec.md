@@ -10,6 +10,8 @@ reviewed-by: codex/gpt-6.1-sol
 reviewed-on: "2026-12-04"
 review-iterations: 0
 implemented: false
+depends-on:
+    - 2026-12-06-blast-radius-search-loops
 related:
     - 2026-12-04-blast-radius
 $schema:
