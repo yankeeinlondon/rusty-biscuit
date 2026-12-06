@@ -11,6 +11,8 @@ depends-on:
     - 2026-12-04-runnable-test-dependents
 related:
     - 2026-11-30-log-entries
+    - 2026-12-06-blast-radius-search-loops
+    - 2026-12-06-cache-eviction
 $schema:
     status: |-
         enum(
@@ -126,7 +128,8 @@ The part that is concrete enough to plan is tree-hugger's, and has its own
 spec: `2026-12-04-runnable-test-dependents`. It makes `hug blast-radius`
 mark runnable tests, follow callers to them, and report each as the package,
 target, and path nextest uses. It also holds the measurements from a real
-run. This command is built on that report.
+run. This command is built on that report. It lands after
+`2026-12-06-blast-radius-search-loops`, which changes the same search code.
 
 ## Performance
 
@@ -149,6 +152,136 @@ So the per-file half is in place. What the cross-package and test-mapping
 work needs to settle is whether resolved references are recomputed from the
 name indexes each run or stored, and how a stored graph is invalidated when
 one file changes.
+
+Measured on 2026-12-06 (see "Spike findings"): most of a warm run is two
+loops in tree-hugger's search, not reference resolution. They are removed
+first (`2026-12-06-blast-radius-search-loops`), and whether to store
+resolved references is decided from the timings after that.
+
+## Spike findings
+
+Three spikes were run on 2026-12-06 against the working tree. Each figure is
+measured unless it says otherwise. The machine had a load average of 10 to
+17, so absolute times are pessimistic.
+
+### What tree-hugger costs a binary that links it
+
+Two release binaries were built outside the repository: Darkmatter's library
+alone, and the same plus a call to `tree_hugger::blast_radius`.
+
+| | Darkmatter only | With tree-hugger | Added |
+|---|---|---|---|
+| Stripped size | 52.6 MB | 97.3 MB | 44.7 MB |
+| Read-only data (the grammar tables) | 6.8 MB | 36.7 MB | 30 MB |
+| Code | 37.4 MB | 49.8 MB | 12.4 MB |
+
+- tree-hugger adds 31 crates to Darkmatter's library and `md`, and 25 to
+  `dmls` and Claudine, which already link the same SQLite. They are the 16
+  grammar crates, tree-sitter, SQLite, zstd, and postcard.
+- The four largest grammars (C#, Zsh, Scala, Swift) are 17 MB of the 30 MB.
+  The Core tier of ruling 10 is about 6 MB, which makes the added size
+  about 21 MB (estimated from the per-grammar sizes, not built).
+- The new crates take about 118 s of compile time in total across 74 units,
+  spread over cores: SQLite 33 s, tree-hugger 26 s, zstd 14 s, the grammars
+  about 35 s. The wall-clock difference was not isolated.
+- Run time is barely affected. `hug`, which carries every grammar, starts
+  in 4 ms with 13 MB resident; unused grammar tables are never paged in.
+  The costs are link time, cold compile time, and install size.
+- `libsqlite3-sys` links a native library, so Cargo allows one version per
+  binary. tree-hugger, `dmls`, and Claudine must upgrade `rusqlite`
+  together.
+
+### What a repository-wide search costs
+
+Measured against base `ae1fd0fea` (the last commit before the final phase
+of `2026-11-30-log-entries`): 1,459 changed files, 799 of them Rust, in
+seven packages.
+
+| Run, warm, summed over the seven packages | Time |
+|---|---|
+| `--depth 2` | about 133 s |
+| `--depth 1` | about 70 s |
+| `--depth 2`, exported non-test changes only | about 53 s |
+| `--count` (no dependents) | about 11 s |
+
+- About 70% of a warm run is two loops whose cost is files multiplied by
+  changed symbols: one index query per file and name, and one walk of each
+  candidate file per changed symbol. Neither is reference resolution.
+  `2026-12-06-blast-radius-search-loops` removes both and holds the stage
+  breakdown.
+- At this size the name indexes prune almost nothing: 1,044 of 1,133 files
+  in `darkmatter/lib` were candidates.
+- The cross-package search is small. Only 173 exported declarations changed
+  signature or were added or removed. In the packages that depend on the
+  changed ones, about 800 files mention any of those names, and six common
+  names (`source`, `render`, `facts`, `prepare`, `Node`, `spelling`) supply
+  most of them; without those six it is about 300 files. The cache held 84%
+  of those packages' files, so these are lower bounds.
+- Rust references into another crate are not resolved today (the lookup
+  answers "outside"), so the cross-package pass itself could not be timed.
+- Estimates, not measurements: with both loops removed, 45 to 55 s warm on
+  this change, or 25 to 30 s with candidate files parsed in parallel; with
+  stored references, about 10 s when few files changed, and 30 to 90 s once
+  after a change this large.
+- Stored references would be invalidated per package, not per file: in Rust
+  an `impl` anywhere in a crate can change what a name binds to, and a "no
+  target" answer holds only while every file of the crate is modeled
+  cleanly.
+- Every run reads and hashes every file of the package, because the name
+  indexes are keyed by content and nothing stored maps a path to its key.
+  tree-hugger has `package` and `file` tables for that mapping, but nothing
+  writes them.
+- The cache is never pruned: 427 MB for 5,660 analyses after three days.
+  `2026-12-06-cache-eviction` fixes that.
+
+### What a `suggest` slot can carry, and who evaluates it
+
+Tried with the working tree's release `md` and `dmls`. The installed
+binaries were from November and behave differently.
+
+| Names in the list | Background resolution | Completion request |
+|---|---|---|
+| 500 | 19 ms | 5.5 ms |
+| 2,000 | 19 ms | 12 ms |
+| 5,000 | 46 ms | 26 ms |
+| 20,000 | 449 ms | 419 ms |
+
+- **Size is not a limit.** The 25,000-visit limit counts callback
+  iterations, so a list read with `load_data` uses none; the same list
+  passed through `map` fails at 26,000. The 4 MiB limit is not charged for
+  a file a slot reads. Neither limit is configurable.
+- **The slot is evaluated by every command, not only DMLS.** `md compose`,
+  `md schema validate`, and `md clean` resolve it, as
+  `darkmatter/docs/topics/schemas/schema-slots.md` documents. A missing or
+  unapproved names file fails validation with exit 1. The statement under
+  "Expression functions" that no command other than DMLS evaluates the slot
+  is false today.
+- **An empty list is an error.** `try(load_data(...), [])` recovers a
+  missing file, but a `suggest` whose only candidate is a slot that
+  produced nothing fails with `schema/empty`.
+- **A shared schema cannot see the document's area.** In a slot,
+  `package_area(".")` and `ctx.current_package_area` give the area of the
+  schema file, and `ctx.self` and `fm.*` are refused. Only a slot in the
+  document's own inline `$schema` evaluates beside the document.
+- **Paths and approval.** An explicit relative path resolves from the
+  schema file and an implicit one from the repository root. Inside a
+  repository a `.json` file needs no approval.
+- **Deduplication is quadratic.** Candidates are deduplicated by linear
+  scan, which is why 20,000 names take 0.4 s; a 600,000-name file did not
+  finish in 60 s.
+- Not tried: Claudine's own code paths, a refresh after the data file
+  changes, and whether an editor client copes with a completion payload of
+  1 to 5 MB.
+
+### What the findings change
+
+- The expression functions can live in Darkmatter at about 21 MB per binary
+  with the Core tier.
+- Recomputing references every run is viable once the two loops are gone.
+  A stored graph is needed only for a target well under 30 s on a change
+  this large.
+- `suggest` with a slot can carry the symbol names, but three things must
+  be designed first (added to "Still to design").
 
 ## Rulings
 
@@ -195,11 +328,17 @@ Decided by the author on 2026-12-04.
       today
 5. **Rust first, every language by design.** Phase one selects tests for
    Rust only. Everything is designed on the intent that every language
-   tree-hugger supports is added, in this order:
+   tree-hugger supports is added, in this order (amended 2026-12-06; the
+   first order had four groups):
     1. Rust
-    2. JavaScript, TypeScript, and Python, immediately after
-    3. Lua, PHP, and Go
-    4. every other language tree-hugger supports
+    2. JavaScript and TypeScript, chosen as the second because they differ
+       most from Rust: a test is a call, not a declaration; there are
+       several runners; imports resolve through configuration
+    3. every other language tree-hugger supports, in one phase, built on
+       what the first two taught
+
+    This order is about test selection only. It is independent of which
+    languages a binary carries (ruling 10).
 
     So the report, the test mapping, and the `blast-radius` frontmatter name
     no language or test runner in their shape: a test is reported with the
@@ -231,6 +370,44 @@ Decided by the author on 2026-12-04.
    `claudine/docs/topics/schemas.md`, and a `docs/` example of a document
    that declares its blast radius.
 
+Decided by the author on 2026-12-06.
+
+10. **Languages are compiled in by tier.** tree-hugger's grammars add about
+    30 MB to a binary, so a binary that links it chooses what it carries.
+    Membership weighs how often a language is written against the size of
+    its grammar:
+
+    | Tier | Languages | Grammar size |
+    |---|---|---|
+    | Core | Rust, Python, Bash, JavaScript, TypeScript, Lua, Go | about 6 MB |
+    | Extended | Core plus every other language (Zsh, PHP, C, C++, C#, Java, Scala, Swift, Perl) | about 30 MB |
+
+    - each language is its own Cargo feature in tree-hugger and a tier is a
+      list of them, so a tier is not special in the code
+    - a changed file in a language that was not compiled in is still
+      reported as changed with its tests not selected (ruling 5), so
+      recognizing a language by its extension is never gated
+    - Zsh is in Extended although the search treats Bash and Zsh as one
+      family: its grammar is 4.5 MB and it is rarely a source language
+    - the saving exists only in a per-package build (an install or a
+      release archive); a workspace-wide build unifies features and carries
+      every language
+    - `hug` ships Extended; `md`, `dmls`, and `claudine` ship Core
+11. **Claudine and tree-hugger share one cache database.** Claudine opens
+    the cache the way `hug` does (`TREE_HUGGER_DB`, else
+    `~/.tree-hugger.db`), so an analysis either tool stored serves the
+    other. A user may have either tool installed or both:
+    - neither depends on the other being installed; whichever runs first
+      creates the database
+    - maintenance that keeps the database bounded runs from the library, so
+      it happens with Claudine alone (`2026-12-06-cache-eviction`)
+    - the two share entries only when built from the same tree-hugger
+      revision, because the key includes the extractor revision and the
+      compiled grammar. Built from different revisions they still use one
+      file correctly, each with its own entries
+    - the database is per user and is not checked into a repository. It
+      holds no paths, so CI may restore and save it as a cache
+
 ## Still to design
 
 No ruling is waiting. These need design work before the spec can be
@@ -252,6 +429,20 @@ planned:
   property alone, without making that page a Claudine composition
 - where the suggested symbol names come from, and how many are offered
   (see "Symbol suggestions")
+- how a `suggest` slot is kept out of validation: every command resolves it
+  today, so a missing names file fails `md` and Claudine. Either commands
+  other than the editor skip `suggest` slots, or the names are always
+  present
+- whether an empty `suggest` list is allowed; today it is `schema/empty`
+- how a slot in a shared schema chooses names for the document's area: one
+  schema per area, an inline `$schema`, or a way for a slot to read the
+  document's location
+- how the CI file-to-test map, which serves CI scope today, is read by this
+  command (ruling 2 relies on it)
+- what reads the diff for ruling 3 and how a golden file, snapshot, or
+  embedded template is recognized
+- how Rust references into another crate are resolved; tree-hugger answers
+  "outside" for them today
 
 ## Expression functions
 
@@ -338,8 +529,8 @@ The author's direction (2026-12-04): the schema offers symbol names with
 while any other string stays valid. In Rust the offered names might be the
 public structs and enums.
 
-What the documentation says is already provided, read on 2026-12-05 and not
-yet tried:
+What the documentation says is already provided, read on 2026-12-05. It was
+tried on 2026-12-06; "Spike findings" says which of these hold:
 
 - A `suggest(...)` candidate may be a slot that returns an array.
   Candidates are advisory.
