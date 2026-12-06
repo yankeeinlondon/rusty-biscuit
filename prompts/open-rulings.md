@@ -4,6 +4,7 @@ $schema:
     spec: file(required;eager;match(**/*spec*.md)) -> the spec which is being evaluated
     open-rulings: string[]
     original-rulings: string[] -> the spec's `open-rulings` before this run cleared it; restored if the run fails
+yolo: true
 initialize:
     - set:
         original-rulings: "{{ frontmatter(spec, 'open-rulings') }}"
