@@ -826,7 +826,7 @@ diagnostic. Test through `PreparedTemplate::parse` and the normal
 
 ### Wave 6 — Validation contracts
 
-- [ ] **Migrate validation**
+- [x] **Migrate validation**
   - Migrate all 29 `parameters`, `schema`, `list`, and `frontmatter` templates
     with the producer owners in the table. Replace generated prose at its
     typed origin; retain list reason tokens, constraints, schema references,
@@ -845,7 +845,7 @@ diagnostic. Test through `PreparedTemplate::parse` and the normal
 
 ### Wave 7 — Configuration contracts
 
-- [ ] **Migrate configuration**
+- [x] **Migrate configuration**
   - Migrate all ten `config`/`integration` templates and their Darkmatter
     registration/config and Claudine configuration producers. Preserve
     typed refusal reason, path, host/member identity, expected/actual shape,
