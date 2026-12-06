@@ -1,16 +1,13 @@
 ---
 kind: fix
 created: 2026-12-05
-status: human-in-the-loop
+status: finalized-spec
 area: claudine
 owner: Ken Snyder <ken@ken.net>
 packages:
 - claudine
 - claudine-cli
-needs-rulings: true
-required-rulings:
-- Decide how sequence and group documents without a prompt enforce non-eager requirements.
-- Decide how md schema validate exposes Claudine's completion analysis.
+needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-05
@@ -290,8 +287,16 @@ values.
   Claudine supplies the invocation facts. Omit the generic schema finding
   for a deferred absence, including when the analysis finds the property
   can be satisfied and emits no diagnostic. Ordinary Markdown, YAML data,
-  and other registered hosts use their existing validation paths. The
-  command-line Darkmatter validation view is an open question below.
+  and other registered hosts use their existing validation paths.
+- `md schema validate` uses the same Claudine host run view by default for
+  Markdown identified as a runnable Claudine prompt: a missing non-eager
+  `required` property never fails default validation, and caller-suppliable
+  requirements remain advisory just as in DMLS. Pass `--composed` to validate
+  the document against its completion (end) state on disk, requiring every
+  `required` property to be present and valid (for example, verifying a
+  finished inline-prompt artifact). Ordinary Markdown, YAML data, and other
+  registered hosts keep their existing validation paths, and `md compose`
+  keeps its own rendering contract.
 - Preserve the shared parent-to-child state rules, precedence, and
   `isolated` behavior. Inline and referenced sequences receive the same
   effective input layers. A referenced container and a transcluded fragment
@@ -357,64 +362,40 @@ the real value and file timing as part of the migration.
 Shipped prompt tests are opt-in. Use frozen fixtures for runtime behavior
 that CI needs to cover.
 
-## Open Questions
+## Settled rulings
 
-### When are required properties due for a sequence or group with no prompt?
+The author settled both remaining questions on 2026-12-06:
 
-Referenced sequence and group documents can use required frontmatter to
-render their task lists or pass values to children. They currently validate
-it when preparing the container and have no provider completion check of
-their own. Some checks share preparation with prompt documents. For example,
-a `kind: sequence` document may declare `target: string(required)` for
-its task list while a sequence body step may declare the same property
-for a provider run. The implementation needs an explicit rule for the
-container's own check.
+### Sequence and group containers without a prompt
 
-1. **Recommended — keep the container's current input contract.** A
-   container that uses `target` to build its task list still requires it
-   during container preparation. A body step that invokes a provider uses
-   the phased prompt contract. Apply the rule by use, so the same container
-   behaves identically inline and when referenced. This preserves the
-   validation boundary for lists and child inputs. It requires the shared
-   preparation path to distinguish a container input from a provider prompt.
-2. **Extend phased requirements to containers.** A container can defer
-   `target` and let a child supply it before the container finishes. This
-   gives requirements the same completion timing for both kinds of run.
-   It requires a new container completion check and decisions about which
-   child writes reach it, how parallel groups contribute, and which inputs
-   must still be available when building the task list.
+Keep the container's current up-front input contract. A sequence or group
+container that uses required frontmatter (such as `target: string(required)`)
+to build its task list or pass values to children still requires it during
+container preparation. A body step that invokes a provider uses the phased
+prompt contract. Apply the rule by use, so the same container behaves
+identically inline and when referenced. The shared preparation path must
+distinguish a container's own inputs from a provider prompt.
 
-### How should `md schema validate` expose Claudine's completion analysis?
+### `md schema validate` and Claudine's completion analysis
 
-The command currently checks the supplied frontmatter as it stands. For a
-Claudine prompt whose `start` sets `ticket: string(required)`, the
-ordinary schema check can fail on an absent `ticket` even though the
-prompt will satisfy it during the run. Swapping the command's default
-view would change what existing scripts learn from its result.
-This question concerns `md schema validate`. `md compose` uses its own
-rendering contract.
-
-1. **Recommended — offer an explicit Claudine run view.** Keep
-   `md schema validate ./prompt.md` as an authored-state check. Add an
-   opt-in view for a recognized Claudine prompt that uses the shared
-   analysis and reports `ticket` as satisfiable in the example. This
-   makes the checker useful for planning a run and keeps current script
-   results stable. It adds an option and requires documenting which facts
-   this view can know. `claudine compose --dry-run` remains the command
-   that has the full Claudine invocation context.
-2. **Use the host's run view by default for Claudine prompts.** The
-   existing command would pass the example after selecting the Claudine
-   host. This makes the editor and CLI agree more often with a run. Scripts
-   relying on strict authored presence would see different results for
-   those files and would need a documented way to request the current
-   view.
+Use the Claudine host's run view by default for recognized Claudine prompts,
+and add `--composed` for completion-state validation. Because a non-eager
+`required` property is not required before a prompt runs, `md schema validate`
+must not fail on its initial absence for a Claudine prompt; it runs the shared
+completion analysis by default, matching DMLS. Passing `--composed` validates
+a document against its completion (end) state on disk, enforcing every
+`required` property as present and valid (such as verifying a completed
+inline-prompt document in CI or a script). Ordinary non-prompt Markdown, YAML
+data, and other registered hosts keep their existing validation paths, and
+`md compose` keeps its own rendering contract.
 
 ## Documentation and verification
 
 Update Claudine's README overview, composition topic, sequence and dry-run
 references, repo skill, and caller skill. Publish the caller skill using
 `just publish-skills` in `claudine/`. Update the affected Darkmatter CLI
-and DMLS validation docs with the settled command-line view. Explain input
+and DMLS validation docs with the default Claudine run view and the
+`--composed` completion-state flag on `md schema validate`. Explain input
 timing, the launch placeholder, diagnostics and handling examples, and
 where a container's contract applies. Correct comments in the shared launch
 validation paths that currently say only inline composition defers presence.
@@ -437,7 +418,12 @@ Add regression coverage at the shared analysis and its entry points.
 - Cover a later sequence task whose input arrives from an earlier step,
   a skipped task, a prompt failure provable before the first step, root
   body steps, and `proxy` and `prep` prompt targets. Check parity for
-  inline and referenced sequences after the container rule is settled.
+  inline and referenced sequences under the container input contract.
+- Verify `md schema validate` uses the Claudine run view by default for
+  recognized prompts (never failing on an absent non-eager `required`
+  property), preserves standard validation for ordinary non-prompt documents,
+  and enforces completion-state `required` presence when `--composed` is
+  passed.
 - Verify inline warnings for a name omitted from the prompt and a name that
   occurs only within a different token. Verify that an exact mention
   suppresses the warning and that a missing result still fails completion.
