@@ -1,15 +1,13 @@
 ---
 kind: fix
 created: 2026-12-04
-status: human-in-the-loop
+status: finalized-spec
 area: darkmatter
 owner: Ken Snyder <ken@ken.net>
-needs-rulings: true
-required-rulings:
-    - Decide when approval discovery may fetch remote Markdown behind a guard that is always false.
+needs-rulings: false
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-12-06"
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-06
 review-iterations: 0
 implemented: false
 related:
@@ -35,8 +33,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
-open-rulings:
-    - "Should approval discovery fetch remote Markdown (`::url`, or a remote `::file` child) behind a provably constant-false guard such as `when=\"false\"`? Option 1 (recommended): keep inspecting permitted remote children in every branch. Option 2: skip remote discovery only for a provably constant-false guard."
+open-rulings: []
 ---
 
 # Guarded inclusion targets
@@ -166,8 +163,9 @@ Approval discovery still checks every branch it can inspect, including the
 candidate copies of a collection body. It may evaluate target expressions,
 probe paths, and read available Markdown children under the request's
 permissions. Their commands still go through approval, even when a guard
-would omit the child from the rendered document. The remote fetch policy
-for this pass is an [open question](#open-questions).
+would omit the child from the rendered document. This includes permitted
+remote children, even under a constant-false guard; see [Remote children
+stay in approval discovery](#remote-children-stay-in-approval-discovery).
 
 When a guarded target yields no value or its local file lookup reports no
 match, discovery continues without a child or target warning for that site.
@@ -203,6 +201,45 @@ state available to those checks. They omit a known-false inclusion.
 Reference checks that cannot know a condition yet keep their current
 defer-or-report behavior. Neither graph creates an approval for a skipped
 target. See the [approval contract](darkmatter/docs/inline/preflight-checks.md#approval-vs-execution).
+
+### Remote children stay in approval discovery
+
+The author ruled on this on 2026-12-06. Approval discovery inspects a
+permitted remote Markdown child (`::url`, or a `::file` naming an
+`https://` address) in every branch, including one behind a provably
+constant-false guard. There is no remote-specific exception to the
+condition-blind approval rule.
+
+```md
+::url https://docs.example.test/notes.md when="false"
+```
+
+With `docs.example.test` allowed, discovery may request `notes.md`, and
+any command it contains goes through approval. Composition omits the
+inclusion and reports only the `condition/always-false` warning, which
+already tells the author the inclusion is dead.
+
+- Discovery keeps the request's captured network permissions. It never
+  contacts a denied host or one that still needs approval, and it never
+  reads a remote `::code` target's content before an active inclusion
+  needs it.
+- If discovery cannot obtain the remote bytes, it does not stop the run.
+  The consuming phase reports the failure when it reaches the inclusion,
+  with the existing typed network diagnostic or dry-run reason. A
+  constant-false inclusion therefore produces only its condition warning.
+  A fetched child's own discovery errors keep their current treatment.
+- Discovery and composition share the request's fetch runtime, so
+  composition can reuse a response discovery admitted.
+- The approval guide says that a false guard does not stop discovery
+  from requesting an allowed remote child or from adding its commands to
+  the approval prompt.
+
+Why: one approval rule for local and remote children and for every guard
+keeps discovery independent of condition evaluation. Skipping would
+require discovery to prove the guard stays false on the actual
+composition surface, after rewriting and interpolation, and to fall back
+to inspection wherever it cannot. The cost is limited to literal-false
+guards on hosts the user allowed, and the new warning already flags those.
 
 ### Preserve whole-expression target values inside quotes
 
@@ -280,7 +317,8 @@ warning and handles it by checking `err.code == 'condition/always-false'`.
    [directive guide](darkmatter/docs/transclusion/block-transclusion.md),
    the [expression guide](darkmatter/docs/topics/darkmatter-expressions.md),
    and the [approval guide](darkmatter/docs/inline/preflight-checks.md)
-   wherever they describe this behavior. Include the collection example in
+   wherever they describe this behavior. The approval guide also states the
+   remote-child rule above. Include the collection example in
    the [map](darkmatter/docs/inline/map.md) and
    [filter](darkmatter/docs/inline/filter.md) guidance where relevant.
    Refresh the Darkmatter README overview and the repo and caller skills,
@@ -315,8 +353,11 @@ warning and handles it by checking `err.code == 'condition/always-false'`.
   cases. Check the validation and graph surfaces, the dry-run preview, and
   the JSON warning and denial on `md compose`. Exercise one reached constant
   guard repeated in a collection and one behind a false outer guard to
-  verify warning counts. Use a loopback fixture for remote behavior once
-  the policy below is settled.
+  verify warning counts. Use a loopback fixture for remote behavior: under
+  `when="false"` with the host allowed, discovery requests the child once
+  and its command reaches approval; when that request fails, the run
+  completes with only the `condition/always-false` warning; a host that is
+  not allowed receives no request.
 
 Verify the live review prompt with the two dry runs in the next section.
 Behavior tests use fixtures so the internal prompt stays outside CI.
@@ -372,49 +413,3 @@ workaround for a missing or nullable target.
   or `condition/always-false` outside the inclusion guards defined above.
 - Frontmatter `prologue` and `epilogue`, lifecycle guards, `::file-links`,
   `::toc-linking`, hyperlinks, and images.
-
-## Open Questions
-
-### Should approval discovery fetch remote Markdown when the guard is always false?
-
-Consider `::url https://docs.example.test/notes.md when="false"` with the
-host explicitly allowed. Today the approval pass can fetch the document to
-inspect it for shell commands, and a failed fetch can stop the run. The
-same question applies to a remote Markdown child included with `::file`.
-Composition and reference analysis will omit the inclusion either way.
-The choice is whether the approval pass can still contact the host and
-require approval for the commands it finds.
-
-Both options keep the request's captured network permissions, never fetch
-from a denied or unapproved host, and leave a remote `::code` target's
-content unread until an active inclusion needs it. An approval-discovery
-failure to obtain remote bytes should be left for the consuming phase to
-report when the inclusion is reached, with the existing typed network
-diagnostic or dry-run reason. A successfully fetched child's own discovery
-errors keep their current treatment. Keep using the request's shared
-fetch runtime so approval and composition can reuse an admitted response.
-
-1. **Keep inspecting permitted remote children in every branch
-   (recommended).** An allowed `notes.md` can contribute commands to the
-   approval pass even under `when="false"`. If the request fails, the
-   constant-false inclusion still produces only the condition warning.
-   - **Pros.** Preserves the existing approval rule for local and remote
-     children and for guards whose inputs can change. Keeps approval
-     discovery independent of condition evaluation.
-   - **Cons.** A false guard can still cause a request to an allowed host,
-     take time, or bring commands from unused content into the approval
-     prompt. The author documentation needs to say so.
-2. **Skip remote discovery only for a provably constant-false guard.**
-   The example makes zero requests. A data-dependent guard such as
-   `when="show_notes"` still allows discovery to inspect an allowed remote
-   child.
-   - **Pros.** Avoids a network request and approval entries for remote
-     content that cannot be selected by that guard.
-   - **Cons.** Adds a remote-specific exception to the approval rule and
-     requires discovery to prove the authored guard stays false on the
-     actual composition surface. If rewriting or interpolation makes
-     that proof unavailable, discovery must still inspect the child.
-
-Keep the existing condition-blind approval rule unless the author chooses
-the remote exception. A guard whose value is false only for the inputs
-observed during discovery cannot justify skipping approval.
