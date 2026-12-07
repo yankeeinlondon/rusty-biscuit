@@ -73,6 +73,31 @@ flowchart LR
 
 Phases run in number order. Phase 6 depends on Phase 4 but not on Phase 5.
 
+### Refresh record
+
+This plan was written on 2026-12-04. Two fixes are implemented before it, in
+this order: `2026-12-05-event-templates-own-their-messages`, then
+`2026-12-04-dmls-hot-paths`.
+
+- **2026-12-06, for event-templates.** Refreshed while that fix was in its
+  Phase 4, against a tree holding its Phases 1–3. Of the DMLS files this plan
+  edits, that fix had changed only `overlay/mod.rs`, `overlay/analysis.rs`,
+  `workspace/documents.rs`, and `tests/common/mod.rs`, each by a small
+  addition; the router, inbox, slot, registry, context, watch, and
+  configuration code this plan's rules cite was untouched. Changes made:
+    - R3 states the implementation order instead of a possible overlap.
+    - R18 notes the `assert_claimed` helper that fix added to
+      `tests/common/mod.rs`.
+    - R22 says why an event-template document records no read.
+    - New R29a keeps a classified diagnostic's captured evidence with the
+      snapshot that produced it when analysis is reused, with a test in
+      Phase 5.
+    - Phase 3 "Migrate fixtures" collects the failing tests again, since that
+      fix added DMLS tests after the spec counted ten.
+- **Pending: after `2026-12-04-dmls-hot-paths`.** The last phase of that
+  fix's plan refreshes this one against the finished tree and adds a dated
+  entry here. Do not start Phase 1 before that entry exists.
+
 ## Phase 1: Foundations
 
 ### Necessary Rules
@@ -89,9 +114,13 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
 - **R2. Commands.** Iterate with `just test-slice '<filterset>'` from
   `darkmatter/`; finish each phase with `just test` and `just lint` there. Sniff
   work uses `just test` and `just lint` from `sniff/`. Never `cargo test`.
-- **R3. Part 1 overlap.** `2026-12-04-dmls-hot-paths` also touches DMLS overlay
-  files and work counters. This plan adds only its own counters and none for the
-  embedded user-event catalog, which the spec assigns to part 1.
+- **R3. Part 1 comes first.** `2026-12-04-dmls-hot-paths` is implemented
+  before this plan and has already changed DMLS overlay files
+  (`overlay/error_codes.rs`, `overlay/schema.rs`), `tests/l1/registered_error_codes.rs`,
+  and the Darkmatter library's work counters. Build on that code; do not
+  restore what it replaced. This plan adds only its own counters and none for
+  the embedded user-event catalog, which the spec assigns to part 1. The
+  refresh record above lists what that fix changed in this plan.
 - **R4. All platforms.** Compare watcher, buffer, and recorded paths through
   `SourceBuffers::key` (already used by `SlotSnapshots::invalidate_paths` and
   `YamlContracts::invalidate_paths`) and the router's existing path identity
@@ -205,6 +234,8 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   Any helper that used a request response as proof that a change had published
   (`latest*` and `settle*` helpers in `tests/l1/`) uses `barrier()` instead.
   Parse-count tests use `barrier()`, never `workspace/symbol`.
+  `tests/common/mod.rs` also holds `assert_claimed`, which checks a published
+  event against its producer's contract; leave it as it is.
 
 #### Affected documents
 
@@ -235,7 +266,11 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   presence and hash comparison against the open buffers. A failed `YamlContracts`
   entry stays stale on any path (`affected`'s existing conservative rule). A
   stale schema or standalone entry is removed and a per-URI input epoch is mixed
-  into its cache key, so every cache keyed on that key renews too.
+  into its cache key, so every cache keyed on that key renews too. An open
+  user-event template (`user-events/**/event.md`) adds no recorded read: its
+  findings come from `PreparedTemplate::parse` over its own buffer and from
+  data compiled into the server, so only R20 and a stale trigger registry
+  (R25) refresh it.
 - **R22 evidence (the memo the spike did not find).** `OverlayState::schema_for`
   stamps each `searched` location's presence **after** assembly
   (`yaml_document::present` over `observed.searched`). A closer file created
@@ -300,6 +335,22 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   `schema_assembly_ms`. Accepted trade-off (author ruling): without reliable
   watches an unreported external edit stays unseen until the next invalidating
   message.
+
+- **R29a. Event evidence stays with its snapshot.** A classified diagnostic
+  carries an `EventOccurrence` captured once for the snapshot that produced
+  it: `FrontmatterAnalysis::user_event` stores it in the overlay's analysis,
+  and `DocumentEvents::capture` stores it on the `OpenDocument` when the
+  document has no frontmatter overlay. Hover finds the occurrence, and through
+  it the source excerpt, with `DocumentContext::occurrence_for`. An entry is
+  therefore valid only for the `OpenDocument` and overlay it was built over.
+  R13's commit point already ensures this, because a `didChange` replaces the
+  `OpenDocument` and nothing reads the entry before `commit_edits` advances
+  the epoch; keep it true if a later change adds another reader. A hit
+  captures no new occurrence, keeps the observation time and prepared
+  message, and reads no file. Reused findings must never be shown with an
+  excerpt cut from a later text. Evidence: `overlay/analysis.rs`,
+  `workspace/documents.rs`, `providers/mod.rs`, and
+  `tests/l1/user_event_occurrences.rs`.
 
 #### Discovery inputs
 
@@ -518,7 +569,12 @@ Transport behavior changes here; publication timing does not.
 - [ ] Migrate fixtures
     - Depends on Wave 1. Apply R18. The spec records ten tests failing under
       coalescing (in `yaml_document_session`, `schema_slots_editor`, and
-      `workspace_file_list` among others); each moves its publication proof to
+      `workspace_file_list` among others). That count predates the DMLS tests
+      added by event-templates (`user_event_templates`, `document_user_events`,
+      `user_event_occurrences`) and by `2026-12-04-dmls-hot-paths`
+      (`registered_error_codes`). Collect the actual list with one
+      `just test --no-fail-fast` run after Wave 1 and treat ten as a minimum.
+      Each failing test moves its publication proof to
       `barrier()` or a direct publication or worker-event wait. Do not add sleeps
       and do not weaken assertions.
 - [ ] Ordering tests
@@ -645,6 +701,13 @@ Independent of one another.
     - Registry worker installed but its completion not yet processed (registry
       gate and observer): the next request does not serve the old entry.
     - Close and reopen gives a fresh entry; `executeCommand` invalidates.
+    - Evidence follows the snapshot (R29a): hover twice on a classified
+      diagnostic whose template places an excerpt, after a barrier. Both
+      answers show the same excerpt and observation time, with zero
+      `overlay_builds` and `provider_diagnostic_runs`. Then hold
+      `change, hover` together with an edit that alters the excerpted line:
+      the hover shows the new text. The existing
+      `tests/l1/user_event_occurrences.rs` cases pass unchanged.
     - Update `router/logging_tests.rs`: build the fresh-analysis line by holding
       `change, hover` together (hover carries `index_ms`, `overlay_build_ms`,
       `schema_assembly_ms`); a later hover carries neither overlay nor schema
