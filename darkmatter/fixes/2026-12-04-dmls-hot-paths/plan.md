@@ -1,6 +1,6 @@
 ---
 kind: plan
-total-phases: 5
+total-phases: 6
 created: 2026-12-04
 status: planned
 phase: 1
@@ -23,9 +23,12 @@ Successful completion means:
 - Clean Markdown and valid Claudine failure handlers open, edit, and complete
   typed `err.detail` fields with zero full-template preparations, measured
   from before their first open in fresh nextest test processes.
-- Embedded detail declarations share schemas only when their entire parsed,
-  order-preserving declarations match. Embedded full preparation additionally
-  shares the facts schema and shape lazily. Caller-supplied template sources
+- Each embedded template's detail declaration is prepared once per process
+  and reused by detail-only lookups and by full preparation of that template;
+  its facts schema and shape are prepared lazily on first full use. Schemas
+  are shared *between* templates only when the Phase 1 census finds enough
+  identical declarations (Rule 4), and then only when their entire parsed,
+  order-preserving declarations match. Caller-supplied template sources
   remain independent of the process-wide embedded storage.
 - Built-in inventories are borrowed, stable maps, and DMLS reuses one
   `Arc<KnownCodes>` per built-in host without sequence-state overrides.
@@ -45,26 +48,56 @@ Successful completion means:
   documentation and repo/caller skills describe the resulting APIs. A short
   release-build Linux measurement report includes every requested metric and
   its comparison with the specification's local targets.
+- The plan of `2026-12-04-dmls-perf-part2`, which is implemented next, is
+  refreshed against the finished tree (Phase 6).
 
 Implement every phase without an intermediate human gate. Checkpoints are
 automated correctness checks; a failed check is repaired before dependent work
 continues. Finish as implementation complete, ready for review. Keep the spec
 in its active directory and leave its historical decisions intact.
 
+### Refreshed on 2026-12-06 for event-templates
+
+This plan was written before `2026-12-05-event-templates-own-their-messages`
+and now runs after it. It was refreshed while that fix was in its Phase 4,
+against a tree holding its Phases 1–3. Every symbol this plan cites was
+checked in that tree and still exists. What the refresh changed:
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| `$schema.detail` is specific to each event; 130 of 156 declarations were distinct | Sharing between templates is decided by a census (Rule 4, task 1.3); per-template caching is unconditional |
+| `PreparedTemplate` gained `detail-usage`, title slots, a compiled directive program, and an instance salt | These stay template-local (Rule 5) |
+| `detail-usage` is an admitted top-level template field, checked by `schema::detail_usage` and `usage::account` | It stays in full preparation and outside the detail reader (Rule 6, robustness matrix) |
+| Detail field names changed for most codes, and that fix's last phase regenerates the inventory, gallery, and lifecycle artifacts | The regenerated files are this plan's baseline (Rule 7) |
+| The `agent` family was not yet migrated, so `native_line` may be renamed or removed | The cold editor test takes its field from the final declaration (Rule 16) |
+| DMLS diagnoses an open `user-events/**/event.md` with `PreparedTemplate::parse` over the buffer | Cold scenarios open no template document (Rule 16) |
+
+Three facts were not final at refresh time. Task 1.3 checks each before any
+code changes: that fix is complete, the declaration census, and the field
+used by the cold editor test.
+
 ## Phase 1: Establish contracts and capture baselines
 
 ### Necessary Rules
 
-1. **Use the current worktree as the implementation baseline.** The inspected
-   tree has HEAD `fe83af2ca4bfdb2392218b24cf7452c89f2e37ec` and substantial
-   existing changes. Preserve those changes and work in this branch. The
-   prototype was built from `a27d291b2`; its runtime switches, leaked statics,
-   and `spike_*` APIs are evidence only. Evidence: `spikes/README.md` and
-   `sniff repo state`. No commits, branch creation, or worktree creation belong
-   to this plan.
+1. **Start from the tree that holds the finished event-templates work.** This
+   plan runs after `2026-12-05-event-templates-own-their-messages`. Task 1.3
+   confirms that fix's `implementation.md` records its final phase closed and
+   that `darkmatter/lib/src/user_events/catalog.rs` no longer defines the
+   temporary `LEGACY_DETAIL_USAGE` list. If either check fails, stop and
+   report it; do not build on a half-migrated catalog. Preserve every
+   existing change in the worktree and work in this branch. The prototype was
+   built from `a27d291b2`, before that fix. Its runtime switches, leaked
+   statics, and `spike_*` APIs are evidence only, and so are its counts: 153
+   templates, 14 distinct detail declarations, and one 64-field block shared
+   by most templates. Never assert a template count; read it from
+   `embedded_sources()`. Evidence: `spikes/README.md`, `sniff repo state`,
+   and the refresh table above. No commits, branch creation, or worktree
+   creation belong to this plan.
 
 2. **Do not schedule a spike.** S1 already establishes detail-only preparation
-   and schema sharing, S2 settles pulldown-cmark, and S4 measures analysis
+   (its schema-sharing result is superseded by Rule 4's census), S2 settles
+   pulldown-cmark, and S4 measures analysis
    rebuilding at 1–2 ms. Drop the analysis-cache follow-up measurement and
    whole-analysis caching. The final Linux sample is validation of the finished
    implementation, not another parser or architecture selection experiment.
@@ -89,38 +122,63 @@ in its active directory and leave its historical decisions intact.
    and `inspection.rs::EventTypeCatalog::insert`, whose schema references
    already require `'static`.
 
-4. **Share declarations through bounded embedded-only storage.** Put the
-   common declaration reader and `SharedTemplateSchemas` in a new
-   `darkmatter/lib/src/user_events/template/declaration.rs`. Each shared entry
-   owns the complete parsed detail `Value`, ordered non-`$` field names,
-   prepared detail schema, and a lazy facts-preparation cell. Use per-template
-   `OnceLock<Result<EmbeddedDetail, TemplateError>>` slots and an embedded-only
-   mutex-protected interner of `Arc<SharedTemplateSchemas>`, bounded by
-   `embedded_sources().len()`. Intern using compact
-   `serde_json::to_string` of the complete detail declaration, without key
-   sorting or hashing; all nested order, values, types, and constraints enter
-   the key. Detail compilation may run under this interner lock because the
-   detail reader does not call the catalog; release that lock before preparing
-   facts or messages. Evidence: `darkmatter/lib/Cargo.toml` enables
-   `serde_json/preserve_order`; `template/schema.rs::{check_detail, compile}`
-   prepare concrete detail declarations without example/cause processing.
+4. **Cache each embedded declaration once; share between templates only if
+   the census justifies it.** Put the common declaration reader in a new
+   `darkmatter/lib/src/user_events/template/declaration.rs`. Each embedded
+   template has one `OnceLock<Result<EmbeddedDetail, TemplateError>>` slot,
+   bounded by `embedded_sources().len()`. An entry owns the complete parsed
+   detail `Value`, ordered non-`$` field names, the prepared detail schema,
+   and a lazy facts-preparation cell. A detail-only lookup and full
+   preparation of that template read the same entry, so its detail schema is
+   compiled once per process.
 
-5. **Keep full preparation lazy and source-specific.** A shared entry's
+   Event-templates made `$schema.detail` specific to each event, so S1's
+   premise no longer holds. At refresh time 130 of 156 declarations were
+   distinct, and 20 of the 26 repeats were templates still awaiting
+   migration. Task 1.3 counts, over `embedded_sources()`, the templates whose
+   complete detail declaration equals another template's. Compare the compact
+   `serde_json::to_string` of each declaration, without key sorting or
+   hashing, so all nested order, values, types, and constraints are compared.
+
+   - **Fewer than one third of the templates repeat a declaration (the
+     expected result).** Build no interner and no `SharedTemplateSchemas`.
+     Record in `./implementation.md`, as a departure from the spec, that
+     sharing between templates was not built, with the census figures. The
+     spec's 610 ms to 96 ms figure for full-catalog preparation depended on
+     that sharing and is not a target.
+   - **One third or more repeat.** Also intern entries as
+     `Arc<SharedTemplateSchemas>` in an embedded-only, mutex-protected map
+     keyed by that compact string. Detail compilation may run under the
+     interner lock because the detail reader does not call the catalog;
+     release the lock before preparing facts or messages.
+
+   Evidence: `darkmatter/lib/Cargo.toml` enables `serde_json/preserve_order`;
+   `template/schema.rs::{check_detail, compile}` prepare concrete detail
+   declarations without example or cause processing; the census of
+   `darkmatter/user-events/**/event.md` taken on 2026-12-06.
+
+5. **Keep full preparation lazy and source-specific.** An entry's
    `OnceLock<Result<Arc<PreparedFacts>, TemplateError>>` holds the facts schema
-   and facts shape. `PreparedTemplate` holds shared schema handles while its
-   existing public schema accessors continue returning references. Each
-   template retains its own prefix, severity, example, expressions, render
-   tree, and source locations. A private embedded construction path supplies
-   the shared entry to `embedded_template_at`; `embedded_catalog` uses the
+   and facts shape. `PreparedTemplate` holds handles to its entry's schemas
+   while its existing public accessors (`detail_schema`, `detail_declaration`,
+   `facts_schema`, `facts_shape`, `expression_root`) continue returning the
+   same values. Each template retains its own prefix, severity, example,
+   `detail-usage` map, title slots, compiled directive program, instance salt,
+   and source locations. A private embedded construction path supplies
+   the entry to `embedded_template_at`; `embedded_catalog` uses the
    same cached embedded templates and the catalog's existing cross-template
    checks. Preserve `PreparedCatalog::templates()` as a slice of
    `PreparedTemplate`, cloning shared handles when assembling that slice.
    `PreparedCatalog::parse`, `PreparedTemplate::parse`, and
    `PreparedTemplate::parse_declaration` continue parsing supplied text into
-   private entries and never insert into the embedded interner. Evidence:
-   `catalog.rs::{embedded_catalog, embedded_template_at, PreparedCatalog::parse}`
-   and `template/mod.rs::PreparedTemplate` currently separate template-local
-   content from the three costly schema fields.
+   private entries and never read or write the embedded storage. DMLS calls
+   the last two with an editor buffer when a `user-events/**/event.md` is
+   open, for diagnostics and completion; that path stays as it is. Evidence:
+   `catalog.rs::{embedded_catalog, embedded_template_at, PreparedCatalog::parse}`,
+   `dmls/src/diagnostics/frontmatter.rs::user_event_template_diagnostics`,
+   `dmls/src/providers/frontmatter/event_template.rs::completion`, and
+   `template/mod.rs::PreparedTemplate`, which keeps the declaration value and
+   its three prepared schema fields apart from template-local content.
 
 6. **Use one detail reader and preserve all validation.** Extract the current
    `$schema`/`detail` envelope checks from `declaration_unlocated`; run
@@ -131,8 +189,15 @@ in its active directory and leave its historical decisions intact.
    its `example.cause.detail` path and optional-null checks. It must never call
    `embedded_catalog` or `embedded_template_at`. Continue checking template
    headers, inheritance, deepest example selection, every expression, immediate
-   causes, and rendered examples in the full pipeline and verifier. Evidence:
-   `template/schema.rs::{locate, validate_embedded_cause_detail}` and
+   causes, and rendered examples in the full pipeline and verifier.
+   `detail-usage` is a top-level template field, outside `$schema`. Its shape
+   check (`schema::detail_usage`) and its accounting (`usage::account`, which
+   reads `ACTIVE_CLASSIFICATIONS`, the embedded prefixes, and
+   `producer_contracts::supported_paths`) stay in full preparation and never
+   run for a detail-only lookup. Neither calls the catalog. Evidence:
+   `template/schema.rs::{locate, validate_embedded_cause_detail}`, the latter
+   of which re-reads and recompiles the cause template's declaration on every
+   call today; `template/mod.rs::parse_unlocated`; and
    `PreparedCatalog::{parse, verify}`. This dependency direction prevents
    reentrant initialization of the full catalog.
 
@@ -149,8 +214,11 @@ in its active directory and leave its historical decisions intact.
    map. Existing tests using `.keys()` or `.len()` need no ownership changes.
    Keep `errors::inventory` using the full catalog for template-derived
    severity; that explicit reporting command is an allowed full-catalog
-   consumer. Evidence: the complete `builtin_error_codes` caller search and
-   the three production call sites above.
+   consumer. The field names each code publishes changed with event-templates,
+   whose final phase regenerated the inventory and lifecycle artifacts. Those
+   regenerated files are this plan's baseline: borrowing must leave them
+   byte-identical. Evidence: the complete `builtin_error_codes` caller search,
+   repeated on 2026-12-06, and the three production call sites above.
 
 8. **Cache only the built-in DMLS base tables.** Give `KnownCodes` separate
    `OnceLock<Arc<KnownCodes>>` cells for `md` and `claudine`. `builtin` and
@@ -162,6 +230,10 @@ in its active directory and leave its historical decisions intact.
    `embedded_detail`. Preserve `KnownCodes::open`, external published metadata,
    legacy list-field precedence, classification guards, and independent error
    and cause proofs. Leave `EventTypeCatalog`'s ownership API unchanged.
+   `from_metadata` asks `template_detail` for every published code of a
+   built-in host, so building a base table prepares the detail declaration of
+   every template that host selects, once per process. That cost is accepted;
+   do not add a second laziness layer inside `KnownCodes`.
    Evidence: `error_codes.rs::{from_metadata, template_detail, open}` and
    `event_views.rs::LifecycleHost::{md, of_with_states}`.
 
@@ -257,7 +329,10 @@ in its active directory and leave its historical decisions intact.
     counter facility and its `ALL` list. Increment at the shared full
     declaration-construction entry, actual detail preparation, actual facts
     preparation, and HTML parser construction respectively. Cache hits must
-    increment none of the preparation counters. Keep production builds free
+    increment none of the preparation counters. The full-preparation counter
+    also moves when DMLS parses an open template buffer, which is correct and
+    is why the cold scenarios of Rule 16 open no template document. Keep
+    production builds free
     of these counters through `note_work!`. Evidence:
     `darkmatter/lib/src/work_counters.rs`, `template/mod.rs::declaration_unlocated`,
     and DMLS's existing `darkmatter/work-counters` dev-dependency. No production
@@ -270,7 +345,13 @@ in its active directory and leave its historical decisions intact.
     setup, performs no full-catalog warmup, waits for versioned diagnostics,
     flushes the server, and asserts its work delta after shutdown. The fixture
     copies the committed lifecycle artifact rather than generating a full
-    catalog. Use separate unit tests for `Arc::ptr_eq` base-table identity and
+    catalog. Neither cold scenario opens a `user-events/**/event.md`. The
+    Claudine scenario guards on `err.code == 'agent/exited'` and reads one
+    typed detail field of that code. The spec's example field is
+    `native_line`, but the `agent` family had not been migrated when this plan
+    was refreshed. Task 1.3 fixes the field: `native_line` if the final
+    `agent/exited` template still declares it, otherwise that template's first
+    declared scalar field. Use separate unit tests for `Arc::ptr_eq` base-table identity and
     state-view isolation. No added L2/L3/browser test or focused window is
     necessary. Evidence: `registered_error_codes.rs::Session`,
     `claudine_schema_discovery.rs::Fixture::install`,
@@ -283,7 +364,9 @@ in its active directory and leave its historical decisions intact.
     detail schema to `embedded_detail`. Also compare facts schemas and facts
     shapes for every embedded template. Preserve full verifier/gallery tests
     and published-event range/payload tests. Use pointer equality and work
-    deltas to prove sharing, not just equal schema values. Evidence:
+    deltas to prove reuse, not just equal schema values: one template's
+    detail-only and full paths always return the same schema address, and two
+    templates share an address only if Rule 4 built the interner. Evidence:
     `lib/tests/l1/{user_event_catalog, user_event_gallery}.rs` and
     `dmls/tests/l1/user_event_occurrences.rs` already provide these boundaries.
 
@@ -333,7 +416,10 @@ in its active directory and leave its historical decisions intact.
     timing misses remain explicit results, without adding a timed CI gate or
     expanding this fix's architecture. Deterministic work bounds, correctness,
     and required repository checks remain mandatory. The historical file
-    count and shared-host wall times are context, not assertions. Evidence:
+    count and shared-host wall times are context, not assertions. The spec set
+    the first-diagnostics and memory targets with schemas shared between
+    templates; where Rule 4 builds no interner, say so beside those two rows.
+    Evidence:
     the spec calls these a “local check” and explicitly excludes timed CI
     benchmarks.
 
@@ -347,6 +433,9 @@ in its active directory and leave its historical decisions intact.
     inspected Darkmatter overview already links the user-event guide, and
     Claudine's overview already promises the preserved classified reports.
     The new API and performance architecture belong in the topic pages.
+    Event-templates rewrote the user-event guide and edited both repo skill
+    references; re-read each in its final state and add to it, without
+    restoring text that fix removed.
     No dependency, schema source, generated registration artifact, or inventory
     format change is part of this fix. Evidence: the spec's documentation
     list, the caller library skill's existing user-event transclusion, and
@@ -377,6 +466,12 @@ classification, field path, and source offset rather than message text alone.
   Defaults inserted by `normalize_example` remain unchanged; no new absent or
   null fallback is introduced. Retain the existing list-element validation
   tests for example facts; do not multiply them across templates.
+  `detail-usage` is an admitted header field that the factored reader does not
+  touch. Its matrix already exists
+  (`detail_usage_entries_are_checked_against_reads_declarations_and_producers`
+  and `detail_usage_metadata_matrix_fails_whole_and_keeps_absent_distinct`);
+  keep both passing unchanged and add one control proving a detail-only lookup
+  succeeds for a template whose `detail-usage` is present.
 - **One YAML loader:** extend
   `yaml_duplicate_trailing_and_unclosed_documents_are_rejected` to assert
   locations for duplicate top-level and nested keys, invalid/trailing YAML,
@@ -402,8 +497,10 @@ classification, field path, and source offset rather than message text alone.
 
 ### Wave 1
 
-The following tasks may run concurrently. Assign disjoint files; the coordinator
-owns shared test-root registration and runs validation once after the wave.
+Task 1.3 runs first, because a failed starting-state check stops the plan.
+Tasks 1.1 and 1.2 may then run concurrently. Assign disjoint files; the
+coordinator owns shared test-root registration and runs validation once after
+the wave.
 
 - [ ] **1.1 Reference baselines**
   - Extend `darkmatter/lib/tests/l1/reference_html_discovery.rs` with a compact
@@ -437,6 +534,24 @@ owns shared test-root registration and runs validation once after the wave.
     for CLI template admission coverage; retain its `CliProcessFixture`,
     shipped trigger, repository initialization, and existing test module.
 
+- [ ] **1.3 Starting-state checks**
+  - Confirm `2026-12-05-event-templates-own-their-messages` is complete, as
+    Rule 1 describes, and that `just user-event-catalog --check` passes from
+    `darkmatter/` before any edit. Stop and report if not.
+  - Take the declaration census of Rule 4 with a throwaway test or script over
+    `embedded_sources()`. Record the template count, the number of distinct
+    declarations, the sizes of the repeating groups, and which branch of
+    Rule 4 applies. Do not keep the census as a test: the counts are expected
+    to move as templates are added.
+  - Read the final `darkmatter/user-events/agent/exited/event.md` and record
+    the detail field the cold editor test reads (Rule 16).
+  - Search `darkmatter/lib/src`, `darkmatter/dmls/src`, and `claudine/` for
+    `embedded_catalog(` and `builtin_error_codes(`. Rules 7 and 8 name three
+    production callers of the second and two hot-path callers of the first;
+    record any caller event-templates added after this refresh and treat it
+    under the same rules.
+  - Write all four results at the top of `./implementation.md`.
+
 Checkpoint: run focused `just test-slice` selections for the new baselines,
 counter controls, and existing catalog/template tests. All expectations must
 pass on the original behavior before Phase 2 begins. Keep these fixtures fixed
@@ -453,22 +568,26 @@ central counter registry concurrently; its kinds were established in Phase 1.
 
 - [ ] **2.1 Shared declarations**
   - Implement Rules 3–6 in `catalog.rs`, `template/mod.rs`, the new
-    `template/declaration.rs`, and `template/schema.rs`. Separate the detail
+    `template/declaration.rs`, and `template/schema.rs`, on the branch of
+    Rule 4 that task 1.3 recorded. Separate the detail
     reader from header/example/message preparation and make embedded full
-    preparation reuse the lazy shared facts bundle.
+    preparation reuse its entry's lazy facts bundle. Leave
+    `template/{usage, directives, expressions, completion}.rs` and
+    `producer_contracts.rs` unchanged.
   - Keep a common catalog admission/verification pipeline with separate
     uncached-source and embedded-template construction entry points. Preserve
-    partial-catalog refusal, parent checks, and cause validation; keep all
-    embedded-only interning inaccessible from caller-source parse entry points.
+    partial-catalog refusal, parent checks, and cause validation; keep the
+    embedded-only storage inaccessible from caller-source parse entry points.
   - Extend catalog tests to compare all active selections and all embedded
     detail/facts schemas and shapes against direct-source preparation. Prove
-    matching declarations share schema addresses, differing nested types or
-    constraints do not alias, and mapping-order differences do not alias.
-    Preserve ordered field names with `$` metadata excluded. Use an internal
-    local interner fixture for differing declarations without exposing a new
-    public caching API.
+    one template's detail-only and full paths return the same schema address.
+    Preserve ordered field names with `$` metadata excluded. Only where
+    Rule 4 built the interner: prove matching declarations share schema
+    addresses, differing nested types or constraints do not alias, and
+    mapping-order differences do not alias, using an internal local interner
+    fixture without exposing a new public caching API.
   - Prove a detail lookup performs zero full/facts preparations, a repeated
-    lookup performs no new detail work, and first full use of one shared
+    lookup performs no new detail work, and first full use of one
     declaration prepares its facts once. Add concurrent-reader coverage for
     stable identity and complete initialization. Execute the scoped YAML
     robustness checks, plus the existing inheritance, cause, and message tests.
@@ -570,12 +689,13 @@ and caller-skill publication after their edits are integrated.
   - Add separate fresh-process L1 tests in
     `dmls/tests/l1/registered_error_codes.rs` for a clean Markdown document and
     a valid installed-Claudine document using
-    `when: "err.code == 'agent/exited'"` and `err.detail.native_line`.
+    `when: "err.code == 'agent/exited'"` and the detail field task 1.3
+    recorded (written `err.detail.<field>` below).
     Take counter snapshots before constructing fixtures or initializing the
     server, not after host selection has warmed a cache.
   - Open, edit, close/reopen, and request completion in each scenario. Require
     zero full-template and facts preparations throughout; the Claudine
-    completion must include `err.detail.native_line`, and its valid read must
+    completion must include `err.detail.<field>`, and its valid read must
     produce no diagnostic. Assert versioned publication completion before
     reading counters; consume the latest buffered publication correctly.
   - Retain the existing negative member/code, partial guard, nested detail,
@@ -632,7 +752,8 @@ performance sampling begins after those workloads have stopped.
     skill before diagnosing platform-only failures or claiming an environment
     cannot be tested. All new tests remain portable L1.
   - Confirm the user-event inventory, lifecycle registration artifacts,
-    gallery, CLI report goldens, and index format/version are unchanged.
+    gallery, CLI report goldens, and index format/version are unchanged from
+    the files event-templates left.
     Record actual commands, results, work counts, and remaining failures in
     `./implementation.md`. A failing deterministic contract is unfinished
     implementation work, not a deferred ruling.
@@ -672,9 +793,68 @@ performance sampling begins after those workloads have stopped.
     spans rather than only target URLs.
   - Finish `./implementation.md` with phase/check results, the local target
     table including misses, the tiny-fixture substitution, API ownership
-    changes, and any concrete spec departures. Check off completed tasks in
+    changes, and any concrete spec departures, including the Rule 4 outcome.
+    Check off completed tasks in
     this plan. Leave historical specs unchanged and do not move lifecycle
     directories or run `just complete`.
-  - Report implementation complete, ready for review only after required
-    correctness checks pass. Keep timing observations explicit and do not
-    add an approval step before completing dependent work.
+  - Keep timing observations explicit and do not add an approval step before
+    Phase 6.
+
+## Phase 6: Refresh the plan for `2026-12-04-dmls-perf-part2`
+
+`2026-12-04-dmls-perf-part2` is implemented next, in this branch. Its plan was
+written before this fix and before event-templates, and refreshed once on
+2026-12-06 for event-templates only. This phase brings it up to date with the
+tree this fix leaves. It edits one file,
+`darkmatter/fixes/2026-12-04-dmls-perf-part2/plan.md`, and changes no code,
+test, or spec.
+
+The tasks run sequentially.
+
+- [ ] **6.1 Compare the plan with the finished tree**
+  - Read that plan in full and its spec's requirements. For every file,
+    symbol, test name, and count it cites as evidence, check the finished
+    tree and note each one that moved, was renamed, or no longer holds. Use
+    symbol names; that plan already says line numbers move.
+  - Pay particular attention to what this fix changed:
+    - `darkmatter/dmls/src/overlay/error_codes.rs`: built-in `KnownCodes`
+      tables are now process-wide `Arc`s. Check that plan's install stamp and
+      analysis reuse (its R28) and its host presentation views (its R38)
+      against a table that is never rebuilt, and say which of them, if any,
+      may hold the shared table.
+    - `darkmatter/dmls/src/overlay/schema.rs`: the scoped
+      `with_def_at_path` callback replaced the owned lookup. Check any step of
+      that plan that reads or caches a leaf definition.
+    - Work counters: this fix added `Work` kinds in
+      `darkmatter/lib/src/work_counters.rs`, and that plan adds fields to
+      `dmls::work_counters::WorkCounts` (its R7). Confirm the names do not
+      collide and that its `each_helper_counts_its_own_work` change still
+      lists every field.
+    - `darkmatter/dmls/tests/l1/registered_error_codes.rs` and
+      `tests/common/mod.rs`: the cold-open tests of task 4.1 wait for
+      versioned diagnostics. That plan replaces request-as-proof waits with a
+      barrier (its R18) and defers a host's presentation to a later job (its
+      R35–R39). Add these tests to its fixture migration, and add a
+      requirement that they keep asserting zero full-template preparations
+      once the presentation job runs.
+    - `.claude/skills/darkmatter/dmls.md` and `darkmatter/docs/lsp/`: both
+      fixes edit them. Point that plan's documentation tasks at the text this
+      fix left.
+  - Check its "Part 1 overlap" rule (R3) and its refresh note against what
+    this fix actually built, including the Rule 4 outcome.
+
+- [ ] **6.2 Update the plan**
+  - Edit only rules, tasks, and evidence that the comparison shows are wrong
+    or incomplete. Keep its rule numbers stable; add a lettered rule (for
+    example `R28a`) where a new one is needed. Do not reorder its phases,
+    change its Definition of Done, or reopen an author ruling. A conflict
+    with a ruling is reported, not resolved.
+  - Add a dated entry to its refresh note listing each change and the reason,
+    as this plan's own refresh table does.
+  - Leave its frontmatter `status` and `phase` as they are. Do not commit.
+
+- [ ] **6.3 Completion record**
+  - Record in `./implementation.md` what was changed in that plan, and
+    anything found that needs the author's decision before it starts.
+  - Check off this phase and report implementation complete, ready for
+    review, only after the required correctness checks of Phase 5 pass.
