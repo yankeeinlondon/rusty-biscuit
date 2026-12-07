@@ -8,7 +8,7 @@ $schema:
     last-review: file -> the newest `review-N.md` beside the spec
 yolo: true
 agent: codex
-model: gpt-6.2-sol
+model: gpt-6.1-sol
 dir: "{{ dirname(spec) }}"
 last-review: "{{ file_exists(dir + '/review-1.md') ? find_last_index(dir + '/review-1.md') : null }}"
 initialize:

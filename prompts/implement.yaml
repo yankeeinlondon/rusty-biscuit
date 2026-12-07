@@ -30,7 +30,7 @@ $schema:
 implement-agent: claude
 implement-model: opus
 review-agent: codex
-review-model: gpt-6.2-sol
+review-model: gpt-6.1-sol
 
 # The spec's `implemented` and `ready` change while this runs, and a property
 # derived from them is not what a task's `when:` reads, so each guard reads

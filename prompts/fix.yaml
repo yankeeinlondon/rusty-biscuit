@@ -36,7 +36,7 @@ ready: "{{ frontmatter(spec, 'ready') ? true : false }}"
 implement-agent: claude
 implement-model: opus
 review-agent: codex
-review-model: gpt-6.2-sol
+review-model: gpt-6.1-sol
 
 # `implemented` and `ready` are `isolated` so that they stay here:
 # `implement-suggestions.md` derives its own `ready`. Both hold the
