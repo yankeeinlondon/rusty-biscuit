@@ -1,14 +1,18 @@
 ---
 kind: fix
 created: 2026-12-07
-status: draft-spec
+status: finalized-spec
 area: claudine
 owner: Ken Snyder <ken@ken.net>
 packages:
     - claudine
     - claudine-cli
+    - darkmatter
+    - darkmatter-lsp
 needs-rulings: false
-reviewed: false
+reviewed: true
+reviewed-by: "codex/gpt-6.2-sol"
+reviewed-on: "2026-12-07"
 review-iterations: 0
 implemented: false
 $schema:
@@ -37,47 +41,48 @@ $schema:
 
 ## The rule
 
-Two different things can ask for permission during a Claudine run, and YOLO
-answers only one of them.
+An agent provider can ask for permission to use a tool during its session.
+YOLO requests the provider's own permission bypass, where the provider and
+session mode support it. Claudine separately approves the shell commands it
+runs for a document, including sequence `shell:` tasks, `::shell` and
+`::shell-block` directives, `$( … )` values, lifecycle `shell` actions, and
+shell-valued lifecycle `set` actions.
 
-- **The agent** asks its provider for permission to use a tool. YOLO turns on
-  the provider's own permission bypass, so the agent is not stopped.
-- **The document** contains shell commands that Claudine itself runs:
-  `::shell`, `$( … )`, and lifecycle `shell` actions. Claudine finds every
-  one of them before anything runs. A command the caller's allow rules do
-  not cover is shown to the caller, one at a time, to approve or deny. For
-  a sequence this happens once, before the first task, so that no approval
-  can be missing hours into the run.
+The author ruled on 2026-12-07 that YOLO never grants Claudine shell approval
+and that `--yolo` (including `-y`), `CLAUDINE_YOLO=true`, and
+`yolo: true` in frontmatter all request the same provider behavior.
 
-The author's rulings, given on 2026-12-07:
+| Setting | Requests provider permission bypass | Grants Claudine shell approval |
+| --- | --- | --- |
+| `--yolo` or `-y` | Yes, for the invocation's provider launches | No |
+| `CLAUDINE_YOLO=true` | Yes, for the invocation's provider launches | No |
+| `yolo: true` | Yes, for a launch from that document | No |
 
-1. YOLO never approves a shell command. It is not an answer to the second
-   question in any form.
-2. `--yolo`, `CLAUDINE_YOLO`, and `yolo: true` in a document's frontmatter
-   mean the same thing.
+An enabled flag or environment setting still requests bypass when the active
+prompt document has `yolo: false`. An absent, null, or false document value
+leaves the invocation setting in effect. The schema's `isolated` constraint
+limits each frontmatter setting to its declaring document. For example, a
+`prompt:` task uses the referenced prompt's own launch setting. A shell-only
+sequence has no provider to launch. Keep the provider's existing support
+checks and continue to report whether the provider actually received the
+bypass.
 
 ## The defect
 
-Today `--yolo` and `CLAUDINE_YOLO` answer both questions, and frontmatter
-`yolo: true` answers only the first.
-
-| Form | Provider permission bypass | Approves the document's shell commands |
-| --- | --- | --- |
-| `--yolo`, `-y` | yes | **yes, every command not on the built-in blacklist** |
-| `CLAUDINE_YOLO` | yes | **yes, the same** |
-| `yolo: true` in frontmatter | yes | no |
-
-So a document author who writes `yolo: true` and a caller who passes `--yolo`
-get different runs, and a caller who passes `--yolo` to let an agent work
-unattended has also, without being asked, approved every shell command the
-document and every document it calls contain.
+Currently the flag and its environment equivalent also supply an automatic
+answer to Claudine's own shell prompt. Frontmatter `yolo: true` supplies no
+such answer. A caller who adds `--yolo` to let an agent work unattended
+therefore also grants one-time shell approvals for commands that would
+otherwise need the caller's consent.
 
 ### Reproduction
 
 [The sequence](./reproduction/sequence.yaml) sets `yolo: true` and has one
-task, `git --version`. This repository's own rules allow every `git`
-command, so copy the file to a scratch directory outside the repository,
-where no rule covers it, and run it there with no terminal attached:
+shell task, `git --version`. Copy it into a scratch directory outside any
+repository and run it with isolated user configuration and no saved shell
+rules. The repository containing this spec already allows Git commands.
+Use a nonterminal stdin and clear any inherited `CLAUDINE_YOLO` before
+running the first two commands. This example uses a POSIX shell.
 
 ```sh
 claudine sequence sequence.yaml </dev/null                      # exit 1
@@ -85,142 +90,181 @@ claudine sequence sequence.yaml --yolo </dev/null               # exit 0, prints
 CLAUDINE_YOLO=true claudine sequence sequence.yaml </dev/null   # exit 0, prints the version
 ```
 
-Observed on the `claudine` binary installed on 2026-12-05. The first run is
-refused before the task starts:
-
-```text
-pre-flight shell approval failed: Shell command 'git --version' … requires
-approval but no approval handler is available.
-```
-
-The second and third run the command without asking. After the fix all three
-are refused the same way, and all three run once the command is allowed.
+These were the observed outcomes on the binary installed on 2026-12-05.
+In the first run Claudine reported that `git --version` required approval
+and that no approval handler was available. The other two ran the command
+without asking. After the fix, all three fail before the task starts. With
+`exact git --version` in the user's `permissions.shell-commands`, all three
+succeed. The reproduction isolates the shell decision. A prompt that
+launches a provider is needed to verify the provider behavior.
 
 ### Cause
 
-`apply_composition_shell_overrides` in
-`claudine/cli/src/commands/wrap/harness_orch/shell_options.rs` receives the
-command-line YOLO flag and, when it is set, replaces the approval handler
-with `YoloApprovalHandler`, which approves whatever it is asked about. The
-frontmatter `yolo` never reaches that function, which is why the two forms
-differ.
+In the Claudine CLI, [`apply_composition_shell_overrides`](claudine/cli/src/commands/wrap/harness_orch/shell_options.rs)
+configures the shell prompt for composition. The flag and environment
+setting make it replace the normal prompt with an unconditional allow-once
+handler. The frontmatter setting reaches provider launch through a different
+path.
 
-The documentation describes this behavior as intended, so it is wrong in the
-same way:
-
-- `claudine/docs/cli/sequence.md`: `--yolo` "approves every shell command
-  during preflight without prompting"
-- `claudine/docs/topics/pre-flight-checks.md`, approval policy: an undecided
-  command is settled by "the prompt (or `--yolo`)"
-- `claudine/docs/topics/frontmatter-properties.md` and
-  `claudine/docs/topics/composition.md`: frontmatter `yolo` "does not approve
-  Claudine's own shell pre-flight; only `--yolo` or `CLAUDINE_YOLO` do that"
-- the `use-claudine` caller skill: "`--yolo` approves everything for one run"
+The Claudine CLI's [`admit_deferred_graph`](claudine/cli/src/commands/wrap/sequence/task_run.rs)
+checks a task whose target becomes known after a sequence starts. It drops
+the requirement to use the sequence's recorded approvals when the flag or
+environment setting is enabled. Removing the automatic answer alone would
+leave that approval window open in runs that can prompt.
 
 ## The fix
 
-1. **Remove the shortcut.** No form of YOLO installs an approval handler or
-   otherwise decides a shell command. `YoloApprovalHandler` is deleted.
-   Shell approval is decided only by the existing policy: the built-in
-   blacklist, the caller's and the repository's `permissions.shell-commands`,
-   a decision already made in this run, and the caller's answer at the
-   prompt.
-2. **One meaning for the three forms.** `--yolo`, `CLAUDINE_YOLO`, and
-   frontmatter `yolo: true` each request the provider's permission bypass and
-   nothing else. The existing precedence between them is kept.
-3. **Nothing else about approval changes.** The prompt, its choices, where an
-   "always allow" choice is saved, the once-per-sequence timing, and the
-   refusal without a terminal (`shell/not-approved/non-interactive`) stay as
-   they are.
+Remove the automatic approval handler and the function that installs it.
+Use the normal approval options at every caller, including a shell
+substitution that supplies a sequence source, prompt preparation, lifecycle
+shell checks, and nested sequence discovery. Keep the deferred task check
+bound to the sequence's recorded approvals for every YOLO setting. If the
+target would need a new approval, report `shell/failed` with
+`err.detail.reason == 'approval_closed'` before its initializer or command
+runs, even with a terminal attached.
 
-### What a caller does instead
+Use the [existing shell approval policy](claudine/docs/topics/pre-flight-checks.md#approval-policy).
+The built-in blacklist refuses first. A matching `!` exclusion removes
+approval from configured allow rules. Otherwise those rules may cover the
+command. For a repository rule to grant approval, the source document's
+repository must allow the command in both the committed configuration and the
+working copy. If a command still needs a decision, use a matching decision
+from this run or ask the caller when the approval window is open and both
+stdin and stderr are terminals. The same conditions apply to prompts before
+interactive and non-interactive provider launches.
 
-An unattended run needs its commands allowed before it starts. There are two
-ways, both existing:
+Preserve the existing timing. A known sequence graph is audited before its
+tasks execute, including nested sequences, group members, referenced prompt
+documents, and guarded lifecycle actions. A sequence source produced by a
+shell substitution needs approval before the substitution runs, since the
+result supplies the graph. After the graph's approval window closes,
+rereads and deferred targets use the approvals already recorded. A `proxy`
+or `prep` that has its own approval pass under the current flow-control
+rules still uses the normal policy there. Keep dry runs passive.
 
-- Run the document once on a terminal and choose one of the "always allow"
-  answers for each command. The rule is saved to the caller's own
-  configuration and covers later runs, with or without a terminal.
-- Write the rules by hand:
+> **Reader's note.** A sequence can discover a task after other work has
+> already run. Keeping the recorded approval check in place prevents a late
+> prompt or grant at that point. At the earlier approval pass the caller
+> can still approve a specific command or a typed command shape, so
+> commands with values filled in later keep their existing approval path.
 
-    ```yaml
-    # ~/.darkmatter.yaml
-    permissions:
-        shell-commands:
-            - exact just commit
-            - template git add {{ string }}
-    ```
+### Preparing an unattended run
 
-### What this breaks
+Run the document on a terminal and choose a saved approval offered for each
+command, such as **Allow this exact command** or **Allow this command
+shape**. **Allow once** lasts only for the current run. Alternatively, add
+a rule to the user configuration ahead of time. Edit `~/.darkmatter.yaml`
+when it holds the `permissions` mapping. When it points to another file,
+edit the referenced file, typically `~/.claudine/config.yaml` after Claudine
+setup.
 
-Every run that relied on `--yolo` to approve shell commands now asks, or
-fails without a terminal, until the commands are allowed. There are no users
-outside this repository, so the change is made outright, with no transition
-flag. The implementation finds and reports what is affected here:
+```yaml
+permissions:
+    shell-commands:
+        - exact git --version
+```
 
-- About fifteen files under `prompts/` contain a shell command. The implementation
-  log lists, for each, the commands a caller must allow. Known so far:
-  `prompts/_implement/implement-plan.md` runs `git add {{ctx.repo_root}}`
-  and `just commit` after each phase, or `git add ..` and
-  `git commit -m "{{commit-message}}"` when a commit message is passed.
-  This repository's `.darkmatter.yaml` already allows `prefix git` and
-  `prefix just`, so those four are covered here without YOLO.
-- `just` recipes pass `-y` or `--yolo` to `claudine` in about nineteen
-  places. Each keeps the flag for the provider bypass; none is edited to add
-  approvals.
-- No prompt and no recipe is changed to work around the fix. A prompt whose
-  commands a reasonable caller would refuse to allow is reported in the
-  implementation log, not rewritten.
+This rule covers the reproduction. A later sequence task whose command
+contains placeholders may need a typed `template` rule instead, even if
+today's rendered text matches an exact rule. A matching exclusion still
+requires a decision. [Saved approvals and command shapes](claudine/docs/topics/pre-flight-checks.md#user-prompt)
 
-### Errors
+Audit the internal `prompts/` trees and the `just` recipes that launch
+them, including composed fragments and referenced tasks. The implementation
+log should list the documents and commands reached, the rule or approval
+each needs, and whether the rules at the source already cover it. Identify
+which unattended recipes need new approvals rather than counting every use
+of `-y` as a break. Keep the provider flag where the recipe needs the
+provider bypass. Use the existing configuration or saved prompt choices
+for migration.
 
-A caller who passes `--yolo` and is then refused must be told why in the
-terms of the rule above. When a run is refused with
-`shell/not-approved/non-interactive` and a YOLO form was in effect, the
-explanation says that YOLO does not approve shell commands and names the two
-ways to allow one. This is detail on the existing code (a boolean such as
-`err.detail.yolo`), not a new code, so existing handlers keep matching. The
-DMLS guardrails for that code learn the new detail field.
+For example, `prompts/_implement/implement-plan.md` can run `git add`
+followed by `just commit` or `git commit`. The repository already allows
+Git and Just through its permission rules when those rules apply to the
+source. A caller elsewhere should use the rules for the commands and task
+shapes their own run actually reaches. This fix adds no compatibility
+switch or broad allow rules to shipped configuration.
+
+### Errors and editor support
+
+When Claudine's preflight has an open approval window but cannot ask for a
+needed decision, retain `shell/not-approved/non-interactive` and
+`err.detail.reason == 'approval_required'`. When the launch path already
+knows that YOLO requested provider bypass, add the optional boolean
+`err.detail.provider_bypass_requested: true`. Add this fact before the
+diagnostic is rendered, without threading YOLO through policy or evaluating
+frontmatter early to determine it. An earlier refusal with unresolved launch
+settings still gets the regular approval guidance. Refusals for a frozen
+approval window, changed command text, dry run, blacklist, or explicit
+denial keep their own established guidance.
+
+Declare the optional fact in [Darkmatter's shell refusal template](darkmatter/user-events/shell/not-approved/event.md)
+and have the template explain that YOLO applies to provider permissions.
+Keep the applicable remedy from the same template, such as approval on a
+terminal or a rule that can cover the command. Preserve any reported
+exclusion and its remedy. The producer supplies the fact, while the template
+supplies the words used in terminal output, structured reports, and lifecycle
+handlers. Extend the producer contract and publish the updated detail schema
+so DMLS can complete the field and check its type. Existing handlers can
+still match the refusal by code and reason.
+
+Document an example for an author handling a missing approval in a lifecycle
+`failure` action. The check works whether or not the optional fact is set.
+
+```yaml
+failure:
+    - when: "err.code == 'shell/not-approved/non-interactive' && err.detail.reason == 'approval_required'"
+      warn: "Review shell approval for {{ err.detail.command }} before running again."
+```
 
 ### Documentation
 
-- Correct the four passages listed under "Cause" so that each states the
-  rule, and remove `--yolo` from the approval policy's last step.
-- `claudine/docs/topics/pre-flight-checks.md` gains a short section, "What
-  YOLO does and does not approve", with the two questions, a table like the
-  one above showing the corrected behavior, and the example of allowing a
-  command for an unattended run.
-- `claudine/docs/topics/wrapped-execution-switches.md` and
-  `claudine/docs/cli/sequence.md` describe `-y` as the provider's bypass only.
-- Search every non-research page under `claudine/docs/` and `darkmatter/docs/`
-  that mentions YOLO and correct any that repeats the old behavior.
-- Update the `use-claudine` caller skill (its fifth fact, its gotchas, and
-  `cli.md` and `composition.md`), then `just publish-skills`. Update the
-  `claudine` repo skill where it describes shell approval.
+Update the Claudine README overview and its sequence, composition, preflight,
+frontmatter, flow-control, and wrapped-execution guides. Use the preflight
+guide for the corrected table and the unattended example. Correct the
+Darkmatter permissions guide's reference to `--yolo` as a shell grant.
+Review other non-research guides and caller skills for the same claim.
+
+Update the `yolo` description in the shared Claudine registration schema,
+including the description shown in the editor. Regenerate the shipped
+schemas and update the Claudine repo skill and the `use-claudine` caller
+skill. Run `just publish-skills` in Claudine after updating the caller
+skill sources.
 
 ## Acceptance criteria
 
-1. All three commands of the reproduction exit non-zero with
-   `shell/not-approved/non-interactive` when `git --version` is not allowed,
-   and none runs the command.
-2. With a rule that allows `git --version`, all three commands of the
-   reproduction run it and exit `0`.
-3. A test for each of `--yolo`, `CLAUDINE_YOLO`, and frontmatter `yolo: true`
-   shows the same two outcomes: the provider's bypass is requested, and an
-   unallowed shell command is not approved. This covers `compose`,
-   `inline-compose`, and `sequence`, and a command in a nested sequence and
-   in a document a `prompt:` task names.
-4. On a terminal, with any YOLO form set, an unallowed command is asked about
-   exactly as it is without YOLO. A test drives the prompt and asserts the
-   question was asked.
-5. The built-in blacklist still refuses its commands under every YOLO form.
-6. `YoloApprovalHandler` no longer exists, and no code path passes a YOLO
-   value into shell approval.
-7. The refusal's explanation, when a YOLO form was in effect, says that YOLO
-   does not approve shell commands. A test asserts the detail field and that
-   the code is unchanged.
-8. The implementation log lists every file under `prompts/` with a shell
-   command and the rules a caller needs for it.
-9. The documentation and skills above are corrected, and a search of the
-   non-research docs finds no statement that YOLO approves a shell command.
-   `just test` and `just lint` pass in `claudine/`.
+1. The reproduction runs with an isolated user configuration. Every
+   invocation exits `1` with `shell/not-approved/non-interactive` before
+   dispatching the command. With `exact git --version`, each exits `0` and
+   runs the command.
+2. In `compose`, `inline-compose`, and a sequence that launches a referenced
+   prompt, exercise the three YOLO forms independently. Use the Claudine
+   CLI's process fixture to isolate configuration and record launches with
+   a provider stand-in. For a permitted command, verify that the launch
+   requests the provider's bypass and that the command
+   runs. For an unapproved command, verify that neither the command nor
+   its provider launches. Compare with a run that requests no bypass.
+3. Exercise a shell substitution that supplies a sequence source and a
+   known nested sequence task. An unapproved command is refused in both
+   cases. In the nested case verify that no earlier task executed. For a
+   target discovered after the sequence started, extend the existing
+   deferred-target test to run with `--yolo`. Verify that the target's
+   initializer and unapproved command do not run, and that the existing
+   refusal for a closed approval window is preserved.
+4. Use the existing scripted prompt test path to verify that an open
+   approval window offers the same eligible choices with YOLO and honors
+   the caller's answer. Verify that the built-in blacklist still wins
+   over an approval, and that a matching exclusion still removes
+   configured pre-approval. Keep these checks in process, with no terminal
+   window or real provider.
+5. Assert the unchanged diagnostic code and reason, the optional typed fact
+   when bypass was requested, and the template's user-facing guidance.
+   Check DMLS completion and validation for that field and the revised
+   frontmatter description. Verify the unchanged reason for a command
+   refused after the approval window closes.
+6. Inspect the approval paths for any remaining decisions that depend on
+   YOLO. The handler that answers automatically is gone. The implementation
+   log records the impact on unattended runs, and the docs, schemas, and
+   skills reflect the new rule. Run the Claudine L1 suite and lint with
+   `just test` and `just lint`. Verify the changed Darkmatter event catalog
+   and run the targeted event and editor checks for the updated contract.
