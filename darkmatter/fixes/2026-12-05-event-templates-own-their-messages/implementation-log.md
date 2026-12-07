@@ -70,15 +70,49 @@ decisions-for-review:
         Phase 3: the entry-point parity runner (`darkmatter/cli/tests/l1/entry_point_parity.rs`) now re-runs a failed `md compose` cell with `--output json` to read the failure class from `detail.failure`, because classified entries no longer print a `failure:` row. Alternative: have the transclusion templates print the class; that puts a lifecycle-only fact back into the prose.
     - |-
         Phase 3: titles were shortened where they broke parsers or wrapped badly: the argument-family titles dropped the '()' suffix (Claudine's `error_codes` header parser split on it), and `expression/malformed` no longer puts the expression in its title.
+    - |-
+        Phase 4: untyped native sub-messages are quoted as `description` across the orchestration families (lifecycle stack shape, `LifecycleInvalid`, `LoopInvalid`, `InvalidAction`, prep/proxy/initialize/requeue failures, generic action failures; Claudine's task-option, group, declaration, side-effect, and unsupported-construct rule texts), and `replacement` keeps the lifecycle grammar's own wording. Alternative: one typed variant per rule (large, mechanical). Redoing means typing those native errors and adding template branches; producer contracts and proofs change with them.
+    - |-
+        Phase 4: `lifecycle/failed` quotes `err.cause.detail.reason` inside blocks that prove the exact cause code (`system/file/not-allowed`, `system/program/launch-failed`, `system/file/not-readable`, `system/file/not-writable`, `session/interrupted`), because those cause families are still legacy and the terminal entry does not render the cause's own message; without it a failed `edit` no longer said which editor failed or why. This bends the plan's 'immediate cause, not a regenerated wrapper explanation' rule. When Phase 5 migrates those families their `reason` becomes a token and these blocks must be rewritten (or the presentation should render the cause's message). Alternative: render the immediate cause's prepared message as its own paragraph in `LogEntry` for every wrapper.
+    - |-
+        Phase 4: an `edit` refused before anything ran now carries a typed `edit_failure` token (`occupied`, `not_regular_file`, `url_refused`, `no_local_target`, `structured_output`, `parallel_group_member`, five terminal-stream tokens, `no_display_session`, `surface_busy`) and `editor`, shared by Darkmatter and Claudine through `execution::edit_failure_facts`. To make the terminal shortfall typed, `EditError::NoInteractiveTerminal.reason` changed from `&'static str` to a new public `editor::TerminalShortfall` enum (native `Display` unchanged). Alternative: a separate `lifecycle/failed` child per refusal, which the plan rules out ('no additional code splits').
+    - |-
+        Phase 4: `document.rs::template_owns_remedy` now also covers `lifecycle/*` (including the Phase 1 `not-allowed` family), `loop/*`, `sequence/*`, `command/*`, `changes/*`, and `output/*`, so native hints no longer print beneath their templates (a renamed variable printed its replacement twice). Phase 6 is still expected to make this universal.
+    - |-
+        Phase 4: wording and classification choices the workers made that a reviewer may reverse: an empty agent body is `output/empty` (`body_empty`) rather than `output/unchanged`; the inline-compose mismatch keeps its excerpt highlight on both `prompt` and `sequence` (narrowing to `sequence` pulled unrelated authored lines into the excerpt); cycle and hop-limit handoff refusals share one sentence with the chain listed; absolute paths stay out of `sequence/*` prose (`resolved` is lifecycle-only); `task_timeout_invalid` no longer names the task (the location and trail do); provider names are lowercase in refusals. Classification differences between Claudine and Darkmatter for the same native variant (`LifecycleInvalid`: `invalid-type` vs `invalid-value`) were left as they were.
+    - |-
+        Phase 4: Claudine's `CapturedOccurrence` `Display` now prints its typed source error's own message when one is attached, falling back to `detail.reason`; after migration `reason` is a token, so `to_string()` had become `approval_mode_conflict` for wrapper-argument refusals. Alternative: have callers assert tokens and accept token `Display`.
+    - |-
+        Phase 5: every `agent`, `session`, `shell`, `system` template requires or accepts a `reason` token, but the vocabulary is not one canonical token per meaning. A provider signal sends its signal kind (`rate_limited`), a runtime summary sends the runtime's own lowercased label (so aliases such as `rate_limit_error` and `too_many_requests` are all listed in the template), and a restored snapshot sends its native code with dots as underscores (`cap_rate_limit`). The plan only said to restore from retained typed discriminators. The alternative is one canonical token per template, mapping every alias onto it, which gives handlers a shorter list to match but loses which source reported the failure. Choosing it means editing the enums of about fifteen templates, the three Claudine producers in `diagnostics/user_events.rs`, their tests, and the token tables in `darkmatter/docs/errors/user-events.md`.
+    - |-
+        Phase 5: a provider's own words are sent as `provider_message` (with `line_shown: true` when the provider already printed them, so the message does not repeat them) on the agent, session, shell, and system templates, as the plan names it. The `parameters/missing` and `parameters/invalid-value` templates migrated in Phase 2 still call the same quotation `native_line`. I left those two alone because they are outside this phase. A reviewer who wants one name should rename `native_line` to `provider_message` on those two templates, in `from_runtime_kind`, and in their tests.
+    - |-
+        Phase 5: `internal/bug` carries an `invariant` token (an open string naming the check that failed, such as `schema_failure_without_problems` or `unclassified_warning`) plus typed operands, and no `reason`. Its message says the tool reached a state it should never reach and names the check; the native error sentence is no longer shown. The plan said internal prose becomes typed invariant and operation facts. Two consequences a reviewer may not want: (a) failures that were classified `internal/bug` only because no better code existed now tell the user it is a tool defect and hide the cause, namely a shell command that was not pre-approved because a file it reads changed after approval (`shell_not_pre_approved`), `LinkingError`, `Sqlite`, `PolicyApplyFailed`, `TemplateError`, `ReportingPathUnavailable`, and an untyped pre-flight failure; (b) Claudine's top-level handler, for an error with no classification at all, prints the `internal/bug` entry and then the error's own text as a second, unclassified entry, so that text is not lost. Alternatives: enumerate the invariants as a closed enum (every new site must then edit the template), or give each of the author-reachable cases in (a) its own classification. Reclassifying means new producer arms and tests per case; nothing else depends on the current choice.
+    - |-
+        Phase 5: I reclassified one warning rather than let it lose its text. A customized inline guardrails file that still contains retired response-harvesting instructions used to reach the user as `internal/bug` with the full sentence as its reason; after migration it would have said only that an internal check failed. It is now `config/invalid-value` with `reason: retired_guardrails` and `consequence: preserved`, at warning grade, located at the guardrails file, and the template gives the migration advice. The plan adds no classifications and I added none; I added one token to an existing template. The alternative is to leave it on `internal/bug` (wrong: it is the author's file, not a defect) or add a dedicated code. Reverting touches `claudine/lib/src/composition/guardrails.rs::retired_guardrails_warning`, one template block, one producer-index entry, and two tests.
+    - |-
+        Phase 5: these templates write all supporting evidence themselves, so the display notes producers used to attach to shell, system, and internal events (command stderr, suggested approval rules, `io error: …` lines) were removed rather than shown twice. Facts that had no typed form were dropped instead of quoted: the blacklist rule's own sentence (for example that commands starting with `mkfs` are dangerous; the event now names only the command, and the dry-run footer still shows the rule), the line number of a shell command whose position in the file is not proven (the location has only the file), the `failure: io` row of `md hash` for a candidate that cannot be probed, the task label on a sequence task's shell event, the autocomplete query, the free-text message of a shell resolution failure that has no typed source, the dry-run selection trace's per-link explanation, and the picker-default and `opencode models` tips. Each can be restored by typing the fact at its source (the blacklist check returns a plain string that Claudine also consumes, so that one touches both packages).
+    - |-
+        Phase 5: three behavior changes beyond wording that came with typing the shell facts in Claudine. (1) A lifecycle shell command that fails template resolution with a typed cause now reports Darkmatter's own event for that cause, so its code can be `shell/malformed` or an `expression/*` code where it was always `shell/failed`; a document handler matching `err.code == 'shell/failed'` for those cases stops matching. (2) A command that first appears after shell approval closed is still classified `shell/failed`, now with `reason: approval_closed`; `shell/not-approved` would describe it better but would change which lifecycle event fires, so I left the code alone. (3) A sequence's changed-approval refusal lists the changed commands as a typed list. Reverting (1) is one arm in `claudine/lib/src/composition/error/user_events.rs` plus a small source change in `darkmatter/lib/src/lifecycle/preflight/shell_walk.rs`.
+    - |-
+        Phase 5: a few test expectations now assert less than before because the fact they checked is no longer in the message: two `sequence_frozen_graph` tests no longer assert the prompt file name (the `agent/missing` message names the task), `dry_run_discovery_shapes` asserts `topic` instead of `frontmatter.topic`, `implement_plan_commit_message` asserts only that approval is needed, and one DMLS hover test checks a nested `string` member because no shipped template has a nested list member any more. The half of `user_event_templates`' legacy test that proved unread declarations are downgraded for a legacy template was replaced by a check that no shipped template is legacy; the downgrade code path is now unreachable and goes away with the constant in Phase 6. If a reviewer wants the dropped facts asserted, they must first be restored as typed facts (see the previous item).
+    - |-
+        Phase 5: `SessionTainted` sends its `cause` as `provider_message`, which the template introduces as the provider's words. The cause is normally the provider's earlier error text, but two detectors fall back to Claudine's own wording (`result.is_error=true on success envelope`, `stream error frame`) when the provider gave none. I kept one field. The alternative is to omit the quotation when the detector had no provider text, which needs the signal to say which case it is (a change to `claudine-catalog-types`).
 message-to-agent: |-
-    Phase 3 migrated 59 templates (expression, interpolate, condition, collection, transclude, link, image, data, directive, code-block, heading, style, body). Darkmatter (19,920), Claudine (16,760), and renderable L1 are green on Linux; lint is clean. Carry forward:
-    - `LEGACY_DETAIL_USAGE` now holds only Phase 4-5 families. `Placement::new(code, error)` (prose `reason`) survives only for codes of those phases (`command/malformed`, `internal/bug`, …); switch them to `Placement::token` as their families migrate.
-    - Generated hints/notes are suppressed per family (`document.rs::template_owns_remedy`, `template_owns_reference_evidence`); Phase 6 should replace both with the universal rule.
-    - Backtick literals concatenated inside template expressions render as literal backticks (`\`` in JSON messages) in 21 templates; see decisions-for-review. Prefer `` `{{ x }}` `` outside the expression or a `::block` branch when writing new templates.
-    - Claudine's expression producers fall back to the document file as location for only three variants; check sequence-preflight location for any variant you migrate in Phase 4 (`LifecycleEvaluationError`, sequence errors).
-    - A Claudine full `just test` takes about 11 minutes; a 10-minute foreground wait cuts it off, so run it in the background and wait on its exit marker.
-    - `renderable` is now in `packages` (public `LinkTitleNotice::Malformed::ignored`).
-    - `just cross-check` windows and wsl share one machine: run them one after another; macOS (`bolt`) still cannot run `just` from cross-check.
+    Phase 5 migrated the last 33 templates (agent, session, shell, system, internal). `LEGACY_DETAIL_USAGE` is now an empty list, so every one of the 156 templates is strict; Darkmatter (19,957) and Claudine (16,832) L1 are green on Linux and both lints are clean. Carry forward:
+    - Remove what the empty set leaves dead: the `LEGACY_DETAIL_USAGE` constant and its doc comment in `darkmatter/lib/src/user_events/catalog.rs`, the downgrade branch in `template/usage.rs::account`, the legacy branch of `findings/sink.rs::blocking_reason`, and the now-vacuous legacy half of `user_event_catalog::legacy_templates_carry_migration_findings_and_strict_templates_refuse_unread_detail`.
+    - `document.rs` has three family lists (`template_owns_remedy`, `template_owns_reference_evidence`, `template_states_all_evidence`). With every family migrated they can become universal rules; check each list's exact effect before merging them.
+    - `parameters/missing` and `parameters/invalid-value` still name a provider's words `native_line`; every Phase 5 template uses `provider_message` (see decisions-for-review).
+    - Claudine routes runtime facts through `claudine/lib/src/diagnostics/user_events/runtime_facts.rs` (`owns`, `admitted`, `retained`) and the composition fact modules `agent_facts.rs` and `system_facts.rs`, hooked once in `attach_classified`. `runtime_facts::admitted` is a hand-kept allowlist per template: a field added to a template must be added there or it is filtered out.
+    - The gallery's only fallback entry is the intentional "Template refusal: literal fallback". After any template edit run `just user-event-catalog --write` from `darkmatter/`, then `just shipped-schemas` from the root (it rewrites `claudine/lib/generated/globals.lifecycle.json`).
+    - Producer-index entries without a real-producer proof: none known. `darkmatter_cli`'s `style_file_read` proof is unix-only and returns early for root; a portable proof needs a reader seam in `load_style_file`.
+    - 41 DMLS tests in `claudine_schema_discovery` and `claudine_schema_key_parity` take about 3 s alone and 5 to 9 s in a loaded package run: each starts a server that prepares an installed Claudine bundle from source. They were slow before this phase too.
+    - `claudine/docs/providers/dispatch-inventory.json` is regenerated whenever CLI test files shift line numbers: `CLAUDINE_UPDATE_INVENTORY=1 just test-slice 'test(=dispatch_inventory::dispatch_inventory_matches_committed_file)'` from `claudine/`.
+    - `just check-tier-coverage <area>` is a root recipe. A full Claudine `just test` took 13 minutes with the host loaded. `just cross-check` Windows and WSL share one machine: run them one after another.
+    - A second run of Phase 5 reran the gates and the cross-OS check. Windows and WSL pass for `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, and `claudine-cli`. macOS ran nothing: bolt's bash login `PATH` lacks `/opt/homebrew/bin`, so `just cross-check … --os macos` stops with `just: command not found` after building. That needs a change on the rig, not in the repository.
+    - Template-written messages and their path facts spell paths with forward slashes on every OS. A test that looks for a path in a message must build it with `biscuit_file::to_forward_slash_string(path)`; `path.display()` fails on Windows only (22 Claudine CLI tests did).
+    - Three Darkmatter files were edited in this worktree by something other than this fix's phases (`findings/identity.rs`, `report_diagnostics.rs`'s `error_diagnostics`, and the test `inclusion_target_sites::a_symlinked_repository_reports_a_failed_inclusion_once`), and another fix, `2026-12-06-log-entries-leftovers`, is being planned in the same worktree. Check `git status` for files you did not change before you rely on a green build, and leave the slow-test splits that fix's plan names (`supplied_section_recovery`, `initialize_state_matrix`, `dry_run_body_mode`) to it.
+    - About 150 L1 tests take 5 to 9.5 s on Windows only (Claudine CLI spawn-per-case modules, the DMLS Claudine-bundle servers); the list is under `## Phase 5`, "Slow tests (this run)". None is slow on Linux.
 source_files_during_phase_1:
     - "claudine/cli/src/commands/document_check/outcome.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control.rs"
@@ -831,6 +865,478 @@ skills_files_updated_during_phase_3:
 - .claude/skills/darkmatter/expressions.md
 - .claude/skills/darkmatter/library-surfaces.md
 - .claude/skills/darkmatter/user-events.md
+source_files_during_phase_4:
+    - "claudine/cli/src/commands/compose/mod.rs"
+    - "claudine/cli/src/commands/compose/setters.rs"
+    - "claudine/cli/src/commands/document_check/mod.rs"
+    - "claudine/cli/src/commands/document_check/tasks.rs"
+    - "claudine/cli/src/commands/wrap/composition/pipeline.rs"
+    - "claudine/cli/src/commands/wrap/flags.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/error_routing.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs"
+    - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/terminal_routing.rs"
+    - "claudine/cli/src/commands/wrap/system_prompt.rs"
+    - "claudine/cli/src/commands/wrap/system_prompt/tests.rs"
+    - "claudine/cli/src/output/error_walker.rs"
+    - "claudine/cli/src/output/error_walker/tests.rs"
+    - "claudine/cli/tests/l1/agent_text_is_data.rs"
+    - "claudine/cli/tests/l1/characterization_error_routes.rs"
+    - "claudine/cli/tests/l1/compose_presence_parity.rs"
+    - "claudine/cli/tests/l1/compose_prompt_tiers.rs"
+    - "claudine/cli/tests/l1/contamination_probes.rs"
+    - "claudine/cli/tests/l1/dry_run_authored_trails.rs"
+    - "claudine/cli/tests/l1/dry_run_body_mode.rs"
+    - "claudine/cli/tests/l1/dry_run_body_sections.rs"
+    - "claudine/cli/tests/l1/dry_run_check.rs"
+    - "claudine/cli/tests/l1/dry_run_duration_flags.rs"
+    - "claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs"
+    - "claudine/cli/tests/l1/dry_run_loop_caps.rs"
+    - "claudine/cli/tests/l1/dry_run_portable_paths.rs"
+    - "claudine/cli/tests/l1/dry_run_root_independent.rs"
+    - "claudine/cli/tests/l1/dry_run_root_probe.rs"
+    - "claudine/cli/tests/l1/dry_run_schema_key_occurrences.rs"
+    - "claudine/cli/tests/l1/effective_diagnostic_render.rs"
+    - "claudine/cli/tests/l1/error_guards.rs"
+    - "claudine/cli/tests/l1/handoff_owners.rs"
+    - "claudine/cli/tests/l1/inline_completion_lifecycle.rs"
+    - "claudine/cli/tests/l1/inline_compose_sequence_mismatch.rs"
+    - "claudine/cli/tests/l1/invalid_setter_events.rs"
+    - "claudine/cli/tests/l1/launch_trigger_schemas.rs"
+    - "claudine/cli/tests/l1/level1_inline_compose_mismatch_pty.rs"
+    - "claudine/cli/tests/l1/lifecycle_directive_matrix.rs"
+    - "claudine/cli/tests/l1/lifecycle_downgrade_outcome.rs"
+    - "claudine/cli/tests/l1/lifecycle_edit_action.rs"
+    - "claudine/cli/tests/l1/lifecycle_prep.rs"
+    - "claudine/cli/tests/l1/lifecycle_refusal_reports.rs"
+    - "claudine/cli/tests/l1/lifecycle_renamed_events.rs"
+    - "claudine/cli/tests/l1/lifecycle_root_preparation.rs"
+    - "claudine/cli/tests/l1/lifecycle_set_shell_values.rs"
+    - "claudine/cli/tests/l1/lifecycle_wrapper_identity.rs"
+    - "claudine/cli/tests/l1/loop_cli.rs"
+    - "claudine/cli/tests/l1/loop_initialize_state.rs"
+    - "claudine/cli/tests/l1/loop_primitives.rs"
+    - "claudine/cli/tests/l1/loop_startup_source.rs"
+    - "claudine/cli/tests/l1/mcp_cli.rs"
+    - "claudine/cli/tests/l1/provider_tail_notice.rs"
+    - "claudine/cli/tests/l1/provider_tail_ownership.rs"
+    - "claudine/cli/tests/l1/restored_events.rs"
+    - "claudine/cli/tests/l1/sequence_cli.rs"
+    - "claudine/cli/tests/l1/sequence_containers.rs"
+    - "claudine/cli/tests/l1/sequence_dry_run_parity.rs"
+    - "claudine/cli/tests/l1/sequence_errors_cli.rs"
+    - "claudine/cli/tests/l1/sequence_grammar_matrix.rs"
+    - "claudine/cli/tests/l1/sequence_list_parity.rs"
+    - "claudine/cli/tests/l1/sequence_preflight_baselines.rs"
+    - "claudine/cli/tests/l1/sequence_prompt_property.rs"
+    - "claudine/cli/tests/l1/sequence_sources_cli.rs"
+    - "claudine/cli/tests/l1/setter_after_switch.rs"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt-live.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name-live.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name.snap"
+    - "claudine/cli/tests/l1/wrap_basics.rs"
+    - "claudine/cli/tests/l1/wrap_compose_validation.rs"
+    - "claudine/cli/tests/l1/wrap_inline_compose.rs"
+    - "claudine/cli/tests/l1/wrap_perf.rs"
+    - "claudine/cli/tests/l1/wrap_provider_flags.rs"
+    - "claudine/cli/tests/level2/level2_inline_compose_mismatch_capture.rs"
+    - "claudine/cli/tests/level2/level2_typed_error_render_capture.rs"
+    - "claudine/docs/providers/dispatch-inventory.json"
+    - "claudine/lib/generated/globals.lifecycle.json"
+    - "claudine/lib/src/composition/closure.rs"
+    - "claudine/lib/src/composition/closure/persist.rs"
+    - "claudine/lib/src/composition/completion.rs"
+    - "claudine/lib/src/composition/error/mod.rs"
+    - "claudine/lib/src/composition/error/render/sequence_loop.rs"
+    - "claudine/lib/src/composition/error/tests.rs"
+    - "claudine/lib/src/composition/error/user_events.rs"
+    - "claudine/lib/src/composition/error/user_events/lifecycle_facts.rs"
+    - "claudine/lib/src/composition/error/user_events/lifecycle_facts/tests.rs"
+    - "claudine/lib/src/composition/error/user_events/result_facts.rs"
+    - "claudine/lib/src/composition/error/user_events/result_facts/tests.rs"
+    - "claudine/lib/src/composition/error/user_events/sequence_facts.rs"
+    - "claudine/lib/src/composition/error/user_events/sequence_facts/tests.rs"
+    - "claudine/lib/src/composition/error/user_events/tests.rs"
+    - "claudine/lib/src/composition/lifecycle/context.rs"
+    - "claudine/lib/src/composition/lifecycle/context/tests.rs"
+    - "claudine/lib/src/composition/lifecycle/tests/container_runtime.rs"
+    - "claudine/lib/src/composition/looping/engine.rs"
+    - "claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs"
+    - "claudine/lib/src/composition/mod.rs"
+    - "claudine/lib/src/composition/report_diagnostics/failure.rs"
+    - "claudine/lib/src/composition/report_diagnostics/tests.rs"
+    - "claudine/lib/src/composition/sequence/grammar.rs"
+    - "claudine/lib/src/composition/sequence/task/tests.rs"
+    - "claudine/lib/src/composition/sequence/tests.rs"
+    - "claudine/lib/src/diagnostics/user_events.rs"
+    - "claudine/lib/src/diagnostics/user_events/tests.rs"
+    - "darkmatter/cli/src/commands/frontmatter.rs"
+    - "darkmatter/cli/src/commands/render.rs"
+    - "darkmatter/cli/src/commands/schema/triggers.rs"
+    - "darkmatter/cli/src/render_style.rs"
+    - "darkmatter/cli/tests/l1/compose_data_output.rs"
+    - "darkmatter/cli/tests/l1/compose_edit_action.rs"
+    - "darkmatter/cli/tests/l1/compose_foreign_documents.rs"
+    - "darkmatter/cli/tests/l1/compose_lifecycle.rs"
+    - "darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs"
+    - "darkmatter/cli/tests/l1/compose_setters.rs"
+    - "darkmatter/cli/tests/l1/editor_service.rs"
+    - "darkmatter/cli/tests/l1/get_set_rm.rs"
+    - "darkmatter/cli/tests/l1/output_envelope.rs"
+    - "darkmatter/cli/tests/l1/property_paths.rs"
+    - "darkmatter/cli/tests/l1/rm.rs"
+    - "darkmatter/cli/tests/l1/user_event_occurrences.rs"
+    - "darkmatter/dmls/src/diagnostics/frontmatter.rs"
+    - "darkmatter/dmls/src/overlay/sequence_states.rs"
+    - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
+    - "darkmatter/dmls/tests/l1/registered_host_views.rs"
+    - "darkmatter/lib/examples/user_event_gallery.rs"
+    - "darkmatter/lib/src/editor/mod.rs"
+    - "darkmatter/lib/src/editor/service.rs"
+    - "darkmatter/lib/src/findings/reference.rs"
+    - "darkmatter/lib/src/lifecycle/action_shape.rs"
+    - "darkmatter/lib/src/lifecycle/context.rs"
+    - "darkmatter/lib/src/lifecycle/context/tests.rs"
+    - "darkmatter/lib/src/lifecycle/md_host.rs"
+    - "darkmatter/lib/src/lifecycle/md_host/tests.rs"
+    - "darkmatter/lib/src/lifecycle/mod.rs"
+    - "darkmatter/lib/src/lifecycle/run_guard.rs"
+    - "darkmatter/lib/src/lifecycle/runtime.rs"
+    - "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs"
+    - "darkmatter/lib/src/user_events/catalog.rs"
+    - "darkmatter/lib/src/user_events/document.rs"
+    - "darkmatter/lib/src/user_events/execution.rs"
+    - "darkmatter/lib/src/user_events/producer_contracts.rs"
+    - "darkmatter/lib/tests/fixtures/user_event_gallery.md"
+    - "darkmatter/lib/tests/l1/effects_integration.rs"
+    - "darkmatter/lib/tests/l1/findings_portable_paths.rs"
+    - "darkmatter/lib/tests/l1/list_error_catalog.rs"
+    - "darkmatter/lib/tests/l1/main.rs"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_plain.snap"
+    - "darkmatter/lib/tests/l1/user_event_catalog.rs"
+    - "darkmatter/lib/tests/l1/user_event_occurrences.rs"
+    - "darkmatter/lib/tests/l1/user_event_orchestration_producers.rs"
+    - "darkmatter/lib/tests/l1/user_event_result_producers.rs"
+    - "darkmatter/lib/tests/l1/user_event_sequence_producers.rs"
+    - "darkmatter/user-events/changes/missing/event.md"
+    - "darkmatter/user-events/changes/unexpected/event.md"
+    - "darkmatter/user-events/command/invalid-type/event.md"
+    - "darkmatter/user-events/command/invalid-value/event.md"
+    - "darkmatter/user-events/command/malformed-url/event.md"
+    - "darkmatter/user-events/command/malformed/event.md"
+    - "darkmatter/user-events/lifecycle/conflict/event.md"
+    - "darkmatter/user-events/lifecycle/failed/event.md"
+    - "darkmatter/user-events/lifecycle/invalid-type/event.md"
+    - "darkmatter/user-events/lifecycle/invalid-value/event.md"
+    - "darkmatter/user-events/lifecycle/removed/event.md"
+    - "darkmatter/user-events/lifecycle/unknown/event.md"
+    - "darkmatter/user-events/loop/never-ends/event.md"
+    - "darkmatter/user-events/output/empty/event.md"
+    - "darkmatter/user-events/output/invalid-value/event.md"
+    - "darkmatter/user-events/output/missing/event.md"
+    - "darkmatter/user-events/output/unchanged/event.md"
+    - "darkmatter/user-events/sequence/conflict/event.md"
+    - "darkmatter/user-events/sequence/invalid-type/event.md"
+    - "darkmatter/user-events/sequence/missing-file/event.md"
+    - "darkmatter/user-events/sequence/missing/event.md"
+    - "darkmatter/user-events/sequence/not-allowed/event.md"
+docs_updated_during_phase_4:
+    - "claudine/docs/cli/sequence.md"
+    - "claudine/docs/topics/composition.md"
+    - "claudine/docs/topics/flow-control/sequences.md"
+    - "claudine/docs/topics/pre-flight-checks.md"
+    - "darkmatter/dmls/docs/diagnostics.md"
+    - "darkmatter/docs/cli/data-contracts.md"
+    - "darkmatter/docs/errors/message-standard.md"
+    - "darkmatter/docs/errors/user-events.md"
+    - "darkmatter/docs/topics/lifecycle/error-handling.md"
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - ".claude/skills/darkmatter/dmls.md"
+    - ".claude/skills/darkmatter/user-events.md"
+source_files_during_phase_5:
+    - "claudine/cli/src/commands/document_check/mod.rs"
+    - "claudine/cli/src/commands/document_check/selection.rs"
+    - "claudine/cli/src/commands/wrap/launch_plan/tests.rs"
+    - "claudine/cli/src/commands/wrap/mod.rs"
+    - "claudine/cli/src/commands/wrap/selection_trace.rs"
+    - "claudine/cli/src/commands/wrap/system_prompt.rs"
+    - "claudine/cli/src/commands/wrap/system_prompt/tests.rs"
+    - "claudine/cli/src/commands/wrap/tests.rs"
+    - "claudine/cli/src/main.rs"
+    - "claudine/cli/src/output/error_report.rs"
+    - "claudine/cli/src/output/error_report/tests.rs"
+    - "claudine/cli/src/output/error_walker/tests.rs"
+    - "claudine/cli/src/output/mod.rs"
+    - "claudine/cli/tests/common/mutation_paths.rs"
+    - "claudine/cli/tests/l1/codex_app_server.rs"
+    - "claudine/cli/tests/l1/compose_interactive_timeout_cli.rs"
+    - "claudine/cli/tests/l1/contextual_errors.rs"
+    - "claudine/cli/tests/l1/document_environment_routes.rs"
+    - "claudine/cli/tests/l1/dry_run_body_mode.rs"
+    - "claudine/cli/tests/l1/dry_run_check.rs"
+    - "claudine/cli/tests/l1/dry_run_discovery_shapes.rs"
+    - "claudine/cli/tests/l1/dry_run_independent_references.rs"
+    - "claudine/cli/tests/l1/dry_run_interactive_session.rs"
+    - "claudine/cli/tests/l1/dry_run_invocation_prerequisites.rs"
+    - "claudine/cli/tests/l1/dry_run_launch_values.rs"
+    - "claudine/cli/tests/l1/implement_plan_commit_message.rs"
+    - "claudine/cli/tests/l1/inline_completion_lifecycle.rs"
+    - "claudine/cli/tests/l1/inline_prompt_shell_preflight.rs"
+    - "claudine/cli/tests/l1/launch_refusal_blocks.rs"
+    - "claudine/cli/tests/l1/level1_ownership_prompt_pty.rs"
+    - "claudine/cli/tests/l1/lifecycle_edit_action.rs"
+    - "claudine/cli/tests/l1/lifecycle_mutation_root.rs"
+    - "claudine/cli/tests/l1/lifecycle_refusal_reports.rs"
+    - "claudine/cli/tests/l1/lifecycle_root_preparation.rs"
+    - "claudine/cli/tests/l1/lifecycle_wrapper_identity.rs"
+    - "claudine/cli/tests/l1/loop_cli.rs"
+    - "claudine/cli/tests/l1/pi_managed_rpc.rs"
+    - "claudine/cli/tests/l1/preflight_execution_parity.rs"
+    - "claudine/cli/tests/l1/provider_tail_launch.rs"
+    - "claudine/cli/tests/l1/provider_tail_ownership.rs"
+    - "claudine/cli/tests/l1/retry_unknown_agent.rs"
+    - "claudine/cli/tests/l1/sequence_cli.rs"
+    - "claudine/cli/tests/l1/sequence_containers.rs"
+    - "claudine/cli/tests/l1/sequence_errors_cli.rs"
+    - "claudine/cli/tests/l1/sequence_frozen_graph.rs"
+    - "claudine/cli/tests/l1/sequence_preflight_baselines.rs"
+    - "claudine/cli/tests/l1/sequence_schema.rs"
+    - "claudine/cli/tests/l1/sequence_selected_source.rs"
+    - "claudine/cli/tests/l1/sequence_sources_cli.rs"
+    - "claudine/cli/tests/l1/sequence_task_providers.rs"
+    - "claudine/cli/tests/l1/setter_after_switch.rs"
+    - "claudine/cli/tests/l1/shell_approval_prompt.rs"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_json.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap"
+    - "claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_json.snap"
+    - "claudine/cli/tests/l1/supplied_launch_origin.rs"
+    - "claudine/cli/tests/l1/task_guards.rs"
+    - "claudine/cli/tests/l1/task_input_precedence.rs"
+    - "claudine/cli/tests/l1/wrap_compose_agent.rs"
+    - "claudine/cli/tests/l1/wrap_compose_preflight.rs"
+    - "claudine/cli/tests/l1/wrap_inline_compose.rs"
+    - "claudine/cli/tests/l1/wrap_inline_compose_interactive.rs"
+    - "claudine/cli/tests/l1/wrap_opencode.rs"
+    - "claudine/cli/tests/l1/wrap_sequence_composition.rs"
+    - "claudine/docs/providers/dispatch-inventory.json"
+    - "claudine/lib/generated/globals.lifecycle.json"
+    - "claudine/lib/src/composition/error/mod.rs"
+    - "claudine/lib/src/composition/error/user_events.rs"
+    - "claudine/lib/src/composition/error/user_events/agent_facts.rs"
+    - "claudine/lib/src/composition/error/user_events/agent_facts/tests.rs"
+    - "claudine/lib/src/composition/error/user_events/system_facts.rs"
+    - "claudine/lib/src/composition/error/user_events/system_facts/tests.rs"
+    - "claudine/lib/src/composition/error/user_events/tests.rs"
+    - "claudine/lib/src/composition/guardrails.rs"
+    - "claudine/lib/src/composition/lifecycle/context.rs"
+    - "claudine/lib/src/composition/lifecycle/context/tests.rs"
+    - "claudine/lib/src/composition/lifecycle/report.rs"
+    - "claudine/lib/src/composition/lifecycle/runtime.rs"
+    - "claudine/lib/src/composition/looping/engine/tests/gate_action_errors.rs"
+    - "claudine/lib/src/composition/preflight.rs"
+    - "claudine/lib/src/composition/prepare.rs"
+    - "claudine/lib/src/composition/report_diagnostics/tests.rs"
+    - "claudine/lib/src/composition/report_diagnostics/warning.rs"
+    - "claudine/lib/src/composition/sequence/preflight/containers.rs"
+    - "claudine/lib/src/composition/sequence/preflight/mod.rs"
+    - "claudine/lib/src/composition/sequence/preflight/providers.rs"
+    - "claudine/lib/src/composition/sequence/preflight/reapproval.rs"
+    - "claudine/lib/src/composition/sequence/task/mod.rs"
+    - "claudine/lib/src/composition/sequence/task/sequence.rs"
+    - "claudine/lib/src/composition/sequence/task/templates.rs"
+    - "claudine/lib/src/composition/sequence/task/tests.rs"
+    - "claudine/lib/src/diagnostics/restored/tests.rs"
+    - "claudine/lib/src/diagnostics/user_events.rs"
+    - "claudine/lib/src/diagnostics/user_events/runtime_facts.rs"
+    - "claudine/lib/src/diagnostics/user_events/tests.rs"
+    - "claudine/lib/src/harness/error.rs"
+    - "claudine/lib/src/harness/error/tests.rs"
+    - "claudine/lib/src/harness/shell.rs"
+    - "claudine/lib/src/invocation_context/tests.rs"
+    - "darkmatter/cli/src/approval.rs"
+    - "darkmatter/cli/src/commands/clean.rs"
+    - "darkmatter/cli/src/commands/init.rs"
+    - "darkmatter/cli/src/commands/schema/detect.rs"
+    - "darkmatter/cli/src/io/mod.rs"
+    - "darkmatter/cli/src/io/tests.rs"
+    - "darkmatter/cli/src/render_style.rs"
+    - "darkmatter/cli/tests/l1/approval_prompt.rs"
+    - "darkmatter/cli/tests/l1/collection_blocks.rs"
+    - "darkmatter/cli/tests/l1/compose_collection_controls.rs"
+    - "darkmatter/cli/tests/l1/compose_combined_report.rs"
+    - "darkmatter/cli/tests/l1/compose_lifecycle.rs"
+    - "darkmatter/cli/tests/l1/compose_lifecycle_approval.rs"
+    - "darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs"
+    - "darkmatter/cli/tests/l1/compose_nested_markdown.rs"
+    - "darkmatter/cli/tests/l1/compose_remote_caching.rs"
+    - "darkmatter/cli/tests/l1/compose_shell.rs"
+    - "darkmatter/cli/tests/l1/compose_shell_template.rs"
+    - "darkmatter/cli/tests/l1/compose_transclusion.rs"
+    - "darkmatter/cli/tests/l1/compose_value_provenance.rs"
+    - "darkmatter/cli/tests/l1/error_renderer_corpus.rs"
+    - "darkmatter/cli/tests/l1/hash_entry_precedence.rs"
+    - "darkmatter/cli/tests/l1/invalid_trigger_warnings.rs"
+    - "darkmatter/cli/tests/l1/output_commands.rs"
+    - "darkmatter/cli/tests/l1/user_event_occurrences.rs"
+    - "darkmatter/cli/tests/l1/validate_refs.rs"
+    - "darkmatter/dmls/src/providers/diagnostics.rs"
+    - "darkmatter/dmls/src/providers/dsl.rs"
+    - "darkmatter/dmls/tests/l1/document_user_events.rs"
+    - "darkmatter/dmls/tests/l1/registered_error_codes.rs"
+    - "darkmatter/lib/examples/user_event_gallery.rs"
+    - "darkmatter/lib/src/config/permissions/persist.rs"
+    - "darkmatter/lib/src/config/registration.rs"
+    - "darkmatter/lib/src/config/write.rs"
+    - "darkmatter/lib/src/editor/service.rs"
+    - "darkmatter/lib/src/effects/fs_write.rs"
+    - "darkmatter/lib/src/findings/identity.rs"
+    - "darkmatter/lib/src/lifecycle/cancellation.rs"
+    - "darkmatter/lib/src/lifecycle/md_host/tests.rs"
+    - "darkmatter/lib/src/lifecycle/preflight/shell_walk.rs"
+    - "darkmatter/lib/src/markdown/compose/context/report.rs"
+    - "darkmatter/lib/src/markdown/compose/link_normalization.rs"
+    - "darkmatter/lib/src/markdown/compose/report_diagnostics.rs"
+    - "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs"
+    - "darkmatter/lib/src/markdown/compose/shell_expansion/mod.rs"
+    - "darkmatter/lib/src/markdown/compose/shell_expansion/template/mod.rs"
+    - "darkmatter/lib/src/markdown/compose/shell_expansion/template/target.rs"
+    - "darkmatter/lib/src/markdown/compose/shell_expansion/types.rs"
+    - "darkmatter/lib/src/markdown/reference/validate.rs"
+    - "darkmatter/lib/src/markdown/schemas/slots/grants/gate.rs"
+    - "darkmatter/lib/src/user_events/catalog.rs"
+    - "darkmatter/lib/src/user_events/document.rs"
+    - "darkmatter/lib/src/user_events/document_reference.rs"
+    - "darkmatter/lib/src/user_events/document_schema.rs"
+    - "darkmatter/lib/src/user_events/execution.rs"
+    - "darkmatter/lib/src/user_events/producer_contracts.rs"
+    - "darkmatter/lib/tests/fixtures/user_event_gallery.md"
+    - "darkmatter/lib/tests/l1/diagnostic_excerpts.rs"
+    - "darkmatter/lib/tests/l1/document_schema_events.rs"
+    - "darkmatter/lib/tests/l1/effects_integration.rs"
+    - "darkmatter/lib/tests/l1/execution_user_events.rs"
+    - "darkmatter/lib/tests/l1/findings.rs"
+    - "darkmatter/lib/tests/l1/inclusion_target_sites.rs"
+    - "darkmatter/lib/tests/l1/main.rs"
+    - "darkmatter/lib/tests/l1/reference_report.rs"
+    - "darkmatter/lib/tests/l1/shell_permissions.rs"
+    - "darkmatter/lib/tests/l1/slot_permissions.rs"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_json.snap"
+    - "darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_plain.snap"
+    - "darkmatter/lib/tests/l1/user_event_catalog.rs"
+    - "darkmatter/lib/tests/l1/user_event_occurrences.rs"
+    - "darkmatter/lib/tests/l1/user_event_runtime_producers.rs"
+    - "darkmatter/lib/tests/l1/user_event_templates.rs"
+    - "darkmatter/user-events/agent/exited/event.md"
+    - "darkmatter/user-events/agent/launch-failed/event.md"
+    - "darkmatter/user-events/agent/malformed/event.md"
+    - "darkmatter/user-events/agent/missing/event.md"
+    - "darkmatter/user-events/agent/not-authorized/event.md"
+    - "darkmatter/user-events/agent/not-installed/event.md"
+    - "darkmatter/user-events/agent/out-of-credit/event.md"
+    - "darkmatter/user-events/agent/plan-capped/event.md"
+    - "darkmatter/user-events/agent/plan-capped/weekly/event.md"
+    - "darkmatter/user-events/agent/rate-limited/event.md"
+    - "darkmatter/user-events/agent/unknown/event.md"
+    - "darkmatter/user-events/agent/unsupported/event.md"
+    - "darkmatter/user-events/config/invalid-value/event.md"
+    - "darkmatter/user-events/internal/bug/event.md"
+    - "darkmatter/user-events/lifecycle/failed/event.md"
+    - "darkmatter/user-events/session/conflict/event.md"
+    - "darkmatter/user-events/session/context/low/event.md"
+    - "darkmatter/user-events/session/incomplete/event.md"
+    - "darkmatter/user-events/session/interrupted/event.md"
+    - "darkmatter/user-events/session/runaway/event.md"
+    - "darkmatter/user-events/session/timed-out/event.md"
+    - "darkmatter/user-events/shell/allowlist/malformed/event.md"
+    - "darkmatter/user-events/shell/allowlist/missing-file/event.md"
+    - "darkmatter/user-events/shell/failed/event.md"
+    - "darkmatter/user-events/shell/malformed/event.md"
+    - "darkmatter/user-events/shell/not-approved/event.md"
+    - "darkmatter/user-events/shell/timed-out/event.md"
+    - "darkmatter/user-events/system/file/not-allowed/event.md"
+    - "darkmatter/user-events/system/file/not-readable/event.md"
+    - "darkmatter/user-events/system/file/not-writable/event.md"
+    - "darkmatter/user-events/system/network/error-response/event.md"
+    - "darkmatter/user-events/system/network/failed/event.md"
+    - "darkmatter/user-events/system/network/slow/event.md"
+    - "darkmatter/user-events/system/network/unreachable/event.md"
+    - "darkmatter/user-events/system/program/launch-failed/event.md"
+docs_updated_during_phase_5:
+    - "claudine/docs/cli/sequence.md"
+    - "claudine/docs/topics/argv-normalization.md"
+    - "claudine/docs/topics/composition.md"
+    - "claudine/docs/topics/error-architecture.md"
+    - "claudine/docs/topics/flow-control/lifecycle.md"
+    - "claudine/docs/topics/flow-control/sequences.md"
+    - "claudine/docs/topics/pre-flight-checks.md"
+    - "claudine/docs/topics/repo-isolation.md"
+    - "darkmatter/docs/errors/user-events.md"
+    - "darkmatter/docs/topics/lifecycle/index.md"
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - ".claude/skills/claudine/SKILL.md"
+    - ".claude/skills/darkmatter/user-events.md"
+    - ".claude/skills/os/SKILL.md"
 ---
 
 # Implementation Log for 2026-12-05-event-templates-own-their-messages (6 phases)
@@ -1000,3 +1506,206 @@ Applies: diagnostic and snapshot text with paths changed, and the blast radius i
     - existing CLI, DMLS, and Claudine assertions updated to the template wording, with refusal-before-launch, exit status, location, ordering, and count assertions kept.
 - The undefined-function `md`/`claudine` guidance difference: `user_event_expression_producers` and the `expression/unknown` gallery entries.
 - The Input Robustness Matrix does not apply: no new configuration reader was added.
+
+## Phase 4
+
+- Started 2026-12-06. Scope: 22 templates — `lifecycle/{conflict,failed,invalid-type,invalid-value,removed,unknown}`, `loop/never-ends`, `sequence/{conflict,invalid-type,missing,missing-file,not-allowed}`, `command/{invalid-type,invalid-value,malformed,malformed-url}`, `changes/{missing,unexpected}`, `output/{empty,invalid-value,missing,unchanged}`.
+- Before splitting the work I pre-wired the shared seams so parallel workers own disjoint files: three producer-index markers in `producer_contracts.rs` (`phase-4:lifecycle`, `phase-4:sequence`, `phase-4:results`); one hook in Claudine's `attach_classified` calling three new fact modules (`composition/error/user_events/{lifecycle_facts,sequence_facts,result_facts}.rs`); three new Darkmatter proof files declared in `lib/tests/l1/main.rs` (`user_event_{orchestration,sequence,result}_producers.rs`).
+- Three parallel workers, one per family group, each owning its templates, fact module, and proof file:
+    - lifecycle and loop (7 templates);
+    - sequence (5);
+    - command, changes, and output (10).
+- All 22 templates are now strict and out of `LEGACY_DETAIL_USAGE`, which holds only Phase 5 families. Each has a closed `detail`, a required `reason` enum naming the native variant, one `::block` per token, and `::code {{ err.location }}`.
+- Producer index entries:
+    - `phase-4:lifecycle`: `darkmatter.{lifecycle_grammar,lifecycle_expression,lifecycle_run_failure,lifecycle_action_failure}`, `dmls.lifecycle_host_events`, `claudine.{lifecycle_facts,lifecycle_action_failure}`.
+    - `phase-4:sequence`: `claudine.sequence_facts`, `claudine_cli.document_check_sequence`, `darkmatter.missing_document.sequence`, `dmls.sequence_states`.
+    - `phase-4:results`: `darkmatter.{execution.results,document_events.setters}`, `darkmatter_cli.{frontmatter_arguments,command_inputs}`, `claudine.{result_facts,claudine_error.commands,runtime_results}`, `claudine_cli.{cli_arguments,wrapper_arguments,document_check_arguments}`.
+- Specific behavior carried by the migration:
+    - An authored `error(...)` publishes its text as `authored_message` and names the raising `event`.
+    - A failed `edit` keeps its typed failure as the immediate cause.
+    - Loop limits carry `limit` and `iteration`.
+    - Completion `problems[]` keep order with typed `kind`, a problem `reason` token, and constraint operands, and no generated `message`.
+    - The inline-compose mismatch's two display notes are gone. The template words the remedy with `claudine sequence`, and the speculative `sections` advice is dropped.
+    - Missing and unchanged outputs stay separate codes.
+
+### Gates and fix rounds
+
+- Artifacts: `just user-event-catalog --write` (156 templates, 170 active classifications, gallery regenerated) and root `just shipped-schemas` (only `claudine/lib/generated/globals.lifecycle.json` changed). Both were re-run after the last template change.
+- First full Darkmatter run: 19,932 tests, 10 failed. Three causes:
+    - A catalog test still expected completion problems with a `message`. Updated it to the typed item, and added a case that refuses a generated `message`.
+    - A foreign-document test matched the old stack-shape prose. It now checks `stack_invalid_shape` and `property`.
+    - The `edit` action's failures had lost their specific reason (`create_new` occupied, terminal editor without a terminal, URL refused, editor launch failure). Fixed at the root:
+        - `edit_failure` and `editor` facts come from a shared `execution::edit_failure_facts`, used by Darkmatter and Claudine's `LifecycleEditFailed`.
+        - `EditError::NoInteractiveTerminal.reason` became the typed `editor::TerminalShortfall`.
+        - `lifecycle/failed` gained one block per `edit_failure`, plus blocks quoting a still-legacy cause's reason under its exact cause code.
+- First full Claudine run: 16,783 tests, 72 failed. They were the cross-family expectations each worker had left to the others, plus four profile unit tests. Two fix workers split them by family and test file:
+    - lifecycle side: 48 tests. All were assertion updates. Two template wording fixes: the `set` long-form advice was wrong, and `removed` repeated its first sentence.
+    - sequence and results side: 27 tests. One source fix restored native `Display` for Claudine's `CapturedOccurrence`, which had started printing the token. The dispatch inventory was regenerated (line shifts plus test references only).
+    - No information-losing producer was found in that round besides `edit` above.
+- Added `lifecycle` and `loop` to `document.rs::template_owns_remedy`. A removed lifecycle variable had printed its replacement twice.
+- Final Linux gates, all on the final source:
+    - `darkmatter`: `just test --no-fail-fast` 19,932 passed; `just lint` clean.
+    - `claudine`: 16,783 passed; `just lint` clean.
+    - No L1 test at or above 5 s in either run.
+- Bracket 1 was not run separately: three workers changed overlapping seams, so the packages were run in full (bracket 2) once merged.
+- Bracket 3: the seam changed. That covers diagnostic text and detail shapes, plus the public `EditError::NoInteractiveTerminal` field type. Claudine, the only dependent reading `editor`, `user_events`, or `lifecycle`, ran in full. The other Darkmatter dependents (messenger, sniff, research, biscuit-speaks, biscuit-terminal, biscuit-icon, playa) reference none of the changed modules (`rg`), so they were not run.
+- The affected-scope skip does not apply: source changed, and both gates ran.
+
+### Requirement-to-test mapping
+
+| Requirement | Tests |
+| --- | --- |
+| Each migrated template prepares, its examples render, and its reads are accounted for | `user_event_catalog::`, `user_event_templates::`, `user_event_gallery::`, `just user-event-catalog --check` |
+| Every producer index entry is supplied by its real producer, with no fallback and no quoted native `Display` | Darkmatter `user_event_{orchestration,sequence,result}_producers`; Claudine `composition::error::user_events::{lifecycle_facts,sequence_facts,result_facts}::tests`, `diagnostics::user_events::tests`, `error_walker::tests::results_proofs`, `dry_run_check::document_check_task_findings_send_tokens_their_producer_claims`; DMLS `registered_host_views`, `claudine_schema_discovery` |
+| `authored_message` and the event of an authored `error` | `user_event_orchestration_producers::action_failures_and_authored_errors_keep_their_own_words_apart`, `compose_lifecycle::*_err_authored_message_whole` |
+| `edit` refusals keep their reason and launch nothing | `compose_edit_action::*` (no-launch and no-creation assertions kept), `editor_service::*`, `user_event_orchestration_producers::a_failed_edit_names_its_target_and_keeps_the_typed_cause` |
+| Ordered completion problems, typed only | `user_event_catalog::event_templates_require_closed_completion_problem_items`, `result_facts::tests` |
+| Inline-compose mismatch: no notes, `claudine sequence` remedy | `inline_compose_sequence_mismatch`, `dry_run_inline_prompt_declarations`, `level2_inline_compose_mismatch_capture` (L2, updated, not run) |
+| Exit status, location, order, count, and refusal before launch kept | the existing Claudine CLI and Darkmatter CLI suites, with assertions updated only for wording and tokens |
+
+- The Input Robustness Matrix does not apply: no configuration reader changed.
+- Pre-existing items worker reports flagged that this phase did not fix:
+    - a second `lifecycle/removed` for `state[...]` reads at `render`;
+    - `RemovedGrammar` reports `body:4`-style properties.
+
+### Cross-OS check
+
+Applies: diagnostic and snapshot text containing paths changed, and the blast radius is five packages. I ran `just cross-check <pkg> --os <os>` on Windows and then WSL, one after the other, because they share one machine. macOS (`bolt`) cannot run `just` from cross-check.
+
+| Package | Windows (build-win) | WSL2 (build-wsl) |
+| --- | --- | --- |
+| darkmatter | 14,203 passed | 14,268 passed |
+| darkmatter-cli | 3,162 passed (4 slow) | 3,181 passed |
+| darkmatter-lsp | 2,457 passed (59 slow) | 2,460 passed (41 slow) |
+| claudine | 7,883 passed | 7,982 passed |
+| claudine-cli | 7,316 passed, 8 failed, then fixed (76 slow) | 8,480 passed |
+
+- Windows failed 8 tests, all `dry_run_body_mode::*` collision tests (`competing_groups_*`, `same_group_keeps_*`, `registration_between_competing_groups`, `referenced_*`). The longer Windows temp path moved the line wrap so it split `inline-compose` at its hyphen, and the test's whitespace-joined match missed the remedy sentence. The matcher (`assert_collision_guidance`) now joins a line that ends in `-` to the next. `dry_run_body_mode::` passed 129/129 on Linux and on Windows (round 1 of 3).
+- No OS is still failing, so `os-failing` is not set.
+
+### Slow tests
+
+Linux: none at or above 5 s in either final package run.
+
+The rigs report slow tests that Phase 3 did not:
+
+- **DMLS session startup** (`darkmatter-lsp`, the `claudine_*`, `current_member_diagnostics`, and `registered_error_codes` modules): Windows 59 tests, up to 8.49 s; WSL 41 tests, up to 8.49 s. Two named tests:
+    - `current_member_diagnostics::sequence_task_guard_known`: Linux 4.22 s alone (4.36 s alone at Phase 3); Windows 5.39 s alone; WSL 7.05 s alone.
+    - `claudine_task_guards::task_guards_check_pid_arguments_and_group_when_stays_unknown`: Linux 3.96 s; Windows 5.03 s; WSL 6.90 s alone.
+- Attempt 1 measured where the time goes. A full catalog preparation costs about 1.45 s on Linux (`user_event_catalog::*`), and the 22 migrated templates grew from about 65 KB to about 85 KB. Linux timings did not move against Phase 3, so the growth is not visible on this host.
+- Attempt 2 made `host_profile::builtin_error_codes`, which DMLS calls at session start, read field names from the template frontmatter instead of preparing the whole catalog, with a guard test proving the names were identical. The time stayed the same: 4.32 s against 4.22 s. Something else in the session still prepares the catalog, or the time goes elsewhere. I reverted the change and stopped, as the two-attempt rule requires.
+- **CLI process spawns on Windows** (`claudine-cli` 76 tests: 20 in `initialize_state_matrix`, 4 in `dry_run_body_mode`, and others, 5.0–6.48 s; `darkmatter-cli` 4 tests in `compose_after_initialize` and `supplied_section_recovery`, up to 5.48 s). I measured `dry_run_body_mode::` run as one module on Windows: 7 of its 129 tests were still 5.0–5.68 s. No code change was attempted for this group. WSL and Linux report none of them.
+
+## Phase 5
+
+- Started from the uncommitted Phase 4 tree on `feat/fix-sequence`, Linux host. The working tree still held Phase 4's edits, so this phase's file lists come from a `git stash create` snapshot taken before the first edit (nothing was stashed or staged).
+- Migrated all 33 `agent`, `session`, `shell`, `system`, and `internal` templates to closed, strict contracts. `catalog::LEGACY_DETAIL_USAGE` is an empty list; the catalog verifies 156 templates and 170 active classifications with no migration findings.
+- Work was split so that no two workers edited the same file:
+    - Round 1, in parallel: (A) the 16 `shell/*`, `system/*`, `internal/bug`, `session/interrupted` templates with every Darkmatter library, CLI, and DMLS producer, and the `lifecycle/failed` cause blocks; (B) the 17 `agent/*` and other `session/*` templates with their Claudine producers.
+    - Round 2, in parallel: (C) Claudine's producers of the round 1 (A) codes; (D) Darkmatter test leftovers and two missing producer proofs.
+    - Then, by the orchestrator: the retired-guardrails warning, gallery inputs, artifact regeneration, a documentation pass, and the gates.
+- Producers send a snake_case `reason` token and typed operands. The only free text is a named quotation: `provider_message`, `os_error`, `stderr`, `parser_message`, `prompt`, `git_error`. `internal/bug` sends an `invariant` token and typed operands instead of `reason`.
+- Prose fallbacks removed from Claudine's `from_signal` (`"Provider signal: …"`), `from_runtime_kind` (`"The run reported …"`), `from_snapshot` (the snapshot's `message` as `reason`), and the `error.to_string()` tails of `from_claudine_error` and `from_harness_error`. A snapshot restores only the typed facts its template declares (`runtime_facts::{admitted, retained}`); ambiguous legacy snapshot codes still restore nothing.
+- `agent/plan-capped` and its `weekly` override were migrated together with identical contracts; the five-hour child still inherits the parent.
+- `document.rs::template_owns_remedy` covers the five families, and `template_states_all_evidence` clears display notes for `shell`, `system`, and `internal`.
+- New Claudine modules: `diagnostics/user_events/runtime_facts.rs`, `composition/error/user_events/{agent_facts,system_facts}.rs` (each hooked once in `attach_classified`).
+- Producer index: 13 Darkmatter-side entries under `// phase-5:darkmatter-runtime`, 8 under `// phase-5:claudine-agent-session`, 8 under `// phase-5:claudine-runtime`, and `claudine.retired_guardrails`.
+- Found and fixed during the phase:
+    - The retired inline-guardrails warning would have become an `internal/bug` with no advice. It is now `config/invalid-value` / `reason: retired_guardrails` (see decisions-for-review).
+    - Four hand-built gallery inputs from earlier families (`parameters/missing` twice, `parameters/invalid-type`, `transclude/missing-file`) still sent prose facts and rendered the fallback message. They now send typed facts; the only fallback entry left in the gallery is the intentional "Template refusal: literal fallback".
+- Regenerated with `just user-event-catalog --write` (inventory, gallery) and root `just shipped-schemas` (`claudine/lib/generated/globals.lifecycle.json`; the other artifacts were current).
+- Comment and code drift resolved in favor of the code: the skill's "Temporary legacy set" and "Slot refusals across families" bullets, `darkmatter/docs/errors/user-events.md` (token tables, removed `hint`/`notes`/`native_line` statements, a `detail.reference` example that should read `url`, completion `problems[]` fields), `darkmatter/docs/topics/lifecycle/index.md` (the old mutation-root sentence), `claudine/docs/topics/pre-flight-checks.md` ("Error Messages" examples that no longer exist), and `claudine/docs/topics/error-architecture.md` (`detail.failure == 'blacklisted'` is `detail.reason`).
+- Not done, left for Phase 6 (see `message-to-agent`): removing the now-dead `LEGACY_DETAIL_USAGE` constant and its downgrade branch.
+
+### Gates and fix rounds
+
+- Bracket 1: `hug blast-radius` was not used. The change spans five packages and 35 templates that tests reach by spawning binaries and reading rendered text, which a symbol search does not see; each worker instead ran module-anchored `just test-slice` runs over the modules it touched (Claudine CLI: every `tests/l1` module, 6,258 tests in 95 slices).
+- Bracket 2, Darkmatter: `just test --no-fail-fast` from `darkmatter/`: 19,955 run, 19,955 passed, 10 skipped, 41 slow. `just lint`: clean (including the Zed WASM check). `just check-tier-coverage darkmatter` (root recipe): 0 stranded.
+- Bracket 3, Claudine (the only dependent that reads the changed seam; both its library and CLI were changed): `just test --no-fail-fast` from `claudine/`: 16,832 run, 16,831 passed, 1 failed, 16 skipped, 2 slow. The failure, `composition::error::execution_user_events::a_forwarded_argument_reports_its_redacted_spelling_and_mismatch_kind`, asserted a display note and a display-name provider that the migrated `agent/unsupported` template replaced; its expectation now reads the template-written message and the provider slug, and it passes by exact name. The suite was not rerun in full after that one-test fix. `just lint` from `claudine/`: clean, rerun after the last source edit. `just check-tier-coverage claudine`: 0 stranded.
+- Other dependents of Darkmatter or Claudine (`biscuit-icon-cli`, `biscuit-speaks-cli`, `biscuit-terminal-cli`, `messenger`, `messenger-cli`, `claudine-contract`, `claudine-gen`, `playa-cli`, `sniff-detection-cli`, `research`): none references the changed codes, facts, or error types; `cargo check --all-targets` over all ten passes. Their tests were not run.
+- No pre-existing failures and no skipped tests beyond nextest's default-filter skips.
+
+### Requirement-to-test mapping
+
+| Requirement | Tests |
+| --- | --- |
+| All 33 templates strict, examples render, inheritance kept | `user_event_catalog::*` (incl. `embedded_examples_and_active_classifications_are_verified`, `five_hour_gallery_child_inherits_and_weekly_overrides_the_parent_template`), `user_event_templates::no_shipped_template_is_legacy_and_an_unread_declaration_fails_strictly`, `user_event_gallery::*` |
+| Darkmatter shell, system, internal, interruption producers send tokens and claimed facts only; no fallback | `user_event_runtime_producers::*` (17), `execution_user_events::*`, `effects_integration::*`, CLI `render_style`, `io::tests`, `commands::init`, `approval` unit tests, DMLS `document_user_events::*` |
+| `lifecycle/failed` words a typed cause | `user_event_orchestration_producers::a_failed_edit_*`, CLI `compose_edit_action::*` |
+| Claudine signals, runtime kinds, snapshots, `ClaudineError`, `HarnessError` send typed facts; secrets masked; ambiguous snapshot restores nothing | `diagnostics::user_events::tests::*` (incl. `runtime_proofs`), `diagnostics::restored::tests::*`, `harness::error::tests::*` |
+| Claudine composition wrappers | `composition::error::user_events::agent_facts::tests::*`, `…::system_facts::tests::*`, `composition::error::execution_user_events::*` |
+| End-to-end through the real binaries | Claudine CLI `tests/l1` (`dry_run_check::codes::*` snapshots, `contextual_errors`, `inline_prompt_shell_preflight`, `lifecycle_shell_templates`, `wrap_compose_preflight`, `sequence_errors_cli`, …), Darkmatter CLI `compose_shell*`, `compose_lifecycle*`, `error_renderer_corpus`, `validate_refs` |
+| Editor sees the new detail members | DMLS `registered_error_codes::*`, `nested_event_fields::*` |
+| Retired guardrails warning keeps its advice | `composition::guardrails::tests::a_retired_guardrails_warning_is_a_config_event_at_the_guardrails_file`, CLI `dry_run_invocation_prerequisites::retired_guardrails_are_one_warning_at_the_guardrails_file` |
+| Regenerated artifacts are current | `user_event_gallery::gallery_matches_the_compiled_example`, `just shipped-schemas` ("every shipped artifact is current"), `dispatch_inventory::dispatch_inventory_matches_committed_file` |
+
+The Input Robustness Matrix does not apply to this phase: it changed templates, producers, and renderers, not a configuration reader.
+
+### Slow tests
+
+Linux, one list. The host's load average was 10 to 22 during both full runs (other sessions share it).
+
+| Tests | In the package run | Alone | Attempts |
+| --- | --- | --- | --- |
+| 41 DMLS tests: 35 in `claudine_schema_discovery::*` and 6 in `claudine_schema_key_parity::*` (one cause) | 5.0 to 9.1 s | about 3.0 to 3.4 s (`markdown_states_map_observation` 2.99 s, `a_catalog_root_keeps_its_open_data` 3.35 s) | One. Measured alone and in the run: fast alone, slow under CPU competition. Each test starts a server that prepares an installed Claudine bundle from source. The recorded history shows the same group slow at earlier commits (54 tests up to 11.7 s, 17 up to 6.1 s), and the lifecycle artifact they load shrank this phase (120 KB to 55 KB), so the phase did not add the cost. No profiler is installed on the host and `ptrace` is restricted, so I could not attribute the 3 s further and changed nothing. |
+| `dry_run_body_mode::rejected_standalone_task_group_does_not_register`, `dry_run_body_mode::selection_data_on_containers_points_to_the_child_prompt` (Claudine CLI) | 5.01 s, 5.65 s | 3.29 s, 3.49 s | One. Measured alone and in the run: each spawns `claudine` several times and crossed 5 s only under host load. This phase changed only expectations in that file. Nothing changed. |
+
+No second attempt was made for either group; both are still slow in a loaded package run.
+
+### Second run of the phase (2026-12-06 to 2026-12-07): gates rerun, cross-OS check
+
+The phase was started again on a tree that already held the work above (task checked, frontmatter set). Nothing in the 33 templates or their producers changed in this run. It reran the gates, because the tree had changed after they last ran, and added the cross-OS check the first run did not make.
+
+- Three files were edited after the gates above ran (file times 21:56 to 21:58 UTC, the log closed at 21:45): `darkmatter/lib/src/findings/identity.rs` and `darkmatter/lib/src/markdown/compose/report_diagnostics.rs` (a failed inclusion reached through a symbolic link gets the same finding key as the reference check's row, through a new `FindingKey::with_local_aliases_resolved`), and a new test `inclusion_target_sites::a_symlinked_repository_reports_a_failed_inclusion_once`. Nothing in this log or the plan records who made them. The test did not compile (`failure.error` on a `MarkdownError`, which has no such field), so the whole Darkmatter test build failed. Fixed by passing the error itself (`error_diagnostics(&failure)`), as the file's other tests do; the test passes and the two files are now in `source_files_during_phase_5`.
+- `compose_lifecycle_refusals::an_edit_refusal_names_the_whole_long_target_and_root_on_the_terminal` failed in the first full Darkmatter run. Its "longer than the old 240-character limit" check adds the target and root lengths, which came to 239 with a five-digit process ID in the temp directory name (the host had just rebooted; the earlier runs had longer IDs). The two fixture directory names are now 100 characters each, so the sum passes wherever the workspace is. Test-only change.
+- Windows: 22 tests in Claudine CLI's `lifecycle_refusal_reports` failed. They built the expected target and root with `path.display()` (backslashes), and the migrated `system/file/not-allowed` message spells paths with forward slashes on every OS. The helpers now use `biscuit_file::to_forward_slash_string`, as Darkmatter's own refusal tests already did. Test-only change; recorded as a symptom row in the `os` skill.
+
+#### Gates on Linux (this run)
+
+- Darkmatter `just test --no-fail-fast`: first run 19,957 run, 19,956 passed, 1 failed (the fixture above); after the fix, rerun in full: 19,957 passed, 10 skipped, 0 slow. `just lint`: clean. `just check-tier-coverage darkmatter`: 0 stranded.
+- Claudine `just test --no-fail-fast`: 16,832 run, 16,832 passed, 16 skipped, 0 slow (760 s). `just lint`: clean. `just check-tier-coverage claudine`: 0 stranded. After the Windows fix, `just test-slice 'test(/^lifecycle_refusal_reports::/)'`: 34 passed; the full suite was not rerun for that one test file.
+- The 43 tests the first run listed as slow on Linux were all under 5 s in these runs (the host was otherwise idle for Darkmatter; load about 20 during Claudine).
+
+#### Cross-OS check
+
+Needed: the phase changes diagnostic text that tests compare and that contains paths, and touches five packages. `just cross-check <package> --os <os>` for `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, `claudine-cli`; macOS in one process, Windows then WSL in another (they share a machine).
+
+| OS | Package | Run | Passed | Failed | Slow (5 s or more) |
+| --- | --- | --- | --- | --- | --- |
+| Windows (build-win) | `darkmatter` | 14,220 | 14,220 | 0 | 0 |
+| Windows | `darkmatter-cli` | 3,165 | 3,165 | 0 | 2 |
+| Windows | `darkmatter-lsp` | 2,458 | 2,458 | 0 | 13 |
+| Windows | `claudine` | 7,932 | 7,932 | 0 | 3 |
+| Windows | `claudine-cli`, first run | 7,324 | 7,302 | 22 | 89 |
+| Windows | `claudine-cli`, full rerun after the fix | 7,324 | 7,324 | 0 | 139 |
+| WSL (build-wsl) | `darkmatter` | 14,287 | 14,287 | 0 | 0 |
+| WSL | `darkmatter-cli` | 3,185 | 3,185 | 0 | 0 |
+| WSL | `darkmatter-lsp` | 2,462 | 2,462 | 0 | 6 |
+| WSL | `claudine` | 8,031 | 8,031 | 0 | 0 |
+| WSL | `claudine-cli` | 8,480 | 8,480 | 0 | 0 |
+| macOS (bolt) | all five | 0 | 0 | 0 | not measured |
+
+- Windows needed one round of fixes (the 22 `lifecycle_refusal_reports` tests, one cause). The other four Windows packages were not rerun after it; the fix touched one Claudine CLI test file.
+- macOS ran no test. Each of the five legs built its archive and then stopped with `just: command not found`: on bolt `just` is only at `/opt/homebrew/bin`, which the bash login profile leaves off `PATH`. This is the rig condition the `os` skill (`build-hosts.md`) already records, and its fix is on the rig (the profile, or `just` in `~/.cargo/bin`), which this run did not change. macOS evidence for this phase is missing, not passed; CI's `macos-latest` cells are the first macOS run of this work.
+- The cross-check runs published no rig observation: the log and plan frontmatter were edited while they ran, so the tested tree was not the head's tree.
+
+#### Slow tests (this run)
+
+Linux: none in either full suite. Every slow test below is from the cross-OS runs, in a full package run on a rig; none was measured alone there.
+
+| Tests | OS | In the package run | On Linux |
+| --- | --- | --- | --- |
+| DMLS tests that start a server over the installed Claudine bundle: `current_member_diagnostics` (3), `claudine_schema_key_parity` (3), `edit_action_editor` (2), `claudine_schema_discovery` (2), `claudine_task_guards`, `entry_point_parity::dmls_entry_points_agree_on_every_reference_part_00`, `registered_error_codes::nested_event_fields::wrapper_and_aggregate_facts_reach_nested_lifecycle_fields` | Windows 13, WSL 6 | 5.0 to 6.0 s | 3.5 to 3.9 s in a four-test slice, under 5 s in the full run |
+| `supplied_section_recovery::lifecycle_repeated_supplied_slots_keep_their_rows`, `…::lifecycle_denial_keeps_one_supplied_section_row` (Darkmatter CLI) | Windows | 5.1 s, 5.3 s | 2.8 s each in a four-test slice |
+| `messaging::send::tests::{failure_hint_recognizes_channel_not_found, failure_hint_recognizes_auth_failures, build_payload_keeps_image_only_message_for_discord}` (Claudine library) | Windows | 6.2 to 6.3 s | 0.02 s |
+| Claudine CLI, 139 tests in the rerun (89 in the first run): `dry_run_task_turn_writes` 48, `initialize_state_matrix` 20, `compose_caller_file_provenance` 10, `dry_run_body_mode` 9, `current_pid` 9, `ctx_per_run` 8, `doctor` 6, `implement_plan_commit_message` 4, `dry_run_group_scope` 4, `dry_run_body_sections` 4, `compose_prompt_tiers` 3, `codex_app_server` 2, `caller_schema_override` 2, and one each in `section_value_origin`, `pi_managed_rpc`, `loop_gate_ambient`, `guarded_shell_values`, `dry_run_root_independent`, `dry_run_later_state`, `context_command`, `completion_delayed`, `completion_committed_prompt_schema`, `argv_normalization` | Windows | 5.0 to 9.5 s (`codex_app_server` 7.9 and 9.5 s, `context_command` 9.1 s) | all under 5 s |
+
+Attempts: one, and it changed no test. I read the two Darkmatter CLI tests and the DMLS fixture. Each CLI test loops over about 24 `md` spawns in one test, and each DMLS test starts a server that prepares the 23-file Claudine bundle. The three `messaging` tests are pure functions that took 6 s only on Windows, three neighbors at once, which points at process start on the rig and not at the tests. I did not split or change any of them: the fix `2026-12-06-log-entries-leftovers`, being planned in this worktree while this run was under way, already schedules the split of `supplied_section_recovery`, `initialize_state_matrix`, and `dry_run_body_mode` and the Windows timing of the DMLS group, under test names its plan fixes; a second split here would collide with it. The remaining Claudine CLI modules are spawn-per-case tests of the same kind and are not in that plan. No second attempt was made; all of the above are still slow on Windows.
+
+#### Tests added or changed in this run
+
+| Behavior | Test |
+| --- | --- |
+| A failed inclusion reached through a symbolic link is one finding with the reference check's row (the unrecorded late edit) | `inclusion_target_sites::a_symlinked_repository_reports_a_failed_inclusion_once` (made to compile; passes) |
+| The edit refusal names the whole long target and root, whatever the temp directory's length | `compose_lifecycle_refusals::*` (6, fixture lengthened) |
+| The `system/file/not-allowed` message names target and root with forward slashes on Windows | `lifecycle_refusal_reports::*` (34; Linux, WSL, and the Windows rerun) |
