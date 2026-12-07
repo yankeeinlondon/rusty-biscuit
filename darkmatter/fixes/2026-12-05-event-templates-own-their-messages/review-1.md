@@ -1,0 +1,580 @@
+---
+$schema: feature-review.yaml
+ready: false
+findings:
+    - id: R1-F1
+      priority: high
+      description: Human md lifecycle refusals bypass the event templates
+    - id: R1-F2
+      priority: high
+      description: Generated explanations still travel as quoted detail and display notes
+    - id: R1-F3
+      priority: high
+      description: Authored body producers do not retain available excerpt context
+    - id: R1-F4
+      priority: high
+      description: Refusal projections discard facts needed to explain the repair
+    - id: R1-F5
+      priority: high
+      description: Remaining slow tests lack the required bounded remediation record
+    - id: R1-F6
+      priority: high
+      description: Ten shipped templates still read source line numbers
+human-review: false
+human-in-the-loop: null
+has-blocked-findings: false
+blocked: false
+reviewed-by: codex/gpt-6.1-sol
+recurrence: false
+created: 2026-12-06T22:39:16-08:00
+spec: 2026-12-05-event-templates-own-their-messages/spec.md
+implemented: false
+description: "A **fix** review of `2026-12-05-event-templates-own-their-messages/spec.md`"
+fix: 2026-12-05-event-templates-own-their-messages/review-1.md
+---
+
+# Review 1: Event templates own their messages
+
+The fix is **not production ready**. The passive template machinery works in
+the exercised cases, but the migration has not completed its central message
+and source-evidence contracts. There are six findings, all unblocked. This is
+the first implementation review; there are no previous finding outcomes.
+
+The review compared the work with the accepted spec at `dde17074b`, including
+the committed implementation phases and the uncommitted final phase. It
+examined the producers, shared preparation and presentation, DMLS projections,
+shipped templates, tests, documentation, and both implementation records.
+It did not change product code or the spec.
+
+## Findings
+
+### R1-F1 — Human md lifecycle refusals bypass the event templates (high)
+
+**Authority: spec**, decision 1 says the template writes the message;
+requirement 4 requires shared human content in `md` and the other views;
+requirement 6 requires the new initialize-shell code and its remedy. A normal
+`md compose doc.md` with an invalid lifecycle prints the native Rust error
+instead of the successfully prepared message that `--output json` reports.
+In particular, the initialize-shell refusal omits its new code and the
+template's explanation and recovery advice.
+
+**Class:** a pre-execution error wrapper reaches different reporting paths
+for human and machine output.
+
+In the darkmatter CLI package,
+[root_lifecycle](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/cli/src/commands/compose/lifecycle.rs:66)
+wraps the parser error in `WithAuthoredSource` using `Report::new`. That
+preserves evidence for the machine reporter, but does not give the CLI's
+top-level human reporter a classified failure to render. Its fallback prints
+the wrapper's native `Display`.
+
+Reproduced with freshly built binaries, a temporary launch directory, stdin
+closed, and these otherwise ordinary documents:
+
+```yaml
+# Between Markdown frontmatter fences, with a nonempty body afterward:
+initialize: 42
+
+# Or:
+initialize:
+  - when: "1 +"
+    info: hi
+
+# Or:
+initialize:
+  - shell: echo hi
+```
+
+| Instance | Site / shape tested | Observed | Expected |
+| --- | --- | --- | --- |
+| R1-F1.1 | `md compose`, numeric stack | Native `Error: invalid lifecycle stack item...` | Shipped `lifecycle/invalid-type` entry |
+| R1-F1.2 | `md compose`, malformed `when` | Native parser sentence | Shipped `expression/malformed` entry |
+| R1-F1.3 | `md compose`, initialize shell | Native action-placement sentence | `lifecycle/not-allowed/shell`, shell-free explanation, remedy, captured site |
+| R1-F1.4 | The same three inputs, JSON | Correct selected codes and prepared messages; clean | Preserve these results |
+| R1-F1.5 | Ordinary removed-schema-key failure in `md` | Template message and placed excerpt; clean | Preserve this classified path |
+| R1-F1.6 | Claudine initialize-shell and resume CLI fixtures | Both selected shipped codes and messages; clean | Preserve refusal before launch and existing cleanup assertions |
+
+The three failing human cases exit 1 and run no shell. This is a reporting
+defect, not a request to change execution order. Route the authored-source
+wrapper through the existing classified reporting boundary, preserving its
+records and original result. Add a human-output assertion beside JSON for
+these parser refusals; synthetic catalog rendering does not exercise this
+boundary.
+
+### R1-F2 — Generated explanations still travel as quoted detail and display notes (high)
+
+**Authority: spec**, decision 1 explicitly says this is a semantic rule:
+renaming a sentence does not make it a fact; only external or authored text
+may be quoted. It also explicitly forbids moving generated explanations into
+display-only notes. Requirements 1 and 5 make the completed migration apply
+to every template and producer. The current code deliberately retains native
+sentences under `description`, `parser_message`, `validator_message`,
+`replacement`, and sometimes `provider_message`.
+
+**Class:** generated explanation text is relabeled as evidence instead of
+being represented by typed operands and written by the template.
+
+For example, `initialize: 42` produces a `description` saying that a stack
+must be a list or dictionary, ending in `got number`. The lifecycle template
+adds a generic introduction and prints that sentence. The code still owns
+the actual explanation. Claudine's public `from_claudine_error` likewise
+passes its own empty-`patterns` explanation straight through a
+`config/invalid-value` template.
+
+The sweep followed generated strings from their projectors to every affected
+template family, and distinguished them from legitimate quotations. Public
+API probes reused the native error shapes in the existing producer tests;
+the real CLI probes additionally reached lifecycle, directive, expression,
+and sequence-option errors. The following rows are the repair inventory;
+multiple variants sharing one projection and template are named together.
+
+| Instance | Site / shape tested or inspected | Observed | Expected |
+| --- | --- | --- | --- |
+| R1-F2.1 | Darkmatter `document_events`: expression parse / condition parse, invalid callbacks, `ContractViolation`, `Other` → `expression/malformed`, `expression/arguments/invalid-value` | Own parser/function sentences printed as `parser_message` or `description`; real `{{ 1 + }}` confirms the parser route | Typed parse/rule facts; template explains the error |
+| R1-F2.2 | Darkmatter collection projection: invalid source, callback, pattern binding → `collection/not-iterable`, `collection/invalid-type`, expression template | Collection engine's generated explanation is quoted | Source kind, binding/member, and violated rule as facts |
+| R1-F2.3 | Darkmatter directive projection: malformed map/filter region, transclusion, disclosure, toc-linking, file-links → `directive/malformed` | Real `::toc-linking` and `::map items bad` print own parser sentences | Directive, missing operand or rejected option, and typed parser reason |
+| R1-F2.4 | Darkmatter execution projection: shell directive/suffix parsing → `shell/malformed`; lifecycle expression/shape/arity failures | `parser_message` / `description` still carry generated guidance | Typed grammar/rule facts and template wording |
+| R1-F2.5 | Darkmatter schema grammar → `schema/malformed`; style validation → `style/invalid-value` | Own SimplifiedSchema/style explanations are treated as quotations | Typed grammar/style cause and operands; third-party validator wording remains allowed |
+| R1-F2.6 | Claudine `from_claudine_error`: `ConfigValidation`, protect policy/mapping, policy discovery/ambiguity → `config/invalid-value`; unsupported MCP/policy operations → `command/invalid-value` | Five public config/policy error probes retain their complete supplied explanations in `description`; unsupported-operation arms use the same pattern | Distinct rule tokens and operands, not the generated sentence |
+| R1-F2.7 | Claudine lifecycle facts: invalid property, stack shape, long-form action → `lifecycle/invalid-type` | All three public error probes print their generated `description` | Actual shape, action parameter, and rule facts |
+| R1-F2.8 | Claudine loop facts: `LoopInvalid`, `InvalidAction` → `lifecycle/invalid-value` | Both public probes quote the loop/rule sentence | Rule identity and relevant key/action operands |
+| R1-F2.9 | Claudine prep/proxy/initialize/requeue and unclassified action failure → `lifecycle/failed` | Public wrapper probes quote runtime explanations as `description` | Preserve a typed immediate cause or typed wrapper failure; template explains it |
+| R1-F2.10 | Both lifecycle grammar projections → `lifecycle/removed` | `RemovedGrammar.replacement` can be a generated rule sentence, such as “a loop has no fail_fast” | A typed removed rule; a renamed event's replacement name remains a valid fact |
+| R1-F2.11 | Claudine sequence declaration/group/side-effect/generic definition → `sequence/invalid-type` | All four public probes quote `description` | Typed declaration/group/action rule and operands |
+| R1-F2.12 | Claudine sequence task-option, placement, unsupported/pending constructs → `sequence/not-allowed` | Native hints/rule sentences remain `description`; real task-option failure repeats its Rust hint | Typed option/construct/restriction facts and specific template advice |
+| R1-F2.13 | Remote refusal projection → `expression/*`, `transclude/not-approved`; session-taint projection | Own invalid-permissions text can be `provider_message`; two taint detector fallback sentences also claim provider authorship | Preserve typed config refusal; distinguish absent provider text from a native detector verdict |
+| R1-F2.14 | Setter/schema validation supplier suffixes → `validator_message`; supplied interpolation display note; Claudine reference-search display rows | Native supplier/search explanations survive in quotations or display notes. `document::evidence` clears notes only for references, shell, system, internal; a `parameters/*` reference refusal retains its rows | Supplier/search facts, template-written sentences; keep neutral relationship labels |
+| R1-F2.15 | External YAML/JSON/JSON5, URL, OS and provider errors; schema-authored descriptions/replacement advice | Named quotations are legitimate; malformed-data and OS producer tests pass | Clean: retain literal quoted evidence and redaction |
+| R1-F2.16 | Native `Display`, `RegistrationDiagnostic.message`, literal preparation fallback | Separate compatibility/native surfaces are explicitly allowed | Clean provided they do not become the successful catalog message |
+
+Relevant owning code is Darkmatter's
+[document-event projector](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs:226),
+[execution projector](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/user_events/execution.rs:598),
+and [display evidence filter](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/user_events/document.rs:193),
+plus Claudine's
+[config/error projector](/home/build/wt/rusty-biscuit/feat-fix-sequence/claudine/lib/src/diagnostics/user_events.rs:171),
+[lifecycle facts](/home/build/wt/rusty-biscuit/feat-fix-sequence/claudine/lib/src/composition/error/user_events/lifecycle_facts.rs:18),
+and [sequence facts](/home/build/wt/rusty-biscuit/feat-fix-sequence/claudine/lib/src/composition/error/user_events/sequence_facts.rs:15).
+
+The producer tests' assertion that a message does not contain
+`error.to_string()` is insufficient: the complete error has an outer prefix,
+while the template quotes only its inner sentence. The tests pass with this
+defect. Repair the facts at the source of each rule, update the affected
+templates, contracts, docs, and skills, and assert those typed facts through
+the public result. This is substantial work, but it is the fix's explicit
+purpose; neither an escaping layer nor additional quotation names repairs it.
+
+### R1-F3 — Authored body producers do not retain available excerpt context (high)
+
+**Authority: spec**, decision 3 requires: “A producer that proves an offending
+site in text it already holds must retain it and the available context.” It
+also requires the same evidence in terminal, HTML, and DMLS hover. The
+one-line fallback is allowed when surrounding source is unavailable; it does
+not excuse discarding source that the parser or document snapshot holds.
+
+**Class:** source evidence is truncated before it reaches the placement plan.
+
+The renderer can display a full `CapturedSite`, but the ordinary body paths
+often supply only a `DiagnosticExcerpt`, or nothing. The fallback in
+`catalog::source_for` cannot recover neighbors that were discarded.
+Darkmatter's source projection still retains one line in
+[inclusion_site_source](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/markdown/compose/report_diagnostics.rs:1786).
+The DMLS
+[passive expression attachment](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/dmls/src/diagnostics/user_events.rs:12)
+has the complete snapshot text but constructs only `DiagnosticExcerpt::at_offset`.
+
+For each runtime row below, I used a five-line body: `Before one.`, `Before
+two.`, the offending line, `After one.`, `After two.`. Default `context=2`
+therefore has two available lines on each side. The unedited ordinary-text
+control composes successfully.
+
+| Instance | Site / offending line | Observed | Expected |
+| --- | --- | --- | --- |
+| R1-F3.1 | Body expression parse: `{{ 1 + }}` | Only the marked expression and caret | Marked line plus both preceding/following lines |
+| R1-F3.2 | Body substitution warning: `{{ missing }}` | Only the marked substitution | Same available context |
+| R1-F3.3 | Body directive parse: `::toc-linking` | Location link, no source block | Capture directive and available context at its proven span |
+| R1-F3.4 | Transclusion reference: `::file ./missing.md` | One marked line | Available authored context |
+| R1-F3.5 | Hyperlink reference: `[read](./missing.md)` | One marked line | Available authored context |
+| R1-F3.6 | Image reference: `![show](./missing.png)` | One marked line | Available authored context |
+| R1-F3.7 | DMLS passive substitution / condition projection | Source inspection confirms whole snapshot → one-line excerpt; protocol hover/snapshot tests pass but do not demand neighbors | Retain an anchored snapshot site; hover uses that capture |
+| R1-F3.8 | Frontmatter schema constraint / removed key | Captured context and whole property appear; clean control | Preserve fences, bounds, and marked value |
+| R1-F3.9 | Full-site presentation API, related/cause placements, moved site, unavailable capture | Focused L1 tests pass; clean | Preserve literal rendering, missing-site behavior, and independent evidence |
+
+Retain the authored source `Arc` and proven anchor at these producer
+boundaries. Do not reopen files in presentation. Extend the end-to-end tests
+with neighboring text, including transcluded authoring files and DMLS
+snapshot replacement. Keep the useful one-line fallback for callers that
+really possess only one line.
+
+### R1-F4 — Refusal projections discard facts needed to explain the repair (high)
+
+**Authority: spec**, decision 1 says “Removing a prose field must preserve
+the information it carried,” and requirement 5 requires changing a producer
+when it cannot supply the facts a clear message needs. Two different,
+realistic configuration or trigger errors now produce indistinguishable
+facts and generic guidance. This is the opposite failure mode from R1-F2:
+deleting the sentence without capturing its meaning also leaves the
+migration unfinished.
+
+**Class:** a detailed refusal is collapsed to a coarse category before the
+template and lifecycle handler can distinguish its cause.
+
+The Claudine package's
+[from_config_problem](/home/build/wt/rusty-biscuit/feat-fix-sequence/claudine/lib/src/diagnostics/user_events.rs:287)
+maps every non-syntax, non-unknown-key problem to `invalid_setting`, retaining
+the pointer but no constraint or invalid value. Public probes using the
+existing `ConfigProblem` fixture shape with `/timeout` and either “expected a
+positive duration” or “expected a string, found an object” yield identical
+detail and message: “The setting at /timeout holds a value Claudine cannot
+accept. Correct it at the location below.” The author cannot learn which
+correction is needed.
+
+| Instance | Sibling site / shape | Observed | Expected |
+| --- | --- | --- | --- |
+| R1-F4.1 | Claudine config problem, same pointer, duration constraint versus object type | Identical `invalid_setting` detail/message | Typed expected shape or constraint and safe offending value |
+| R1-F4.2 | Darkmatter `SchemaError::TriggerMatch`, unknown `file_nam` versus wrong type for `file_name` | Both public report projections retain only `reason: trigger_match`, `field: match`, and the same message | Rejected key, expected shape/value, and typed match-rule failure |
+| R1-F4.3 | Darkmatter `ConfigReason::InvalidGlob`, `ExpansionFailed`, `CommittedTreeUnreadable` | `ConfigReason::facts` retains only pattern or nothing; inner cause is unavailable to the template. Source-confirmed sibling | Preserve typed expansion failure / named external I/O or glob evidence at capture |
+| R1-F4.4 | Registration `FunctionsIncomplete`, `CatalogInvalid` | `RegistrationReason` retains function names or a unit variant; per-function/catalog cause is discarded. Source-confirmed sibling | Keep the reason each named function/catalog failed, as structured facts |
+| R1-F4.5 | Claudine unknown config key; Darkmatter typed schema constraints | Public control returns the key, or minimum and property; clean | Preserve these specific explanations |
+| R1-F4.6 | Data contract projection | Keeps expected/actual type and each failing data pointer; control run confirms this. Per-violation reason is still generalized to `contract_mismatch` | Keep existing evidence and preserve the original typed violation category when migrating it |
+| R1-F4.7 | Heading normalization | `normalization_records` still sends `count`, `target`, and `would_become`; clean for that path | Do not restore a count indiscriminately where the producer did not know one |
+
+The sibling sweep follows the log's admitted information losses through the
+[schema projector](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/user_events/document_schema.rs:701),
+[config facts](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/config/load/error.rs:245),
+[registration reasons](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/config/registration.rs:899),
+and [data projection](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs:466).
+The configuration and trigger rows were reproduced through public results;
+the marked source-confirmed rows identify additional capture sites rather
+than claiming separate CLI reproductions.
+
+Preserve the smallest typed cause needed for each distinct correction and
+write its explanation in the template. Do not restore whole native sentences
+or manufacture a new classification for every wording difference. Tests
+must distinguish two causes with different repairs, rather than assert only
+that a token exists and rendering avoided the fallback. Work already
+scheduled elsewhere does not authorize dropping this spec's preservation
+requirement.
+
+### R1-F5 — Remaining slow tests lack the required bounded remediation record (high)
+
+**Authority: spec**, final validation requires the affected areas' L1 suites;
+this review's explicit slow-test readiness rule requires either tests below
+5 seconds or a complete still-slow report after the bounded improvement
+attempts. The final implementation log records outstanding macOS and DMLS
+slow cases after “one” attempt that “changed no test,” with missing individual
+names and alone measurements for groups. That does not establish the stated
+exception. This is about observed test cost, not a demand for new cross-OS
+proof.
+
+**Class:** repeated process/server setup exceeds the L1 budget and the
+record stops before the required measured remediation or complete exception
+report.
+
+| Instance | Site / ordinary test workload | Recorded result | Required outcome |
+| --- | --- | --- | --- |
+| R1-F5.1 | DMLS `current_member_diagnostics::sequence_task_guard_known`, `::sequence_task_guard_unknown` | Final Linux package run: 5.11 s, 5.07 s; about 3 s alone for the group; earlier same-cause work includes a reverted cache change | Reconcile the existing attempts across phases; do not restart an exhausted budget. Retain exact before/after, alone/package measurements and the remaining status |
+| R1-F5.2 | Claudine CLI macOS `initialize_state_matrix` (29 slow tests) | Up to 6.4 s; individual names/alone times absent; one inspection, no changed test | Bounded measured improvement or complete still-slow exception record |
+| R1-F5.3 | macOS `doctor` (3), `installed_registration` (2) | Up to 5.9 s / 7.8 s; not measured alone | Same |
+| R1-F5.4 | macOS `pi_managed_rpc`, `loop_gate_ambient`, `context_command`, `codex_app_server` (one each) | 5.1–6.4 s; not measured alone | Same |
+| R1-F5.5 | Earlier Windows/WSL spawn groups and Linux `lifecycle_prep::a_helper_called_on_every_outer_pass_runs_each_time` | Earlier runs slow; final record says Windows/WSL and the last Claudine Linux suite had none | Clean latest evidence for those runs; do not repeat already qualifying passes solely for this review |
+| R1-F5.6 | This review's four L1 slices, 221 tests total | No test at or above 5 s | Clean; these slices do not erase the earlier full-run slow observations |
+
+The implementation log's Phase 4, Phase 5, and Phase 6 sections are the
+evidence ledger. Its grouping does not identify every remaining test, so
+this review cannot truthfully invent the missing names or per-test times.
+Recover those identities from the recorded runs when repairing the ledger.
+Investigate the shared spawn/setup cost once per cause, preserve every
+behavioral assertion, respect attempts already spent, and stop after the
+allowed budget. Do not fix this with a tier rename, timeout, ignored test,
+or another transfer to a later spec.
+
+### R1-F6 — Ten shipped templates still read source line numbers (high)
+
+**Authority: spec**, decision 3 and ruling 6 say: “A line number survives in
+one place: the clickable location link,” and “no template reads a line
+number.” The completed templates still interpolate source coordinates from
+`detail.data_location.line`, `detail.line`, and mapped `i.line`. The passive
+verifier rejects coordinate reads only outside `err.detail` and
+`err.cause.detail`, so the catalog check accepts these violations.
+
+**Class:** source-coordinate restrictions are bypassed through detail
+payloads and map bindings.
+
+The public `PreparedTemplate::render_value` sweep started with each shipped
+template's own example and changed its data location to
+`{file: rows.yaml, pointer: /1, line: 7}`. For `body/empty`, it changed the
+existing excluded block's `line` to 7. All ten prepare and print the source
+line. A real `load_data` contract failure also prints “line 1 of the file.”
+
+| Instance | Site / shape | Observed | Expected |
+| --- | --- | --- | --- |
+| R1-F6.1 | `parameters/missing`, data location | “line 7” | Source coordinates only in location links |
+| R1-F6.2 | `parameters/invalid-type`, data location | “line 7” | Same |
+| R1-F6.3 | `parameters/invalid-value`, data location | “line 7” | Same |
+| R1-F6.4 | `parameters/unknown`, data location | “line 7” | Same |
+| R1-F6.5 | `parameters/removed`, data location | “line 7” | Same |
+| R1-F6.6 | `parameters/malformed-path`, data location | “line 7” | Same |
+| R1-F6.7 | `parameters/missing-file`, data location | “line 7” | Same |
+| R1-F6.8 | `data/invalid-type`, contract violation | “line 7 of the file” | Same |
+| R1-F6.9 | `data/malformed`, syntax and header-width branches | Data-location line is interpolated; header branch separately reads `detail.line` | Same in both branches |
+| R1-F6.10 | `body/empty`, excluded-block map | Condition “at line 7” | Condition text and proven site links, no coordinate interpolation |
+| R1-F6.11 | `err.location`, related/cause/trail coordinates and whole objects | Existing direct/indexed/aliased read tests reject them; clean | Preserve these guardrails |
+| R1-F6.12 | CSV column ordinal, byte offset, output line count | These describe data fields, invalid bytes, or volume, not a source line to jump to | Clean: do not ban unrelated numeric facts by field name |
+
+The darkmatter library's
+[admit_read](/home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/lib/src/user_events/template/expressions.rs:258)
+contains the detail exemption. Remove the source-line prose from the ten
+templates and retain coordinates as report-only facts where required by the
+existing record contract. Use captured sites and existing links for human
+navigation. Strengthen the shipped-template check for these coordinate paths
+and their map aliases; do not introduce a blanket ban on a field named
+`line` or `column`, since some are legitimate quantities.
+
+## Verification and coverage level
+
+Fresh Linux builds of `darkmatter-cli` and `claudine-cli` succeeded. The
+catalog check verified **156 templates and 170 active classifications**.
+These canonical nextest slices passed, with no test at or above 5 seconds:
+
+- Darkmatter template safety/declarations, placed excerpts, DMLS template
+  requests: 48 tests.
+- Darkmatter document/reference/schema producers, occurrences, and DMLS
+  document/hover requests: 158 tests.
+- Claudine configuration projections and real resume/initialize-shell CLI
+  paths: 5 tests.
+- Claudine lifecycle/sequence fact projections: 10 tests.
+
+Temporary review-only examples exercised public native-error projections and
+all ten coordinate-reading templates. They were removed after execution;
+no review harness was left in a compiled target. Direct CLI reproductions
+were run from temporary directories with closed stdin. The examples above
+describe their inputs and results without relying on temporary files.
+
+| User-facing requirement | Strongest evidence examined | Assessment |
+| --- | --- | --- |
+| Passive grammar, closed facts, both conditional branches, maps, inheritance, fallback | L1 public preparation/catalog tests | Appropriate level; examined cases pass |
+| Literal values, placement order, source changes/removal, retained occurrence | L1 shared-tree tests and DMLS protocol hover tests | Appropriate level; producer capture remains incomplete under R1-F3 |
+| Same facts/prose/time and excerpt-free JSON/lifecycle records | L1 occurrence/presentation tests and real CLI runs | Appropriate level; human lifecycle route differs under R1-F1 |
+| Resume and initialize-shell classification, no launch, safe typed changes | L1 real producer/CLI tests; implementation log records eight corresponding tmux L2 cases | Required boundaries represented; no L3 keyboard behavior is specified |
+| Styled removed-key and inline-mismatch excerpts in a real terminal | Implementation log records the two named tmux L2 captures, with their updated assertions inspected | Appropriate level; the unrun WezTerm twin is explicitly missing evidence, not a pass |
+| Full-suite completion and test speed | Implementer's final suites and timing ledger; review's focused slices | Full suites were not rerun during review; outstanding timing work is R1-F5 |
+
+No new parser for an external file/configuration format was added by the
+final enforcement change. The broader mechanism adds template metadata
+validation: the existing L1 tests exercise absent/null/wrong-type/empty
+`detail-usage`, invalid entries/consumers, and strict frontmatter loading
+(duplicates, trailing content, malformed/unclosed YAML). Those tests passed.
+The input robustness matrix does not apply to the template body grammar or
+rendered event payloads. No matrix finding was inferred from `Option` or a
+default without checking the actual validator.
+
+Cross-OS proof is left to CI as requested. The recorded slow tests are
+reported separately above; this review does not describe the entire
+implementation history as an unqualified passing run.
+
+## Implementation decisions (informational)
+
+Two independent readers examined the spec and both implementation records in
+parallel before the spec comparison. Neither found general permission to
+depart from the completed contract. Temporary legacy allowances applied only
+during migration. No recorded decision requires a human stop: accepted
+internal choices are reversible, and verified departures have a repair
+direction in the spec. The following inventory includes the choices flagged
+for the author and deferred work; an entry here is not an approval of an
+associated finding.
+
+| Choice | Review disposition |
+| --- | --- |
+| 1. Common lifecycle refusal vocabulary; `verb` renamed to `action`; parent `target`/Claudine `command` removed | Keep the focused inherited contract; no compatibility aliases are required |
+| 2. Identical seventeen-token enum in parent and both children | Keep; preserves inherited types and completion |
+| 3. Optional lifecycle `err.app` for occurrence-free snapshot fallback | Keep this bounded fallback; occurrence records still require attribution |
+| 4. Shape-only built-in metadata lives in the registry, including aliases | Keep; one source of function behavior |
+| 5. Blocker explanations use the first prepared paragraph, initially only for migrated templates | Keep the final universal behavior; temporary branch removed |
+| 6. Attribute Claudine when storing the occurrence | Keep; preserves shared preparation cells |
+| 7. Mark every line of a multiline value, suppress old duplicate excerpt | Required by the spec, despite the compact sample |
+| 8. DMLS refusal data uses classification/path/reason/subject; unknown calls use `host_call` | Keep the located typed result; no new author decision |
+| 9. Attach optional evidence only if selected template declares it; exact deny matching | Keep closed contracts and exact semantics |
+| 10. Human resume labels in status output, tokens in event facts | Keep separate native display labels |
+| 11. Untyped config/protect/policy sentences quoted as `description` | R1-F2; deferred typing is required work, not a human choice |
+| 12. Coarse config/registration/trigger/setting tokens replace detailed causes | R1-F4; capture needed distinctions |
+| 13. Optional facts added to existing error variants; setter cause boxed | Keep; preserves existing variant checks and error-size constraints |
+| 14. Private validator cache for template preparation | Keep; protects document validators from catalog eviction |
+| 15. Typed near-miss suggestion only for one admissible wrong key | Keep the bounded implementation; no new multiple-key suggestion feature requested |
+| 16. Incremental hint suppression during migration, final record hints/notes removed | Correct direction; remaining display-note bypass is R1-F2 |
+| 17. Typed network remedy and dry-run consequence tokens | Keep; spec requires template-owned tool-specific advice |
+| 18. Temporary prose in shared producers serving unmigrated expressions | Temporary rationale cannot justify the final R1-F2 instances |
+| 19. Data coordinates kept for report consumers | Keep machine facts; their human line-number reads are R1-F6 |
+| 20. Provider option rejection retains quoted option and `forwarded: true`, not every forwarded switch; unreachable native branch kept | No extra switch-list feature or dead-code cleanup required |
+| 21. Supplier explanations appended to validator text | R1-F2; defer no further without typed supplier facts |
+| 22. Registration projects identity only when declared; retains native compatibility message | Keep native compatibility text separate from event message |
+| 23. Own-parser/style explanations treated as quotations | R1-F2; typing was deferred as large mechanical work but remains in scope |
+| 24. Per-family suppression helpers during migration | Internal staging is acceptable; final residual explanatory rows are R1-F2 |
+| 25. Concatenated backticks remain literal/escaped | Keep literal-data semantics; template authors can use existing markup/block branches without a new intrinsic |
+| 26. Reference base/resolved/failure facts are lifecycle-only; tree-escape wording becomes coarse | Unprinted handler facts are allowed; preserve meaningful refusal causes under the information-retention repair |
+| 27. Probe target bytes in transclusion projector to derive `binary` | Prefer capturing when composition reads them; no new effect engine is requested by this review |
+| 28. Native invalid-permissions text called `provider_message` | R1-F2; carry the typed config verdict through the remote boundary |
+| 29. Nested-literal/ICMP facts added; location fallback added for three observed Claudine variants | Keep observed repairs; speculative other location variants were not promoted to findings |
+| 30. Data violation category, merge-key guidance, heading count, literal-boolean wording reduced | Retain the smallest known typed facts under R1-F4; do not invent facts, and note the clean normalization count path |
+| 31. Public link-title `ignored` list | Keep; bounded operand capture authorized by the migration |
+| 32. Entry-point parity reruns failed compose as JSON | Reversible test method; no author decision |
+| 33. Argument title parentheses removed; malformed expression omitted from title | No separate polish finding; the functional findings take precedence |
+| 34. Orchestration descriptions and generated replacement wording quoted | R1-F2 |
+| 35. Legacy cause prose temporarily quoted in lifecycle wrapper | The phase rationale is historical; final wrappers must use typed causes, under R1-F2 |
+| 36. Typed edit failures and `TerminalShortfall` instead of more codes | Keep; no classification split is needed merely for formatting |
+| 37. Hint suppression extended to orchestration | Keep intended migration, subject to R1-F2/R1-F4 |
+| 38. Empty agent body uses `output/empty`; mismatch marks prompt and sequence; shared cycle/hop wording; sequence paths handler-only; omitted task label; lowercase provider; existing cross-package classifications retained | No new ruling needed; preserve proven supplier sites and useful facts during repair |
+| 39. `CapturedOccurrence::Display` prefers its typed source error | Keep native `Display` independent of a reason token |
+| 40. Source-specific provider/runtime/snapshot reason aliases retained | Keep; a shorter canonical vocabulary is not required |
+| 41. Two older provider quotations stay named `native_line` | Keep; naming consistency alone does not justify a fix cycle |
+| 42. Open-string internal invariant; author-reachable fallback cases and second unclassified native entry | No closed-enum redesign requested; correct record classification claims as noted below |
+| 43. Retired guardrail warning becomes `config/invalid-value` | Keep; existing code and a typed reason express author-owned configuration |
+| 44. Untyped shell/system/internal evidence and tips dropped | Preserve load-bearing refusal meaning under R1-F4; optional tips and unproven line numbers need not be restored indiscriminately |
+| 45. Typed shell-resolution cause selects its underlying code; approval-closed remains `shell/failed`; changed commands typed | Specific cause projection has a bounded recommendation within decision 1; no pending classification ruling requested |
+| 46. Assertions weakened after fact removal; obsolete migration test removed; nested-string hover replaces absent shipped nested-list case | Remove obsolete migration tests; strengthen explanation/preservation assertions under R1-F2/R1-F4 |
+| 47. Session-taint detector fallback called provider text | R1-F2; distinguish native detector facts from provider quotations |
+| 48. Literal fallback also loses automatic excerpts | Keep template-only placement; do not add a second excerpt mechanism |
+| 49. One-line evidence fills a placement without a full site | Explicitly allowed by the spec; plan premise was narrower. R1-F3 concerns source actually available to the producer |
+| 50. Specific missing-input/picker/setter/model advice dropped | Optional example tips need no new feature; meaningful refusal distinctions remain required. Public picker-error controls already give interactive/no-match remedies, so do not assume the log's generalized picker concern describes every current path |
+| 51. Short producer display rows retained for most families and moved after excerpts | Neutral facts may remain evidence; explanatory rows must migrate under R1-F2 |
+| 52. Additional glob tokens and real-producer proofs | Keep; closes real fallback failures within scope |
+| 53. File-argument templates give sigil advice even for ordinary misses | Keep as a reversible wording choice; no additional sigil feature required |
+| 54. Heading anchor retained independently of excerpt coordinates | Keep; restores established navigation |
+| 55. Six-view, 182-entry gallery; test-only related/cause placements | Keep; no shipped template must use every admitted placement form |
+| 56. Multiline interpolation becomes a paragraph; literal generated backticks; code-span wrapping | No new literal-block syntax required; keep literal data and use existing template constructs for any later wording improvement |
+| 57. Two test names still mention removed hints | No blocking naming-only request |
+| 58. Direct macOS area runs when cross-check PATH lacked `just` | Accept recorded scope; cross-OS evidence itself is not a readiness gate here |
+| 59. macOS wrapping/path assertions normalized; closed-port fixture; canonical comparison avoids choosing a public path spelling | Keep bounded test fixes; no new product path rule requested |
+| 60. Final record continued in implementation-log rather than implementation.md; WezTerm twin, full macOS rerun, rig receipts deferred | Correct stale record statements; accept explicitly missing alternate-backend/receipt evidence without treating it as a pass |
+
+The log also proposed deferred typed migrations, restoration of dropped
+facts, multiline formatting, test renames, investigation of unobserved
+expression locations, and slow-test work. The typed-message and retention
+work is covered by R1-F2/R1-F4; slow work by R1-F5. The remaining reversible
+or speculative items do not merit interrupting the author. A separate plan
+for leftovers is not a ruling to remove these requirements from this fix.
+
+## Implementation-record corrections
+
+I corrected only the two permitted records, with dated notes:
+
+- `implementation.md` still labeled Phase 4/5 families “legacy,” described
+  the exemption set as present, and said later migrations were still to come.
+  The current source and passing 156-template catalog check prove strict
+  declaration enforcement is now in place. The record now says that and
+  points to the later phase log. This does not claim all message semantics
+  are compliant.
+- The log's decision list incorrectly put `LinkingError`, `Sqlite`, and
+  `PolicyApplyFailed` under `internal/bug`. Their current Claudine projector
+  arms use `system/file/not-writable`, `system/file/not-readable`, and
+  `system/file/not-writable`. The list and dated correction now state those
+  verified classifications.
+
+These record corrections are not findings or human-review items. No spec
+frontmatter was edited.
+
+## Repair
+
+> **started at:** 2026-12-06T23:25:37-08:00
+>
+> An earlier run of this repair began at 2026-12-06T22:53:49-08:00 and was
+> interrupted; its ledger rows are kept below.
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R1-F1 | Human md lifecycle refusals bypass the event templates. **Class:** an error wrapped before execution is classified for the machine reporter but reaches the human reporter unclassified, so the two outputs disagree. | pending | |
+| R1-F1.1 | `md compose`, numeric stack: shipped `lifecycle/invalid-type` entry in human output | fixed | Human output now shows `Invalid Lifecycle Shape: initialize (lifecycle/invalid-type)`, the template text, `doc.md:2`, and the marked line. Test `compose_lifecycle_grammar_refusals::a_numeric_initialize_stack_is_a_shipped_entry_on_the_terminal`. |
+| R1-F1.2 | `md compose`, malformed `when`: shipped `expression/malformed` entry | fixed | Human output shows `(expression/malformed)`, template text, `doc.md:3`, marked `when` line. Test `a_malformed_when_is_a_shipped_entry_on_the_terminal`. |
+| R1-F1.3 | `md compose`, initialize shell: `lifecycle/not-allowed/shell`, explanation, remedy, captured site | fixed | Human output shows `(lifecycle/not-allowed/shell)`, the shell-free explanation, the move-to-`start` remedy, `doc.md:3`, and the marked shell line; the marker file is never written. Test `an_initialize_shell_is_a_shipped_entry_with_its_remedy_and_site_on_the_terminal`. |
+| R1-F1.4 | Same three inputs as JSON: preserve codes and prepared messages | clean | JSON codes, titles, and messages unchanged with empty stderr: three `*_is_the_same_shipped_entry_in_json` tests in the same module. |
+| R1-F1.5 | Removed-schema-key failure in `md`: preserve classified path | clean | `schema_key_hints::compose_reports_a_removed_key_from_its_shipped_template_in_plain_and_json` passes. |
+| R1-F1.6 | Claudine initialize-shell and resume CLI fixtures: preserve refusal before launch and cleanup assertions | clean | Claudine `compose_initialize_staged_boot::{an_unapproved_initialize_shell_is_refused_before_the_body_is_discovered, initialize_shells_are_forbidden_even_with_yolo_across_entry_paths}`, `lifecycle_initialize_zero_attempts::a_zero_attempt_resume_in_initialize_reports_no_session_without_finalize`, `sequence_containers::root_resume_reports_typed_no_session_error_and_cleans_up` pass. |
+| R1-F1.8 | Sibling sweep: remaining pre-execution error conversions in both CLIs | clean | Other pre-execution conversions in the darkmatter CLI compose route (`stamp_lifecycle_shells`, bootstrap compose, both preflight approval walks, main compose) already produce `ClassifiedFailure` or an admitted `MarkdownError`; probed `composed: - shell: "echo {{ composed_thing.x }}"` gives `parameters/missing` in both outputs. `WithAuthoredSource` has no other use in either CLI. Other `Report::new` sites wrap `ConfigError` (deliberately native), `DocumentArgumentError` (admitted), or sit inside `ClassifiedFailure`. Claudine CLI has no equivalent wrapper; covered by the R1-F1.6 controls. |
+| R1-F1.7 | Sibling: `md compose`, lifecycle call that can never bind: classified `expression/arguments/*` entry in human output | fixed | Sibling found by the sweep: `reject_incompatible_calls` in the same module returned the call-rejection error with `Report::new`, so the terminal printed the native `can never bind` sentence while JSON reported `expression/arguments/*`. Routed through `ClassifiedFailure`. Tests `a_rejected_lifecycle_call_is_a_shipped_entry_on_the_terminal`, `a_rejected_lifecycle_call_is_the_same_shipped_entry_in_json`; four existing tests that pinned the native sentence now assert the classified entry. |
+| R1-F2 | Generated explanations still travel as quoted detail and display notes. **Class:** a sentence the producer generated is relabeled as quoted evidence or a display note instead of being carried as typed operands that the template words. | pending | |
+| R1-F2.1 | Darkmatter expression parse / condition parse, invalid callbacks, `ContractViolation`, `Other`: typed parse/rule facts | pending | |
+| R1-F2.2 | Darkmatter collection projection (invalid source, callback, pattern binding): source kind, binding/member, rule as facts | pending | |
+| R1-F2.3 | Darkmatter directive projection (map/filter region, transclusion, disclosure, toc-linking, file-links): directive, operand/option, typed reason | pending | |
+| R1-F2.4 | Darkmatter execution projection (shell directive/suffix parsing; lifecycle expression/shape/arity): typed grammar/rule facts | pending | |
+| R1-F2.5 | Darkmatter schema grammar and style validation: typed cause and operands; third-party validator wording stays quoted | pending | |
+| R1-F2.6 | Claudine `from_claudine_error` config/protect/policy and unsupported MCP/policy operations: rule tokens and operands | pending | |
+| R1-F2.7 | Claudine lifecycle facts (invalid property, stack shape, long-form action): shape, parameter, rule facts | pending | |
+| R1-F2.8 | Claudine loop facts (`LoopInvalid`, `InvalidAction`): rule identity and key/action operands | pending | |
+| R1-F2.9 | Claudine prep/proxy/initialize/requeue and unclassified action failure: typed immediate cause or wrapper failure | pending | |
+| R1-F2.10 | Both lifecycle grammar projections → `lifecycle/removed`: typed removed rule; a renamed event's replacement name stays a fact | pending | |
+| R1-F2.11 | Claudine sequence declaration/group/side-effect/generic definition: typed rule and operands | pending | |
+| R1-F2.12 | Claudine sequence task-option, placement, unsupported/pending constructs: typed option/construct/restriction facts | pending | |
+| R1-F2.13 | Remote refusal and session-taint projections: typed config refusal; native detector verdict distinguished from provider text | pending | |
+| R1-F2.14 | Setter/schema validation supplier suffixes, interpolation display note, Claudine reference-search rows: supplier/search facts | pending | |
+| R1-F2.15 | External YAML/JSON/JSON5, URL, OS, provider errors, schema-authored text: stay quoted (clean control) | pending | |
+| R1-F2.16 | Native `Display`, `RegistrationDiagnostic.message`, literal preparation fallback: stay separate surfaces (clean control) | pending | |
+| R1-F3 | Authored body producers do not retain available excerpt context. **Class:** a producer holding the whole authored source reduces it to one line (or nothing) before the placement plan, so the excerpt cannot show context the capture never kept. | pending | |
+| R1-F3.1 | Body expression parse `{{ 1 + }}`: marked line plus neighbors | fixed | `compose_body_excerpt_context::a_body_expression_parse_failure_shows_both_neighbors_on_each_side`: two lines each side, caret, no frontmatter. |
+| R1-F3.2 | Body substitution warning `{{ missing }}`: same context | fixed | `…::a_body_substitution_warning_shows_both_neighbors_on_each_side`. |
+| R1-F3.3 | Body directive parse `::toc-linking`: captured directive and context | fixed | `…::a_body_directive_parse_failure_shows_the_directive_and_its_neighbors`; there was no source block before. |
+| R1-F3.4 | Transclusion reference `::file ./missing.md`: authored context | fixed | `…::a_missing_transclusion_target_shows_both_neighbors_on_each_side`. |
+| R1-F3.5 | Hyperlink reference `[read](./missing.md)`: authored context | fixed | `…::a_missing_hyperlink_target_shows_both_neighbors_on_each_side`. |
+| R1-F3.6 | Image reference `![show](./missing.png)`: authored context | fixed | `…::a_missing_image_target_shows_both_neighbors_on_each_side`. |
+| R1-F3.7 | DMLS passive substitution / condition projection: anchored snapshot site; hover uses it | fixed | DMLS protocol test `user_event_occurrences::classified_hover_shows_the_snapshot_neighbors_of_a_substitution_and_a_condition`; unit test `diagnostics::user_events::tests::a_replaced_buffer_leaves_the_old_snapshot_occurrence_its_own_text`. |
+| R1-F3.8 | Frontmatter schema constraint / removed key: preserve fences, bounds, marked value (clean control) | clean | `…::a_frontmatter_finding_keeps_its_fences_bounds_and_marked_value`: fences kept, body not pulled in. |
+| R1-F3.9 | Full-site presentation API, related/cause, moved site, unavailable capture: preserve (clean control) | clean | Existing `user_event_presentation` and `captured_excerpts` tests pass (48), plus four new `placed_excerpts` cases: shared source, one-line fallback, moved and inserted sites lose the excerpt. |
+| R1-F4 | Refusal projections discard facts needed to explain the repair. **Class:** a detailed refusal is reduced to a coarse category token before the template and handler see it, so causes with different repairs produce identical facts. | pending | |
+| R1-F4.1 | Claudine config problem, same pointer, different constraint: typed expected shape/constraint and safe value | fixed | `ConfigProblem.rule` is captured where the problem is created and sent as `detail.rule` with `actual_type`, masked `value`, `minimum`, `minimum_items`, `pattern`, `missing_key`, `replacement`, and related operands. Decision: one flat `rule` token beside the unchanged `reason` (alternative: one reason per cause, which would break existing `when:` selectors). Tests `refusals_of_one_setting_send_the_rule_each_broke_and_the_value_as_written` (one pointer, three causes, three messages), `rules_the_schema_cannot_state_name_the_settings_they_involve`, `a_refused_value_is_masked`. |
+| R1-F4.2 | Darkmatter `SchemaError::TriggerMatch`: rejected key, expected shape/value, typed match-rule failure | fixed | `TriggerMatch` carries a typed `TriggerMatchRule` (12 rules); `schema/malformed` sends `rule` and per-rule operands (`keys`, `allowed`, `missing_key`, `count`, `children`, `failure`, `glob_error`, `others`). Test `trigger_refusals_send_the_rule_that_was_broken_and_its_operands`. |
+| R1-F4.3 | Darkmatter `ConfigReason::InvalidGlob`, `ExpansionFailed`, `CommittedTreeUnreadable`: typed failure / named external evidence | fixed | `failure` (`syntax`, `recursive_prefix`, `remote_prefix`, `malformed_prefix`) with quoted `glob_error`; the unset variable's `name`; quoted `git_error`. Tests `glob_refusals_with_different_corrections_send_different_facts_and_messages`, `an_unexpandable_pattern_names_the_unset_variable`, `an_unreadable_committed_tree_quotes_gits_message`. |
+| R1-F4.4 | Registration `FunctionsIncomplete`, `CatalogInvalid`: structured per-function/catalog reason | fixed | `functions: [{name, cause, pointer?}]` with eight causes; `cause` and `parser_message` on the catalog. Tests `incomplete_functions_each_carry_the_cause_that_decides_their_repair`, `an_invalid_catalog_tells_a_type_grammar_error_from_a_broken_catalog_rule`. |
+| R1-F4.5 | Claudine unknown config key; Darkmatter typed schema constraints (clean control) | clean | `an_unknown_setting_names_its_key` (Claudine) and `a_frontmatter_value_below_its_minimum_sends_the_limit_and_the_property` (Darkmatter) pass. |
+| R1-F4.6 | Data contract projection: keep evidence, preserve original typed violation category | fixed | `data/invalid-type` sends `violation` (12 tokens) and `constraint`, carried on a new `Diagnostic.contract_violation` field because the expression wrapper owns the occurrence. Test `contract_violations_keep_the_rule_that_was_broken`. |
+| R1-F4.7 | Heading normalization count path (clean control; no count invented) | clean | Existing overflow assertion strengthened to check `count`, `target`, `would_become`. |
+| R1-F5 | Remaining slow tests lack the required bounded remediation record. **Class:** repeated process or server setup pushes tests past the L1 budget, and the record stops before a measured attempt or a complete still-slow report. | pending | |
+| R1-F5.1 | DMLS `current_member_diagnostics::sequence_task_guard_known` / `_unknown` | pending | |
+| R1-F5.2 | Claudine CLI macOS `initialize_state_matrix` (29 tests) | pending | |
+| R1-F5.3 | macOS `doctor` (3), `installed_registration` (2) | pending | |
+| R1-F5.4 | macOS `pi_managed_rpc`, `loop_gate_ambient`, `context_command`, `codex_app_server` | pending | |
+| R1-F5.5 | Earlier Windows/WSL spawn groups and Linux `lifecycle_prep::a_helper_called_on_every_outer_pass_runs_each_time` (clean on latest evidence) | pending | |
+| R1-F5.6 | Review's four L1 slices (clean control) | pending | |
+| R1-F6 | Ten shipped templates still read source line numbers. **Class:** a source coordinate reaches message prose through a detail payload or a map binding that the coordinate check does not cover. | fixed | Verifier rule, decided per declared member inside `err.detail` and a proven `err.cause.detail`: a number-typed `line`, `line_number`, or `*_line` is a source coordinate; a number-typed `column` or `*_column` is one only when its object also declares a line coordinate; printing an object that holds a coordinate is refused. Refusal is `expression/not-allowed`, reason `coordinate_read`, the classification the `err.location` refusal already uses. Decision: the interrupted run's rule (an object is a position only when `line` sits beside `file` or a column) left `{line, condition}` and `authored_column` readable, so it was replaced; a per-declaration flag was rejected as about 35 schema edits, a name ban by R1-F6.12. Tests `user_event_templates::detail_source_positions_are_never_read_or_printed`, `user_event_catalog::the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate`. |
+| R1-F6.1 | `parameters/missing` data-location line | fixed | Sentence ends at the pointer; `data_location.line` is a `report` fact. `shipped_messages_print_no_source_line` renders with line 7 and finds none. |
+| R1-F6.2 | `parameters/invalid-type` | fixed | Same corpus test, plus real producer `user_event_parameters_producers::a_loaded_value_the_schema_refuses_names_its_data_location`. |
+| R1-F6.3 | `parameters/invalid-value` | fixed | `shipped_messages_print_no_source_line`. |
+| R1-F6.4 | `parameters/unknown` | fixed | `shipped_messages_print_no_source_line`. |
+| R1-F6.5 | `parameters/removed` | fixed | `shipped_messages_print_no_source_line`. |
+| R1-F6.6 | `parameters/malformed-path` | fixed | `shipped_messages_print_no_source_line`. |
+| R1-F6.7 | `parameters/missing-file` | fixed | `shipped_messages_print_no_source_line`. |
+| R1-F6.8 | `data/invalid-type` contract violation | fixed | Real CLI `load_data::a_contract_mismatch_runs_no_later_action`: message has no `line 1`, record keeps `detail.data_location.line`. |
+| R1-F6.9 | `data/malformed` syntax and header-width branches | fixed | Both branches: `load_data::an_explicit_name_list_of_the_wrong_width_is_located` (no `line 2`, `detail.line == 2` kept) and the corpus test's syntax and header-width variants. |
+| R1-F6.10 | `body/empty` excluded-block map | fixed | Map item prints the condition only; `blocks[].line` is a `report` fact. Corpus test with block line 7; Claudine `dry_run_empty_inline_prompt`, `sequence_live_empty_prompt`, `dry_run_check::an_empty_body_names_the_blocks_that_were_left_out` assert the line appears only in the location link. |
+| R1-F6.11 | `err.location`, related/cause/trail coordinate guardrails (clean control) | clean | `coordinates_are_never_read_or_printed` and the DMLS `err.location.line` case unchanged and passing. |
+| R1-F6.12 | CSV column ordinal, byte offset, output line count stay legal (clean control) | clean | `quantities_named_like_coordinates_stay_readable`: `columns[].column`, `byte_offset`, `line_count`, string `native_line`, `lines` all render; completion still offers `column` on `columns[0]`. |
+| R1-F6.13 | Sibling: declared but unread positions (`list/*` `data_location`, `validation_problems[].location`, `{file,key,line,column}` lists in `session/conflict`, `agent/missing`, `agent/unsupported`) | clean | No shipped template reads them; the corpus test enumerates every declared detail `line`/`column` and proves a read of each is refused. |
+| R1-F6.14 | Sibling: `blocks[].authored_column` and line-only objects (`marks[].line`, `spans[].start_line`/`end_line`/`line_number`) refused | fixed | Refusal cases in `detail_source_positions_are_never_read_or_printed`. |
+| R1-F6.15 | Sibling: coordinates under a proven `err.cause.detail` refused | fixed | `a_proven_cause_detail_coordinate_is_never_read`: `.line`, `.column`, and the whole object refused; `.file`, `.pointer` render. |
+| R1-F6.16 | Sibling: other coordinate-like names (`row`, `position`, `collides_with`, `offset`, `native_line`, `line_shown`) | clean | Each is an ordinal, string, or boolean, not a source line. `darkmatter/user-events/` is the only template tree. |
+| R1-F6.17 | DMLS located diagnostic for the new refusal | fixed | `template_refusals_publish_their_typed_reason_at_the_token`: `err.detail.changed[0].line` gives `expression/not-allowed`, `data.reason = coordinate_read`, ranged on the token. |
+| R1-F3.10 | Sibling: `when=` on `::file`, `::block` condition, unclosed block, `::map`/`::filter` header keep context | fixed | Four tests in `compose_body_excerpt_context`. Mechanism: `DiagnosticExcerpt` optionally carries an anchored `CapturedSite` over the shared `Arc<str>` and `AuthoredSpan` retains its loaded text, so every opener located by `site_scope::authored_opener` gets context centrally. Decision: `AuthoredSpan` offsets became `u32` to keep `MarkdownError` under clippy's `result_large_err` limit (alternative: box the span in every variant); a range past 4 GiB locates nothing. |
+| R1-F3.11 | Sibling: `::file-links` / `::toc-linking` option errors, `::code` target, body `load_data` call, link-title warning | fixed | Five tests in `compose_body_excerpt_context`. |
+| R1-F3.12 | Sibling: a finding inside a transcluded child takes its neighbors from the child | fixed | `…::a_finding_in_a_transcluded_child_takes_its_neighbors_from_the_child`, `…::a_broken_link_in_a_transcluded_child_…`: `child.md:3` with child lines, no root lines. |
+| R1-F3.13 | Sibling: tolerated child failure reported at the including line | fixed | `…::a_tolerated_child_failure_shows_the_inclusion_it_is_reported_at`. Decision: the location stays the including `::file` line; moving it to the child would change location semantics. |
+| R1-F3.14 | Sibling: `body/empty` excluded block (Darkmatter and Claudine preview/live) | fixed | `…::an_empty_body_shows_the_lines_around_the_block_that_was_left_out`; Claudine `dry_run_empty_inline_prompt::a_chained_block_shows_the_lines_around_its_opener`. |
+| R1-F3.15 | Sibling: unknown directive option (`::block … bogus=`, `::file … bogus=`) retains its site and shows it | pending |  |
+| R1-F3.16 | Sibling: `md validate refs` / `md graph --validate` entries | fixed | Same `LogEntry` path; blessed `reference_baselines` fixtures gained context rows only. |
+| R1-F3.17 | Sibling: `md clean` renaming a record's file keeps the site | fixed | `captured_excerpts::an_excerpt_named_after_capture_names_its_site_too`; `clean_fidelity` passes. |
+| R1-F3.18 | Sibling: Claudine document check and warning sites | fixed | 14 `dry_run_check` and 11 `error_renderer_corpus` human snapshots changed by added context rows only. |
+| R1-F3.19 | Sibling: Claudine shell-audit excerpt (`loop_control.rs`) | pending |  |
+| R1-F3.20 | Sibling: Claudine `FrontmatterExcerpt::retained_line` | clean | Holds only focused regions and already supplies `captured`. |
+| R1-F3.21 | Sibling: `transclude/missing` for `::file-links ./nope` shows its excerpt | pending |  |
+| R1-F3.22 | JSON `message` and lifecycle `err.message` stay excerpt-free; blank edge lines trimmed | clean | `…::json_messages_stay_free_of_the_excerpt`, `…::a_lifecycle_handler_reads_a_message_without_the_excerpt`, `…::blank_lines_at_the_edges_of_the_context_are_trimmed`. |
+| R1-F4.8 | Sibling: `InvalidShellRule` tells an unknown form from a refused template shape | fixed | `failure` (`unknown_form`, `template_shape`) with `parser_message`. Test `shell_rule_refusals_tell_an_unknown_form_from_a_refused_template_shape_and_a_missing_command`. |
+| R1-F4.9 | Sibling: `LibraryInvalid` / `NamespaceInvalid` keep their cause | fixed | `cause` and `parser_message`; namespace also sends `failure`. Test `a_refused_library_or_namespace_keeps_the_cause_behind_it`. `not_one_object` is refused earlier and is unreachable through this path. |
+| R1-F4.10 | Sibling: Claudine `Adapter` hook-translation errors | fixed | `agent/malformed` sends `failure` with `field`, `expected_type`, `event`, `provider`. Test `hook_translation_failures_send_the_field_or_event_they_are_about`. |
+| R1-F4.11 | Sibling: `TargetFailure::CommittedUnreadable` keeps `git_error` | pending |  |
+| R1-F4.12 | Sibling: `YamlKindInvalid`, `TriggerInvalid`, `TriggerPayloadInvalid`, `DeclaredTypeUnresolved` | clean | `Refusal::with_error` swaps these to the typed schema occurrence, so they inherit the R1-F4.2 facts. |
+| R1-F4.13 | Sibling: Claudine `config_invalid` arm | clean | Reached only with an empty problem list. |
+| R1-F4.14 | Sibling: callable-catalog individual rules (`CallableCatalog { message }`) | pending |  |
+| R1-F4.15 | Sibling: `target_links_refused` covers cycle, too many links, and not UTF-8 | pending |  |
+| R1-F4.16 | Sibling: Claudine `LinkingError(String)`, `Sqlite(_)`, `ConfigCause::Path`, `AdapterError::Message` | pending |  |
+| R1-F4.17 | Sibling: Claudine `persist.rs` problems and `typed_read_failure` carry no `rule` | pending |  |
+| R1-F4.18 | Sibling: `FactsInvalid`, `LifecycleArtifactInvalid`, `ManifestUnjudged` | clean | The first two have one remedy (regenerate); the third is internal. |
+| R1-F4.19 | Build repair met during the cycle: two `include_str!` paths in `user_events/classification.rs` named a feature directory that commit 99b7676d5 moved to `_completed` | fixed | Paths repointed; the lib test target compiles again. |
