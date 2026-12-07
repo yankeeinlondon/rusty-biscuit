@@ -148,8 +148,14 @@ Create a `### Finding Ledger` in the `## Repair` section before editing code:
 
 - Retain review IDs. For legacy reviews without IDs, use the review filename plus
   finding title and assign numbered child rows locally. Include one parent row
-  per finding and child rows for every required instance and consumer. Add rows
-  as the sweep discovers more work; never replace the inventory with a summary.
+  per finding and child rows for every required instance and consumer. Never
+  replace the inventory with a summary.
+- The inventory is complete only after the sweep of every finding's class
+  (see "Fix the class, not the instance" below) has added its rows. Then write
+  one line under the ledger, `> **inventory complete:** N rows`, and only then
+  change code. A site discovered after that line still gets a row, and its
+  description starts with `Found late:` so that work the sweep missed stays
+  visible. Splitting an existing row into parts is not a late find.
 - Reconcile frontmatter and body so nothing disappears. Include blocking issues
   buried in recommendations; mark explicitly nonblocking follow-ups separately.
 - Record blockers and whether they have been removed by an accepted decision or
@@ -183,15 +189,26 @@ reads a missing field as an empty list; the fix corrects that parser and notes
 that a sibling parser does the same "for the reviewer"; the next review's only
 finding is that sibling. Each such deferral costs a full review/fix cycle.
 
-For every finding, before any code changes:
+Sweep first, for **every** finding, before any code change to **any** finding.
+The sweep only reads; its result is the complete ledger, which says how much
+work this cycle holds before any of it starts:
 
 - name the defect class in the finding's parent ledger row, in one sentence that does not mention the
   file the review named (for example: "a load-bearing field's absent, null,
   wrong-type, and invalid-element shapes are coerced to a permissive default")
 - grep for every sibling site: every parser, reader, detector, or projection
   that handles the same kind of input or makes the same kind of decision,
-  within the code this spec added or changed and the call sites that reach it
-- fix every instance you find in this cycle and add a test case for each,
+  within the code this spec added or changed and the call sites that reach it,
+  and add a `pending` ledger row for each
+- where a class can be found mechanically (a field name, a type, a call
+  pattern), prefer a scan whose output lists every site over reading for them,
+  and record the command or test and its count in the parent row. When the
+  class is large, turn that scan into a guard test with a named pending list
+  as the first repair: the list is then the inventory, and it shrinks to empty
+
+Then repair:
+
+- fix every instance in the ledger in this cycle and add a test case for each,
   whether or not the review named it
 - trace changed identity, scope, category, arity, or other decision evidence
   through collection, filtering, summaries, candidate selection, lookup stopping
@@ -289,12 +306,18 @@ It does not bound it to the sentence in the review.
 
 Now your task is to:
 
-1. Act as an orchestrator and iterate over each suggestion (serially)
-2. For each suggestion call a subagent to:
+1. Act as an orchestrator. First complete the inventory: for each finding
+   whose class has not been swept yet, call a subagent that only reads, names
+   the defect class, and returns every sibling site (see "Fix the class, not
+   the instance" above). These subagents change nothing, so they may run
+   concurrently. Add their rows and write the `inventory complete` line. In a
+   ledger continued from an earlier attempt, sweep only the findings that
+   still have open rows.
+2. Then iterate over each suggestion (serially). For each one call a subagent to:
     - work from its parent finding and every child ledger row, including the
       recurrence list; return a disposition and evidence for each row,
-    - name the defect class and sweep every sibling site (see "Fix the class, not the instance" above),
-    - implement the suggestion at every site the sweep found,
+    - implement the suggestion at every site in its ledger rows, and return
+      any further site it meets as a `Found late:` row,
     - add and/or update tests to provide full test coverage for the suggestion,
     - run focused regression checks for the repair,
     - tell the subagent to use the 'rust', 'rust-testing', and '{{ctx.area}}' agent skills
