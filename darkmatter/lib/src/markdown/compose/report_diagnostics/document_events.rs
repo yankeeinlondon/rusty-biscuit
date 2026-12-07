@@ -43,6 +43,22 @@ impl Placement {
         self
     }
 
+    /// Adds the typed facts a native failure writes for itself.
+    fn facts(mut self, write: impl FnOnce(&mut serde_json::Map<String, Value>)) -> Self {
+        if let Some(detail) = self.detail.as_object_mut() { write(detail); }
+        self
+    }
+
+    /// Adds a directive grammar failure's rule and operands.
+    fn failure(self, failure: &crate::markdown::compose::directive_failure::DirectiveFailure) -> Self {
+        self.facts(|detail| failure.write_facts(detail))
+    }
+
+    /// Adds an expression syntax failure's rule and operands.
+    fn syntax(self, syntax: &simplified_schema::expression::SyntaxFailure) -> Self {
+        self.facts(|detail| crate::markdown::compose::directive_failure::write_syntax_facts(syntax, detail))
+    }
+
     fn apply(self, record: &mut Diagnostic, certain: bool) {
         attach(record, self.code, self.detail, certain);
     }
@@ -58,7 +74,11 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
         while let Some(error) = current {
             if let Some(markdown) = super::as_markdown_error(error) {
                 let leaf = super::innermost(markdown);
-                if let Some(placement) = markdown_placement(leaf, record) {
+                if let MarkdownError::Transclusion(transclusion) = leaf
+                    && let TransclusionError::RemoteFetchFailed { config: Some(config), .. } = transclusion.without_site()
+                {
+                    invalid_configuration(record, config);
+                } else if let Some(placement) = markdown_placement(leaf, record) {
                     if matches!(leaf, MarkdownError::Setter { .. }) {
                         // A `parameters/*` template states the setter's
                         // remedy, so the native hint would repeat it.
@@ -95,6 +115,15 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
     }
 }
 
+/// A read refused because the configuration is invalid is that
+/// configuration's own finding, at the setting that broke it: the read
+/// itself has nothing to correct.
+fn invalid_configuration(record: &mut Diagnostic, config: &crate::config::load::ConfigError) {
+    if let Some(projected) = super::config_error_diagnostics(config).into_iter().next() {
+        record.event = projected.event.occurrence().map(|event| event.pin_location()).map(Into::into).unwrap_or_default();
+    }
+}
+
 /// A collection's typed verdict at the site its caller already placed.
 pub fn collection(record: &mut Diagnostic, error: &CollectionError, certain: bool) {
     if let Some(placement) = collection_placement(error, record) { placement.apply(record, certain); }
@@ -110,6 +139,10 @@ pub fn expression(record: &mut Diagnostic, error: &ExpressionError, certain: boo
         if let Some(projected) = super::config_error_diagnostics(config).into_iter().next() {
             record.event = projected.event.occurrence().map(|event| event.pin_location()).map(Into::into).unwrap_or_default();
         }
+        return;
+    }
+    if let ExpressionError::RemoteRead { config: Some(config), .. } = error.without_callbacks() {
+        invalid_configuration(record, config);
         return;
     }
     if let Some(DataError::ContractSchema { source, .. }) = error.data_failure().map(AsRef::as_ref) {
@@ -134,11 +167,26 @@ pub fn call(record: &mut Diagnostic, check: &CallCheck, argument: Option<usize>,
     call_placement(check, record, argument).apply(record, certain);
 }
 
+/// The HTTP client's words are quoted; a verdict the remote runtime reached
+/// itself travels as its `remote_failure` token, never as a provider's message.
+fn remote_cause(placement: Placement, cause: crate::markdown::compose::expression::RemoteCause, message: &str) -> Placement {
+    match cause.token() {
+        Some(token) => placement.field("remote_failure", token),
+        None => placement.field("provider_message", message.to_string()),
+    }
+}
+
 fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Placement> {
     let placement = match error {
-        // The YAML parser's own words are the one quotation this family carries.
-        MarkdownError::FrontmatterParse { source, .. } => Placement::token("frontmatter/malformed", "yaml_syntax")
-            .field("parser_message", source.to_string()),
+        // The YAML parser's own words are the one quotation this family
+        // carries; the loader's refusal of a number is a rule token.
+        MarkdownError::FrontmatterParse { source, fault, .. } => {
+            let placement = Placement::token("frontmatter/malformed", "yaml_syntax");
+            match fault {
+                Some(fault) => fault.facts().into_iter().fold(placement, |placement, (field, value)| placement.field(field, value)),
+                None => placement.field("parser_message", source.to_string()),
+            }
+        }
         MarkdownError::FrontmatterFenceMismatch { found, .. } => Placement::token("frontmatter/malformed", "fence_mismatch").field("value", found.clone()),
         MarkdownError::FrontmatterMerge(_) => Placement::token("frontmatter/malformed", "merge_conflict"),
         MarkdownError::FrontmatterTextEdit { refusal, .. } => {
@@ -152,11 +200,21 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
                 None => placement,
             }
         }
-        MarkdownError::Interpolation { key, expression, cause, .. } => {
+        MarkdownError::Interpolation { key, expression, cause, source } => {
             let mut placement = expression_placement(cause, record)?.field("expression", expression.clone());
             placement.detail["via"] = key.as_ref().map_or_else(|| Value::from("body"), |_| Value::from("frontmatter"));
             if let Some(key) = key { placement.detail["property"] = key.clone().into(); }
-            placement
+            // The expression families name the supplier beside `via`, which
+            // says where the expression sits; a `parameters/*` template
+            // names it as `via`.
+            let field = ["supplier", "supplier_key"].into_iter()
+                .find(|field| crate::user_events::document::declares_detail(placement.code, field));
+            match (source.as_ref(), field) {
+                (crate::markdown::types::SourceRef::Supplied { supplier }, Some(field)) => placement
+                    .field(if field == "supplier" { "supplier" } else { "via" }, supplier.site.as_str())
+                    .facts(|detail| supplier.write_operands(detail)),
+                _ => placement,
+            }
         }
         MarkdownError::ParameterBinding { property, provided, .. } => Placement::token("parameters/invalid-value", "parameter_binding")
             .field("property", property.clone()).field("value", provided.clone()).field("via", "caller"),
@@ -191,17 +249,15 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
                 .field("directive", if opening_text.trim_start().starts_with("::shell-block") { "shell-block" } else { "block" })
                 .field("opening", opening_text.clone()),
             PageBlockError::UnmatchedEnd { .. } => Placement::token("directive/unopened", "unmatched_end").field("directive", "end-block"),
-            // A directive parser's sentence is the only account of which rule
-            // the line broke, so it is quoted as the parser's words.
-            PageBlockError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive")
-                .field("directive", "block").field("parser_message", message.clone()),
+            PageBlockError::ParseDirective { failure, .. } => Placement::token("directive/malformed", "parse_directive")
+                .field("directive", "block").failure(failure),
             PageBlockError::Condition(error) => condition_placement(error, record)?,
         },
         MarkdownError::Collection(error) => collection_placement(error, record)?,
         MarkdownError::TocLinking(error) => toc_placement(error),
         MarkdownError::FileLinks(error) => file_links_placement(error),
-        MarkdownError::MalformedDisclosure { reason, .. } => Placement::token("directive/malformed", "malformed_disclosure")
-            .field("directive", "disclosure").field("parser_message", reason.clone()),
+        MarkdownError::MalformedDisclosure { failure, .. } => Placement::token("directive/malformed", "malformed_disclosure")
+            .field("directive", "disclosure").failure(failure),
         MarkdownError::InvalidLineRange(_) => Placement::token("transclude/invalid-option", "invalid_line_range").field("option", "lines"),
         MarkdownError::AstParse(message) => Placement::token("directive/malformed", "ast_parse").field("parser_message", message.clone()),
         MarkdownError::ThemeLoad(message) => Placement::token("style/invalid-value", "highlight_failed").field("property", "theme")
@@ -222,8 +278,10 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
 
 fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<Placement> {
     let placement = match error.without_callbacks() {
-        // The expression parser's own wording is the quotation.
-        ExpressionError::Parse(message) => Placement::token("expression/malformed", "parse").field("parser_message", message.clone()),
+        ExpressionError::Parse(error) => {
+            let placement = Placement::token("expression/malformed", "parse");
+            match &error.failure { Some(syntax) => placement.syntax(syntax), None => placement }
+        }
         ExpressionError::MalformedLiteralToken(token) => literal_token_placement(token),
         ExpressionError::UnknownFunction { name } => {
             // The native name carries a did-you-mean block after its first
@@ -237,7 +295,7 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
         }
         ExpressionError::Arithmetic { op } => Placement::token("expression/invalid-type", "arithmetic").field("name", *op).field("expected_type", "number"),
         ExpressionError::InvalidSpreadOperand { found, .. } => Placement::token("expression/invalid-type", "invalid_spread_operand").field("expected_type", "object | null").field("actual_type", *found),
-        ExpressionError::InvalidCallback { message, .. } => Placement::token("expression/malformed", "invalid_callback").field("description", message.clone()),
+        ExpressionError::InvalidCallback { rule, .. } => Placement::token("expression/malformed", "invalid_callback").facts(|detail| rule.write_facts(detail)),
         ExpressionError::ReservedRootPathUnknown { root, path } => Placement::token("expression/unknown", "reserved_root_path_unknown").field("name", path.clone()).field("root", *root),
         ExpressionError::Call(error) => binding_placement(error),
         ExpressionError::CallCheck(check) => {
@@ -246,16 +304,14 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
                 .and_then(|finding| finding.argument);
             call_placement(check, record, argument)
         }
-        // Builtins report these as untyped text, which the template quotes.
-        ExpressionError::ContractViolation { function, message } => Placement::token("expression/arguments/invalid-value", "contract_violation")
-            .field("name", function.clone()).field("description", message.clone()),
-        ExpressionError::Other { function, message } => Placement::token("expression/arguments/invalid-value", "function_error")
-            .field("name", function.clone()).field("description", message.clone()),
+        // The native message is for `Display`; the event sends the rule.
+        ExpressionError::ContractViolation { function, fault, .. } => function_placement("contract_violation", function, fault.as_deref()),
+        ExpressionError::Other { function, fault, .. } => function_placement("function_error", function, fault.as_deref()),
         ExpressionError::IterationLimit(error) => iteration_placement(error),
         ExpressionError::FileReference(file) => file_placement(file, false, record),
         ExpressionError::GlobReference { function, source } => glob_placement(source, false).field("name", *function),
         ExpressionError::SchemaFileRead { file, .. } => file_placement(file, true, record),
-        ExpressionError::RemoteRead { function, reference, kind, message } => {
+        ExpressionError::RemoteRead { function, reference, kind, message, cause, .. } => {
             use crate::markdown::compose::expression::RemoteReadKind;
             let (code, token) = match kind {
                 RemoteReadKind::Transport => ("transclude/not-readable", "transport"),
@@ -263,8 +319,7 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
                 RemoteReadKind::Policy => ("transclude/not-approved", "policy"),
                 RemoteReadKind::InvalidReference => ("transclude/malformed-url", "invalid_reference"),
             };
-            // The remote runtime's own description is the quotation.
-            Placement::token(code, token).field("name", *function).field("reference", reference.clone()).field("provider_message", message.clone())
+            remote_cause(Placement::token(code, token).field("name", *function).field("reference", reference.clone()), *cause, message)
         }
         ExpressionError::Data(data) | ExpressionError::NestedData(data) => data_placement(data, record)?,
         ExpressionError::SlotReadRefused { target, refusal } => {
@@ -310,7 +365,7 @@ fn literal_token_placement(token: &crate::markdown::literal_token::TokenError) -
         TokenError::Unterminated => placement.field("failure", "unterminated"),
         TokenError::MissingVersion => placement.field("failure", "missing_version"),
         TokenError::UnsupportedVersion { version } => placement.field("failure", "unsupported_version").field("value", version.clone()),
-        TokenError::InvalidPayload { detail } => placement.field("failure", "invalid_payload").field("parser_message", detail.clone()),
+        TokenError::InvalidPayload { .. } => placement.field("failure", "invalid_payload"),
         TokenError::InvalidUtf8 => placement.field("failure", "invalid_utf8"),
         TokenError::Embedded => placement.field("failure", "embedded"),
     }
@@ -375,6 +430,16 @@ fn binding_arguments(error: &CallBindingError) -> Value {
     }).collect())
 }
 
+/// A function failure as its rule and operands; one built outside the
+/// engine carries no rule, and the template then names the function alone.
+fn function_placement(reason: &'static str, function: &str, fault: Option<&crate::markdown::compose::expression::FunctionFault>) -> Placement {
+    let placement = Placement::token("expression/arguments/invalid-value", reason).field("name", function.to_string());
+    match fault {
+        Some(fault) => placement.facts(|detail| fault.write_facts(detail)),
+        None => placement,
+    }
+}
+
 fn binding_placement(error: &CallBindingError) -> Placement {
     let base = |code, reason| Placement::token(code, reason).field("name", error.function().to_string());
     match error {
@@ -415,7 +480,7 @@ fn call_placement(check: &CallCheck, record: &Diagnostic, argument: Option<usize
     if let Some(problem) = &check.data_problem { return data_problem_placement(problem).field("name", check.function.clone()); }
     let base = |code, reason| Placement::token(code, reason).field("name", check.function.clone());
     match &check.problem {
-        Some(CallProblem::InvalidCallback { message, .. }) => base("expression/malformed", "invalid_callback").field("description", message.clone()),
+        Some(CallProblem::InvalidCallback { rule, .. }) => base("expression/malformed", "invalid_callback").facts(|detail| rule.write_facts(detail)),
         Some(CallProblem::Arity { supplied, signatures }) => {
             // The runtime binder records candidate minima. A static arity
             // check lacking that evidence retains the supplied count and the
@@ -473,6 +538,10 @@ fn data_placement(error: &DataError, record: &Diagnostic) -> Option<Placement> {
             let mut placement = data_facts(error)?;
             if let Some(expected) = &record.expected_type { placement = placement.field("expected_type", expected.clone()); }
             if let Some(actual) = &record.actual_type { placement = placement.field("actual_type", actual.clone()); }
+            if let Some(violation) = &record.contract_violation {
+                placement = placement.field("violation", violation.kind);
+                if let Some(constraint) = &violation.constraint { placement = placement.field("constraint", constraint.clone()); }
+            }
             Some(placement)
         }
         _ => data_facts(error),
@@ -618,7 +687,7 @@ fn resolution_code(failure: biscuit_file::ResolutionFailure) -> &'static str {
 
 fn condition_placement(error: &ConditionError, record: &Diagnostic) -> Option<Placement> {
     Some(match error {
-        ConditionError::Parse { expr, message, .. } => Placement::token("expression/malformed", "parse").field("parser_message", message.clone())
+        ConditionError::Parse { expr, failure, .. } => Placement::token("expression/malformed", "parse").syntax(failure)
             .field("expression", expr.clone()).field("via", "condition"),
         ConditionError::Eval { expr, cause, .. } => expression_placement(cause, record)?.field("expression", expr.clone()).field("via", "condition"),
     })
@@ -626,14 +695,19 @@ fn condition_placement(error: &ConditionError, record: &Diagnostic) -> Option<Pl
 
 fn collection_placement(error: &CollectionError, record: &Diagnostic) -> Option<Placement> {
     Some(match error {
-        CollectionError::Malformed { message, .. } => Placement::token("directive/malformed", "malformed_region").field("parser_message", message.clone()),
+        CollectionError::Malformed { failure, .. } => Placement::token("directive/malformed", "malformed_region").failure(failure),
         CollectionError::UntypedSource { kind, reference, .. } => Placement::token("collection/untyped-source", "untyped_source").field("directive", kind.opener()).field("reference", reference.clone()),
-        // The collection engine words these refusals as untyped text, which
-        // the templates quote as a description.
-        CollectionError::InvalidSource { kind, reference, message, .. } => Placement::token("collection/not-iterable", "invalid_source")
-            .field("directive", kind.opener()).field("reference", reference.clone()).field("description", message.clone()),
-        CollectionError::InvalidCallback { message, .. } => Placement::token("expression/malformed", "invalid_callback").field("description", message.clone()),
-        CollectionError::PatternMismatch { message, .. } => Placement::token("collection/invalid-type", "pattern_mismatch").field("description", message.clone()),
+        CollectionError::InvalidSource { kind, reference, actual_type, declared, .. } => Placement::token("collection/not-iterable", "invalid_source")
+            .field("directive", kind.opener()).field("reference", reference.clone())
+            .field("actual_type", actual_type.clone()).field("declared", *declared),
+        CollectionError::InvalidCallback { rule, .. } => Placement::token("expression/malformed", "invalid_callback").facts(|detail| rule.write_facts(detail)),
+        CollectionError::PatternMismatch { mismatch, .. } => {
+            let mut placement = Placement::token("collection/invalid-type", "pattern_mismatch")
+                .field("failure", mismatch.token()).field("role", mismatch.role);
+            if let Some(field) = &mismatch.field { placement = placement.field("field", field.clone()); }
+            if let Some(entry) = &mismatch.entry_type { placement = placement.field("entry_type", entry.clone()); }
+            placement
+        }
         CollectionError::InvalidSortKey { found, earlier, .. } => {
             let placement = Placement::token("directive/invalid-option", if earlier.is_some() { "mixed_sort_keys" } else { "invalid_sort_key" })
                 .field("option", "sort").field("actual_type", found.clone());
@@ -647,7 +721,7 @@ fn collection_placement(error: &CollectionError, record: &Diagnostic) -> Option<
 fn transclusion_placement(error: &TransclusionError, record: &Diagnostic) -> Option<Placement> {
     Some(match error.without_site() {
         TransclusionError::Located { .. } => unreachable!("without_site removes location wrappers"),
-        TransclusionError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive").field("parser_message", message.clone()),
+        TransclusionError::ParseDirective { failure, .. } => Placement::token("directive/malformed", "parse_directive").failure(failure),
         TransclusionError::SectionShape { key, .. } => Placement::token("parameters/invalid-type", "section_shape").field("property", *key).field("expected_type", "string | string[]").field("via", "frontmatter"),
         TransclusionError::InvalidReference { reference, directive_kind, .. } => Placement::token("transclude/malformed-path", "invalid_reference")
             .field("reference", reference.clone()).field("directive", directive_kind.as_str()),
@@ -670,13 +744,13 @@ fn transclusion_placement(error: &TransclusionError, record: &Diagnostic) -> Opt
             .field("chain", json!(crate::user_events::document_reference::cycle_chain(chain.iter().map(|(path, _)| path.as_path())))),
         TransclusionError::MaxDepthExceeded { max_depth } => Placement::token("expression/runaway", "transclusion_depth").field("limit", *max_depth as u64),
         TransclusionError::ConditionEval { expr, cause, .. } => expression_placement(cause, record)?.field("expression", expr.clone()).field("via", "condition"),
-        TransclusionError::ConditionParse { expr, message, .. } => Placement::token("expression/malformed", "parse").field("parser_message", message.clone())
+        TransclusionError::ConditionParse { expr, failure, .. } => Placement::token("expression/malformed", "parse").syntax(failure)
             .field("expression", expr.clone()).field("via", "condition"),
         TransclusionError::Relevel(_) => Placement::token("heading/invalid-value", "relevel_failed"),
         TransclusionError::UrlExecutionDisabled { url } => Placement::token("transclude/not-approved/non-interactive", "url_execution_disabled").field("reference", url.clone()),
-        // The remote runtime's own words about the failed fetch.
-        TransclusionError::RemoteFetchFailed { url, reason } => Placement::token("transclude/not-readable", "remote_fetch_failed")
-            .field("reference", url.clone()).field("provider_message", reason.clone()),
+        TransclusionError::RemoteFetchFailed { url, reason, cause, .. } => {
+            remote_cause(Placement::token("transclude/not-readable", "remote_fetch_failed").field("reference", url.clone()), *cause, reason)
+        }
         TransclusionError::RemoteNeedsApproval { url, host } => Placement::token("transclude/not-approved/non-interactive", "remote_needs_approval")
             .field("reference", url.clone()).field("host", host.clone()).field("permission", "network"),
         TransclusionError::InvalidFrontmatterAssignment { raw, reason, .. } => {
@@ -695,7 +769,10 @@ fn transclusion_placement(error: &TransclusionError, record: &Diagnostic) -> Opt
                 let mut placement = Placement::token("transclude/missing-file", "target_not_found")
                     .field("reference", missing.reference.clone()).field("construct", missing.construct_or_file().token());
                 if biscuit_file::ResolutionFailure::NoMatch.glob_hint(&missing.reference).is_some() { placement = placement.field("literal_glob", true); }
-                if let Some(supplier) = supplier { placement = placement.field("supplier", supplier.noun()); }
+                if let Some(supplier) = supplier {
+                    let supplier = supplier.facts();
+                    placement = placement.field("supplier", supplier.site.as_str()).facts(|detail| supplier.write_operands(detail));
+                }
                 with_resolver_evidence(placement, record)
             }
             None => Placement::token("transclude/not-readable", "io").field("os_error", source.to_string()),
@@ -709,7 +786,7 @@ fn transclusion_placement(error: &TransclusionError, record: &Diagnostic) -> Opt
 
 fn toc_placement(error: &TocLinkingError) -> Placement {
     let placement = match error {
-        TocLinkingError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive").field("parser_message", message.clone()),
+        TocLinkingError::ParseDirective { failure, .. } => Placement::token("directive/malformed", "parse_directive").failure(failure),
         TocLinkingError::InvalidCleanupService { service, .. } => Placement::token("directive/invalid-option", "invalid_cleanup_service")
             .field("option", "cleanup").field("value", service.clone()),
         TocLinkingError::InvalidLevel { level, .. } => Placement::token("directive/invalid-option", "invalid_level").field("option", "level").field("value", level.clone()),
@@ -728,7 +805,7 @@ fn toc_placement(error: &TocLinkingError) -> Placement {
 
 fn file_links_placement(error: &FileLinksError) -> Placement {
     let placement = match error {
-        FileLinksError::ParseDirective { message, .. } => Placement::token("directive/malformed", "parse_directive").field("parser_message", message.clone()),
+        FileLinksError::ParseDirective { failure, .. } => Placement::token("directive/malformed", "parse_directive").failure(failure),
         FileLinksError::InvalidDepth { value, .. } => Placement::token("directive/invalid-option", "invalid_depth").field("option", "depth").field("value", value.clone()),
         FileLinksError::MissingSourceContext { .. } => Placement::token("transclude/not-ready", "missing_source_context"),
         FileLinksError::TargetNotFound { path, .. } => Placement::token("transclude/missing-file", "target_not_found").field("reference", path.clone()),
@@ -989,11 +1066,13 @@ fn style_kind_placement(code: &'static str, problem: &crate::style::StyleProblem
             match suggestion { Some(suggestion) => placement.field("suggestions", json!([suggestion])), None => placement }
         }
         K::DeprecatedKey { replacement } => Placement::token(code, "deprecated_key").field("suggestions", json!([replacement])),
-        K::InvalidValue { reason, value, expected_type, actual_type, validator_message } => {
+        K::InvalidValue { reason, value, expected_type, actual_type, rule, allowed } => {
             let mut placement = Placement::token(code, reason);
-            for (key, fact) in [("value", value), ("expected_type", expected_type), ("actual_type", actual_type), ("validator_message", validator_message)] {
+            for (key, fact) in [("value", value), ("expected_type", expected_type), ("actual_type", actual_type)] {
                 if let Some(fact) = fact { placement = placement.field(key, fact.clone()); }
             }
+            if let Some(rule) = rule { placement = placement.field("rule", *rule); }
+            if !allowed.is_empty() { placement = placement.field("allowed", json!(allowed)); }
             placement
         }
         K::Undecodable { parser_message } => Placement::token(code, "undecodable").field("parser_message", parser_message.clone()),
@@ -1015,8 +1094,8 @@ fn style_kind_placement(code: &'static str, problem: &crate::style::StyleProblem
 fn reference_placement(error: &crate::markdown::reference::ReferenceError, record: &Diagnostic) -> Option<Placement> {
     use crate::markdown::reference::ReferenceError;
     Some(match error {
-        ReferenceError::ParseDirective { directive_text, message, .. } => Placement::token("directive/malformed", "parse_directive")
-            .field("text", directive_text.clone()).field("parser_message", message.clone()),
+        ReferenceError::ParseDirective { directive_text, failure, .. } => Placement::token("directive/malformed", "parse_directive")
+            .field("text", directive_text.to_string()).failure(failure),
         ReferenceError::SectionShape { key, supplier, .. } => Placement::token("parameters/invalid-type", "section_shape").field("property", *key)
             .field("expected_type", "string | string[]").field("via", supplier.as_ref().map_or("frontmatter", |supplier| supplier.site().as_str())),
         ReferenceError::MissingSourceContext { reference, .. } => Placement::token("transclude/not-ready", "missing_source_context").field("reference", reference.clone()),

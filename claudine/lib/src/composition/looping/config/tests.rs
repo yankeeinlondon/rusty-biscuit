@@ -602,7 +602,7 @@ fn loop_error(loop_value: serde_json::Value) -> (CompositionError, ResolvedCompo
 
 /// The `(source_path, property, message)` of a `LoopInvalid`.
 fn invalid_parts(err: &CompositionError) -> (&std::path::Path, &str, &str) {
-    let CompositionError::LoopInvalid { source_path, property, message } = err else {
+    let CompositionError::LoopInvalid { source_path, property, message, .. } = err else {
         panic!("expected LoopInvalid, got {err:?}");
     };
     (source_path, property, message)

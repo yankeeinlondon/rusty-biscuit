@@ -561,7 +561,7 @@ fn every_projection_route_keeps_the_complete_normalized_message() {
     let error = IngestError {
         source_file: "/logs/a.jsonl".to_string(),
         line_number: 0,
-        source: ClaudineError::ConfigValidation(raw),
+        source: ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SessionNotFound).text(raw)),
     };
     let cause_text = format!("config validation error: {normalized}");
     let snapshot = DiagnosticSnapshot::select(&error).expect("the wrapper is registered");

@@ -165,9 +165,8 @@ The document and configuration families show the rule: `lifecycle/not-allowed`,
 `integration/*`. On them `detail.reason` is always a snake_case token that
 names what went wrong, the template's `detail` declaration lists every token
 it accepts, and the only free text is outside text quoted under
-`parser_message`, `validator_message`, or `os_error` (and, on a few Claudine
-configuration refusals that have no typed cause yet, `description`). A
-handler matches the token:
+`parser_message`, `validator_message`, or `os_error`. A handler matches the
+token:
 
 ```yaml
 failure:
@@ -177,6 +176,39 @@ failure:
       warn: "The YAML parser reported: {{ err.detail.parser_message }}"
     - when: "err.code == 'integration/missing-file' && err.detail.reason == 'manifest_missing'"
       warn: "Host registration {{ err.detail.reference }} names no manifest file."
+```
+
+#### When one reason has several repairs
+
+Some reasons cover causes that are corrected in different ways. A glob can be
+refused for its syntax or for a prefix it may not carry; a setting can have the
+wrong type or a value below its minimum. On those records a second fact names
+the rule that was broken, and each operand of that rule is its own fact, so a
+handler never needs the message to choose a repair:
+
+| Code and `detail.reason` | Fact that tells the causes apart | Operands |
+| --- | --- | --- |
+| `config/invalid-value`, `invalid_glob` | `failure`: `syntax`, `recursive_prefix`, `remote_prefix`, `malformed_prefix` | `value`; `glob_error` (the glob parser's words) for `syntax` |
+| `config/invalid-value`, `expansion_failed` | `name`: the environment variable that is not set, absent when the pattern failed for another cause | `value` |
+| `shell/allowlist/malformed`, `invalid_shell_rule` | `failure`: `unknown_form`, `template_shape` | `value`; for `template_shape`, `shape_failure` (`grammar`, `invalid_escape`, `unquoted_character`, `unescaped_brace`, `unterminated_placeholder`, `invalid_type`, `constraint`, `annotation`, `named_type`, `unsupported_type`, `unknown`) with `grammar` (the command-grammar rule), `character`, or `placeholder_type` |
+| `config/malformed-path`, `committed_tree_unreadable` | `git_error`: Git's own message | |
+| `config/malformed-path`, `target_links_refused` | `link_failure`: `cycle`, `too_many`, `not_utf8` | `link`, the symbolic link that cannot be followed |
+| `integration/malformed` and `integration/conflict`, `functions_incomplete` | `functions[].cause`: `artifact_absent`, `artifact_unreadable`, `artifact_malformed`, `unknown_format_version`, `stale_catalog`, `missing_entry`, `invalid_entry`, `name_conflict` | `functions[].name`, and `functions[].pointer` into the facts file when the cause is one entry |
+| `integration/malformed`, `catalog_invalid`, `library_invalid`, `namespace_invalid` | `cause`: the schema reason behind the refusal, such as `grammar` or `callable_catalog`; `namespace_invalid` also sends `failure` (`envelope`, `unresolved_schema`, `not_one_object`) | `parser_message` when the JSON or YAML parser reported it; for a type string that does not parse, `grammar` (the rule) with its operands (`construct`, `option`, `type_name`, `grammar_name`, `grammar_other`, `expected[]`, `found`, `count`, `limit`, `actual_type`, `position`); for a callable catalog, `catalog` (the rule), `callable`, `callable_other` |
+| `schema/malformed`, `grammar` | `grammar`: the rule the type string breaks, such as `unknown_option`, `unclosed`, `unexpected`, `not_allowed`, `duplicate`, `wrong_shape` | `property`, and per rule `construct`, `inner`, `type_name`, `option`, `other`, `expected[]`, `found`, `limit`, `position` |
+| `schema/invalid-type`, `callable_catalog` | `catalog`: the catalog rule, such as `missing_categories`, `duplicate_category`, `built_in_name`, `differing_categories`, `duplicate_overload` | `callable`, `callable_other`; the `grammar` facts when a callable's type string does not parse |
+| `style/invalid-value`, `invalid_length`, `invalid_color`, `invalid_rule` | `rule`: `unsupported_unit`, `negative`, `malformed_percent`, `percent_range`, `zero_width`, …; `hex_length`, `non_hex_digit`, `opacity_range`, `unrecognized`, …; `rules_not_mapping`, `unknown_rule`, `rule_value` | `property`, `value`, and `allowed[]` where the field accepts a fixed set |
+| `frontmatter/malformed` and `config/malformed`, `yaml_syntax` (also `source_yaml_syntax`, `target_yaml_syntax`) | `parser_message` when the YAML parser refused the text; otherwise `rule`: `number_inexact`, `number_not_finite`, `number_underflow`, `non_string_key`, and in an editor `nesting_depth`, `anchor_count`, `alias_expansion`, `circular_alias`, `undefined_alias`, `unresolved_scalar`, `unexpected_end`, `unreadable` | `number` (as written) for the number rules; `alias` for the alias rules |
+| `parameters/*` schema problems | `via`: who supplied the value (`frontmatter`, `setter`, `with`, `directive_set`, `lifecycle_set`, `lifecycle_action`, `parent`, `state`, `default`, `data`, `caller`, `schema-default`) | `property`; `setter_argument` (the `key=value` as written) for a command-line setter; `supplier_action` and `supplier_key` for a lifecycle action's `with`, `supplier_key` for a task's `with`, `supplier_event` for a lifecycle `set`; `validator_message` holds the validator's words only, never the supplier |
+| `schema/malformed`, `trigger_match` | `rule`: `unknown_keys`, `missing_key`, `wrong_shape`, `null_value`, `empty`, `non_string_key`, `invalid_name`, `count_out_of_range`, `path_pattern`, `type_expression`, `union_not_allowed`, `duplicate_name` | `field`, and per rule `keys[]` and `allowed[]`, `missing_key`, `expected_type` and `actual_type`, `value`, `count` and `children`, `failure` and `glob_error`, the `grammar` rule and its operands for `type_expression`, `others[]` |
+| `data/invalid-type`, `contract_mismatch` | `violation`: `wrong_type`, `malformed_text`, `number_not_admitted`, `constraint`, `missing_required`, `unexpected_element`, `unexpected_property`, `ambiguous_union`, `conflicting_declarations`, `no_option_accepts`, `assertion_failed`, `resource_limit` | `constraint` (the rule as the contract wrote it) for `constraint`; `expected_type`, `actual_type`, `data_location` |
+
+```yaml
+failure:
+    - when: "err.code == 'config/invalid-value' && err.detail.reason == 'invalid_glob' && err.detail.failure == 'recursive_prefix'"
+      warn: "Remove the `**/` prefix from {{ err.detail.value }}; a permission pattern may not start with it."
+    - when: "err.code == 'integration/malformed' && err.detail.reason == 'functions_incomplete'"
+      warn: "{{ err.detail.functions[0].name }} is unusable: {{ err.detail.functions[0].cause }}"
 ```
 
 The expression families follow the same rule: `expression/*` (including
@@ -197,9 +229,35 @@ names the kind of failure (`unknown_function`, `arity`, `parse`,
 | `expression`, `property`, `via`, `list` | where the expression was written; `list` holds the list `key`, `row`, and `id` of a list template |
 | `limit`, `used`, `requested`, `limit_kind` | the counters of an exhausted collection allowance |
 
-The only free text is quoted under `parser_message` (the expression parser),
-`os_error`, or `description` (a function's or callback rule's own wording
-when it has no typed cause). An unknown function shows different remedies
+A syntax or callback refusal sends tokens too, never the parser's sentence:
+
+| Code and reason | Token | Operands |
+| --- | --- | --- |
+| `expression/malformed`, `parse` or `condition_parse` | `syntax`: what the parser met, such as `unexpected_end`, `unexpected_token`, `unterminated_string` | `expected` (what it still needed), `found` (the text it met) |
+| `expression/malformed`, an invalid `::map` or `::filter` callback | `failure`: which callback rule is broken | `binding`, `protected`, `field`, `entry_type` |
+| `collection/not-iterable` | | `actual_type`, `declared` |
+| `collection/invalid-type` | `failure`: `not_an_object`, `missing_field` | `role`, `field`, `entry_type` |
+| `expression/arguments/invalid-value`, a lifecycle action's arguments | `rule` | `subject`, `parameters`, `value`, `actual_type`, `count`, `minimum`, `maximum`, `accepted` |
+| `expression/arguments/invalid-value`, a function that refuses a value or whose work fails | `fault`: `division_by_zero`, `remainder_by_zero`, `overflow`, `not_numeric`, `not_finite`, `out_of_range`, `wrong_type`, `empty_value`, `unknown_option`, `unsupported_combination`, `invalid_identifier`, `invalid_query`, `invalid_date`, `invalid_duration`, `invalid_address`, `invalid_url`, `url_needs_label`, `remote_url`, `not_portable`, `invalid_skill_name`, `no_remote`, `markdown_parse`, `schema_unusable`, `scan_failed`, `probe_failed`, `git_failed`, `template_failed`, `nested_failed`, `pure_only`, `effect_in_list_template`, `compose_only`, `context_required`, `host_runtime_required`, `host_failed`, `internal_defect` | `name`, and per fault `parameter`, `value`, `minimum`, `maximum`, `expected_type`, `actual_type`, `allowed[]`, `conflicts_with`, `identifier_form`, `duration_fault`, `unit`, `stage`, `probe`, `target`, `scope`, `path`, `reference`, `repository`, `branch`, `defect`, `position`; quoted from outside Darkmatter: `os_error`, `git_error`, `parser_message`, `provider_error`, `host_error` |
+
+```yaml
+failure:
+    - when: "err.code == 'expression/malformed' && err.detail.syntax == 'unexpected_end'"
+      warn: "{{ err.detail.expression }} is unfinished"
+```
+
+The only free text is quoted from outside Darkmatter: `os_error`, and on
+`expression/arguments/invalid-value` the fields named for their source in
+the row above. A function's own refusal is `fault` and its operands, and a
+lifecycle action's argument refusal is `rule` and its operands:
+
+```yaml
+failure:
+    - when: "err.code == 'expression/arguments/invalid-value' && err.detail.fault == 'division_by_zero'"
+      warn: "{{ err.detail.expression }} divides by zero"
+```
+
+An unknown function shows different remedies
 per app: under `md` it explains that host-added functions exist only when that
 host composes the document; under `claudine` it points to reinstalling the
 host registration.
@@ -217,8 +275,13 @@ The document families follow it too: `data/*`, `directive/*`,
 `detail.reason` names the variant (`header_names`, `unterminated_block`,
 `skipped_level`, `deprecated_key`, `excluded_blocks`, …) and the operands are
 typed: the directive, option, and value as written, heading levels, the style
-key and its replacement, or the conditions that left every block out. The
-only free text is a parser's or validator's own words, quoted under
+key and its replacement, or the conditions that left every block out. A
+directive Darkmatter's own parser refuses (`directive/malformed`) sends
+`failure` (`missing_target`, `unexpected_text`, `repeated_option`, …) with
+`option`, `other_option`, `expected`, and `found`; a skipped directive sends
+`absent_target` or `no_matches` on `transclude/missing`, and an option a
+directive does not take sends `unknown_option` on `directive/invalid-option`.
+The only free text is a third-party parser's or validator's own words, quoted under
 `parser_error`, `parser_message`, or `validator_message`. The tokens of
 `data/*` are listed in [Loading Data](../topics/loading-data.md#handling-a-data-failure),
 those of `style/*` in [Style input errors](../cli/data-contracts.md#style-input-errors),
@@ -366,8 +429,10 @@ failed:
 ```
 
 One validation problem produces one event, in the validator's existing order.
-`detail.via` retains a proven `frontmatter`, `with`, `setter`, `parent`, `state`,
-or `default` source; an inserted schema default is `schema-default`. Hosts mark a named `Supplier` with `SupplySite` where they
+`detail.via` retains a proven `frontmatter`, `with`, `setter`, `directive_set`,
+`lifecycle_set`, `lifecycle_action`, `parent`, `state`, `data`, or `default`
+source, with `supplier_action`, `supplier_key`, `supplier_event`, and
+`setter_argument` naming the action, key, event, or argument it proves; an inserted schema default is `schema-default`. Hosts mark a named `Supplier` with `SupplySite` where they
 choose the winning value; an unspecified caller stays `caller`.
 `Supplier::with_origin` independently records who supplied it: a command-line
 setter has origin `caller`, while an authored lifecycle setter has origin
@@ -464,10 +529,10 @@ handler never has to read the message.
 | --- | --- | --- |
 | `shell/failed` | `execution_failed`, `command_not_found`, `spawn_failed`, `wait_failed`, `isolation_failed`, `resolution_failed`, `approval_closed` | `command`, `exit_code`, `stderr`, `os_error`, `property`, `via` |
 | `shell/timed-out` | `timeout` | `command`, `timeout_ms`, `recovery` (`empty_string` when the timeout was tolerated), `property`, `via` |
-| `shell/malformed` | `parse_directive`, `shell_block_parse`, `template_grammar`, `template_target`, `dynamic_command_shape`, `unevaluated_dependency_shape`, `invalid_suffix` | `command`, `parser_message`, `grammar`, `target_failure`, `program`, `path`, `extension`, `os_error`, `name`, `dependency`, `property`, `via` |
+| `shell/malformed` | `parse_directive`, `shell_block_parse`, `template_grammar`, `template_target`, `dynamic_command_shape`, `unevaluated_dependency_shape`, `invalid_suffix` | `command`, `syntax` and its operands, `suffix_failure`, `suffix`, `other_suffix`, `grammar`, `target_failure`, `program`, `path`, `extension`, `os_error`, `name`, `dependency`, `property`, `via` |
 | `shell/not-approved/rejected` | `denied`, `blacklisted` | `command`, `property`, `via` |
 | `shell/not-approved/non-interactive` | `approval_required`, `skipped_in_dry_run`, `approval_changed` | `command`, `property`, `via`, `suggested_rules[].rules`, `save_target`, `exclusion.{entry,file,revision}`, and for `approval_changed`: `approved`, `resolved`, `changed[]` |
-| `shell/allowlist/malformed` | `empty_shell_rule`, `invalid_shell_rule`, `no_command`, `schema_violation`, `unknown_setting`, `unknown_nested_setting` | `property`, `value`, `name`, `target`, `revision`, `validator_message` |
+| `shell/allowlist/malformed` | `empty_shell_rule`, `invalid_shell_rule`, `no_command`, `schema_violation`, `unknown_setting`, `unknown_nested_setting` | `property`, `value`, `name`, `target`, `revision`, `validator_message`, and for `invalid_shell_rule`: `failure` (`unknown_form`, `template_shape`), `shape_failure`, `grammar`, `character`, `placeholder_type` |
 | `system/file/not-readable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `git_error`, `reference`, `construct`, `failure`, `consequence`, `via`, `property`, `name`, `revision`, `target`, `directive`, `validation_problems[]` |
 | `system/file/not-writable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `save_failure`, `write_failure` |
 | `system/file/not-allowed` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path`, `root`, `io_kind`, `os_error` |
@@ -493,6 +558,43 @@ operating system's message), `git_error` (Git's message about a repository it
 could not read), `parser_message`, `validator_message`, and
 `provider_message`. Match on the token and the typed facts, and print a
 quotation only to show it to a person.
+
+Three refusals Darkmatter reaches itself send a second token in place of a
+quotation:
+
+| Code and reason | Token | Operands |
+| --- | --- | --- |
+| `transclude/*`, a remote read Darkmatter refused before any request | `remote_failure`: `invalid_utf8`, `denied`, `approval_required`, `invalid_configuration`, `invalid_url`, `not_registered`, `runtime_unavailable` | `url`; `provider_message` is sent only when the HTTP client reported the failure |
+| `shell/malformed`, `invalid_suffix` | `suffix_failure`: `duplicate`, `second_result`, `trailing_text`, `empty`, `timeout_zero`, `timeout_not_integer`, `unknown` | `suffix`, `other_suffix` |
+| `parameters/invalid-value`, `malformed_stored_hash` | `hash_failure`: `value_type`, `unknown_kind`, `field_type`, `ignored_entry_type`, `missing_field`, `detailed_shape`, `component_count`, `not_a_hash`, `section_level`, `shape_mismatch` | `hash_field`, `hash_value`, `actual_type`, `hash_kind`, `expected_count`, `count` |
+
+A remote read refused because the `permissions` block itself is invalid is
+not a transclusion failure at all: the record is that configuration
+finding (for example `config/missing-file`), located at the setting.
+
+`shell/malformed` with `parse_directive` or `shell_block_parse` sends
+`syntax`, the grammar rule the text breaks, and that rule's operands; no
+sentence travels with it:
+
+| `detail.syntax` | Operands |
+| --- | --- |
+| `unterminated_quote` | `quote`: `single` or `double` |
+| `pipe`, `semicolon`, `input_redirect`, `append_redirect`, `command_substitution`, `empty_command`, `trailing_backslash`, `unterminated_escape`, `unterminated_continuation` | |
+| `redirect_descriptor`, `arbitrary_redirect` | `accepted` (the one redirect allowed), or `target` and `stream` |
+| `missing_command_after_operator`, `missing_command_before_operator`, `no_command_after_options` | `operator` |
+| `option_arity`, `timeout_not_integer`, `timeout_zero`, `timeout_not_last`, `exit_code_not_integer` | `option`, `count`, `value` |
+| `interpolation_changed_shape`, `interpolated_text_unparsed`, `executable_from_interpolation`, `template_without_placeholder` | `change` (`action_count`, `operator`, `executable`) with `count_before` and `count_after`, `action`, `before` and `after` |
+| `ternary_condition_empty`, `ternary_missing_colon`, `ternary_branch_shape`, `ternary_nested`, `ternary_condition_unparsed`, `ternary_branch_unparsed` | `branch`, `resolved` |
+| `no_command`, `survived_expansion`, `missing_closing_paren`, `not_whole_value` | |
+| `block_flag_syntax`, `block_identifier_expected`, `block_colon_for_equals`, `block_missing_equals`, `block_option_value`, `block_unknown_option`, `block_pair_expected`, `block_pairs`, `no_cache_not_boolean` | `option`, `value`, `suggestion`, `pair`, `pairing`, `closer`, `opening`, `found` |
+| `invalid_suffix` | `suffix_failure`, `suffix`, `other_suffix` |
+| `unparsed` | none: a failure of another kind reached the parse boundary |
+
+```yaml
+failure:
+    - when: "err.code == 'shell/malformed' && err.detail.syntax == 'pipe'"
+      warn: "Run the pipeline through a script; a shell value takes one command."
+```
 
 #### Reason tokens of the file codes
 
@@ -570,7 +672,7 @@ several:
 | `agent/not-authorized` and its children `forbidden`, `invalid-key`, `missing-key`, `logged-out` | signal: `auth_invalid`; label: `unauthorized`, `authentication_error`, `authentication_failed`, `auth_error`, `account_suspended`, `forbidden`, `permission_denied`, `permission_error`, `forbidden_error`, `access_denied`, `invalid_api_key`, `missing_api_key`, `logged_out`; snapshot: `auth_invalid`, `auth_permission` | `auth_kind`, `expired`, `line_shown` |
 | `agent/exited` | label: `agent_failure`; snapshot: `provider_exited`; Claudine: `sequence_task_prompt_failed`, `loop_iteration_failed` | `exit_code`, `task`, `target`, `iteration`, `exit_reason`, `line_shown` |
 | `agent/launch-failed` | label: `launch_failed`; snapshot: `provider_launch_failed`, `provider_overlay_failed`; Claudine: `provider_overlay_failed`, `sequence_task_prompt_launch` | `operation`, `activation`, `os_error`, `task`, `target` |
-| `agent/malformed` | signal or label: `repeated_stream_error`; snapshot: `provider_stream_error`; Claudine: `adapter` | `count` |
+| `agent/malformed` | signal or label: `repeated_stream_error`; snapshot: `provider_stream_error`; Claudine: `adapter` | `count`; for `adapter`: `failure` (`missing_field`, `invalid_field_type`, `unknown_event`, `response_not_supported`, `unclassified`), `field`, `expected_type`, `event`, `provider` |
 | `session/timed-out/silence` | signal: `step_timeout`, `stalled_generation`; label: `step_timeout`, `step_silence`, `stalled_generation`; snapshot: `timeout_step_silence` | `line_shown` |
 | `session/timed-out/wall-clock` | signal: `timeout`, `session_time_limit_reached`; label: `timeout`; snapshot: `timeout_wall_clock` | `limit_ms`, `line_shown` |
 | `session/runaway/exit-pattern` | signal or label: `exit_expression`; snapshot: `runaway_exit_expression` | `pattern`, `scope` |
@@ -860,7 +962,34 @@ expression copied from a template works in a `when:` condition:
 There is no other root: `detail.name`, `ctx`, `env`, and frontmatter names are
 refused with `expression/unknown`. A line or column is never read, and neither
 is a whole object that prints one (`err.location`, `err.related`); place the
-site with `::code` instead. A cause's own detail is readable only under a
+site with `::code` instead.
+
+The same holds inside `err.detail`, where the declaration decides which
+members are source coordinates:
+
+- a number named `line`, `line_number`, or ending in `_line` is one;
+- a number named `column`, or ending in `_column`, is one when the same object
+  also declares a line.
+
+A coordinate cannot be read in the title, the body, a condition, or a `::map`
+item, even in a branch that would not run, and an object that declares
+one cannot be printed whole. Declare the coordinate, name it in `detail-usage`
+for the report, and name the file or pointer in the sentence:
+
+```md
+detail-usage:
+    data_location.line: report
+    data_location.column: report
+…
+The failing value is in the data file `{{ err.detail.data_location.file }}`.
+```
+
+Anything else is an ordinary fact, whatever it is called: a CSV column ordinal
+on an object with no line (`columns[].column`), a byte offset, a count of
+output lines (`lines`), or a line of text (`native_line: string`) can be
+printed.
+
+A cause's own detail is readable only under a
 condition that proves its exact code, such as
 `::block when="err.cause.code == 'shell/failed'"`.
 
@@ -987,7 +1116,7 @@ diagnostic data, so tools tell refusals apart without reading the message:
 | --- | --- | --- |
 | an expression that does not parse | `expression/malformed` | `invalid_expression` |
 | a root other than `err`, an undeclared field, a computed index | `expression/unknown` | `unknown_root`, `undeclared_member` |
-| a line or column read, a host or effectful call, a substitution in a structural Markdown position or beside HTML | `expression/not-allowed` | `coordinate_read`, `host_call`, `effectful_call`, `unsafe_substitution` |
+| a line or column read (a record location's, or a detail member declared as a source coordinate), a host or effectful call, a substitution in a structural Markdown position or beside HTML | `expression/not-allowed` | `coordinate_read`, `host_call`, `effectful_call`, `unsafe_substitution` |
 | a pure function called with the wrong arguments, or `template_value` with anything but `err.location` | `expression/arguments/missing`, `expression/arguments/too-many`, `expression/arguments/invalid-type`, `expression/arguments/invalid-value`, `expression/arguments/ambiguous` | `invalid_arguments` |
 | a `::word` line that names no directive | `directive/unknown` | `unknown_directive` |
 | a bad `::code` target, a bad `::map` source, an unknown, duplicate, or invalid option, a `::block` without `when` | `directive/invalid-option` | `invalid_target`, `invalid_source`, `unknown_option`, `duplicate_option`, `invalid_context`, `missing_condition` |
@@ -1222,20 +1351,53 @@ with a `detail.reason` token. A handler matches the token, never the message:
 | --- | --- | --- |
 | `lifecycle/conflict` | `say_conflict`, `multiple_flow_controls` | `property` |
 | `lifecycle/unknown` | `unknown_field`, `unknown_verb`, `unknown_effect`, `host_not_identified` (DMLS) | `property`, `name`, `action`, `suggestion`, `expected`, `event`, `host` |
-| `lifecycle/invalid-type` | `stack_invalid_shape`, `action_invalid_long_form`, `object_data_positional`, `object_data_parameter`, `set_not_mapping`, `with_not_mapping`, `invalid_property`, `empty_action` | `property`, `action`, `name`, `actual_type`, `description` |
-| `lifecycle/invalid-value` | `invalid_property`, `empty_action`, `set_empty_key`, `set_dynamic_key`, `with_whole_mapping`, `with_dynamic_key`, `lifecycle_expression`, `evaluation_failed`, `with_evaluation_failed`, `cancellation_recovery`, `loop_invalid`, `rate_limit_policy_not_accepted`, `invalid_loop_action` | `property`, `name`, `expression`, `event`, `target`, `action`, `owner`, `iteration`, `action_index`, `total_actions`, `description` |
-| `lifecycle/removed` | `removed_grammar`, `set_positional_removed`, `short_form_removed`, `renamed_event` | `property`, `name`, `replacement`, `authored`, `suggestion` |
-| `lifecycle/failed` | `authored_error`, `action_failed`, `prep_failed`, `edit_failed`, `proxy_bootstrap_failed`, `initialize_failed`, `loop_gate_failed`, `requeue_failed` | `property`, `action`, `target`, `edit_failure`, `editor`, `iteration`, `event`, `authored_message`, `description` |
+| `lifecycle/invalid-type` | `stack_invalid_shape`, `action_invalid_long_form`, `object_data_positional`, `object_data_parameter`, `set_not_mapping`, `with_not_mapping`, `invalid_property`, `empty_action` | `property`, `action`, `name`, `actual_type`, `rule`, `subject`, `parameters`, `count`, `maximum`, `accepted`, `description` |
+| `lifecycle/invalid-value` | `invalid_property`, `empty_action`, `set_empty_key`, `set_dynamic_key`, `with_whole_mapping`, `with_dynamic_key`, `lifecycle_expression`, `evaluation_failed`, `with_evaluation_failed`, `cancellation_recovery`, `loop_invalid`, `rate_limit_policy_not_accepted`, `invalid_loop_action` | `property`, `name`, `expression`, `event`, `target`, `action`, `owner`, `iteration`, `action_index`, `total_actions`, `rule`, `actual_type`, `value_rule` (`shell_value_outside_set`, `not_a_number`, `not_a_whole_number`, `template_in_configuration`) with `value` and `found`; `description` only from `claudine`, for a loop or property rule it has not typed |
+| `lifecycle/removed` | `removed_grammar`, `set_positional_removed`, `short_form_removed`, `renamed_event` | `property`, `name`, `rule`, `action`, `replacement`, `authored`, `suggestion` |
+| `lifecycle/failed` | `authored_error`, `action_failed`, `prep_failed`, `edit_failed`, `proxy_bootstrap_failed`, `initialize_failed`, `loop_gate_failed`, `requeue_failed` | `property`, `action`, `target`, `edit_failure`, `editor`, `iteration`, `event`, `authored_message`; for `action_failed` with no classified cause, `action_failure` (`command_not_approved`, `command_unresolved`, `interrupted`, `cancelled_before_edit`, `cancelled_during_edit`, `no_local_target`, `recursive_unmatched`, `blank_path`, `path_type`, `missing_argument`, `unknown_effect`, `not_side_effect`, `no_recovery`, `output_write`, `output_open`) with `command`, `reference`, `actual_type`, `name`, or `os_error`; `description` only from `claudine`, for an action failure it has not typed |
 | `loop/never-ends` | `loop_limit_exceeded` | `limit`, `iteration` |
 
 Some tokens carry quoted text beside them. `authored_message` is the text an
 `error` action gave; a reasonless `error` has none. An `authored_error` also
 names the `event` whose stack raised it, as the host spells it (`composed` in
 `md`, `start` in Claudine), except during cancellation cleanup, where no
-single event owns the stack. `description` is the
-runtime's or grammar's own wording of a rule or a failure that has no
-classified cause, and `replacement` is the grammar's wording of what
-replaces a removed spelling. A failure that has a classified cause, such as a
+single event owns the stack.
+
+A grammar refusal sends the rule it breaks as `rule`, never a sentence: a
+shape problem (`stack_type`, `action_type`, `branch_empty`, `arity`, …) with
+the operands `subject`, `parameters`, `actual_type`, `count`, `maximum`, and
+`accepted` (the signatures an action takes); a removed spelling (`stack`,
+`action_verb`, `say_first`, `route`, …) with the `action` it named. On
+`lifecycle/removed`, `replacement` is sent only for a renamed event or a
+retired name and holds the new name.
+
+Claudine's own grammars follow the same rule. A refused `loop:` sends a
+`loop_*` rule (`loop_condition_missing`, `loop_max_zero`,
+`loop_action_arity`, …) with `subject`, `value`, `actual_type`, `count`,
+`expected_count`, `suggestion`, or `allowed`. A refused sequence sends, beside
+its `reason`, the `rule` of the sequence grammar it breaks
+(`group_tasks_empty`, `step_type`, `loop_on_leaf_task`, `kind_mismatch`, …)
+with `subject`, `item`, `actual_type`, `value`, `other`, or `allowed`. A
+configuration or policy check sends its `rule` (`messenger_active_unknown`,
+`command_not_on_path`, `policy_path_unavailable`, …) with `name`, `value`,
+and `provider`:
+
+```yaml
+failure:
+    - when: "err.code == 'sequence/invalid-type' && err.detail.rule == 'group_tasks_empty'"
+      warn: "the group {{ err.detail.group }} has no tasks"
+```
+
+```yaml
+failure:
+    - when: "err.code == 'lifecycle/invalid-type' && err.detail.rule == 'stack_type'"
+      warn: "{{ err.detail.property }} must be a list of actions, not a {{ err.detail.actual_type }}"
+```
+
+`description` remains on two reasons Darkmatter has not yet typed: an
+expression written as prose (`lifecycle_expression`) and a run-time
+evaluation or action failure with no classified cause. Do not match its
+text. A failure that has a classified cause, such as a
 failed `edit`, keeps it as `err.cause` instead of copying its message; an
 `edit` refused before anything ran names why in `edit_failure` (for example
 `occupied` or `stdout_not_terminal`):

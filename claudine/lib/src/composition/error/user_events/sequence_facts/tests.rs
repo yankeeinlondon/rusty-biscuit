@@ -109,12 +109,12 @@ fn wrong_shapes_name_the_value_and_its_type() {
         (CompositionError::SequenceOperatorItemNotObject { operator: "map".into(), index: 2, found: "string".into(), site: site(&file, "sequence") },
             "operator_item_not_object", "item 3 is string"),
         (CompositionError::SequenceNullItem { index: 0, site: site(&file, "sequence[0]") }, "null_item", "item 1 is `null`"),
-        (CompositionError::SequenceGroupInvalid { group: "fan".into(), origin: file.clone(), problem: "task 1 must be an object".into(), site: site(&file, "sequence[0].group") },
-            "group_invalid", "The group `fan` is invalid: task 1 must be an object"),
-        (CompositionError::SequenceTaskInvalidSideEffect { task: "notify".into(), problem: "`say` is a communication action".into(), site: site(&file, "sequence[0].side_effect") },
-            "side_effect_not_effect", "The `side_effect` of the task `notify`"),
-        (CompositionError::sequence_invalid("a step must be a string or an object", SequenceSite::at(&file, "sequence[0]")),
-            "sequence_invalid", "a step must be a string or an object"),
+        (CompositionError::SequenceGroupInvalid { fault: crate::composition::Fault::of(crate::composition::SequenceRule::GroupLegType).item(1).actual_type("string"), group: "fan".into(), origin: file.clone(), problem: "task 1 must be an object".into(), site: site(&file, "sequence[0].group") },
+            "group_invalid", "Task 1 of the group is string. Write each entry of the group's `tasks:` as an object.\n\nThe group is `fan`."),
+        (CompositionError::SequenceTaskInvalidSideEffect { fault: crate::composition::Fault::of(crate::composition::SequenceRule::SideEffectCommunication).subject("say"), task: "step 1 (`notify`)".into(), problem: "`say` is a communication action".into(), site: site(&file, "sequence[0].side_effect") },
+            "side_effect_not_effect", "The `side_effect` of step 1 (\\`notify\\`) is `say`, a communication action."),
+        (CompositionError::sequence_invalid(crate::composition::Fault::of(crate::composition::SequenceRule::StepType).item(1).actual_type("number"), "a step must be a string or an object", SequenceSite::at(&file, "sequence[0]")),
+            "sequence_invalid", "Step 1 is number. Write each step as a string or an object."),
         (CompositionError::SequenceGroupCatalogLookup {
             name: "review".into(), path: directory.path().join("groups.yaml"), problem: "is not an object".into(),
             failure: crate::composition::error::GroupCatalogFailure::NotObject, available: Vec::new(), site: site(&file, "sequence[0].group"),
@@ -126,10 +126,10 @@ fn wrong_shapes_name_the_value_and_its_type() {
     }
 
     // A declaration's file is the location the native message named.
-    let error = CompositionError::SequenceDeclarationShape { source_path: file.clone(), property: "$state".into(), message: "`$state` cannot be null".into() };
+    let error = CompositionError::SequenceDeclarationShape { fault: crate::composition::Fault::of(crate::composition::SequenceRule::DeclarationNull), source_path: file.clone(), property: "$state".into(), message: "`$state` cannot be null".into() };
     let (occurrence, record) = proven(&error, "sequence/invalid-type", "declaration_shape");
     assert_eq!(record.source.as_ref().and_then(|source| source.file.as_deref()), Some(file.as_path()));
-    assert!(message(&occurrence).contains("`$state` has a shape"), "{}", message(&occurrence));
+    assert!(message(&occurrence).contains("`$state` is `null`. Give it a value"), "{}", message(&occurrence));
 }
 
 #[test]
@@ -209,12 +209,12 @@ fn refusals_name_the_refused_construct() {
             "default_values_reserved_key", "Remove `seq` from `default-values`"),
         (CompositionError::SequenceReservedTemplateKey { key: "step".into(), site: site(&file, "template.step") },
             "reserved_template_key", "Remove `step` from `template`"),
-        (CompositionError::SequenceTaskOptionInvalid {
+        (CompositionError::SequenceTaskOptionInvalid { fault: crate::composition::Fault::of(crate::composition::SequenceRule::OptionNotRead),
             option: "with".into(), executable: Some(ExecutableField::Task), inline: false, hint: "move it".into(), site: site(&file, "sequence[0].with"),
-        }, "task_option_invalid", "A `task:` task does not take `with`: move it."),
-        (CompositionError::SequenceTaskOptionInvalid {
+        }, "task_option_invalid", "A `task:` task does not take `with`.\n\nMove it to a task whose executable reads it. This task takes"),
+        (CompositionError::SequenceTaskOptionInvalid { fault: crate::composition::Fault::of(crate::composition::SequenceRule::LoopOnBodyStep),
             option: "loop".into(), executable: None, inline: false, hint: "move it".into(), site: site(&file, "sequence[0].loop"),
-        }, "task_option_invalid", "A step that runs the document's body takes no `loop`: move it."),
+        }, "task_option_invalid", "A step that runs the document's body takes no `loop`.\n\nPut `loop:` at the sequence document's root"),
         (CompositionError::SequenceTaskTargetInvalid {
             executable: ExecutableField::Prompt, authored: "./p.md -> a".into(), problem: "offset".into(), site: site(&file, "sequence[0].prompt"),
         }, "task_target_invalid", "not `./p.md -> a`"),
@@ -238,9 +238,9 @@ fn refusals_name_the_refused_construct() {
             "operator_arity", "takes 2 arguments, but 1 was given"),
         (CompositionError::SequenceOffsetUnsupported { path: path("d.jsonl"), format: "JSONL".into(), site: site(&file, "sequence") },
             "offset_unsupported", "it is a JSONL file"),
-        (CompositionError::SequenceReferenceInvalid {
+        (CompositionError::SequenceReferenceInvalid { fault: crate::composition::Fault::of(crate::composition::SequenceRule::KindMismatch).value("group").other("task"),
             context: "task file".into(), path: path("t.yaml"), problem: "it is not `kind: task`".into(), site: site(&file, "sequence[0].task"),
-        }, "reference_invalid", "cannot be used: it is not"),
+        }, "reference_invalid", "cannot be used: it declares `kind: group`, but it is referenced as a `kind: task` document"),
         (CompositionError::SequenceNestedSequence { path: path("inner.md"), referenced_from: file.clone(), site: site(&file, "sequence[0].prompt") },
             "nested_sequence", "runs it as a prompt task"),
         (CompositionError::MarkdownRowAction {
@@ -249,14 +249,14 @@ fn refusals_name_the_refused_construct() {
         }, "markdown_row_action", "Row 2 (b) of this Markdown sequence"),
         (CompositionError::ListNotRunnable { site: site(&path("list.yaml"), "kind"), related: Some(site(&file, "sequence[0].sequence")) },
             "list_not_runnable", "cannot run as an executable"),
-        (CompositionError::SequenceUnsupportedConstruct {
+        (CompositionError::SequenceUnsupportedConstruct { fault: crate::composition::Fault::of(crate::composition::SequenceRule::DirectTask).subject("task"),
             construct: "group `loop`".into(), detail: "its commit semantics are not settled".into(), site: site(&file, "sequence[0].group.loop"),
-        }, "unsupported_construct", "is not supported: its commit semantics are not settled"),
+        }, "unsupported_construct", "A `kind: task` document cannot be run directly"),
         (CompositionError::SequenceTaskWithReserved { task: "t".into(), key: "seq".into(), site: site(&file, "sequence[0].with.seq") },
             "with_reserved_key", "`with.seq` in the task `t`"),
-        (CompositionError::SequenceTaskUnsupported {
+        (CompositionError::SequenceTaskUnsupported { fault: crate::composition::Fault::of(crate::composition::SequenceRule::ProxyTargetUnapproved).subject("./next.md"),
             task: "t".into(), construct: "container proxy".into(), detail: "the target was not approved".into(), site: site(&file, "sequence[0]"),
-        }, "task_unsupported", "container proxy in the task `t` cannot run yet"),
+        }, "task_unsupported", "The task `t` proxies to `./next.md`, which was not approved"),
         (CompositionError::SequenceInteractiveRejected { path: file.clone(), site: site(&file, "interactive") },
             "interactive_rejected", "cannot set `interactive: true`"),
     ];
@@ -265,9 +265,58 @@ fn refusals_name_the_refused_construct() {
         assert!(message(&occurrence).contains(sentence), "{reason}: {}", message(&occurrence));
     }
 
-    let error = CompositionError::SequenceDeclarationMisplaced {
+    let error = CompositionError::SequenceDeclarationMisplaced { fault: crate::composition::Fault::of(crate::composition::SequenceRule::DeclarationOnLeafTask),
         source_path: file.clone(), property: "sequence[0].$state".into(), hint: "declare it beside an inline `sequence:` list".into(),
     };
     let (_, record) = proven(&error, "sequence/not-allowed", "declaration_misplaced");
     assert_eq!(record.source.as_ref().and_then(|source| source.file.as_deref()), Some(file.as_path()));
+}
+
+fn strings<'a>(value: &'a serde_json::Value, found: &mut Vec<&'a str>) {
+    match value {
+        serde_json::Value::String(text) => found.push(text),
+        serde_json::Value::Array(items) => items.iter().for_each(|item| strings(item, found)),
+        serde_json::Value::Object(map) => map.values().for_each(|item| strings(item, found)),
+        _ => {}
+    }
+}
+
+/// Two refusals of one kind, written by the real grammar, differ in `rule`
+/// and in their message, and neither sends the text the grammar composed.
+#[test]
+fn a_refused_sequence_sends_the_rule_it_breaks() {
+    use crate::composition::sequence::declarations::reject_declaration_write;
+    use crate::composition::sequence::grammar::validate_task_grammar;
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("seq.yaml");
+    let task = |value: serde_json::Value| -> CompositionError {
+        validate_task_grammar(value.as_object().unwrap(), &file, "sequence[0]").unwrap_err()
+    };
+    let cases: Vec<(CompositionError, &str, &str)> = vec![
+        (task(serde_json::json!({"shell": "ls", "loop": {"until": "true"}})), "sequence/not-allowed", "loop_on_leaf_task"),
+        (task(serde_json::json!({"task": "./t.yaml", "loop": {"until": "true"}})), "sequence/not-allowed", "loop_on_task_reference"),
+        (task(serde_json::json!({"task": "./t.yaml", "timeout": "5s"})), "sequence/not-allowed", "option_on_task_reference"),
+        (task(serde_json::json!({"group": {"tasks": [3]}})), "sequence/invalid-type", "group_leg_type"),
+        (reject_declaration_write("template.desc", &file, "a setter").unwrap_err(), "sequence/not-allowed", "declaration_from_setter"),
+    ];
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for (error, code, rule) in cases {
+        let reason = failure_diagnostics(&error, &ReportContext::default()).remove(0).event.occurrence().unwrap().facts().detail()["reason"]
+            .as_str().unwrap().to_string();
+        let (occurrence, _) = proven(&error, code, &reason);
+        let detail = occurrence.facts().detail().clone();
+        assert_eq!(detail["rule"], rule, "{error:?}: {detail:#}");
+        let inner = match &error {
+            CompositionError::SequenceTaskOptionInvalid { hint, .. } | CompositionError::SequenceDeclarationMisplaced { hint, .. } => hint.clone(),
+            CompositionError::SequenceGroupInvalid { problem, .. } => problem.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+        let text = message(&occurrence);
+        assert!(!text.contains(&inner), "{rule}: the message repeats `{inner}`: {text}");
+        let mut found = Vec::new();
+        strings(&detail, &mut found);
+        assert!(found.iter().all(|value| !value.contains(&inner)), "{rule}: detail carries `{inner}`: {detail:#}");
+        assert!(seen.iter().all(|(other_rule, other_text)| other_rule != rule && *other_text != text), "{rule} repeats an earlier case: {text}");
+        seen.push((rule.to_string(), text));
+    }
 }

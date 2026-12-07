@@ -134,13 +134,13 @@ pub(crate) fn validate_range(range: DateRange) -> Result<()> {
 
 pub(crate) fn parse_provider(slug: &str) -> Result<Provider> {
     Provider::parse_cli_name(slug).ok_or_else(|| {
-        ClaudineError::ConfigValidation(format!("unknown provider in reporting database: {slug}"))
+        ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::StoredProviderUnknown).value(slug).text(format!("unknown provider in reporting database: {slug}")))
     })
 }
 
 pub(crate) fn parse_event(slug: &str) -> Result<AgenticEvent> {
     AgenticEvent::from_slug(slug).ok_or_else(|| {
-        ClaudineError::ConfigValidation(format!("unknown event in reporting database: {slug}"))
+        ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::StoredEventUnknown).value(slug).text(format!("unknown event in reporting database: {slug}")))
     })
 }
 

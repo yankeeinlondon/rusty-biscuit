@@ -4,6 +4,8 @@ severity: error
 detail-usage:
     certain: lifecycle
     data_location.file: report
+    line: report
+    data_location.line: report
     data_location.column: report
 $schema:
     detail:
@@ -12,6 +14,11 @@ $schema:
         property: string -> the authored path that holds the expression
         expression: string -> the expression as authored
         via: enum(body, frontmatter, condition) -> where the expression was written, in the document body, a frontmatter value, or a `when=` condition
+        supplier: enum(caller, setter, directive_set, with, lifecycle_action, lifecycle_set, parent, state, default, data) -> the operation that supplied the value, when the document did not write it
+        supplier_action: string -> the lifecycle action whose `with:` supplied the value
+        supplier_key: string -> the `with:` key that supplied the value
+        supplier_event: string -> the lifecycle event whose stack set the value
+        setter_argument: string -> the `key=value` setter as written, when one supplied the value
         file: string(required) -> the data file, local path or URL, as the read set names it
         format: enum(yaml, json, json5, jsonl, toml, csv, tsv, markdown, pdf, text; required) -> the format the file was read as
         parser_error: string -> the format parser's own words, quoted
@@ -62,7 +69,7 @@ The {{ err.detail.format }} parser reported: `{{ err.detail.parser_error }}`
 ::end-block
 
 ::block when="err.detail.reason == 'header_width'"
-The `header` list names {{ err.detail.names }} columns, but the first record of `{{ err.detail.file }}` (line {{ err.detail.line }}) has {{ err.detail.fields }} fields. Name one column for each field.
+The `header` list names {{ err.detail.names }} columns, but the first record of `{{ err.detail.file }}` has {{ err.detail.fields }} fields. Name one column for each field.
 ::end-block
 
 ::block when="err.detail.reason == 'header_names'"
@@ -87,8 +94,8 @@ Rename these columns in the file, name the columns yourself with a `header` list
 The failing value is at `{{ err.detail.data_location.pointer }}` in the file.
 ::end-block
 
-::block when="is_number(err.detail.data_location.line) && err.detail.reason != 'header_width'"
-The parser stopped at line {{ err.detail.data_location.line }} of the data file.
+::block when="err.detail.supplier"
+The value of `{{ err.detail.property }}` came from {{ err.detail.supplier == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.supplier == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.supplier == "directive_set" ? "the including directive's `set` option" : err.detail.supplier == "data" ? "data the caller supplied" : err.detail.supplier == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's `with:` values") : err.detail.supplier == "setter" ? (err.detail.setter_argument ? "the setter `" + err.detail.setter_argument + "`" : "a setter") : err.detail.supplier == "parent" ? "the including document" : err.detail.supplier == "state" ? "the composition state" : err.detail.supplier == "default" ? "a default the caller supplied" : "the caller" }}, not from the document.
 ::end-block
 
 ::block when="err.detail.expression && err.detail.via == 'frontmatter'"

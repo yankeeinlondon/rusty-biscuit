@@ -24,8 +24,13 @@ $schema:
         failure: string -> the resolver's class of failure, `io`
         targets: string[] -> every alternative the directive tried, in order
         os_error: string -> the operating system's own words, quoted
-        provider_message: string -> the remote runtime's own words, quoted
-        supplier: string -> who supplied the value, when the document did not write it
+        provider_message: string -> the HTTP client's own words, quoted
+        remote_failure: enum(invalid_utf8, denied, approval_required, invalid_configuration, invalid_url, not_registered, runtime_unavailable) -> the verdict Darkmatter's remote runtime reached itself, when no provider reported the failure
+        supplier: enum(caller, setter, directive_set, with, lifecycle_action, lifecycle_set, parent, state, default, data) -> the operation that supplied the value, when the document did not write it
+        supplier_action: string -> the lifecycle action whose `with:` supplied the value
+        supplier_key: string -> the `with:` key that supplied the value
+        supplier_event: string -> the lifecycle event whose stack set the value
+        setter_argument: string -> the `key=value` setter as written, when one supplied the value
         certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: transclude/not-readable
@@ -44,7 +49,7 @@ example:
 ---
 
 ::block when="err.detail.reason == 'transport' || err.detail.reason == 'infrastructure' || err.detail.reason == 'remote_fetch_failed'"
-{{ err.detail.reference ? "The URL " + err.detail.reference : "The remote content" }}{{ err.detail.name ? ", read by " + err.detail.name + "()," : "" }} could not be fetched{{ err.detail.reason == "infrastructure" ? ": the remote runtime could not run the request" : "" }}. Check that the URL is reachable and try again.
+{{ err.detail.reference ? "The URL " + err.detail.reference : "The remote content" }}{{ err.detail.name ? ", read by " + err.detail.name + "()," : "" }} could not be fetched{{ err.detail.reason == "infrastructure" ? ": the remote runtime could not run the request" : "" }}.{{ err.detail.remote_failure ? "" : " Check that the URL is reachable and try again." }}
 ::end-block
 
 ::block when="err.detail.reason == 'unreadable' || err.detail.reason == 'io' || err.detail.reason == 'current_directory' || err.detail.reason == 'unreadable_target' || err.detail.reason == 'invalid_reference'"
@@ -64,11 +69,15 @@ The operating system reported: {{ err.detail.os_error }}
 ::end-block
 
 ::block when="err.detail.provider_message"
-The remote runtime reported: {{ err.detail.provider_message }}
+The HTTP client reported: {{ err.detail.provider_message }}
+::end-block
+
+::block when="err.detail.remote_failure"
+{{ err.detail.remote_failure == 'invalid_utf8' ? "The response is not UTF-8 text, so it cannot be used. Point the reference at a text resource." : err.detail.remote_failure == 'denied' ? "The fetch policy does not allow that host. Allow the host for this run, or remove the reference." : err.detail.remote_failure == 'approval_required' ? "The `network` permission is `ask`, and a composition does not stop to ask. Allow the host for this run." : err.detail.remote_failure == 'invalid_configuration' ? "The `network` permission cannot be decided because the configuration is invalid. Correct the configuration problem reported with this run, then run again." : err.detail.remote_failure == 'invalid_url' ? "The URL does not parse. Correct it." : err.detail.remote_failure == 'not_registered' ? "Darkmatter scheduled no fetch for this URL, which is a defect in Darkmatter rather than in the document. Report it with the document that caused it." : "The remote runtime could not start its HTTP client on this machine. Check the system's network and TLS setup, then run again." }}
 ::end-block
 
 ::block when="err.detail.supplier"
-The reference came from {{ err.detail.supplier }}, not from the document.
+The reference came from {{ err.detail.supplier == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.supplier == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.supplier == "directive_set" ? "the including directive's `set` option" : err.detail.supplier == "data" ? "data the caller supplied" : err.detail.supplier == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's `with:` values") : err.detail.supplier == "setter" ? (err.detail.setter_argument ? "the setter `" + err.detail.setter_argument + "`" : "a setter") : err.detail.supplier == "parent" ? "the including document" : err.detail.supplier == "state" ? "the composition state" : err.detail.supplier == "default" ? "a default the caller supplied" : "the caller" }}, not from the document.
 ::end-block
 
 ::block when="err.detail.expression && err.detail.via == 'frontmatter'"

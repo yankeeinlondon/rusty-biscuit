@@ -1257,7 +1257,7 @@ fn attribute_frontmatter_failure(
     on_disk: &biscuit_terminal::errors::SourceContext,
 ) -> crate::markdown::types::MarkdownError {
     if let Some(argument) = failing_setter(&failure, options) {
-        return (*failure.error).with_supplier(format!("the command-line setter `{argument}`"));
+        return (*failure.error).with_supplier(crate::markdown::compose::Supplier::setter(argument).facts());
     }
     if let crate::markdown::types::MarkdownError::Interpolation { key: Some(key), .. } = failure.error.as_ref()
         && let Some(supplier) = failure
@@ -1266,7 +1266,7 @@ fn attribute_frontmatter_failure(
             .and_then(|location| markdown.value_supplier_at(&location.path))
             .or_else(|| markdown.value_supplier(key))
     {
-        let supplier = supplier.noun().to_string();
+        let supplier = supplier.facts();
         return (*failure.error).with_supplier(supplier);
     }
     failure.into_anchored(authored).with_on_disk_source(on_disk)

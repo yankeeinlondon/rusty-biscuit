@@ -216,13 +216,14 @@
           "related": [],
           "detail": {
             "reason": "parse",
-            "parser_message": "Expected expression, found '<EOF>'",
             "expression": "1 +",
             "property": "/initialize/0/when",
+            "syntax": "unexpected_end",
+            "expected": "expression",
             "certain": false
           },
           "title": "Malformed Expression: /initialize/0/when",
-          "message": "The expression \\`1 +\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: `Expected expression, found '<EOF>'`"
+          "message": "The expression \\`1 +\\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one."
         }
       }
     },

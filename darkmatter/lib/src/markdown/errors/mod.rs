@@ -421,7 +421,7 @@ mod tests {
 
     #[test]
     fn condition_parse_lists_operators() {
-        let err = ConditionError::Parse {
+        let err = ConditionError::Parse { failure: crate::markdown::compose::expression::SyntaxFailure::of(crate::markdown::compose::expression::SyntaxRule::UnexpectedToken),
             ctx: Box::new(test_ctx()),
             expr: "a &&& b".into(),
             line: 7,
@@ -467,7 +467,7 @@ mod tests {
 
     #[test]
     fn reference_parse_directive_has_syntax_hint() {
-        let err = ReferenceError::ParseDirective {
+        let err = ReferenceError::ParseDirective { failure: crate::markdown::compose::directive_failure::DirectiveFailure::of(crate::markdown::compose::directive_failure::DirectiveRule::Expected),
             ctx: Box::new(SourceContext::new(
                 PathBuf::from("/tmp/test/docs/root.md"),
                 PathBuf::from("docs/root.md"),
@@ -475,7 +475,7 @@ mod tests {
             )),
             line: 2,
             message: "unexpected end".into(),
-            directive_text: "::file ./broken.md when=".to_string(),
+            directive_text: "::file ./broken.md when=".into(),
             caret_col: Some(27),
             authored: None,
         };

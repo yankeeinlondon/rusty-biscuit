@@ -6,6 +6,8 @@ doc.md
   ┃ correct the reference.
   ┃
   ┃ doc.md:6:1
+  ┃   Summarize the notes below.
+  ┃
   ┃ ▶ ::file ./missing.md
   ┃   ^
 

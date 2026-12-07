@@ -262,6 +262,7 @@ pub(crate) fn owner_resolution(
         Ok(context) => Ok(context.file_resolution_context().clone()),
         Err(InvocationContextError::ResolutionContext(error)) => Err(CompositionError::ResolutionContext(error)),
         Err(InvocationContextError::SourceWithoutParent(path)) => Err(CompositionError::sequence_invalid(
+            crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DocumentWithoutFolder),
             format!("referenced sequence document '{}' has no parent directory", path.display()),
             crate::composition::SequenceSite::file(&path),
         )),

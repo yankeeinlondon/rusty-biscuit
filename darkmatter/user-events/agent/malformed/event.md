@@ -15,6 +15,10 @@ $schema:
         exit_code: number -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
         count: number -> how many stream errors arrived in a row
+        failure: enum(missing_field, invalid_field_type, unknown_event, response_not_supported, unclassified) -> why hook data of reason `adapter` could not be translated
+        field: string -> the hook field that is missing or has the wrong type
+        expected_type: string -> the type the hook field must have
+        event: string -> the hook event involved, as the provider or Claudine names it
 example:
     code: agent/malformed
     origin: provider
@@ -28,7 +32,7 @@ example:
 ---
 
 ::block when="err.detail.reason == 'adapter'"
-Claudine could not read or write the provider's hook data in the form the provider uses.
+Claudine could not read or write the provider's hook data in the form the provider uses: {{ err.detail.failure == "missing_field" ? "the required field `" + err.detail.field + "` is absent from the hook's input. Check that the provider's hook is configured to call Claudine, and that Claudine supports this version of the provider" : err.detail.failure == "invalid_field_type" ? "the field `" + err.detail.field + "` is not " + err.detail.expected_type + ". Check that Claudine supports this version of the provider" : err.detail.failure == "unknown_event" ? "`" + err.detail.event + "` is not a hook event Claudine knows. Correct the event name in the hook's configuration" : err.detail.failure == "response_not_supported" ? err.detail.provider + " takes no response to its `" + err.detail.event + "` event. Remove the action that answers it" : "the hook data could not be translated" }}.
 ::end-block
 
 ::block when="err.detail.reason != 'adapter'"

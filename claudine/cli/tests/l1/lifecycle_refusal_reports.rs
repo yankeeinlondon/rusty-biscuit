@@ -444,7 +444,7 @@ fn check_gate(owner: Owner, gate: Gate) {
         }
         Gate::DivisionByZero => {
             assert_eq!(output.status.code(), Some(1), "an evaluation error fails the owner; output was:\n{text}");
-            assert!(text.contains("(expression/arguments/invalid-value)") && prose(&text).contains("Divisionbyzero"), "output was:\n{text}");
+            assert!(text.contains("(expression/arguments/invalid-value)") && prose(&text).contains("dividesbyzero"), "output was:\n{text}");
             assert!(prose(&text).contains("in`loop.gate[0].ensure_file`(loopevent)"), "the failing gate site; output was:\n{text}");
             assert!(!text.contains("action failed"), "an evaluation error is not an action failure; output was:\n{text}");
             assert!(!text.contains("(lifecycle/failed)"), "the evaluation error keeps its specific code; output was:\n{text}");

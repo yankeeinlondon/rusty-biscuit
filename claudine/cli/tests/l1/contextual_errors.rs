@@ -138,7 +138,12 @@ fn compose_shell_execution_failure_renders_rich_block() {
     let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
     let placed = lines.iter().position(|line| *line == "┃ ▶ ::shell rustc --edition=invalid")
         .unwrap_or_else(|| panic!("expected the placed source line in diagnostic; got:\n{plain}"));
-    assert_eq!(lines[placed - 1], "┃ compose.md:7:1", "the excerpt follows its location; got:\n{plain}");
+    let location = lines.iter().position(|line| *line == "┃ compose.md:7:1")
+        .unwrap_or_else(|| panic!("expected the location above the excerpt; got:\n{plain}"));
+    assert!(
+        location < placed && lines[location + 1..placed].iter().all(|line| *line == "┃" || line.starts_with("┃   ")),
+        "only context rows separate the location from the marked line; got:\n{plain}"
+    );
     assert_eq!(lines[placed + 1], "┃   ^", "the caret marks column 1; got:\n{plain}");
     assert_eq!(plain.matches("::shell rustc --edition=invalid").count(), 1, "the authored line is shown once; got:\n{plain}");
     assert!(!plain.contains('│'), "a placed excerpt has no gutter; got:\n{plain}");

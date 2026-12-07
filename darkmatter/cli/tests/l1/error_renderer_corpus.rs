@@ -663,10 +663,10 @@ fn md_compose_02_expression_parse_error_json() {
         &[Record {
             code: "expression/malformed",
             severity: "error",
-            message: "The expression \\`upper(name\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: `Expected ')', found '<EOF>' at position 10`",
+            message: "The expression \\`upper(name\\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression ends early, where the parser expected ')'. Complete it: an operator needs a value after it, and every opening bracket needs its closing one.",
             line: 5,
             column: Some(7),
-            hint: Some("Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression."),
+            hint: Some("Complete it: an operator needs a value after it, and every opening bracket needs its closing one."),
         }],
     );
 }
@@ -677,7 +677,7 @@ fn md_compose_02_expression_parse_error_json() {
 #[test]
 fn md_compose_02_expression_parse_error_unlimited_pipe() {
     let input = include_str!("../../../lib/tests/fixtures/error_renderer_corpus/02-expression-parse-error/doc.md");
-    let message = "┃ The expression `upper(name` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.";
+    let message = "┃ The expression ends early, where the parser expected ')'. Complete it: an operator needs a value after it, and every opening bracket needs its closing one.";
     assert!(message.chars().count() > 80);
 
     let fixture = fixture_with("erc02u", input);
@@ -844,7 +844,7 @@ fn md_compose_07_invalid_block_condition_json() {
         &[Record {
             code: "expression/malformed",
             severity: "error",
-            message: "The expression \\`name \\== \\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression is the condition of a `when=` option.\n\nThe expression parser reported: `Expected expression, found '<EOF>'`",
+            message: "The expression \\`name \\== \\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression is the condition of a `when=` option.\n\nThe expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one.",
             line: 5,
             column: Some(1),
             hint: Some("The expression is the condition of a `when=` option."),

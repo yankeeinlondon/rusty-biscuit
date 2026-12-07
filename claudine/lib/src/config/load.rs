@@ -49,6 +49,156 @@ pub struct ConfigProblem {
     /// The YAML loader's own report, when it rejected the text; quoted
     /// verbatim to the reader, unlike [`message`](Self::message).
     pub parser_message: Option<String>,
+    /// The rule an [`ConfigProblemKind::InvalidSetting`] problem broke, with
+    /// the operands that decide its correction; `None` for the other kinds,
+    /// whose kind is the whole verdict.
+    pub rule: Option<ConfigRule>,
+}
+
+/// The rule a refused setting or configuration file broke. A reader that
+/// reports the problem without its [`message`](ConfigProblem::message)
+/// tells one correction from another by this.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConfigRule {
+    /// The scope's schema refused the value.
+    Schema(SchemaRefusal),
+    /// Two settings that may not be written together are both present.
+    ExclusiveSettings { names: [&'static str; 2] },
+    /// Neither of two settings, one of which is required, is present.
+    RequiresOneOf { names: [&'static str; 2] },
+    /// An action or route is written in the retired flat form; `entry_kind`
+    /// is the key its settings nest under in the keyed form.
+    FlatEntry { entry_kind: &'static str },
+    /// The configuration schema itself cannot be prepared.
+    SchemaUnprepared,
+    /// The file cannot be read; the operating system's message is quoted.
+    Unreadable { os_error: String },
+    /// The legacy `config.json` could not be converted to `config.yaml`;
+    /// `path` is the other file the failure involves.
+    Conversion { failure: ConversionFailure, path: Option<PathBuf> },
+    /// A semantic check of the judged configuration failed.
+    Refused(crate::error::Refusal),
+    /// The judged document could not be read into the typed configuration: a
+    /// defect of the schema or the types, never of the file.
+    TypedRead,
+    /// The check that runs before an edit is saved refused the edited text
+    /// without locating a problem in it.
+    EditRefused,
+}
+
+/// What stopped the conversion of a legacy `config.json`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum ConversionFailure {
+    /// An earlier conversion left a receipt that cannot be finished.
+    Interrupted,
+    /// The backup file already exists with other content.
+    BackupConflict,
+    /// The values do not survive being written as YAML.
+    NotConvertible,
+    /// `config.yaml` could not be written.
+    WriteFailed,
+    /// The written `config.yaml` does not read back as the legacy values.
+    ReadbackMismatch,
+    /// `config.yaml` was written but the legacy file could not be moved.
+    CleanupFailed,
+}
+
+/// A schema's refusal of one value, in the operands Darkmatter's own
+/// schema events carry.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SchemaRefusal {
+    /// The kind of rule, as its snake_case token (`type_mismatch`,
+    /// `constraint_violation`, `missing_required`, …), or `no_form_matches`
+    /// for a value that fits none of a setting's alternatives.
+    pub violation: &'static str,
+    /// The JSON type of the authored value.
+    pub actual_type: Option<&'static str>,
+    /// The authored value, for a scalar only.
+    pub value: Option<String>,
+    #[allow(missing_docs)]
+    pub minimum: Option<String>,
+    #[allow(missing_docs)]
+    pub minimum_items: Option<u64>,
+    #[allow(missing_docs)]
+    pub pattern: Option<String>,
+    /// The required key that is absent.
+    pub missing_key: Option<String>,
+    /// The setting to write in place of a removed one, as the schema says.
+    pub replacement: Option<String>,
+    /// The schema validator's own message, where no typed operand states
+    /// the rule.
+    pub validator_message: Option<String>,
+}
+
+impl ConfigRule {
+    /// The snake_case token naming the rule.
+    #[must_use]
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::Schema(refusal) => refusal.violation,
+            Self::ExclusiveSettings { .. } => "exclusive_settings",
+            Self::RequiresOneOf { .. } => "requires_one_of",
+            Self::FlatEntry { .. } => "flat_entry",
+            Self::SchemaUnprepared => "schema_unprepared",
+            Self::Unreadable { .. } => "unreadable",
+            Self::Refused(refusal) => refusal.check.token(),
+            Self::TypedRead => "typed_read",
+            Self::EditRefused => "edit_refused",
+            Self::Conversion { failure, .. } => match failure {
+                ConversionFailure::Interrupted => "conversion_interrupted",
+                ConversionFailure::BackupConflict => "backup_conflict",
+                ConversionFailure::NotConvertible => "not_convertible",
+                ConversionFailure::WriteFailed => "write_failed",
+                ConversionFailure::ReadbackMismatch => "readback_mismatch",
+                ConversionFailure::CleanupFailed => "cleanup_failed",
+            },
+        }
+    }
+}
+
+impl SchemaRefusal {
+    fn of(problem: &ValidationProblem) -> Self {
+        use simplified_schema::ValidationEvidence as Evidence;
+        let mut refusal = Self {
+            violation: match &problem.evidence {
+                Some(Evidence::UnionTypeMismatch | Evidence::UnionScalarRejections(_)) => "no_form_matches",
+                _ => darkmatter::user_events::document_schema::problem_reason(problem.code),
+            },
+            ..Self::default()
+        };
+        match &problem.evidence {
+            Some(Evidence::MinimumNumber(limit)) => refusal.minimum = Some(limit.to_string()),
+            Some(Evidence::MinimumItems(limit)) => refusal.minimum_items = Some(*limit),
+            Some(Evidence::Pattern(pattern)) => refusal.pattern = Some(pattern.clone()),
+            Some(Evidence::UnionMissingRequired(name)) => refusal.missing_key = Some(name.clone()),
+            // The validator's words stand in only where no operand states
+            // the rule.
+            _ if matches!(problem.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation)
+                && refusal.violation != "no_form_matches" =>
+            {
+                refusal.validator_message = Some(problem.message.clone());
+            }
+            _ => {}
+        }
+        if problem.code == ValidationProblemCode::RemovedKey {
+            refusal.replacement = problem.hint.clone();
+        }
+        refusal
+    }
+}
+
+/// The JSON type of `value`, and its text when it is a scalar.
+fn observed(value: &Value) -> (&'static str, Option<String>) {
+    match value {
+        Value::Null => ("null", None),
+        Value::Bool(flag) => ("boolean", Some(flag.to_string())),
+        Value::Number(number) => ("number", Some(number.to_string())),
+        Value::String(text) => ("string", Some(text.clone())),
+        Value::Array(_) => ("array", None),
+        Value::Object(_) => ("object", None),
+    }
 }
 
 /// What kind of problem a [`ConfigProblem`] is, for a caller that reports
@@ -77,7 +227,13 @@ impl ConfigProblem {
             message: message.into(),
             kind,
             parser_message: None,
+            rule: None,
         }
+    }
+
+    pub(crate) fn ruled(mut self, rule: ConfigRule) -> Self {
+        self.rule = Some(rule);
+        self
     }
 
     /// The unknown key this problem names, for a
@@ -165,6 +321,7 @@ pub(crate) fn document_from_bytes(bytes: &[u8], path: &Path, scope: ConfigScope)
             message: "the file is not valid UTF-8".into(),
             kind: ConfigProblemKind::Syntax,
             parser_message: None,
+            rule: None,
         }])
     })?;
     let loaded = load_yaml_document(text, path).map_err(|error| {
@@ -186,6 +343,7 @@ pub(crate) fn document_from_bytes(bytes: &[u8], path: &Path, scope: ConfigScope)
             message,
             kind: ConfigProblemKind::Syntax,
             parser_message,
+            rule: None,
         }])
     })?;
     let locator = Locator { path, text, loaded: &loaded };
@@ -209,6 +367,7 @@ pub(crate) fn project_value(scope: ConfigScope, document: &Value) -> Result<Valu
         message,
         kind,
         parser_message: None,
+        rule: None,
     };
     project(scope, document, &unlocated).map(|(effective, _)| effective).map_err(|problems| ClaudineError::ConfigInvalid { problems })
 }
@@ -256,7 +415,10 @@ fn project(
             Ok(_) => Vec::new(),
             Err(failure) => failure_problems(&failure, &authored),
         };
-        problems.extend(flat.into_iter().map(|entry| problem(&entry.segments, ConfigProblemKind::InvalidSetting, entry.message)));
+        problems.extend(flat.into_iter().map(|entry| {
+            let rule = ConfigRule::FlatEntry { entry_kind: entry.kind };
+            problem(&entry.segments, ConfigProblemKind::InvalidSetting, entry.message).ruled(rule)
+        }));
         (None, problems)
     };
     if map.contains_key("preferred_agent") && map.contains_key("favorite_agent") {
@@ -264,9 +426,19 @@ fn project(
             &["favorite_agent".to_string()],
             ConfigProblemKind::InvalidSetting,
             "`favorite_agent` is the former name of `preferred_agent`; write only one of them".into(),
-        ));
+        ).ruled(ConfigRule::ExclusiveSettings { names: ["favorite_agent", "preferred_agent"] }));
     }
     exit_expression_problems(map.get("exit_expressions"), problem, &mut problems);
+    // The authored value is the document's, at the pointer the problem names.
+    for found in &mut problems {
+        if let Some(ConfigRule::Schema(refusal)) = &mut found.rule
+            && let Some(value) = document.pointer(&found.pointer)
+        {
+            let (actual, text) = observed(value);
+            refusal.actual_type = Some(actual);
+            refusal.value = text;
+        }
+    }
     let Some(defaults) = defaults.filter(|_| problems.is_empty()) else {
         return Err(problems);
     };
@@ -302,14 +474,15 @@ fn exit_expression_problems(value: Option<&Value>, problem: &Problem<'_>, out: &
     };
     for (index, rule) in rules.iter().enumerate() {
         let written = |key: &str| rule.get(key).is_some_and(|value| !value.is_null());
-        let message = match (written("pattern"), written("patterns")) {
-            (true, true) => "write `pattern` or `patterns`, not both",
-            (false, false) => "write `pattern` or `patterns`",
+        let names = ["pattern", "patterns"];
+        let (message, rule) = match (written("pattern"), written("patterns")) {
+            (true, true) => ("write `pattern` or `patterns`, not both", ConfigRule::ExclusiveSettings { names }),
+            (false, false) => ("write `pattern` or `patterns`", ConfigRule::RequiresOneOf { names }),
             _ => continue,
         };
         let mut segments = prefix.clone();
         segments.push(index.to_string());
-        out.push(problem(&segments, ConfigProblemKind::InvalidSetting, message.into()));
+        out.push(problem(&segments, ConfigProblemKind::InvalidSetting, message.into()).ruled(rule));
     }
 }
 
@@ -334,7 +507,8 @@ fn failure_problems(failure: &ValidationFailure, problem: &Problem<'_>) -> Vec<C
                         located.push(problem(&at, ConfigProblemKind::UnknownKey, format!("`{key}` is not a setting here")));
                     }
                 } else {
-                    located.push(problem(&segments, ConfigProblemKind::InvalidSetting, describe(found)));
+                    let rule = ConfigRule::Schema(SchemaRefusal::of(found));
+                    located.push(problem(&segments, ConfigProblemKind::InvalidSetting, describe(found)).ruled(rule));
                 }
             }
             let mut seen = std::collections::HashSet::new();
@@ -345,7 +519,7 @@ fn failure_problems(failure: &ValidationFailure, problem: &Problem<'_>) -> Vec<C
             &[],
             ConfigProblemKind::InvalidSetting,
             format!("the configuration schema cannot be prepared: {error}"),
-        )],
+        ).ruled(ConfigRule::SchemaUnprepared)],
         other => vec![problem(&[], ConfigProblemKind::InvalidSetting, format!("{other:?}"))],
     }
 }
@@ -405,6 +579,7 @@ impl Locator<'_> {
             message,
             kind,
             parser_message: None,
+            rule: None,
         }
     }
 

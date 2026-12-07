@@ -12,6 +12,8 @@ real entries:
 ┃ `@` or `*`, must be quoted.
 ┃
 ┃ doc.md:4:1
+┃   agent: goose
+┃   items: [1, 2
 ┃ ▶ ---
 ┃   ^
 
@@ -28,6 +30,8 @@ command line
   ┃ as `@` or `*`, must be quoted.
   ┃
   ┃ doc.md:4:1
+  ┃   agent: goose
+  ┃   items: [1, 2
   ┃ ▶ ---
   ┃   ^
 

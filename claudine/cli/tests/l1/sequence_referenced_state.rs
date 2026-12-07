@@ -1173,6 +1173,6 @@ fn a_side_effect_shell_reading_a_derived_value_is_refused_with_its_hint() {
     let child = derived_child("sequence:\n  - name: work\n    side_effect: { shell: \"echo {{ greeting }}\" }\n");
     let (stdout, stderr, code) = run_observed("sub/child.yaml", &[("sub/child.yaml", &child)]);
     assert_ne!(code, 0, "{stderr}\n{stdout}");
-    assert!(stderr.contains("use a `shell:` task"), "{stderr}");
+    assert!(stderr.contains("Run the command in a `shell:` task"), "{stderr}");
     assert!(!stdout.contains("hi "), "{stdout}");
 }

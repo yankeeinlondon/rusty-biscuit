@@ -679,6 +679,7 @@ impl Discovery<'_> {
                 }
                 SequenceSourceSpec::Expression(_) | SequenceSourceSpec::Shell(_) => {
                     return Err(CompositionError::sequence_invalid(
+                        crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NestedSourceType),
                         "a nested `sequence:` must be a list or file reference",
                         crate::composition::SequenceSite::at(origin, action_property),
                     ));

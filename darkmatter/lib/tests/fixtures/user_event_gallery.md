@@ -1123,7 +1123,7 @@ The `err` view is the classified record shared by public handlers and machine re
 ┃
 ┃ Every block was left out because its condition was false:
 ┃
-┃ - `env == "prod"` at line 3
+┃ - `env == "prod"`
 ┃
 ┃ Supply values that make a condition true, or add text outside the conditional blocks.
 ┃
@@ -1134,7 +1134,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Document Body (body/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The body is empty, so there is nothing to render or send.</p><p>Every block was left out because its condition was false:</p><ul><li><code>env == "prod"</code> at line 3</li></ul><p>Supply values that make a condition true, or add text outside the conditional blocks.</p><p>prompt.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The body is empty, so there is nothing to render or send.</p><p>Every block was left out because its condition was false:</p><ul><li><code>env == "prod"</code></li></ul><p>Supply values that make a condition true, or add text outside the conditional blocks.</p><p>prompt.md:3</p></blockquote></div>
 ````
 
 ### Markdown
@@ -1145,7 +1145,7 @@ The `err` view is the classified record shared by public handlers and machine re
 >
 > Every block was left out because its condition was false:
 >
-> - `env == "prod"` at line 3
+> - `env == "prod"`
 >
 > Supply values that make a condition true, or add text outside the conditional blocks.
 >
@@ -1160,7 +1160,7 @@ The `err` view is the classified record shared by public handlers and machine re
 ┃
 ┃ Every block was left out because its condition was false:
 ┃
-┃ - `env == "prod"` at line 3
+┃ - `env == "prod"`
 ┃
 ┃ Supply values that make a condition true, or add text outside the conditional blocks.
 ┃
@@ -1197,7 +1197,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "certain": true
   },
   "title": "Empty Document Body",
-  "message": "The body is empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `env == \"prod\"` at line 3\n\nSupply values that make a condition true, or add text outside the conditional blocks."
+  "message": "The body is empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `env == \"prod\"`\n\nSupply values that make a condition true, or add text outside the conditional blocks."
 }
 ````
 
@@ -1232,7 +1232,7 @@ The `err` view is the classified record shared by public handlers and machine re
       "certain": true
     },
     "title": "Empty Document Body",
-    "message": "The body is empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `env == \"prod\"` at line 3\n\nSupply values that make a condition true, or add text outside the conditional blocks."
+    "message": "The body is empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `env == \"prod\"`\n\nSupply values that make a condition true, or add text outside the conditional blocks."
   }
 }
 ````
@@ -1521,11 +1521,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ````text
 ■ Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type)
   02:34:00 -07:00
-┃ A collection callback destructures its items with a pattern that the items cannot
-┃ satisfy. Use a plain parameter name, or destructure only fields that every item
-┃ declares.
+┃ The pattern of the `callback` expression lists fields the value cannot supply.
 ┃
-┃ The collection check reported: the entry `string` declares no field `title`
+┃ It names the field `title`, which the type `string` does not declare. List only
+┃ fields every item has, or bind the whole value to one name.
 ┃
 ┃ doc.md:6
 ````
@@ -1534,16 +1533,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.</p><p>The collection check reported: the entry `string` declares no field `title`</p><p>doc.md:6</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The pattern of the `callback` expression lists fields the value cannot supply.</p><p>It names the field <code>title</code>, which the type `string` does not declare. List only fields every item has, or bind the whole value to one name.</p><p>doc.md:6</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type) 02:34:00 -07:00
-> A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.
+> The pattern of the \`callback\` expression lists fields the value cannot supply.
 >
-> The collection check reported: the entry \`string\` declares no field \`title\`
+> It names the field `title`, which the type \`string\` does not declare. List only fields every item has, or bind the whole value to one name.
 >
 > doc.md:6
 ````
@@ -1552,9 +1551,9 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type) 02:34:00 -07:00
-┃ A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.
+┃ The pattern of the `callback` expression lists fields the value cannot supply.
 ┃
-┃ The collection check reported: the entry `string` declares no field `title`
+┃ It names the field `title`, which the type `string` does not declare. List only fields every item has, or bind the whole value to one name.
 ┃
 ┃ doc.md:6
 ````
@@ -1579,11 +1578,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "related": [],
   "detail": {
     "reason": "pattern_mismatch",
-    "description": "the entry `string` declares no field `title`",
+    "failure": "missing_field",
+    "role": "callback",
+    "field": "title",
+    "entry_type": "string",
     "certain": true
   },
   "title": "Collection Pattern Does Not Fit Its Items",
-  "message": "A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.\n\nThe collection check reported: the entry \\`string\\` declares no field \\`title\\`"
+  "message": "The pattern of the \\`callback\\` expression lists fields the value cannot supply.\n\nIt names the field `title`, which the type \\`string\\` does not declare. List only fields every item has, or bind the whole value to one name."
 }
 ````
 
@@ -1608,11 +1610,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "related": [],
     "detail": {
       "reason": "pattern_mismatch",
-      "description": "the entry `string` declares no field `title`",
+      "failure": "missing_field",
+      "role": "callback",
+      "field": "title",
+      "entry_type": "string",
       "certain": true
     },
     "title": "Collection Pattern Does Not Fit Its Items",
-    "message": "A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.\n\nThe collection check reported: the entry \\`string\\` declares no field \\`title\\`"
+    "message": "The pattern of the \\`callback\\` expression lists fields the value cannot supply.\n\nIt names the field `title`, which the type \\`string\\` does not declare. List only fields every item has, or bind the whole value to one name."
   }
 }
 ````
@@ -1625,9 +1630,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ■ Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable)
   02:34:00 -07:00
 ┃ The `::map` source `fm.title` is not a list or an object, so there is nothing to
-┃ iterate. Point the directive at a list or object value, or convert the value first.
+┃ iterate.
 ┃
-┃ The collection check reported: `fm.title` is a string, not a list or object
+┃ When the directive ran, the value was a string. Point the directive at a list or
+┃ object value, or supply one for `fm.title`.
 ┃
 ┃ doc.md:6
 ````
@@ -1636,16 +1642,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>::map</code> source <code>fm.title</code> is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.</p><p>The collection check reported: `fm.title` is a string, not a list or object</p><p>doc.md:6</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>::map</code> source <code>fm.title</code> is not a list or an object, so there is nothing to iterate.</p><p>When the directive ran, the value was a string. Point the directive at a list or object value, or supply one for <code>fm.title</code>.</p><p>doc.md:6</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable) 02:34:00 -07:00
-> The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.
+> The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate.
 >
-> The collection check reported: \`fm.title\` is a string, not a list or object
+> When the directive ran, the value was a string. Point the directive at a list or object value, or supply one for `fm.title`.
 >
 > doc.md:6
 ````
@@ -1654,9 +1660,9 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable) 02:34:00 -07:00
-┃ The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.
+┃ The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate.
 ┃
-┃ The collection check reported: `fm.title` is a string, not a list or object
+┃ When the directive ran, the value was a string. Point the directive at a list or object value, or supply one for `fm.title`.
 ┃
 ┃ doc.md:6
 ````
@@ -1683,11 +1689,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "reason": "invalid_source",
     "directive": "map",
     "reference": "fm.title",
-    "description": "`fm.title` is a string, not a list or object",
+    "actual_type": "string",
+    "declared": false,
     "certain": true
   },
   "title": "Collection Source Cannot Be Iterated: fm.title",
-  "message": "The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.\n\nThe collection check reported: \\`fm.title\\` is a string, not a list or object"
+  "message": "The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate.\n\nWhen the directive ran, the value was a string. Point the directive at a list or object value, or supply one for `fm.title`."
 }
 ````
 
@@ -1714,11 +1721,12 @@ The `err` view is the classified record shared by public handlers and machine re
       "reason": "invalid_source",
       "directive": "map",
       "reference": "fm.title",
-      "description": "`fm.title` is a string, not a list or object",
+      "actual_type": "string",
+      "declared": false,
       "certain": true
     },
     "title": "Collection Source Cannot Be Iterated: fm.title",
-    "message": "The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.\n\nThe collection check reported: \\`fm.title\\` is a string, not a list or object"
+    "message": "The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate.\n\nWhen the directive ran, the value was a string. Point the directive at a list or object value, or supply one for `fm.title`."
   }
 }
 ````
@@ -2849,9 +2857,9 @@ The `err` view is the classified record shared by public handlers and machine re
 ■ Error: Data Does Not Match Its Contract: { name: string, age: number }[]
   (data/invalid-type)
   02:34:00 -07:00
-┃ `data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the
-┃ contract expects number at /1/age, and the data holds string (line 5 of the file).
-┃ Correct the data, or the contract, so they agree.
+┃ `data/people.yaml` does not match its contract `{ name: string, age: number }[]` at
+┃ /1/age: the contract expects number, and the data holds string. Correct the data, or
+┃ the contract, so they agree.
 ┃
 ┃ The file was read as yaml.
 ┃
@@ -2862,14 +2870,14 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Data Does Not Match Its Contract: { name: string, age: number }[] (data/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>data/people.yaml</code> does not match its contract <code>{ name: string, age: number }[]</code>: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.</p><p>The file was read as yaml.</p><p>report.md:4</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>data/people.yaml</code> does not match its contract <code>{ name: string, age: number }[]</code> at /1/age: the contract expects number, and the data holds string. Correct the data, or the contract, so they agree.</p><p>The file was read as yaml.</p><p>report.md:4</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Data Does Not Match Its Contract: { name: string, age: number }\[\] (data/invalid-type) 02:34:00 -07:00
-> `data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.
+> `data/people.yaml` does not match its contract `{ name: string, age: number }[]` at /1/age: the contract expects number, and the data holds string. Correct the data, or the contract, so they agree.
 >
 > The file was read as yaml.
 >
@@ -2880,7 +2888,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Data Does Not Match Its Contract: { name: string, age: number }[] (data/invalid-type) 02:34:00 -07:00
-┃ `data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.
+┃ `data/people.yaml` does not match its contract `{ name: string, age: number }[]` at /1/age: the contract expects number, and the data holds string. Correct the data, or the contract, so they agree.
 ┃
 ┃ The file was read as yaml.
 ┃
@@ -2912,6 +2920,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "format": "yaml",
     "expected_type": "number",
     "actual_type": "string",
+    "violation": "wrong_type",
     "certain": true,
     "data_location": {
       "file": "data/people.yaml",
@@ -2921,7 +2930,7 @@ The `err` view is the classified record shared by public handlers and machine re
     }
   },
   "title": "Data Does Not Match Its Contract: { name: string, age: number }[]",
-  "message": "`data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.\n\nThe file was read as yaml."
+  "message": "`data/people.yaml` does not match its contract `{ name: string, age: number }[]` at /1/age: the contract expects number, and the data holds string. Correct the data, or the contract, so they agree.\n\nThe file was read as yaml."
 }
 ````
 
@@ -2951,6 +2960,7 @@ The `err` view is the classified record shared by public handlers and machine re
       "format": "yaml",
       "expected_type": "number",
       "actual_type": "string",
+      "violation": "wrong_type",
       "certain": true,
       "data_location": {
         "file": "data/people.yaml",
@@ -2960,7 +2970,7 @@ The `err` view is the classified record shared by public handlers and machine re
       }
     },
     "title": "Data Does Not Match Its Contract: { name: string, age: number }[]",
-    "message": "`data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.\n\nThe file was read as yaml."
+    "message": "`data/people.yaml` does not match its contract `{ name: string, age: number }[]` at /1/age: the contract expects number, and the data holds string. Correct the data, or the contract, so they agree.\n\nThe file was read as yaml."
   }
 }
 ````
@@ -2977,8 +2987,6 @@ The `err` view is the classified record shared by public handlers and machine re
 ┃
 ┃ The json parser reported: ``expected `,` or `}` at line 3 column 5``
 ┃
-┃ The parser stopped at line 3 of the data file.
-┃
 ┃ report.md:4
 ````
 
@@ -2986,7 +2994,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Data File: data/people.json (data/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> read <code>data/people.json</code> as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the <code>format</code> option that matches its contents.</p><p>The json parser reported: <code>expected `,` or `}` at line 3 column 5</code></p><p>The parser stopped at line 3 of the data file.</p><p>report.md:4</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> read <code>data/people.json</code> as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the <code>format</code> option that matches its contents.</p><p>The json parser reported: <code>expected `,` or `}` at line 3 column 5</code></p><p>report.md:4</p></blockquote></div>
 ````
 
 ### Markdown
@@ -2996,8 +3004,6 @@ The `err` view is the classified record shared by public handlers and machine re
 > `load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.
 >
 > The json parser reported: ``expected `,` or `}` at line 3 column 5``
->
-> The parser stopped at line 3 of the data file.
 >
 > report.md:4
 ````
@@ -3009,8 +3015,6 @@ The `err` view is the classified record shared by public handlers and machine re
 ┃ `load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.
 ┃
 ┃ The json parser reported: ``expected `,` or `}` at line 3 column 5``
-┃
-┃ The parser stopped at line 3 of the data file.
 ┃
 ┃ report.md:4
 ````
@@ -3046,7 +3050,7 @@ The `err` view is the classified record shared by public handlers and machine re
     }
   },
   "title": "Malformed Data File: data/people.json",
-  "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``\n\nThe parser stopped at line 3 of the data file."
+  "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``"
 }
 ````
 
@@ -3082,7 +3086,7 @@ The `err` view is the classified record shared by public handlers and machine re
       }
     },
     "title": "Malformed Data File: data/people.json",
-    "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``\n\nThe parser stopped at line 3 of the data file."
+    "message": "`load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.\n\nThe json parser reported: ``expected `,` or `}` at line 3 column 5``"
   }
 }
 ````
@@ -3401,10 +3405,9 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Directive: ::toc-linking (directive/malformed)        02:34:00 -07:00
-┃ This ::toc-linking directive cannot be read as written. Correct its syntax at the
-┃ place the parser names; the directive's options are listed in its documentation.
+┃ This ::toc-linking directive cannot be read as written.
 ┃
-┃ The parser reported: `` expected a file reference after `::toc-linking` ``
+┃ It names nothing to act on. Write the target after the directive keyword.
 ┃
 ┃ guide.md:9
 ````
@@ -3413,16 +3416,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Directive: ::toc-linking (directive/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.</p><p>The parser reported: <code>expected a file reference after `::toc-linking`</code></p><p>guide.md:9</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This ::toc-linking directive cannot be read as written.</p><p>It names nothing to act on. Write the target after the directive keyword.</p><p>guide.md:9</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Malformed Directive: ::toc-linking (directive/malformed) 02:34:00 -07:00
-> This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.
+> This ::toc-linking directive cannot be read as written.
 >
-> The parser reported: `` expected a file reference after `::toc-linking` ``
+> It names nothing to act on. Write the target after the directive keyword.
 >
 > guide.md:9
 ````
@@ -3431,9 +3434,9 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Directive: ::toc-linking (directive/malformed) 02:34:00 -07:00
-┃ This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.
+┃ This ::toc-linking directive cannot be read as written.
 ┃
-┃ The parser reported: `` expected a file reference after `::toc-linking` ``
+┃ It names nothing to act on. Write the target after the directive keyword.
 ┃
 ┃ guide.md:9
 ````
@@ -3459,11 +3462,11 @@ The `err` view is the classified record shared by public handlers and machine re
   "detail": {
     "reason": "parse_directive",
     "directive": "toc-linking",
-    "parser_message": "expected a file reference after `::toc-linking`",
+    "failure": "missing_target",
     "certain": true
   },
   "title": "Malformed Directive: ::toc-linking",
-  "message": "This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.\n\nThe parser reported: `` expected a file reference after `::toc-linking` ``"
+  "message": "This ::toc-linking directive cannot be read as written.\n\nIt names nothing to act on. Write the target after the directive keyword."
 }
 ````
 
@@ -3489,11 +3492,11 @@ The `err` view is the classified record shared by public handlers and machine re
     "detail": {
       "reason": "parse_directive",
       "directive": "toc-linking",
-      "parser_message": "expected a file reference after `::toc-linking`",
+      "failure": "missing_target",
       "certain": true
     },
     "title": "Malformed Directive: ::toc-linking",
-    "message": "This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.\n\nThe parser reported: `` expected a file reference after `::toc-linking` ``"
+    "message": "This ::toc-linking directive cannot be read as written.\n\nIt names nothing to act on. Write the target after the directive keyword."
   }
 }
 ````
@@ -4159,12 +4162,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value)
+■ Error: Invalid Argument Value: date (expression/arguments/invalid-value)
   02:34:00 -07:00
-┃ `pr_list` was called with a value outside what it accepts, so the document is
-┃ rejected. Correct the argument.
-┃
-┃ The reported rule: count must be at least 1
+┃ `next week` is not a date `date` can read. Write an ISO date such as `2026-01-31`, or
+┃ an ISO date and time.
 ┃
 ┃ doc.md:3
 ````
@@ -4172,17 +4173,15 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>pr_list</code> was called with a value outside what it accepts, so the document is rejected. Correct the argument.</p><p>The reported rule: count must be at least 1</p><p>doc.md:3</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Argument Value: date (expression/arguments/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>next week</code> is not a date <code>date</code> can read. Write an ISO date such as <code>2026-01-31</code>, or an ISO date and time.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
-■ Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value) 02:34:00 -07:00
-> `pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.
->
-> The reported rule: count must be at least 1
+■ Error: Invalid Argument Value: date (expression/arguments/invalid-value) 02:34:00 -07:00
+> `next week` is not a date `date` can read. Write an ISO date such as `2026-01-31`, or an ISO date and time.
 >
 > doc.md:3
 ````
@@ -4190,10 +4189,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Plain hover
 
 ````text
-■ Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value) 02:34:00 -07:00
-┃ `pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.
-┃
-┃ The reported rule: count must be at least 1
+■ Error: Invalid Argument Value: date (expression/arguments/invalid-value) 02:34:00 -07:00
+┃ `next week` is not a date `date` can read. Write an ISO date such as `2026-01-31`, or an ISO date and time.
 ┃
 ┃ doc.md:3
 ````
@@ -4218,13 +4215,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "contract_violation",
-    "name": "pr_list",
-    "description": "count must be at least 1",
+    "reason": "function_error",
+    "name": "date",
+    "fault": "invalid_date",
+    "value": "next week",
     "certain": true
   },
-  "title": "Invalid Argument Value: pr_list",
-  "message": "`pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.\n\nThe reported rule: count must be at least 1"
+  "title": "Invalid Argument Value: date",
+  "message": "`next week` is not a date `date` can read. Write an ISO date such as `2026-01-31`, or an ISO date and time."
 }
 ````
 
@@ -4249,13 +4247,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "contract_violation",
-      "name": "pr_list",
-      "description": "count must be at least 1",
+      "reason": "function_error",
+      "name": "date",
+      "fault": "invalid_date",
+      "value": "next week",
       "certain": true
     },
-    "title": "Invalid Argument Value: pr_list",
-    "message": "`pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.\n\nThe reported rule: count must be at least 1"
+    "title": "Invalid Argument Value: date",
+    "message": "`next week` is not a date `date` can read. Write an ISO date such as `2026-01-31`, or an ISO date and time."
   }
 }
 ````
@@ -4637,10 +4636,9 @@ The `err` view is the classified record shared by public handlers and machine re
 ````text
 ■ Error: Malformed Expression (expression/malformed)                     02:34:00 -07:00
 ┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
-┃ Check for an unbalanced bracket or quote, a missing operand, or a stray pair of
-┃ double braces inside the expression.
 ┃
-┃ The expression parser reported: ``expected an expression after `+` at position 7``
+┃ The expression ends early, where the parser expected expression. Complete it: an
+┃ operator needs a value after it, and every opening bracket needs its closing one.
 ┃
 ┃ doc.md:3
 ````
@@ -4649,16 +4647,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Expression (expression/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The expression `title +` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.</p><p>The expression parser reported: <code>expected an expression after `+` at position 7</code></p><p>doc.md:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The expression `title +` is not valid expression syntax, so it cannot be evaluated.</p><p>The expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one.</p><p>doc.md:3</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Malformed Expression (expression/malformed) 02:34:00 -07:00
-> The expression \`title +\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.
+> The expression \`title +\` is not valid expression syntax, so it cannot be evaluated.
 >
-> The expression parser reported: ``expected an expression after `+` at position 7``
+> The expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one.
 >
 > doc.md:3
 ````
@@ -4667,9 +4665,9 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Expression (expression/malformed) 02:34:00 -07:00
-┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.
+┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
 ┃
-┃ The expression parser reported: ``expected an expression after `+` at position 7``
+┃ The expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one.
 ┃
 ┃ doc.md:3
 ````
@@ -4695,11 +4693,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "detail": {
     "reason": "parse",
     "expression": "title +",
-    "parser_message": "expected an expression after `+` at position 7",
+    "syntax": "unexpected_end",
+    "expected": "expression",
     "certain": true
   },
   "title": "Malformed Expression",
-  "message": "The expression \\`title +\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: ``expected an expression after `+` at position 7``"
+  "message": "The expression \\`title +\\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one."
 }
 ````
 
@@ -4725,11 +4724,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "detail": {
       "reason": "parse",
       "expression": "title +",
-      "parser_message": "expected an expression after `+` at position 7",
+      "syntax": "unexpected_end",
+      "expected": "expression",
       "certain": true
     },
     "title": "Malformed Expression",
-    "message": "The expression \\`title +\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: ``expected an expression after `+` at position 7``"
+    "message": "The expression \\`title +\\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression ends early, where the parser expected expression. Complete it: an operator needs a value after it, and every opening bracket needs its closing one."
   }
 }
 ````
@@ -10938,8 +10938,9 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Schema: count (schema/malformed)                      02:34:00 -07:00
-┃ The type string for count does not parse. The SimplifiedSchema parser reported: ``
-┃ unknown type `integr` ``
+┃ The type declared for `count` does not parse.
+┃
+┃ `mni` is not a constraint of `number`. Correct its spelling or remove it.
 ┃
 ┃ schemas/task.yaml:3
 ````
@@ -10948,14 +10949,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Schema: count (schema/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The type string for count does not parse. The SimplifiedSchema parser reported: <code>unknown type `integr`</code></p><p>schemas/task.yaml:3</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The type declared for `count` does not parse.</p><p><code>mni</code> is not a constraint of `number`. Correct its spelling or remove it.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Malformed Schema: count (schema/malformed) 02:34:00 -07:00
-> The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``
+> The type declared for \`count\` does not parse.
+>
+> `mni` is not a constraint of \`number\`. Correct its spelling or remove it.
 >
 > schemas/task.yaml:3
 ````
@@ -10964,7 +10967,9 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Schema: count (schema/malformed) 02:34:00 -07:00
-┃ The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``
+┃ The type declared for `count` does not parse.
+┃
+┃ `mni` is not a constraint of `number`. Correct its spelling or remove it.
 ┃
 ┃ schemas/task.yaml:3
 ````
@@ -10990,11 +10995,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "detail": {
     "reason": "grammar",
     "property": "count",
-    "parser_message": "unknown type `integr`",
+    "grammar": "unknown_option",
+    "option": "mni",
+    "type_name": "number",
     "certain": true
   },
   "title": "Malformed Schema: count",
-  "message": "The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``"
+  "message": "The type declared for \\`count\\` does not parse.\n\n`mni` is not a constraint of \\`number\\`. Correct its spelling or remove it."
 }
 ````
 
@@ -11020,11 +11027,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "detail": {
       "reason": "grammar",
       "property": "count",
-      "parser_message": "unknown type `integr`",
+      "grammar": "unknown_option",
+      "option": "mni",
+      "type_name": "number",
       "certain": true
     },
     "title": "Malformed Schema: count",
-    "message": "The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``"
+    "message": "The type declared for \\`count\\` does not parse.\n\n`mni` is not a constraint of \\`number\\`. Correct its spelling or remove it."
   }
 }
 ````
@@ -12661,14 +12670,14 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Shell Permission Rule: prefx git (shell/allowlist/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>permissions.shell-commands</code> entry <code>prefx git</code> (at `/permissions/shell-commands/0`) is not a rule. Start it with <code>exact</code>, <code>prefix</code>, or <code>template</code>, followed by the command; put <code>!</code> in front to exclude a command.</p><p>No shell command runs while this setting is invalid.</p><p>.darkmatter.yaml:4</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>permissions.shell-commands</code> entry <code>prefx git</code> (at `/permissions/shell-commands/0`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.</p><p>No shell command runs while this setting is invalid.</p><p>.darkmatter.yaml:4</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Invalid Shell Permission Rule: prefx git (shell/allowlist/malformed) 02:34:00 -07:00
-> The `permissions.shell-commands` entry `prefx git` (at \`/permissions/shell-commands/0\`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.
+> The `permissions.shell-commands` entry `prefx git` (at \`/permissions/shell-commands/0\`) is not a rule. Start it with \`exact\`, \`prefix\`, or \`template\`, followed by the command; put \`!\` in front to exclude a command.
 >
 > No shell command runs while this setting is invalid.
 >
@@ -12710,10 +12719,11 @@ The `err` view is the classified record shared by public handlers and machine re
     "revision": "repository_worktree",
     "property": "/permissions/shell-commands/0",
     "value": "prefx git",
+    "failure": "unknown_form",
     "certain": true
   },
   "title": "Invalid Shell Permission Rule: prefx git",
-  "message": "The `permissions.shell-commands` entry `prefx git` (at \\`/permissions/shell-commands/0\\`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.\n\nNo shell command runs while this setting is invalid."
+  "message": "The `permissions.shell-commands` entry `prefx git` (at \\`/permissions/shell-commands/0\\`) is not a rule. Start it with \\`exact\\`, \\`prefix\\`, or \\`template\\`, followed by the command; put \\`!\\` in front to exclude a command.\n\nNo shell command runs while this setting is invalid."
 }
 ````
 
@@ -12742,10 +12752,11 @@ The `err` view is the classified record shared by public handlers and machine re
       "revision": "repository_worktree",
       "property": "/permissions/shell-commands/0",
       "value": "prefx git",
+      "failure": "unknown_form",
       "certain": true
     },
     "title": "Invalid Shell Permission Rule: prefx git",
-    "message": "The `permissions.shell-commands` entry `prefx git` (at \\`/permissions/shell-commands/0\\`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.\n\nNo shell command runs while this setting is invalid."
+    "message": "The `permissions.shell-commands` entry `prefx git` (at \\`/permissions/shell-commands/0\\`) is not a rule. Start it with \\`exact\\`, \\`prefix\\`, or \\`template\\`, followed by the command; put \\`!\\` in front to exclude a command.\n\nNo shell command runs while this setting is invalid."
   }
 }
 ````
@@ -13638,9 +13649,8 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Invalid Style Value: style.page (style/invalid-value)           02:34:00 -07:00
-┃ `2px` is not a length `style.page` accepts. Write a length in a supported unit.
-┃
-┃ The style validator reported: ``unsupported unit `px`; allowed: ch, %``
+┃ `2px` is not a length `style.page` accepts: its unit is not supported. Write the
+┃ length in `ch` or `%`.
 ┃
 ┃ guide.md:4
 ````
@@ -13649,16 +13659,14 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Style Value: style.page (style/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>2px</code> is not a length <code>style.page</code> accepts. Write a length in a supported unit.</p><p>The style validator reported: <code>unsupported unit `px`; allowed: ch, %</code></p><p>guide.md:4</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>2px</code> is not a length <code>style.page</code> accepts: its unit is not supported. Write the length in `ch` or `%`.</p><p>guide.md:4</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
 ■ Error: Invalid Style Value: style.page (style/invalid-value) 02:34:00 -07:00
-> `2px` is not a length `style.page` accepts. Write a length in a supported unit.
->
-> The style validator reported: ``unsupported unit `px`; allowed: ch, %``
+> `2px` is not a length `style.page` accepts: its unit is not supported. Write the length in \`ch\` or \`%\`.
 >
 > guide.md:4
 ````
@@ -13667,9 +13675,7 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Invalid Style Value: style.page (style/invalid-value) 02:34:00 -07:00
-┃ `2px` is not a length `style.page` accepts. Write a length in a supported unit.
-┃
-┃ The style validator reported: ``unsupported unit `px`; allowed: ch, %``
+┃ `2px` is not a length `style.page` accepts: its unit is not supported. Write the length in `ch` or `%`.
 ┃
 ┃ guide.md:4
 ````
@@ -13696,12 +13702,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "reason": "invalid_length",
     "property": "style.page",
     "value": "2px",
-    "validator_message": "unsupported unit `px`; allowed: ch, %",
+    "rule": "unsupported_unit",
     "via": "frontmatter",
     "certain": true
   },
   "title": "Invalid Style Value: style.page",
-  "message": "`2px` is not a length `style.page` accepts. Write a length in a supported unit.\n\nThe style validator reported: ``unsupported unit `px`; allowed: ch, %``"
+  "message": "`2px` is not a length `style.page` accepts: its unit is not supported. Write the length in \\`ch\\` or \\`%\\`."
 }
 ````
 
@@ -13728,12 +13734,12 @@ The `err` view is the classified record shared by public handlers and machine re
       "reason": "invalid_length",
       "property": "style.page",
       "value": "2px",
-      "validator_message": "unsupported unit `px`; allowed: ch, %",
+      "rule": "unsupported_unit",
       "via": "frontmatter",
       "certain": true
     },
     "title": "Invalid Style Value: style.page",
-    "message": "`2px` is not a length `style.page` accepts. Write a length in a supported unit.\n\nThe style validator reported: ``unsupported unit `px`; allowed: ch, %``"
+    "message": "`2px` is not a length `style.page` accepts: its unit is not supported. Write the length in \\`ch\\` or \\`%\\`."
   }
 }
 ````

@@ -12,6 +12,11 @@ $schema:
         name: string -> the value the target depends on
         expression: string -> the expression that made the call
         via: enum(body, frontmatter, condition) -> where the expression was written, in the document body, a frontmatter value, or a `when=` condition
+        supplier: enum(caller, setter, directive_set, with, lifecycle_action, lifecycle_set, parent, state, default, data) -> the operation that supplied the value, when the document did not write it
+        supplier_action: string -> the lifecycle action whose `with:` supplied the value
+        supplier_key: string -> the `with:` key that supplied the value
+        supplier_event: string -> the lifecycle event whose stack set the value
+        setter_argument: string -> the `key=value` setter as written, when one supplied the value
         list:
             $constraints: {closed: true}
             key: string -> the list key whose template holds the call
@@ -70,6 +75,10 @@ The reference is relative to the repository, and no usable repository contains t
 
 ::block when="err.detail.reason == 'cwd_outside_base_dir' || err.detail.reason == 'relative_context_directory' || err.detail.reason == 'resolution_unavailable'"
 The reference cannot be resolved where this run started. Run from inside the document's file tree, or write an absolute reference.
+::end-block
+
+::block when="err.detail.supplier"
+The value of `{{ err.detail.property }}` came from {{ err.detail.supplier == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.supplier == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.supplier == "directive_set" ? "the including directive's `set` option" : err.detail.supplier == "data" ? "data the caller supplied" : err.detail.supplier == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's `with:` values") : err.detail.supplier == "setter" ? (err.detail.setter_argument ? "the setter `" + err.detail.setter_argument + "`" : "a setter") : err.detail.supplier == "parent" ? "the including document" : err.detail.supplier == "state" ? "the composition state" : err.detail.supplier == "default" ? "a default the caller supplied" : "the caller" }}, not from the document.
 ::end-block
 
 ::block when="err.detail.expression && err.detail.via == 'frontmatter'"

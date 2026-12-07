@@ -85,12 +85,12 @@ fn command_for(fixture: &CliProcessFixture) -> assert_cmd::Command {
     command
 }
 
-/// A parameters row sends a reason token and carries the authored wording in
-/// its message; other families still send prose as the reason.
+/// A row's `reason` and `rule` tokens and its prepared message.
 fn said(row: &Value) -> String {
     format!(
-        "{} {}",
+        "{} {} {}",
         row["detail"]["reason"].as_str().unwrap_or_default(),
+        row["detail"]["rule"].as_str().unwrap_or_default(),
         row["message"].as_str().unwrap_or_default()
     )
 }
@@ -194,8 +194,8 @@ macro_rules! independent_root_cases {
 independent_root_cases! {
     invalid_list_and_retired_read: "", "{{ outputs }}\n", &[], "outputs", Some(6);
     invalid_list_and_template_setter: "", "", &["template={}"], "a setter supplies values", None;
-    invalid_list_and_authored_template: "template: {}\n", "", &[], "declares the document's own inline", Some(5);
-    invalid_list_and_authored_state: "$state: {}\n", "", &[], "declares the document's own inline", Some(5);
+    invalid_list_and_authored_template: "template: {}\n", "", &[], "declaration_root_not_list", Some(5);
+    invalid_list_and_authored_state: "$state: {}\n", "", &[], "declaration_root_not_list", Some(5);
     invalid_list_and_removed_fail_fast: "fail_fast: false\n", "", &[], "fail_fast", Some(5);
     invalid_list_and_interactive: "interactive: true\n", "", &[], "interactive", Some(5);
 }
@@ -599,7 +599,7 @@ fn authored_identity_root_grammar_survives_an_independent_guard() {
     assert_eq!(errors[0]["detail"]["reason"], "misplaced_when", "{rows:#?}");
     for (key, line) in [("template", 5), ("$state", 6)] {
         assert!(errors.iter().any(|row| row["location"]["line"] == line && row["detail"]["property"] == key
-            && row["detail"]["description"].as_str().is_some_and(|text| text.contains(&format!("`{key}` declares the document's own inline")))), "{rows:#?}");
+            && row["detail"]["rule"] == "declaration_root_not_list"), "{rows:#?}");
     }
     assert_eq!(errors[3]["location"]["line"], 7, "{rows:#?}");
     assert_eq!(errors[3]["detail"]["reason"], "loop_invalid", "{rows:#?}");
@@ -1046,7 +1046,7 @@ mod mixed_owner {
         check("mixed-inline-group", &[
             ("seq.yaml", root("true", "\n  - name: fan\n    group:\n      tasks:\n        - null\n        - {name: good, prompt: ./child.md}")),
             (PROMPT.0, PROMPT.1.into()),
-        ], "must be an object, got null", &[Site { file: "seq.yaml", line: Some(8), task: Some("fan") }], &[MODE]);
+        ], "group_leg_type", &[Site { file: "seq.yaml", line: Some(8), task: Some("fan") }], &[MODE]);
     }
 
     #[test]
@@ -1111,21 +1111,21 @@ mod mixed_owner {
             [], "is `null`", Site { file: "seq.yaml", line: None, task: Some("step-1") };
         external_task: root("true", "\n  - {name: outside, task: ./task.yaml}"),
             [("task.yaml", "kind: task\nprompt: null\n".into())],
-            "must be a non-empty file reference", Site { file: "task.yaml", line: Some(2), task: Some("outside") };
+            "target_type", Site { file: "task.yaml", line: Some(2), task: Some("outside") };
         external_group: root("true", "\n  - {name: fan, group: ./group.yaml}"),
             [("group.yaml", "kind: group\ntasks:\n  - null\n  - {name: good, prompt: ./child.md}\n".into())],
-            "must be an object, got null", Site { file: "group.yaml", line: Some(3), task: Some("fan") };
+            "group_leg_type", Site { file: "group.yaml", line: Some(3), task: Some("fan") };
         catalog: root("true", "\n  - {name: fan, group: selected@./catalog.yaml}"),
             [("catalog.yaml", "kind: group-catalog\ngroups:\n  - name: selected\n    tasks:\n      - null\n      - {name: good, prompt: ./child.md}\n".into())],
-            "must be an object, got null", Site { file: "catalog.yaml", line: Some(5), task: Some("fan") };
+            "group_leg_type", Site { file: "catalog.yaml", line: Some(5), task: Some("fan") };
         wrong_item_type: root("true", "\n  - []\n  - {name: good, prompt: ./child.md}"),
-            [], "must be a string or object", FIRST;
+            [], "step_type", FIRST;
         malformed_prompt: root("true", "\n  - name: bad\n    prompt: null\n  - {name: good, prompt: ./child.md}"),
-            [], "must be a non-empty file reference", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
+            [], "target_type", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
         malformed_overlay: root("true", "\n  - name: bad\n    prompt: ./child.md\n    with: 5\n  - {name: good, prompt: ./child.md}"),
             [], "but this one was written as number", Site { file: "seq.yaml", line: Some(7), task: Some("bad") };
         malformed_nested_list: root("true", "\n  - name: bad\n    sequence: null\n  - {name: good, prompt: ./child.md}"),
-            [], "must be a list or file reference", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
+            [], "nested_source_type", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
     }
 
     #[test]
@@ -1161,29 +1161,29 @@ mod mixed_owner {
     }
 
     field_cases! {
-        prompt_wrong_type: "prompt: 10", 6, "must be a non-empty file reference";
+        prompt_wrong_type: "prompt: 10", 6, "target_type";
         when_wrong_type: "prompt: ./child.md\n    when: [4]", 7, "not an expression string";
         when_empty: "prompt: ./child.md\n    when: ''", 7, "is empty";
         when_unparsable: "prompt: ./child.md\n    when: 'n >='", 7, "is not valid expression syntax";
-        nested_list_wrong_type: "sequence: 4", 6, "must be a list or file reference";
-        nested_stack_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start: 5", 7, "must be a list of actions or a dictionary";
+        nested_list_wrong_type: "sequence: 4", 6, "nested_source_type";
+        nested_stack_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start: 5", 7, "stack_type";
         nested_stack_item_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    start:\n      - null", 8, "must be a verb name or a dictionary";
-        group_stack_wrong_type: "group:\n      start: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be a list of actions or a dictionary";
-        nested_loop_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop: 5", 7, "must be an object with";
-        nested_loop_guard_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: []", 8, "must be a string";
-        nested_loop_cap_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: 'true'\n      max: []", 9, "must be a positive integer";
-        group_loop_wrong_type: "group:\n      loop: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an object with";
-        group_wrong_type: "group: 4", 6, "must be an inline group object or a file reference";
-        group_tasks_wrong_type: "group:\n      tasks: 4", 7, "must be a list";
-        group_tasks_empty: "group:\n      tasks: []", 7, "must declare at least one task";
-        group_tasks_absent: "group: {}", 6, "must declare at least one task";
-        group_fail_fast_wrong_type: "group:\n      fail_fast: [false]\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be a boolean";
-        group_variables_wrong_type: "group:\n      variables: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an object";
-        group_max_parallel_wrong_type: "group:\n      max_parallel: []\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an integer";
-        group_max_parallel_fraction: "group:\n      max_parallel: 1.5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an integer";
-        group_max_parallel_zero: "group:\n      max_parallel: 0\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "must be an integer";
-        group_leg_name_wrong_type: "group:\n      tasks:\n        - name: []\n          prompt: ./child.md", 8, "must be a non-empty string";
-        group_leg_name_empty: "group:\n      tasks:\n        - name: ''\n          prompt: ./child.md", 8, "must be a non-empty string";
+        group_stack_wrong_type: "group:\n      start: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "stack_type";
+        nested_loop_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop: 5", 7, "loop_type";
+        nested_loop_guard_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: []", 8, "loop_condition_type";
+        nested_loop_cap_wrong_type: "sequence: [{name: sibling, prompt: ./child.md}]\n    loop:\n      while: 'true'\n      max: []", 9, "loop_max_type";
+        group_loop_wrong_type: "group:\n      loop: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "loop_type";
+        group_wrong_type: "group: 4", 6, "group_source_type";
+        group_tasks_wrong_type: "group:\n      tasks: 4", 7, "group_tasks_type";
+        group_tasks_empty: "group:\n      tasks: []", 7, "group_tasks_empty";
+        group_tasks_absent: "group: {}", 6, "group_tasks_empty";
+        group_fail_fast_wrong_type: "group:\n      fail_fast: [false]\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "group_fail_fast_type";
+        group_variables_wrong_type: "group:\n      variables: 5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "group_variables_type";
+        group_max_parallel_wrong_type: "group:\n      max_parallel: []\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "group_max_parallel";
+        group_max_parallel_fraction: "group:\n      max_parallel: 1.5\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "group_max_parallel";
+        group_max_parallel_zero: "group:\n      max_parallel: 0\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "group_max_parallel";
+        group_leg_name_wrong_type: "group:\n      tasks:\n        - name: []\n          prompt: ./child.md", 8, "group_leg_name_missing";
+        group_leg_name_empty: "group:\n      tasks:\n        - name: ''\n          prompt: ./child.md", 8, "group_leg_name_missing";
         removed_task_key: "prompt: ./child.md\n    setup: null", 7, "`/sequence/0/setup` has been removed";
         removed_group_key: "group:\n      execution: serial\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "`/sequence/0/group/execution` has been removed";
         unknown_group_key: "group:\n      max_paralel: 2\n      tasks: [{name: sibling, prompt: ./child.md}]", 7, "The schema does not declare max_paralel";
@@ -1263,7 +1263,7 @@ mod mixed_owner {
         assert_eq!(errors[0]["code"], SCHEMA_INVALID, "{report:#}");
         let message = said(&errors[0]);
         assert!(message.contains("/mode") && message.contains("`/sequence/0/group/tasks` breaks a rule of its declaration; the fewest items allowed is 2"), "{report:#}");
-        assert!(said(&errors[1]).contains("must declare at least one task"), "{report:#}");
+        assert!(said(&errors[1]).contains("group_tasks_empty"), "{report:#}");
         assert_eq!(errors[1]["location"]["line"], 9, "{report:#}");
     }
 
@@ -1282,7 +1282,7 @@ mod mixed_owner {
         assert_eq!(errors.len(), 2, "{report:#}");
         let owner = said(&errors[0]);
         assert!(owner.contains("/mode") && owner.contains("/sequence/0/group"), "{report:#}");
-        assert!(said(&errors[1]).contains("must be an inline group object or a file reference"), "{report:#}");
+        assert!(said(&errors[1]).contains("group_source_type"), "{report:#}");
         assert_eq!(errors[1]["location"]["line"], 8, "{report:#}");
     }
 

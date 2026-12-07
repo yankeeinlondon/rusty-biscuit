@@ -106,7 +106,7 @@ fn a_valid_interpolate_value_composes_the_nested_child_literally() {
 /// missing value. Each fails the run with the including file named, nothing
 /// composed, and the terminal error pointing at the directive's line.
 macro_rules! invalid_interpolate_values {
-    ($($name:ident: $options:literal => $reason:literal),+ $(,)?) => {$(
+    ($($name:ident: $options:literal => $found:literal, $reason:literal),+ $(,)?) => {$(
         mod $name {
             use super::*;
 
@@ -127,8 +127,11 @@ macro_rules! invalid_interpolate_values {
                 );
                 assert_eq!(diagnostic["location"]["line"], 3, "the directive's line: {diagnostic:#}");
                 assert_eq!(diagnostic["detail"]["reason"], "parse_directive", "{diagnostic:#}");
-                let message = diagnostic["detail"]["parser_message"].as_str().expect("the parser's words");
-                assert!(message.contains($reason), "{message}");
+                // The parser's verdict is a token with operands, never its sentence.
+                let detail = &diagnostic["detail"];
+                assert_eq!((detail["failure"].as_str(), detail["option"].as_str(), detail["found"].as_str()),
+                    (Some("invalid_value"), Some("interpolate"), Some($found)), "{diagnostic:#}");
+                assert!(detail.get("parser_message").is_none(), "{diagnostic:#}");
             }
 
             #[test]
@@ -148,8 +151,8 @@ macro_rules! invalid_interpolate_values {
 }
 
 invalid_interpolate_values! {
-    quoted_null: "interpolate=\"null\"" => "not \"null\"",
-    missing_value: "interpolate=" => "requires a value",
+    quoted_null: "interpolate=\"null\"" => "null", "does not accept `null`; write true or false",
+    missing_value: "interpolate=" => "", "has no value; write true or false",
 }
 
 /// The shipped caller-skill sources, read passively: every `::file` /

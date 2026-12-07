@@ -172,7 +172,7 @@ fn check_repeated_inclusions(shape: &str, tolerates: bool) {
         "map" => (REPEATED_MAP, MAP_BODY, "", &["./clip.md", "./clip-long.md", "./clip.md"]),
         "children" => ("prologue: [./child.md, ./child.md]\n", "", "::file ./clip.md\n", &["./clip.md", "./clip.md"]),
         "unsupported" => ("", "::file ./child.md\n\n::file ./child.md\n", "::file ./wrong.txt\n", &["wrong.txt", "wrong.txt"]),
-        "expression" => ("", "::file ./child.md\n\n::file ./child.md\n", "{{ 1 / 0 }}\n", &["Division by zero", "Division by zero"]),
+        "expression" => ("", "::file ./child.md\n\n::file ./child.md\n", "{{ 1 / 0 }}\n", &["divides by zero", "divides by zero"]),
         _ => unreachable!(),
     };
     let text = format!("---\nagent: claude\n{policy}{frontmatter}---\nVisible.\n\n{body}");
@@ -391,7 +391,7 @@ one_row_per_cause! {
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, Some("sequence[0]")),
     ];
     direct_unparsed_schema_is_one_row: single("doc.md", UNPARSED_SCHEMA), ["compose", "doc.md"] => 2, [
-        row(SCHEMA_PARSE, "unterminated constraint list", Some(("doc.md", 3, 10)), None),
+        row(SCHEMA_PARSE, "The failure is in a constraint list.", Some(("doc.md", 3, 10)), None),
         row(NOT_CHECKED, LAUNCH_UNCHECKED, None, None),
         row(NOT_CHECKED, TIMEOUTS_UNCHECKED, None, None),
         row(NOT_CHECKED, INTERACTIVE_TIMEOUT_UNCHECKED, None, None),

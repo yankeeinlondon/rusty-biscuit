@@ -245,6 +245,11 @@ pub fn validate_config_text(text: &str, path: &Path, scope: ConfigScope) -> Resu
 fn check_text(text: &str, path: &Path, scope: ConfigScope) -> std::result::Result<(), Vec<ConfigProblem>> {
     let as_problems = |error: ClaudineError| match error {
         ClaudineError::ConfigInvalid { problems } => problems,
+        ClaudineError::ConfigValidation(refusal) => {
+            let mut problem = ConfigProblem::whole(Some(path), ConfigProblemKind::InvalidSetting, refusal.to_string());
+            problem.rule = Some(super::load::ConfigRule::Refused(refusal));
+            vec![problem]
+        }
         other => vec![ConfigProblem::whole(Some(path), ConfigProblemKind::InvalidSetting, other.to_string())],
     };
     let document = document_from_bytes(text.as_bytes(), path, scope).map_err(as_problems)?;
@@ -371,7 +376,9 @@ fn commit(path: &Path, scope: ConfigScope, change: TargetChange) -> Result<SaveO
         Err(ConfigWriteError::ValidationFailed { refusal, .. }) => {
             let mut problems = refused.into_inner();
             if problems.is_empty() {
-                problems.push(ConfigProblem::whole(Some(path), ConfigProblemKind::InvalidSetting, refusal.message));
+                let mut problem = ConfigProblem::whole(Some(path), ConfigProblemKind::InvalidSetting, refusal.message);
+                problem.rule = Some(super::load::ConfigRule::EditRefused);
+                problems.push(problem);
             }
             Err(ClaudineError::ConfigEditRefused { path: path.to_path_buf(), problems })
         }

@@ -378,6 +378,7 @@ pub(super) fn authored_row_refusal(
         }
         other => {
             return Some(CompositionError::sequence_invalid(
+                crate::composition::error::Fault::of(crate::composition::error::SequenceRule::StepType).item(index + 1).actual_type(json_type_name(other)),
                 format!("step {} must be a string or object, got {}", index + 1, json_type_name(other)),
                 SequenceSite::at(declaring_path, &property),
             ));

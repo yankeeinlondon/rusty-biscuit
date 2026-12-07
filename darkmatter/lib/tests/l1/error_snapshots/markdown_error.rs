@@ -143,6 +143,8 @@ fn schema_validation_missing_required_renders_block() {
     let err = MarkdownError::SchemaValidationFailed {
         path: PathBuf::from("/tmp/test/plan.md"),
         problems: vec![ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: "".to_string(),
             property: Some("spec".to_string()),
@@ -176,6 +178,8 @@ fn schema_validation_wrong_type_renders_block() {
     let err = MarkdownError::SchemaValidationFailed {
         path: PathBuf::from("/tmp/test/config.md"),
         problems: vec![ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: "/count".to_string(),
             property: None,
@@ -216,6 +220,8 @@ fn schema_validation_format_failure_renders_block() {
     let err = MarkdownError::SchemaValidationFailed {
         path: PathBuf::from("/tmp/test/doc.md"),
         problems: vec![ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: "/cover".to_string(),
             property: None,
@@ -252,6 +258,8 @@ fn schema_validation_format_failure_escapes_markup() {
     let err = MarkdownError::SchemaValidationFailed {
         path: PathBuf::from("/tmp/test/doc.md"),
         problems: vec![ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: "/cover".to_string(),
             property: None,
@@ -332,6 +340,8 @@ fn schema_validation_root_union_arm_index_renders_block() {
     let err = MarkdownError::SchemaValidationFailed {
         path: PathBuf::from("/tmp/test/union.md"),
         problems: vec![ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: "/kind".to_string(),
             property: Some("kind".to_string()),
@@ -366,6 +376,8 @@ fn schema_validation_multiple_problems_renders_block() {
         path: PathBuf::from("/tmp/test/multi.md"),
         problems: vec![
             ValidationProblem {
+                validator_words_end: None,
+                supplier: None,
                 hint: None,
                 path: "".to_string(),
                 property: Some("title".to_string()),
@@ -386,6 +398,8 @@ fn schema_validation_multiple_problems_renders_block() {
                 default: None,
             },
             ValidationProblem {
+                validator_words_end: None,
+                supplier: None,
                 hint: None,
                 path: "/version".to_string(),
                 property: None,
@@ -421,6 +435,8 @@ fn schema_validation_multiple_problems_renders_block() {
 #[test]
 fn schema_validation_default_problem_hint_names_the_schema_default() {
     let default_problem = ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         path: "/doc".to_string(),
         property: Some("doc".to_string()),

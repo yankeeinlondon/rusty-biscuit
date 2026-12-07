@@ -64,17 +64,19 @@ pub(super) fn diagnostics(
             let record = diagnostic(range, severity, &finding.code, source::COMPOSE, finding.message.clone());
             out.push(crate::diagnostics::document_events::project(ctx, record, |record| {
                 match finding.event {
-                    // The header parser words a callback refusal as untyped
-                    // text, which the template quotes.
-                    collections::RegionEvent::Header { callback: true } => darkmatter::user_events::document::attach(
-                        record, "expression/malformed",
-                        serde_json::json!({"reason": "invalid_callback", "description": finding.message}), false,
-                    ),
-                    // The header parser's sentence is the only account of
-                    // which rule the header broke; it is quoted as its words.
-                    collections::RegionEvent::Header { callback: false } => darkmatter::user_events::document::attach(
+                    // A callback header problem always carries the expression
+                    // parser's rule; one without it has no typed cause to send.
+                    collections::RegionEvent::Header { callback: true, failure } => {
+                        let detail = serde_json::json!({"reason": "invalid_callback"});
+                        let detail = match failure.syntax.clone() {
+                            Some(syntax) => darkmatter::markdown::compose::expression::CallbackRule::Syntax(syntax).with_facts(detail),
+                            None => detail,
+                        };
+                        darkmatter::user_events::document::attach(record, "expression/malformed", detail, false)
+                    }
+                    collections::RegionEvent::Header { callback: false, failure } => darkmatter::user_events::document::attach(
                         record, "directive/malformed",
-                        serde_json::json!({"reason": "malformed_region", "parser_message": finding.message}), false,
+                        failure.with_facts(serde_json::json!({"reason": "malformed_region"})), false,
                     ),
                     collections::RegionEvent::Recovered { reference, directive } => darkmatter::user_events::document::attach(
                         record, "collection/untyped-source", serde_json::json!({

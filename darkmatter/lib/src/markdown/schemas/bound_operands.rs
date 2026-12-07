@@ -486,6 +486,8 @@ fn operand_problem(
 ) -> ValidationProblem {
     let instance_path = JsonPointer::parse(&path);
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         path,
         message,

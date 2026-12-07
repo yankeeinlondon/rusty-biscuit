@@ -114,7 +114,7 @@ A value the document did not author must not be blamed on the document.
 - The pipeline's `attribute_frontmatter_failure` rewrites a frontmatter
   interpolation failure on a setter's value, or on a key a supplier won
   (`Markdown::value_supplier`: `--set`, data override, `--state`, directive
-  `set`), with `MarkdownError::with_supplier(<its noun>)`. Other failures are
+  `set`), with `MarkdownError::with_supplier(<its SupplyFacts>)`. Other failures are
   anchored to the document (`into_anchored`, then `with_on_disk_source`,
   which passes a `Supplied` source through unchanged).
 - A value filled below a mapping the document wrote (`--state` or an
@@ -137,8 +137,10 @@ A value the document did not author must not be blamed on the document.
   (`CompositionError::enrich_supplied_frontmatter`,
   `Check::supplied_value_source`, `caller_supplier` with the proxy and retry
   overlay, whose `AnchoredOverlay::supplier` names the action).
-- `supplier` is a noun phrase that completes "The value came from …". The
-  variant is generic, so a consumer can name another supplier (Claudine names
+- `supplier` is a `SupplyFacts`: the `SupplySite` token and the action, key,
+  event, or setter argument it proves. Events send those facts; the noun
+  phrase that completes "The value came from …" is display text only. A
+  consumer names another supplier with `SupplyFacts::caller` (Claudine names
   the agent).
 - Data (a data override, an expression result, a decoded token) is never
   scanned, so it cannot produce an authoring error. Do not add a diagnostic
@@ -257,9 +259,15 @@ never Prose markup. The entry has no outer margins; the report indents it.
   when merging two reports of one problem. `Diagnostic::excerpt()` returns
   the excerpt only while `source` still names its file, line, and column and
   is not `inserted`; `set_location` drops it. Never read a file to build
-  one: copy the line from text the producer already held when it proved the
-  position (`DiagnosticExcerpt::at_offset`; biscuit-file
-  `SourcePositions::line(n)` for a line-only position).
+  one: build it from text the producer already held when it proved the
+  position. A producer holding the whole loaded file as an `Arc<str>` keeps
+  it (`DiagnosticExcerpt::anchored` for a byte span, `anchored_line` for a
+  line-only position, `AuthoredSpan::excerpt` for a directive opener located
+  by `site_scope::authored_opener`, `AuthoredReferenceLocation::excerpt` for a
+  reference), so a placed `::code` can show the neighboring lines; the
+  retained `CapturedSite` is dropped if it is not on the excerpt's line.
+  `at_offset`/`of_line` are for a caller that holds only the one line
+  (biscuit-file `SourcePositions::line(n)`), and yield the marked line alone.
 - **Where excerpts are captured.** `report_diagnostics.rs`: `located` (an
   `OnDiskSpan` source), `condition_source` (a `when=` opener), and
   `parse_failure_source` (a directive or `prologue`/`epilogue` key line);
@@ -270,8 +278,11 @@ never Prose markup. The entry has no outer margins; the report indents it.
   `ProblemOrigins::located_in` (the loaded text their positions index). A
   supplied value (`SourceRef::Supplied`), an inserted construct, or a
   position proven only in rewritten text gets none. A template-placed
-  excerpt (`::code`) instead comes from an anchored `CapturedSite`
-  (`source::excerpt` → `CapturedExcerpt { link_line, lines }`): captured at
+  excerpt (`::code`) comes from an anchored `CapturedSite`
+  (`source::excerpt` → `CapturedExcerpt { link_line, lines }`): the site a
+  `DiagnosticExcerpt` retained (body expressions, substitutions, directive
+  openers, inclusions, links, images, unknown directive options, the block
+  that emptied a body via `ExcludedBlock::excerpt`), or one captured at
   schema-problem seams, transcluded children's own values, `md compose`
   lifecycle refusals (`report_diagnostics::WithAuthoredSource`), and
   Claudine single-property frontmatter refusals. See

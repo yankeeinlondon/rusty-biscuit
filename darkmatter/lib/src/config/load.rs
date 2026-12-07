@@ -47,7 +47,7 @@ pub use entries::{
 };
 pub use error::{
     CONFIG_CREATED_CODE, CONFIG_INVALID_CODE, CONFIG_MIGRATION_CODE, CONFIG_MISSING_CODE, CONFIG_NOT_SAVED_CODE, CONFIG_REFERENCE_CODE,
-    ConfigDiagnostic, ConfigError, ConfigErrorKind, ConfigProblem, ConfigReason, ConfigRevision, TargetFailure,
+    ConfigDiagnostic, ConfigError, ConfigErrorKind, ConfigProblem, ConfigReason, ConfigRevision, GlobFailure, LinkFailure, ShellRuleFailure, TargetFailure,
 };
 
 /// The committed tree a request's capture took of its repository, or the
@@ -651,11 +651,14 @@ impl Observe<'_> {
                     )
                 })?;
                 let loaded = load_yaml_document(&text, path).map_err(|error| {
-                    let (message, span) = match error {
-                        SchemaError::SchemaDocument { message, span, .. } => (message, span),
-                        other => (other.to_string(), None),
+                    // The quotation is the YAML parser's words alone, without
+                    // the loader's lead-in or its note on a repeated key.
+                    let (message, span, quoted) = match error {
+                        SchemaError::SchemaDocument { message, span, parser_message, .. } => (message, span, parser_message),
+                        other => (other.to_string(), None, None),
                     };
-                    let reason = ConfigReason::YamlSyntax { parser_message: message.clone() };
+                    let fault = quoted.is_none().then(|| simplified_schema::yaml_documents::yaml_load_fault(&text)).flatten();
+                    let reason = ConfigReason::YamlSyntax { parser_message: quoted, fault };
                     ConfigError::one(ConfigErrorKind::Syntax, located(reason, message, "", span, &text))
                 })?;
                 (text, Some(loaded))
@@ -1023,10 +1026,11 @@ pub(crate) fn committed_layer(
             })?;
             let loaded = load_yaml_document(text, path).map_err(|error| {
                 let parser_message = match &error {
-                    SchemaError::SchemaDocument { message, .. } => message.clone(),
-                    other => other.to_string(),
+                    SchemaError::SchemaDocument { parser_message, .. } => parser_message.clone(),
+                    _ => None,
                 };
-                ConfigError::unlocated(ConfigErrorKind::Syntax, path, revision, ConfigReason::YamlSyntax { parser_message }, error.to_string())
+                let fault = parser_message.is_none().then(|| simplified_schema::yaml_documents::yaml_load_fault(text)).flatten();
+                ConfigError::unlocated(ConfigErrorKind::Syntax, path, revision, ConfigReason::YamlSyntax { parser_message, fault }, error.to_string())
             })?;
             let Value::Object(document) = loaded.json else {
                 return Err(ConfigError::unlocated(
@@ -1353,7 +1357,7 @@ fn captured_tree<'a>(
                 ConfigErrorKind::Read,
                 &path,
                 ConfigRevision::RepositoryHead,
-                ConfigReason::CommittedTreeUnreadable,
+                ConfigReason::CommittedTreeUnreadable { git_error: error.to_string() },
                 format!("the committed tree cannot be read: {error}"),
             ))
         }
@@ -1398,7 +1402,9 @@ fn read_committed(tree: &CommittedTreeSnapshot, path: &Path) -> Result<Option<Ve
             refuse(not_a_file, "is committed as a directory or submodule, not a file".into())
         }
         Ok(_) => refuse(not_a_file, "is committed as an entry this version cannot read".into()),
-        Err(error) => refuse(ConfigReason::CommittedTreeUnreadable, format!("the committed tree cannot be read: {error}")),
+        Err(error) => {
+            refuse(ConfigReason::CommittedTreeUnreadable { git_error: error.to_string() }, format!("the committed tree cannot be read: {error}"))
+        }
     }
 }
 

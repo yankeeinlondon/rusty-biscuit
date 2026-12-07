@@ -29,7 +29,7 @@ use sniff::filesystem::git::{CommittedEntry, CommittedTreeSnapshot};
 use super::super::permissions::{PolicyLayer, lexically_normal};
 use super::super::schema::{ConfigScope, permissions_contract};
 use super::{
-    ConfigDependency, ConfigError, ConfigErrorKind, ConfigFile, ConfigProblem, ConfigReason, ConfigRevision, Observe,
+    ConfigDependency, ConfigError, ConfigErrorKind, ConfigFile, ConfigProblem, ConfigReason, ConfigRevision, LinkFailure, Observe,
     PermissionsReference, PermissionsSetting, SettingContext, SourcePosition, TargetFailure, apply_defaults,
     byte_range, failure_problems, line_column, problem_at,
 };
@@ -166,11 +166,12 @@ impl Observe<'_> {
         let text = std::str::from_utf8(bytes)
             .map_err(|_| source.error(target, TargetFailure::NotUtf8, "which is not valid UTF-8").with_event_classification("config/malformed"))?;
         let loaded = load_yaml_document(text, target).map_err(|error| {
-            let message = match error {
-                SchemaError::SchemaDocument { message, .. } => message,
-                other => other.to_string(),
+            let (message, quoted) = match error {
+                SchemaError::SchemaDocument { message, parser_message, .. } => (message, parser_message),
+                other => (other.to_string(), None),
             };
-            let failure = TargetFailure::YamlSyntax { parser_message: message.clone() };
+            let fault = quoted.is_none().then(|| simplified_schema::yaml_documents::yaml_load_fault(text)).flatten();
+            let failure = TargetFailure::YamlSyntax { parser_message: quoted, fault };
             source.error(target, failure, &format!("which is not valid YAML ({message}); {}", source.remedy("fix it")))
                 .with_event_classification("config/malformed")
         })?;
@@ -378,7 +379,7 @@ pub(crate) fn read_committed_following(
     'restart: loop {
         for depth in 0..names.len() {
             let prefix = names[..=depth].join("/");
-            let entry = tree.read_file(&prefix).map_err(|error| (TargetFailure::CommittedUnreadable, format!("which cannot be read at HEAD: {error}")))?;
+            let entry = tree.read_file(&prefix).map_err(|error| (TargetFailure::CommittedUnreadable { git_error: error.to_string() }, format!("which cannot be read at HEAD: {error}")))?;
             let last = depth + 1 == names.len();
             match entry {
                 CommittedEntry::Absent => return Ok(None),
@@ -390,10 +391,10 @@ pub(crate) fn read_committed_following(
                 CommittedEntry::Symlink { target } => {
                     links += 1;
                     if links > MAX_COMMITTED_LINKS {
-                        return Err((TargetFailure::CommittedLinksRefused, format!("which passes through more than {MAX_COMMITTED_LINKS} committed symbolic links")));
+                        return Err((TargetFailure::CommittedLinksRefused { failure: LinkFailure::TooMany, link: None }, format!("which passes through more than {MAX_COMMITTED_LINKS} committed symbolic links")));
                     }
                     let target = String::from_utf8(target)
-                        .map_err(|_| (TargetFailure::CommittedLinksRefused, format!("whose committed symbolic link `{prefix}` is not UTF-8")))?;
+                        .map_err(|_| (TargetFailure::CommittedLinksRefused { failure: LinkFailure::NotUtf8, link: Some(prefix.clone()) }, format!("whose committed symbolic link `{prefix}` is not UTF-8")))?;
                     let mut next = names[..depth].to_vec();
                     if target.starts_with('/') || target.starts_with('\\') || target.get(1..2) == Some(":") {
                         return Err((TargetFailure::OutsideRepository, format!("whose committed symbolic link `{prefix}` leads outside the repository (`{target}`)")));
@@ -417,7 +418,7 @@ pub(crate) fn read_committed_following(
                         return Err((TargetFailure::NotAFile, format!("whose committed symbolic link `{prefix}` leads to the repository root")));
                     }
                     if !seen.insert(next.join("/")) {
-                        return Err((TargetFailure::CommittedLinksRefused, format!("whose committed symbolic links form a cycle at `{prefix}`")));
+                        return Err((TargetFailure::CommittedLinksRefused { failure: LinkFailure::Cycle, link: Some(prefix.clone()) }, format!("whose committed symbolic links form a cycle at `{prefix}`")));
                     }
                     names = next;
                     continue 'restart;

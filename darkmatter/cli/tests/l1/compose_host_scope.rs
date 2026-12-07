@@ -103,7 +103,7 @@ fn acme_document(body: &str) -> String {
     format!("---\nwidget:\n  size: 1\n---\n# Widget\n\n{body}\n")
 }
 
-const RUNTIME: &str = "host function acme_double() requires the host runtime";
+const RUNTIME: &str = "`acme_double` is a host function, and it runs only inside the tool that registered it.";
 const INCOMPATIBLE: &str = "expression/arguments/invalid-type";
 const UNKNOWN: &str = "expression/unknown";
 
@@ -152,7 +152,8 @@ fn compose_dispatch_does_not_see_the_callable_names_of_a_refused_installation() 
     let refusals = records(&value, "integration/malformed");
     assert!(!refusals.is_empty(), "{value:#}");
     assert!(refusals.iter().all(|record| record["detail"]["reason"] == "functions_incomplete"
-        && record["detail"]["functions"] == json!(["acme_double"])), "{value:#}");
+        && record["detail"]["functions"]
+            == json!([{"name": "acme_double", "cause": "invalid_entry", "pointer": "/functions/acme_double/aliases/1"}])), "{value:#}");
     assert!(!value.to_string().contains(RUNTIME), "{value:#}");
 }
 
@@ -170,7 +171,7 @@ fn every_transcluded_child_of_a_host_document_inherits_its_functions() {
     let (_, value) = compose(&fixture, "parent.md");
 
     let text = value["diagnostics"].to_string();
-    assert_eq!(value["diagnostics"].as_array().unwrap().iter().filter(|event| event["detail"]["reason"] == "function_error" && event["detail"]["description"] == RUNTIME).count(), 3, "each child sees the host function: {value:#}");
+    assert_eq!(value["diagnostics"].as_array().unwrap().iter().filter(|event| event["detail"]["reason"] == "function_error" && event["detail"]["fault"] == "host_runtime_required" && event["detail"]["name"] == "acme_double").count(), 3, "each child sees the host function: {value:#}");
     assert!(!text.contains("Unknown function"), "{value:#}");
 }
 

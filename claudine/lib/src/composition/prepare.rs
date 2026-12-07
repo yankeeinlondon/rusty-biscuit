@@ -2333,6 +2333,7 @@ pub fn preflight_bootstrap_shell(
             source_file: source.resolved_path.clone(),
             unknown_field: None,
             expected_fields: Vec::new(),
+            fault: super::error::ShapeFault::of(super::error::ShapeRule::BootstrapShell).value(entry.normalized.clone()),
         });
     }
     Ok(Default::default())

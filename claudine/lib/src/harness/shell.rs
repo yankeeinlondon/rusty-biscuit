@@ -127,6 +127,7 @@ pub(crate) fn tokenize_words_strict(raw: &str) -> Result<Vec<String>, ShellExpan
                     message: format!(
                         "chain operators and redirections are not allowed here: {raw}"
                     ),
+                    syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
                 });
             }
         }

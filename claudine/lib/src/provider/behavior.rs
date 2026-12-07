@@ -124,7 +124,7 @@ pub trait McpBehavior: Send + Sync + std::fmt::Debug + 'static {
         let _ = (servers, config_path, managed_names);
         Err(crate::error::ClaudineError::McpProviderNotSupported {
             provider: self.provider_for_error(),
-            reason: "export not implemented".into(),
+            reason: crate::error::McpUnsupported::ExportNotImplemented,
         })
     }
 

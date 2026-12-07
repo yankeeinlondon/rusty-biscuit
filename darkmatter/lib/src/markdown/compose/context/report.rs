@@ -936,9 +936,7 @@ impl ComposeWarning {
         stage: &str, directive: &str, option: &str, message: String,
     ) -> Self {
         use crate::user_events::{Classification, classification::Directive};
-        let detail = serde_json::json!({
-            "reason": message, "directive": directive, "option": option, "consequence": "ignored",
-        });
+        let detail = serde_json::json!({"reason": "unknown_option", "directive": directive, "option": option});
         Self::new(stage, message).with_event_facts(Classification::Directive(Directive::InvalidOption), detail)
     }
 
@@ -1096,6 +1094,7 @@ impl ComposeWarning {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             detail: None,
             schema_default: None,
             related: Vec::new(),
@@ -1151,16 +1150,8 @@ impl ComposeWarning {
                     section: None,
                     inserted: location.inserted,
                 }),
-                Some(location.span),
-                location.line_text.get().filter(|_| !location.inserted).map(|(text, caret)| {
-                    crate::markdown::compose::expression::DiagnosticExcerpt::of_line(
-                        Some(file),
-                        text,
-                        location.line,
-                        Some(location.column),
-                        Some(caret),
-                    )
-                }),
+                Some(location.span.clone()),
+                location.excerpt(Some(file)),
             ),
             None => (None, None, None, None, None),
         };
@@ -1175,6 +1166,7 @@ impl ComposeWarning {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             detail: None,
             schema_default: None,
             related: Vec::new(),
@@ -1376,11 +1368,16 @@ impl ComposeWarning {
         self
     }
 
-    /// This warning, proven to sit at `span` of the loaded `document`.
+    /// This warning, proven to sit at `span` of the loaded `document`. A
+    /// span that retained its loaded text supplies the warning's authored
+    /// line once the document is named.
     #[must_use]
     pub(crate) fn at_authored(mut self, document: Option<PathBuf>, span: &crate::markdown::types::AuthoredSpan) -> Self {
         self.document = document.or(self.document);
         self.location = Some(WarningLocation { line: span.line(), column: Some(span.column()), span: Some(span.range()) });
+        if let Some(excerpt) = self.document.clone().and_then(|document| span.excerpt(Some(document))) {
+            self.display.excerpt = Some(excerpt);
+        }
         self
     }
 

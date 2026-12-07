@@ -88,9 +88,8 @@ pub enum SourceRef {
     /// — a command-line override, an agent's edit — so the document is not
     /// where it was defined and no excerpt of it is shown.
     Supplied {
-        /// Who supplied the value, as a noun phrase that completes "The value
-        /// came from …", for example ``a command-line override (`--set`)``.
-        supplier: String,
+        /// Who supplied the value: the operation and the names it proves.
+        supplier: Box<crate::markdown::compose::SupplyFacts>,
     },
     /// Late-binding or body text: no stable on-disk locus; carry the text.
     Effective {
@@ -107,50 +106,82 @@ pub enum SourceRef {
 /// inside a quoted frontmatter value it spans the escaped source bytes, not
 /// the decoded string. `line` and `column` are one-based and describe
 /// `range.start`; the column counts characters, not bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct AuthoredSpan {
-    range: Range<usize>,
-    line: usize,
-    column: usize,
+    // Offsets and coordinates are stored narrow so that retaining the source
+    // does not grow every error that carries a span; no document reaches 4 GiB.
+    start: u32,
+    end: u32,
+    line: u32,
+    column: u32,
+    /// The loaded text `range` indexes, kept by a producer that held it so a
+    /// report can show the lines around the construct. Not part of the
+    /// span's equality or its `Debug` form.
+    source: Option<std::sync::Arc<str>>,
+}
+
+impl PartialEq for AuthoredSpan {
+    fn eq(&self, other: &Self) -> bool {
+        (self.start, self.end, self.line, self.column) == (other.start, other.end, other.line, other.column)
+    }
+}
+
+impl Eq for AuthoredSpan {}
+
+impl std::fmt::Debug for AuthoredSpan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthoredSpan").field("range", &self.range()).field("line", &self.line).field("column", &self.column).finish()
+    }
 }
 
 impl AuthoredSpan {
-    /// Locates `range` in `text`, or `None` when it is empty, out of bounds, or
-    /// splits a character. A host proving where it supplied a value
+    /// Locates `range` in `text`, or `None` when it is empty, out of bounds,
+    /// splits a character, or ends past 4 GiB. A host proving where it supplied a value
     /// ([`Supplier::written_at`](crate::markdown::compose::Supplier::written_at))
     /// locates it in that file's text.
     pub fn locate(text: &str, range: Range<usize>) -> Option<Self> {
-        if range.is_empty() || text.get(range.clone()).is_none() {
+        if range.is_empty() || text.get(range.clone()).is_none() || u32::try_from(range.end).is_err() {
             return None;
         }
         let before = &text[..range.start];
         let line_start = before.rfind('\n').map_or(0, |index| index + 1);
-        Some(Self {
-            line: before.matches('\n').count() + 1,
-            column: before[line_start..].chars().count() + 1,
-            range,
-        })
+        Some(Self::proven(range.clone(), before.matches('\n').count() + 1, before[line_start..].chars().count() + 1))
     }
 
     /// A position another locator already proved: `range` starting at
     /// one-based `line` and character `column`.
     pub(crate) fn proven(range: Range<usize>, line: usize, column: usize) -> Self {
-        Self { range, line, column }
+        let narrow = |value: usize| u32::try_from(value).unwrap_or(u32::MAX);
+        Self { start: narrow(range.start), end: narrow(range.end), line: narrow(line), column: narrow(column), source: None }
+    }
+
+    /// This span retaining `source`, the loaded text it was located in.
+    /// The text is shared, never copied.
+    #[must_use]
+    pub(crate) fn retaining(mut self, source: &std::sync::Arc<str>) -> Self {
+        self.source = Some(std::sync::Arc::clone(source));
+        self
+    }
+
+    /// The construct's line in `file`, with the retained text around it as
+    /// its site; `None` when no producer retained the text.
+    pub(crate) fn excerpt(&self, file: Option<std::path::PathBuf>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt> {
+        crate::markdown::compose::expression::DiagnosticExcerpt::anchored(file, self.source.as_ref()?, self.range(), self.line(), self.column())
     }
 
     /// Byte range of the `{{ … }}` construct in the loaded document text.
     pub fn range(&self) -> Range<usize> {
-        self.range.clone()
+        self.start as usize..self.end as usize
     }
 
     /// One-based line of the construct's first byte.
     pub fn line(&self) -> usize {
-        self.line
+        self.line as usize
     }
 
     /// One-based character column of the construct's first byte.
     pub fn column(&self) -> usize {
-        self.column
+        self.column as usize
     }
 }
 
@@ -216,6 +247,9 @@ pub enum MarkdownError {
         ctx: SourceContext,
         #[source]
         source: YamlParseError,
+        /// The loader's own refusal of YAML the parser accepted (a number it
+        /// cannot hold); `None` when `source` is the YAML parser's words.
+        fault: Option<simplified_schema::yaml_documents::YamlLoadFault>,
     },
 
     /// The document opens with a near-miss frontmatter fence (e.g. `----`)
@@ -377,6 +411,9 @@ pub enum MarkdownError {
         property: String,
         /// Why parsing failed, phrased for a CLI user to act on.
         reason: String,
+        /// The rule broken and its operands; an event sends these, never
+        /// `reason`.
+        fault: Box<crate::markdown::hash::StoredHashFault>,
     },
 
     /// A disclosure block was malformed at render time.
@@ -387,6 +424,9 @@ pub enum MarkdownError {
     MalformedDisclosure {
         /// Human-readable reason the block was rejected.
         reason: String,
+        /// The layout rule the region broke, which an event sends in place
+        /// of `reason`.
+        failure: crate::markdown::compose::directive_failure::DirectiveFailure,
         /// Byte range of the disclosure region in the source document.
         range: Range<usize>,
     },
@@ -895,7 +935,7 @@ impl MarkdownError {
     /// ([`SourceRef::Supplied`]) instead of the document.
     ///
     /// Every other variant passes through unchanged.
-    pub(crate) fn with_supplier(self, supplier: impl Into<String>) -> Self {
+    pub(crate) fn with_supplier(self, supplier: crate::markdown::compose::SupplyFacts) -> Self {
         match self {
             MarkdownError::Interpolation {
                 key,
@@ -905,9 +945,7 @@ impl MarkdownError {
             } => MarkdownError::Interpolation {
                 key,
                 expression,
-                source: Box::new(SourceRef::Supplied {
-                    supplier: supplier.into(),
-                }),
+                source: Box::new(SourceRef::Supplied { supplier: Box::new(supplier) }),
                 cause,
             },
             other => other,
@@ -1017,7 +1055,7 @@ impl BlockError for MarkdownError {
             MarkdownError::CtxMerge(inner) => inner.status_block(term),
 
             // Leaf variants own their block shape.
-            MarkdownError::FrontmatterParse { ctx, source } => {
+            MarkdownError::FrontmatterParse { ctx, source, .. } => {
                 blocks::frontmatter_parse_block(ctx.clone(), source)
             }
             MarkdownError::FrontmatterFenceMismatch { ctx, found, line } => {
@@ -1041,10 +1079,10 @@ impl BlockError for MarkdownError {
                 cause,
             } => blocks::interpolation_block(key.as_deref(), expression, source, cause),
             MarkdownError::RenderTree(source) => self.remedy().apply(blocks::render_tree_block(&source.to_string())),
-            MarkdownError::MalformedStoredHash { property, reason } => {
+            MarkdownError::MalformedStoredHash { property, reason, .. } => {
                 blocks::malformed_stored_hash_block(property, reason)
             }
-            MarkdownError::MalformedDisclosure { reason, range } => {
+            MarkdownError::MalformedDisclosure { reason, range, .. } => {
                 blocks::malformed_disclosure_block(reason, range)
             }
             MarkdownError::SchemaValidationFailed {

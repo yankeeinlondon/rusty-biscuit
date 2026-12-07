@@ -2,6 +2,7 @@ use serde_json::Value;
 
 use super::{BoundCall, FunctionBinding, SlotClass, ResolutionContext};
 use crate::markdown::compose::expression::ExpressionError;
+use crate::markdown::compose::expression::fault::{FunctionFault, FunctionRule};
 
 pub(super) const BINDINGS: &[FunctionBinding] = &[
     FunctionBinding::context("predict_conflicts", &["predictconflicts"], predict_conflicts_fn).slot(SlotClass::Volatile),
@@ -29,9 +30,14 @@ fn recent_commits_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Resul
         return Ok(Value::Array(Vec::new()));
     };
     let set = crate::markdown::compose::context::capture::fetch_recent_commits(root, count).map_err(
-        |error| ExpressionError::Other {
-            function: "recent_commits".to_string(),
-            message: format!("failed to read history of repository {}: {error}", root.display()),
+        |error| {
+            ExpressionError::failed(
+                "recent_commits",
+                format!("failed to read history of repository {}: {error}", root.display()),
+                FunctionFault::new(FunctionRule::GitFailed)
+                    .with("repository", root.display().to_string())
+                    .with("git_error", error.to_string()),
+            )
         },
     )?;
     Ok(Value::Array(
@@ -45,23 +51,33 @@ fn recent_commits_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Resul
 /// The bound count, a whole number of at least 1; a float above the exact
 /// range is rejected rather than rounded (R28).
 fn commit_count(value: Option<&Value>) -> Result<usize, ExpressionError> {
-    let invalid = |message: String| ExpressionError::ContractViolation {
-        function: "recent_commits".to_string(),
-        message,
-    };
-    let number = value.and_then(Value::as_number).ok_or_else(|| invalid("count must be a number".to_string()))?;
+    let invalid = |message: String, fault: FunctionFault| ExpressionError::violated("recent_commits", message, fault);
+    let number = value.and_then(Value::as_number).ok_or_else(|| {
+        invalid(
+            "count must be a number".to_string(),
+            FunctionFault::new(FunctionRule::WrongType).with("parameter", "count").with("expected_type", "number"),
+        )
+    })?;
     let count = match number.as_u64() {
         Some(count) => count,
         None => {
             let float = number.as_f64().unwrap_or(f64::NAN);
             if float.is_nan() || float > MAX_EXACT_FLOAT_COUNT {
-                return Err(invalid(format!("count {number} exceeds the supported maximum")));
+                return Err(invalid(
+                    format!("count {number} exceeds the supported maximum"),
+                    FunctionFault::out_of_range("count", number.to_string(), Some(1), None),
+                ));
             }
             float as u64
         }
     };
     usize::try_from(count)
-        .map_err(|_| invalid(format!("count {count} exceeds the supported maximum")))
+        .map_err(|_| {
+            invalid(
+                format!("count {count} exceeds the supported maximum"),
+                FunctionFault::out_of_range("count", count.to_string(), Some(1), None),
+            )
+        })
 }
 
 fn predict_conflicts_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Result<Value, ExpressionError> {
@@ -69,20 +85,24 @@ fn predict_conflicts_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Re
         return Ok(Value::Null);
     };
     if branch.trim().is_empty() {
-        return Err(ExpressionError::Other {
-            function: "predict_conflicts".to_string(),
-            message: "branch name must not be empty or whitespace-only".to_string(),
-        });
+        return Err(ExpressionError::failed(
+            "predict_conflicts",
+            "branch name must not be empty or whitespace-only",
+            FunctionFault::empty("branch"),
+        ));
     }
 
     let caller_dir = context.caller_dir();
     let paths = sniff::filesystem::git::merge_conflicts_with_branch_at(caller_dir, branch)
-        .map_err(|error| ExpressionError::Other {
-            function: "predict_conflicts".to_string(),
-            message: format!(
-                "failed for local branch {branch:?} in caller repository {}: {error}",
-                caller_dir.display()
-            ),
+        .map_err(|error| {
+            ExpressionError::failed(
+                "predict_conflicts",
+                format!("failed for local branch {branch:?} in caller repository {}: {error}", caller_dir.display()),
+                FunctionFault::new(FunctionRule::GitFailed)
+                    .with("branch", branch)
+                    .with("repository", caller_dir.display().to_string())
+                    .with("git_error", error.to_string()),
+            )
         })?;
     Ok(Value::Array(
         paths
@@ -98,10 +118,7 @@ fn branch_exists_on_remote_fn(call: &BoundCall<'_>, context: &ResolutionContext)
     let branch = call.args().text(0).filter(|value| !value.is_empty()).map(str::to_string);
     let remote = call.args().text(1).map(str::to_string);
     if remote.as_deref() == Some("") {
-        return Err(ExpressionError::Other {
-            function: "branch_exists_on_remote".to_string(),
-            message: "remote must not be empty".to_string(),
-        });
+        return Err(ExpressionError::failed("branch_exists_on_remote", "remote must not be empty", FunctionFault::empty("remote")));
     }
     let key = format!(
         "branch_exists_on_remote:{}:{}",

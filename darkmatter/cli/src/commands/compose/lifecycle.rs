@@ -27,6 +27,7 @@ use std::time::Instant;
 use biscuit_terminal::components::status::StatusState;
 use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Report, Result, eyre};
+use darkmatter::lifecycle::error::ActionFault;
 use darkmatter::config::registration::RegisteredHostProfile;
 use darkmatter::editor::{EditorHostFacts, EditorOutput, ProcessEditorService};
 use darkmatter::effects::EffectEngine;
@@ -55,7 +56,7 @@ use super::{
     open_output_artifact, preflight_approval_error, render_reference_report,
     report_compose_diagnostics, report_compose_failure, report_deferred_references, StderrEntries,
 };
-use crate::output::report::{ReportSink, ReportedExit, document_failure_records, failure_event};
+use crate::output::report::{ClassifiedFailure, ReportSink, ReportedExit, document_failure_records, failure_event};
 use crate::output::stderr_terminal;
 
 /// The root document's lifecycle under the `md` profile, or `None` when it
@@ -80,9 +81,15 @@ pub(super) fn root_lifecycle(
     }
     md_host::parse_lifecycle(&frontmatter, source_path, Some(md.frontmatter()))
         .map(Some)
-        // The refusal's records capture the property it names from the text
-        // already loaded, never by reading the file again.
-        .map_err(|error| Report::new(darkmatter::markdown::compose::report_diagnostics::WithAuthoredSource::new(error, source_path, md)))
+        .map_err(|error| {
+            use darkmatter::markdown::compose::report_diagnostics::{WithAuthoredSource, error_diagnostics};
+            let message = eyre!("{error}");
+            // The refusal's records capture the property it names from the text
+            // already loaded, never by reading the file again. They are prepared
+            // once here, so a terminal draws the entry a data output reports.
+            let records = error_diagnostics(&WithAuthoredSource::new(error, source_path, md));
+            ClassifiedFailure::about_document(ClassifiedFailure::report(message, records))
+        })
 }
 
 /// Rejects a lifecycle call the design-time check proves wrong, against the
@@ -117,7 +124,10 @@ pub(super) fn reject_incompatible_calls(
         md_host::registry(),
         schema.as_ref(),
     )
-    .map_err(Report::new)
+    .map_err(|error| {
+        let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(&error);
+        ClassifiedFailure::about_document(ClassifiedFailure::report(eyre!("{error}"), records))
+    })
 }
 
 /// The keys composition keeps deferred: `md`'s event keys for a lifecycle
@@ -642,7 +652,7 @@ impl<'a> ComposeHost<'a> {
         Ok(())
     }
 
-    fn try_write(&self) -> Result<()> {
+    fn try_write(&self) -> std::result::Result<(), (Report, ActionFault)> {
         let (composed, report) = self.composed.as_ref().expect("the run writes only after a preparation");
         let artifact = self.document.artifact(composed);
         if let Some(sink) = self.document.sink {
@@ -652,10 +662,13 @@ impl<'a> ComposeHost<'a> {
         let mut stdout = std::io::stdout().lock();
         writeln!(stdout, "{}", artifact.content)
             .and_then(|()| stdout.flush())
-            .map_err(|error| eyre!("failed to write the composed document: {error}"))?;
+            .map_err(|error| {
+                let fault = ActionFault::OutputWrite { os_error: error.to_string() };
+                (eyre!("failed to write the composed document: {error}"), fault)
+            })?;
         drop(stdout);
         if self.document.show {
-            open_output_artifact(&artifact)?;
+            open_output_artifact(&artifact).map_err(|report| (report, ActionFault::OutputOpen))?;
         }
         report_compose_diagnostics(report, self.deferred_report.as_ref(), &self.entries);
         Ok(())
@@ -723,7 +736,7 @@ impl MdRunHost for ComposeHost<'_> {
     }
 
     fn write(&mut self) -> std::result::Result<(), LifecycleErrorInfo> {
-        self.try_write().map_err(|report| {
+        self.try_write().map_err(|(report, fault)| {
             // The composition's warnings follow the document; one that could
             // not be written still delivers its skipped triggers.
             if self.document.sink.is_none()
@@ -732,7 +745,7 @@ impl MdRunHost for ComposeHost<'_> {
                 super::report_failure_trigger_warnings(&composed_report.warnings, None, &self.entries);
                 report_deferred_references(self.deferred_report.as_ref(), &self.entries);
             }
-            LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "write", report.to_string())
+            LifecycleErrorInfo::from_action_fault_with(&md_host::MdDiagnostics, "write", report.to_string(), fault)
         })
     }
 

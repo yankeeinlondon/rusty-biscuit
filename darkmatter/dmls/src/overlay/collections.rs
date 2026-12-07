@@ -53,7 +53,7 @@ pub struct RegionFinding {
 
 #[derive(Debug, Clone)]
 pub(crate) enum RegionEvent {
-    Header { callback: bool },
+    Header { callback: bool, failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure },
     Recovered { reference: String, directive: &'static str },
     Error(Box<darkmatter::markdown::compose::collection_blocks::CollectionError>),
 }
@@ -84,7 +84,7 @@ pub fn region_findings(text: &str, site: &TypeScope<'_>, view: Option<&BindingVi
                 warning: false,
                 span: widen(text, problem.span.clone()),
                 message: problem.message.clone(),
-                event: RegionEvent::Header { callback: problem.callback },
+                event: RegionEvent::Header { callback: problem.callback, failure: problem.failure.clone() },
             });
         }
     }

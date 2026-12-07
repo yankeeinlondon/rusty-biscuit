@@ -7,5 +7,7 @@ doc.md
   ┃ `[ROOT]/work/data.bin` is not a file type that can be transcluded as Markdown. Include it with `::code` instead, or point the directive at a Markdown file.
   ┃
   ┃ doc.md:3:1
+  ┃   Before.
+  ┃
   ┃ ▶ ::file ./data.bin
   ┃   ^

@@ -1121,7 +1121,7 @@ fn a_refused_candidate_reaches_the_report_without_its_refusal_text() {
     let shown = |path: &Path| path.display().to_string();
     let edited = |path: &Path| format!("{}: set `permissions`", path.display());
     let refusals = [
-        HandoffCommitError::Claudine(crate::error::ClaudineError::ConfigValidation("`network: SECRET-value` is invalid".into())),
+        HandoffCommitError::Claudine(crate::error::ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SessionNotFound).text("`network: SECRET-value` is invalid"))),
         HandoffCommitError::Darkmatter(Box::new(InitError::Write(ConfigWriteError::ValidationFailed {
             path: darkmatter.clone(),
             refusal: darkmatter::config::write::ValidationRefusal::new("expected a mapping, found `SECRET-value`"),

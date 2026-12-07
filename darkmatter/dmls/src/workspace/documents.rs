@@ -45,9 +45,20 @@ pub enum DocumentError {
 #[derive(Debug, Default)]
 pub struct DocumentEvents {
     occurrences: Mutex<HashMap<String, darkmatter::user_events::catalog::EventOccurrence>>,
+    /// The snapshot's text, shared with every site captured from it.
+    source: Option<Arc<str>>,
 }
 
 impl DocumentEvents {
+    fn of_snapshot(text: &Arc<str>) -> Self {
+        Self { occurrences: Mutex::default(), source: Some(Arc::clone(text)) }
+    }
+
+    /// The text of the snapshot these occurrences belong to. An occurrence
+    /// that captures a site from it keeps this text after the buffer is
+    /// replaced, so its excerpt never shows a later version.
+    pub(crate) fn source(&self) -> Option<&Arc<str>> { self.source.as_ref() }
+
     /// The occurrence stored under `key`, captured once and attributed to `dmls`.
     pub(crate) fn capture(&self, key: String, build: impl FnOnce() -> darkmatter::user_events::catalog::EventOccurrence) -> darkmatter::user_events::catalog::EventOccurrence {
         self.occurrences.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -185,10 +196,10 @@ impl DocumentStore {
             Arc::clone(&text),
         ));
         OpenDocument {
+            events: DocumentEvents::of_snapshot(&text),
             text,
             version,
             source_map,
-            events: DocumentEvents::default(),
         }
     }
 }

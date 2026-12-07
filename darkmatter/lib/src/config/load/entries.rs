@@ -11,7 +11,7 @@ use crate::markdown::compose::shell_expansion::store::parse_rule_entry;
 use crate::markdown::compose::shell_expansion::types::ShellRuleEntry;
 
 use super::super::schema::ConfigScope;
-use super::error::ConfigReason;
+use super::error::{ConfigReason, GlobFailure, ShellRuleFailure};
 
 /// A setting's effective value and whether the file wrote it. An absent
 /// setting holds its scope's schema default and `authored` is `false`.
@@ -111,7 +111,8 @@ pub(super) fn file_read_entry(
     if pattern.trim().is_empty() {
         return Err((ConfigReason::EmptyPattern, "a `file-read` entry needs a pattern".to_string()));
     }
-    GlobReference::new([pattern]).map_err(|error| (ConfigReason::InvalidGlob { value: value() }, error.to_string()))?;
+    GlobReference::new([pattern])
+        .map_err(|error| (ConfigReason::InvalidGlob { value: value(), failure: GlobFailure::of(&error) }, error.to_string()))?;
     let reference = FileReference::new(pattern).map_err(|error| {
         (ConfigReason::NotAFileReference { value: value() }, format!("`{pattern}` is not a file reference: {error}"))
     })?;
@@ -155,7 +156,11 @@ pub(super) fn file_read_entry(
         }
         if !reference.env_variables().is_empty() {
             let expanded = reference.interpolated_payload(context).map_err(|error| {
-                (ConfigReason::ExpansionFailed { value: value() }, format!("`{pattern}` cannot be expanded: {error}"))
+                let variable = match &error {
+                    biscuit_file::FileReferenceError::MissingEnvironmentVariable { name } => Some(name.clone()),
+                    _ => None,
+                };
+                (ConfigReason::ExpansionFailed { value: value(), variable }, format!("`{pattern}` cannot be expanded: {error}"))
             })?;
             let inside = context
                 .repository_root()
@@ -180,7 +185,22 @@ pub(super) fn shell_command_entry(authored: &str) -> Result<ShellCommandEntry, E
     if rule.is_empty() {
         return Err((ConfigReason::EmptyShellRule, "a `shell-commands` entry needs a rule".to_string()));
     }
-    let parsed = parse_rule_entry(rule).map_err(|message| (ConfigReason::InvalidShellRule { value: rule.to_string() }, message))?;
+    let parsed = parse_rule_entry(rule).map_err(|message| {
+        let value = rule.to_string();
+        // The form is read from the rule itself, and a refused shape is
+        // parsed again for the typed rule it breaks.
+        let reason = match rule.split_once(char::is_whitespace) {
+            Some(("template", shape)) if !shape.trim().is_empty() => {
+                let refused = crate::markdown::compose::shell_expansion::template::TemplateShape::parse_rule(shape.trim()).err();
+                let shape = super::error::TemplateShapeFault::of(refused.as_ref());
+                ConfigReason::InvalidShellRule { value, failure: ShellRuleFailure::TemplateShape { shape } }
+            }
+            None if matches!(rule, "exact" | "prefix" | "template") => ConfigReason::NoCommand { value },
+            Some(("exact" | "prefix" | "template", _)) => ConfigReason::NoCommand { value },
+            _ => ConfigReason::InvalidShellRule { value, failure: ShellRuleFailure::UnknownForm },
+        };
+        (reason, message)
+    })?;
     if let ShellRuleEntry::Exact(command) | ShellRuleEntry::Prefix(command) = &parsed
         && command.trim().is_empty()
     {

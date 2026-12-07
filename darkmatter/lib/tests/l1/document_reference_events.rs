@@ -185,7 +185,7 @@ fn routine_reference_projection_keeps_the_original_notice_evidence() {
     for code in [ReferenceIssueCode::RemoteDisallowed, ReferenceIssueCode::MissingSourceContext] {
         let mut issue = base.clone();
         issue.code = code;
-        issue.supplier = Some("the command line".into());
+        issue.supplier = Some(Box::new(darkmatter::markdown::compose::SupplyFacts::caller("the command line")));
         issue.event = Default::default();
         let mut record = Diagnostic::projected("dm.reference.remote_disallowed", Severity::Info, "original notice", None)
             .with_display_note("original notice evidence");

@@ -261,6 +261,7 @@ pub fn output_diagnostic(code: &str, severity: Severity, message: &str) -> Diagn
         reference_details: None,
         data_location: None,
         grants_needed: None,
+        contract_violation: None,
         detail: None,
         schema_default: None,
         related: Vec::new(),

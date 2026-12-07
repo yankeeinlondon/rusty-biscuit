@@ -519,7 +519,8 @@ fn passive_surfaces_and_untaken_branches_never_launch_or_create() {
     );
     let output = run.compose(&invalid, &[]);
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert!(stderr(&output).contains("composed[0].then[0].edit.file"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("(expression/arguments/invalid-type)"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("invalid.md:5:23"), "the `composed[0].then[0].edit` call site: {}", stderr(&output));
     assert!(run.launches().is_empty());
 }
 

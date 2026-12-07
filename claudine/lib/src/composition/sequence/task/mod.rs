@@ -308,7 +308,7 @@ pub trait PromptTaskRunner: Sync {
         if graph.shell_commands.is_empty() && graph.template_candidates.is_empty() && graph.prompt_documents.is_empty() {
             Ok(())
         } else {
-            Err(CompositionError::sequence_invalid("deferred target requires command or document approval", task.error_site()))
+            Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DeferredTargetUnapproved), "deferred target requires command or document approval", task.error_site()))
         }
     }
 
@@ -394,6 +394,7 @@ impl PromptTaskRunner for UnavailablePromptRunner {
             task: request.reference.clone(),
             construct: "a `prompt:` task".to_string(),
             detail: "this caller executes no prompt documents".to_string(),
+            fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NoPromptRunner),
             site: Box::new(crate::composition::SequenceSite::file(&request.path)),
         })
     }
@@ -615,6 +616,7 @@ impl TaskExecution<'_> {
                     return Err(CompositionError::SequenceReferenceInvalid {
                         context: target.field.key().into(), path: self.task.origin_path.clone(),
                         problem: "a task target expression must produce a file reference string".into(),
+                        fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TargetNotString).actual_type(crate::composition::json_util::json_type_name(&value)),
                         site: Box::new(self.task.error_site()),
                     });
                 }
@@ -1276,7 +1278,8 @@ impl TaskExecution<'_> {
                 TaskStage::Primary,
                 &CompositionError::SequenceTaskInvalidSideEffect {
                     task: self.label(),
-                    problem: describe_action(&parsed),
+                    problem: describe_action(&parsed).1,
+                    fault: describe_action(&parsed).0,
                     site: Box::new(self.task.error_site()),
                 },
             ));
@@ -1766,7 +1769,7 @@ impl TaskExecution<'_> {
         match invocation.derive_source(document) {
             Ok(source) => Ok(std::borrow::Cow::Owned(source.file_resolution_context().clone())),
             Err(InvocationContextError::ResolutionContext(error)) => Err(CompositionError::ResolutionContext(error)),
-            Err(error @ InvocationContextError::SourceWithoutParent(_)) => Err(CompositionError::sequence_invalid(error.to_string(), self.task.error_site())),
+            Err(error @ InvocationContextError::SourceWithoutParent(_)) => Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DocumentWithoutFolder), error.to_string(), self.task.error_site())),
         }
     }
 
@@ -1925,26 +1928,30 @@ fn is_side_effect_action(action: &LifecycleAction) -> bool {
 }
 
 /// Name a non-side-effect action for the rejection message.
-fn describe_action(action: &LifecycleAction) -> String {
+/// Which kind of action a `side_effect:` task was given in place of a side
+/// effect, with its verb, and the native wording of the same.
+fn describe_action(action: &LifecycleAction) -> (crate::composition::error::Fault<crate::composition::error::SequenceRule>, String) {
+    use crate::composition::error::{Fault, SequenceRule as R};
+    let kind = |rule: R, verb: &str| Fault::of(rule).subject(verb);
     match &action.kind {
         LifecycleActionKind::LifecycleControl(control) => {
-            format!("`{}` is a flow-control action", control.verb())
+            (kind(R::SideEffectControl, control.verb()), format!("`{}` is a flow-control action", control.verb()))
         }
         LifecycleActionKind::Communication(comm) => {
-            format!("`{}` is a communication action", comm.channel.verb())
+            (kind(R::SideEffectCommunication, comm.channel.verb()), format!("`{}` is a communication action", comm.channel.verb()))
         }
         LifecycleActionKind::Shell(_) => {
-            "`shell` is a shell action; use a `shell:` task instead".to_string()
+            (kind(R::SideEffectShell, "shell"), "`shell` is a shell action; use a `shell:` task instead".to_string())
         }
         LifecycleActionKind::ExpressionFunction(func) => {
-            format!("`{}` is a read-only expression function", func.function)
+            (kind(R::SideEffectFunction, &func.function), format!("`{}` is a read-only expression function", func.function))
         }
-        LifecycleActionKind::SideEffect(effect) => format!("`{}` is a side effect", effect.verb),
-        LifecycleActionKind::RuntimeSet(_) => "`set` is a side effect".to_string(),
-        LifecycleActionKind::Edit(_) => "`edit` opens an editor and is not a task side effect".to_string(),
+        LifecycleActionKind::SideEffect(effect) => (kind(R::SideEffectOther, &effect.verb), format!("`{}` is a side effect", effect.verb)),
+        LifecycleActionKind::RuntimeSet(_) => (kind(R::SideEffectOther, "set"), "`set` is a side effect".to_string()),
+        LifecycleActionKind::Edit(_) => (kind(R::SideEffectEdit, "edit"), "`edit` opens an editor and is not a task side effect".to_string()),
         // Claudine's parse profile rejects unknown verbs, so it never
         // produces an ignored action.
-        LifecycleActionKind::Ignored(ignored) => format!("`{}` is not a lifecycle verb", ignored.verb),
+        LifecycleActionKind::Ignored(ignored) => (kind(R::SideEffectOther, &ignored.verb), format!("`{}` is not a lifecycle verb", ignored.verb)),
     }
 }
 

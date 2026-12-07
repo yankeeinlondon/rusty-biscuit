@@ -1192,7 +1192,7 @@ failure:
 | Code | `detail.reason` | Other facts |
 | --- | --- | --- |
 | `data/invalid-type` | `not_a_container` | `contract`, the `as` text |
-| `data/invalid-type` | `contract_mismatch` | `file`, `contract`, `format`, `expected_type`, `actual_type`, and `data_location` at the offending value |
+| `data/invalid-type` | `contract_mismatch` | `file`, `contract`, `format`, `expected_type`, `actual_type`, `violation` (the rule that was broken, such as `wrong_type` or `constraint`), `constraint` for a broken constraint, and `data_location` at the offending value |
 | `data/ambiguous` | `mixed_rows`, `not_a_row`, `not_tabular`, `no_row_mode`, `headerless_object_rows`, `named_list_rows` | `contract`, and the arm or element that caused it (`object_arm`, `list_arm`, `element`, `arm`) |
 | `data/not-allowed` | `this_import` | `contract`, and `type_name`, the `Name` of `Name@this` |
 | `data/unsupported` | `unsupported_format` | `file`, and `extension` when the file has one |

@@ -14,6 +14,7 @@ $schema:
         session_id: string -> the provider session
         exit_code: number -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
+        taint: enum(error_result, error_frame) -> how the provider contradicted itself when it gave no message for the error
         limit: number -> the turn limit the session reached
         prompt: string -> the question the provider asked a person, quoted
         incomplete_count: number -> how many subagents had not finished
@@ -35,6 +36,14 @@ example:
 
 ::block when="err.detail.reason == 'session_tainted'"
 The session ended cleanly, but an error earlier in it means its result cannot be trusted. Review what it produced, then run again.
+::end-block
+
+::block when="err.detail.taint == 'error_result'"
+Its final result reports both success and an error, and gives no message for the error.
+::end-block
+
+::block when="err.detail.taint == 'error_frame'"
+It sent an error with no message, then reported that it finished.
 ::end-block
 
 ::block when="err.detail.reason == 'human_input_requested'"

@@ -11,6 +11,7 @@ task metadata (sequence[0])
   ┃ document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
   ┃ seq.yaml:2:5
+  ┃   sequence:
   ┃ ▶   - name: metadata
   ┃       ^
 

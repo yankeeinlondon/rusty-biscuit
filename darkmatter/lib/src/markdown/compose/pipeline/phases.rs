@@ -855,6 +855,16 @@ pub(crate) fn tolerated_failure_warning(
     if let Some(opener) = fallback.and_then(transclusion::InclusionSite::authored) {
         warning = warning.at_authored(None, opener);
     }
+    // The line the warning is placed at, from the text its site was located
+    // in: the failure's own record names where the failure arose, which is
+    // not this place.
+    let excerpt = match error {
+        MarkdownError::TocLinking(_) | MarkdownError::FileLinks(_) => {
+            authored.and_then(|opener| opener.excerpt(document.map(std::path::Path::to_path_buf)))
+        }
+        _ => site.or(fallback).and_then(|site| site.excerpt().cloned()),
+    };
+    warning = warning.with_excerpt(excerpt);
     warning.attribute_to(document.or(site.map(|site| site.file())).or(fallback.map(|site| site.file())));
     warning
 }

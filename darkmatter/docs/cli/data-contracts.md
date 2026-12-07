@@ -993,6 +993,12 @@ violating value, so a script can show every bad row at once. Each record has:
   key or tuple element the contract does not allow.
 - `detail.actual_type`: the kind of value found (`string`, `number`, `boolean`, `null`,
   `array`, `object`), or `missing` for a required value that is not there.
+- `detail.violation`: the rule the value broke, which decides the correction:
+  `wrong_type`, `malformed_text`, `number_not_admitted`, `constraint`,
+  `missing_required`, `unexpected_element`, `unexpected_property`,
+  `ambiguous_union`, `conflicting_declarations`, `no_option_accepts`,
+  `assertion_failed`, or `resource_limit`. For `constraint`,
+  `detail.constraint` holds the rule as the contract wrote it (`min(0)`).
 - `location` identifies the authored call on each record. Any enclosing frames appear in `trail`.
 
 Given `os.yaml` holding `- macOS` and `- Linux`, the call
@@ -1022,6 +1028,7 @@ Given `os.yaml` holding `- macOS` and `- Linux`, the call
       "format": "yaml",
       "expected_type": "number",
       "actual_type": "string",
+      "violation": "malformed_text",
       "expression": "load_data(\"os.yaml\", \"number[]\")",
       "via": "body",
       "certain": true,
@@ -1055,6 +1062,7 @@ Given `os.yaml` holding `- macOS` and `- Linux`, the call
       "format": "yaml",
       "expected_type": "number",
       "actual_type": "string",
+      "violation": "malformed_text",
       "expression": "load_data(\"os.yaml\", \"number[]\")",
       "via": "body",
       "certain": true,

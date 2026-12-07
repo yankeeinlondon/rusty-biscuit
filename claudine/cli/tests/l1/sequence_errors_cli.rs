@@ -218,7 +218,7 @@ fn an_authored_non_string_scalar_step_is_rejected() {
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(
-        stderr.contains("step 2 "),
+        stderr.contains("Step 2 is number."),
         "the error must locate the offending step; stderr:\n{stderr}"
     );
     assert!(
@@ -430,7 +430,7 @@ fn max_parallel_below_one_is_rejected() {
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(
-        stderr.contains("`max_parallel` must be an integer >= 1, got 0"),
+        stderr.contains("The group's `max_parallel` is `0`. Write it as a whole number of 1 or more."),
         "expected the cap-range rejection; stderr:\n{stderr}"
     );
 }
@@ -446,7 +446,7 @@ fn a_group_with_no_tasks_is_rejected() {
 
     let stderr = run_and_flatten(&workspace, &doc, &[]);
     assert!(
-        stderr.contains("`tasks` must declare at least one task"),
+        stderr.contains("The group declares no tasks. Give its `tasks:` at least one task."),
         "`min(1)` is the schema floor; stderr:\n{stderr}"
     );
 }
@@ -743,8 +743,8 @@ macro_rules! sequence_rename_error {
                 "---\nsequence: [alpha]\n---\nOriginal read: {{{{ {} }}}}.\n", $old));
             let stderr = run_and_flatten(&fixture, &path, &[]);
             assert!(stderr.contains("(lifecycle/removed)"), "{stderr}");
-            assert!(stderr.contains("has been removed from the lifecycle grammar"), "{stderr}");
-            assert!(stderr.contains(concat!("Instead: use `", $new, "`.")), "{stderr}");
+            assert!(stderr.contains("is a retired name"), "{stderr}");
+            assert!(stderr.contains(concat!("Read `", $new, "` instead.")), "{stderr}");
             assert!(!fixture.audio_spool().exists());
         }
     };
@@ -776,7 +776,7 @@ fn a_rename_error_precedes_dynamic_sequence_source_effects() {
     let fixture = CliProcessFixture::named("sequence-rename-before-source");
     let path = write(&fixture, "seq.md", "---\nsequence: '$(must-not-run)'\n---\n{{ outputs }}\n");
     let stderr = run_and_flatten(&fixture, &path, &[]);
-    assert!(stderr.contains("`outputs` has been removed from the lifecycle grammar") && stderr.contains("Instead: use `seq.outputs`."), "{stderr}");
+    assert!(stderr.contains("`outputs` is a retired name") && stderr.contains("Read `seq.outputs` instead."), "{stderr}");
     assert!(stderr.contains("not checked: tasks"), "the source command is never run; stderr:\n{stderr}");
     assert!(!stderr.contains("command not found"), "{stderr}");
 }

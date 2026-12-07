@@ -94,16 +94,16 @@ fn load_mapping(path: &Path, bytes: Vec<u8>) -> Result<(String, LoadedYaml), Ref
         refusal(path, Some(line_column(&text, at)), RegistrationReason::ManifestNotUtf8, "the manifest is not valid UTF-8".to_string())
     })?;
     let loaded = load_yaml_document(&text, path).map_err(|error| match error {
-        SchemaError::SchemaDocument { message, span, .. } => refusal(
+        SchemaError::SchemaDocument { message, span, parser_message, .. } => refusal(
             path,
             span.map(|span| line_column(&text, span.start)),
-            RegistrationReason::ManifestYamlSyntax { parser_message: message.clone() },
+            RegistrationReason::ManifestYamlSyntax { parser_message },
             format!("the manifest is not valid YAML: {message}"),
         ),
         other => refusal(
             path,
             None,
-            RegistrationReason::ManifestYamlSyntax { parser_message: other.to_string() },
+            RegistrationReason::ManifestYamlSyntax { parser_message: None },
             format!("the manifest is not valid YAML: {other}"),
         ),
     })?;

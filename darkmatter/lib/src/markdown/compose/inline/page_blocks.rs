@@ -43,8 +43,9 @@ pub(crate) fn run_stage(
         return Ok(());
     }
 
+    let origin = body.origin.as_ref().filter(|origin| origin.describes(markdown.content()));
     for region in &regions {
-        warn_unknown_options(region, report);
+        warn_unknown_options(region, report, &|span| crate::markdown::compose::site_scope::authored_opener(markdown, origin, span));
     }
 
     let lookup = state::ResolvingLookup::new(
@@ -105,20 +106,27 @@ pub(super) fn prove_excluded_body<'a>(
             || body.authored.as_ref().is_some_and(|authored| authored.blank_outside_regions(current, regions)));
 }
 
-/// Reports each unknown option of `region` and its nested blocks.
-pub(super) fn warn_unknown_options(region: &page_blocks::PageBlockRegion, report: &mut ComposeReport) {
+/// Reports each unknown option of `region` and its nested blocks, at the
+/// block's authored opener when `opener` proves it.
+pub(super) fn warn_unknown_options(
+    region: &page_blocks::PageBlockRegion,
+    report: &mut ComposeReport,
+    opener: crate::markdown::compose::site_scope::AuthoredOpener<'_>,
+) {
     for unknown in &region.options.unknown_options {
-        report.add_warning(
-            ComposeWarning::unknown_directive_option(
-                "page_blocks",
-                "block",
-                unknown,
-                format!("Unknown page block option: '{}'", unknown),
-            )
-            .at_line(region.start_line),
-        );
+        let warning = ComposeWarning::unknown_directive_option(
+            "page_blocks",
+            "block",
+            unknown,
+            format!("Unknown page block option: '{}'", unknown),
+        )
+        .at_line(region.start_line);
+        report.add_warning(match opener(&region.span) {
+            Some((context, span)) => warning.at_authored(Some(context.display), &span),
+            None => warning,
+        });
     }
     for child in &region.children {
-        warn_unknown_options(child, report);
+        warn_unknown_options(child, report, opener);
     }
 }

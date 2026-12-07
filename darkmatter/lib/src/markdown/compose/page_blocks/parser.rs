@@ -58,6 +58,8 @@ pub(crate) fn parse_page_blocks_in(
                 ctx: Box::new(ctx.clone()),
                 line,
                 message: format!("Unexpected content after ::end-block: '{content}'"),
+                failure: crate::markdown::compose::directive_failure::DirectiveFailure::of(
+                    crate::markdown::compose::directive_failure::DirectiveRule::UnexpectedText).option("::end-block").found(content),
                 note: None,
                 authored: None,
             }
@@ -66,6 +68,7 @@ pub(crate) fn parse_page_blocks_in(
             ctx: Box::new(ctx.clone()),
             line: other.line(),
             message: other.to_string(),
+            failure: other.failure(),
             note: other.note(),
             authored: None,
         },
@@ -189,6 +192,7 @@ fn parse_block_options(
                 ctx: Box::new(ctx.clone()),
                 line: e.line,
                 message: e.message,
+                failure: e.failure,
                 note: None,
                 authored: None,
             })?;
@@ -199,6 +203,7 @@ fn parse_block_options(
                 ctx: Box::new(ctx.clone()),
                 line: e.line,
                 message: e.message,
+                failure: e.failure,
                 note: None,
                 authored: None,
             })?;
@@ -209,6 +214,7 @@ fn parse_block_options(
                 ctx: Box::new(ctx.clone()),
                 line: e.line,
                 message: e.message,
+                failure: e.failure,
                 note: None,
                 authored: None,
             })?;

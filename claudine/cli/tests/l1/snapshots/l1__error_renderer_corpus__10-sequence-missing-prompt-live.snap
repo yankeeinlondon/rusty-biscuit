@@ -12,6 +12,8 @@ task build (sequence[1])
   ┃ document before a real run, or correct the reference.
   ┃
   ┃ seq.yaml:6:13
+  ┃       prompt: ./plan.md
+  ┃     - name: build
   ┃ ▶     prompt: ./missing-step.md
   ┃               ^
   ┃

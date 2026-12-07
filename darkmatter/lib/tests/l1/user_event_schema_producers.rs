@@ -60,7 +60,7 @@ fn compose_error(files: &[(&str, &str)]) -> darkmatter::markdown::MarkdownError 
 fn schema_definition_failures_send_a_token_and_their_operands() {
     let io = |kind| SchemaError::Io { path: "schemas/task.yaml".into(), source: std::io::Error::new(kind, "access denied") };
     let cases: Vec<(SchemaError, &str, &str)> = vec![
-        (SchemaError::Grammar { property: "count".into(), message: "unknown type `integr`".into(), span: 0..6, related: vec![] }, "schema/malformed", "grammar"),
+        (SchemaError::Grammar { property: "count".into(), message: "unknown constraint `mni`".into(), span: 0..6, related: vec![], fault: simplified_schema::GrammarRule::UnknownOption.option("mni").ty("number") }, "schema/malformed", "grammar"),
         (SchemaError::Convert { property: "count".into(), message: "integer on a string".into(), cause: None }, "schema/malformed", "convert"),
         (SchemaError::NoMatch { reference: "./missing.yaml".into(), bare_name: false, site: None }, "schema/missing-file", "no_match"),
         (io(std::io::ErrorKind::NotFound), "schema/missing-file", "io"),
@@ -78,11 +78,12 @@ fn schema_definition_failures_send_a_token_and_their_operands() {
         (SchemaError::RecursiveDefault { path: None, reference: "#/$defs/node".into() }, "schema/cycle", "recursive_default"),
         (SchemaError::NotASchemaDocument { path: "notes.yaml".into(), reason: simplified_schema::NotSchemaReason::NoSchemaProperty, site: None }, "schema/malformed", "not_a_schema_document"),
         (SchemaError::UnsupportedJsonDialect { path: "s.json".into(), declared: "draft-07".into(), site: None }, "schema/malformed", "unsupported_json_dialect"),
-        (SchemaError::InvalidJsonSchema { path: "s.json".into(), message: "\"x\" is not of type \"object\"".into() }, "schema/malformed", "invalid_json_schema"),
+        (SchemaError::InvalidJsonSchema { path: "s.json".into(), pointer: String::new(), message: "\"x\" is not of type \"object\"".into() }, "schema/malformed", "invalid_json_schema"),
         (SchemaError::BuildValidator { message: "invalid regex".into() }, "schema/malformed", "build_validator"),
         (SchemaError::FrontmatterShape { message: "a number".into() }, "schema/malformed", "frontmatter_shape"),
         (SchemaError::InvalidExample { reference: "./example.yaml".into(), message: "missing".into(), site: None }, "schema/malformed", "invalid_example"),
-        (SchemaError::TriggerMatch { message: "`match`: unknown key".into(), span: None }, "schema/malformed", "trigger_match"),
+        (SchemaError::TriggerMatch { message: "`match`: a schema-trigger envelope requires a `match:` key".into(), span: None,
+            field: Some("match".into()), rule: simplified_schema::TriggerMatchRule::MissingKey { key: "match" } }, "schema/malformed", "trigger_match"),
         (SchemaError::TriggerRenamed { field: "kind".into(), found: "trigger-schema".into(), replacement: "schema-trigger".into() }, "schema/malformed", "trigger_renamed"),
         (SchemaError::TriggerEnvelopeYaml { message: "did not find expected key".into(), line: Some(2), column: Some(3) }, "schema/malformed", "trigger_envelope_yaml"),
         (SchemaError::TriggerVacuousMatch, "schema/malformed", "trigger_vacuous_match"),
@@ -94,12 +95,79 @@ fn schema_definition_failures_send_a_token_and_their_operands() {
     }
 }
 
+/// Every trigger grammar refusal used to send `trigger_match` and a field,
+/// so a misspelled key and a value of the wrong kind read the same.
+#[test]
+fn trigger_refusals_send_the_rule_that_was_broken_and_its_operands() {
+    use serde_json::json;
+    let cases = [
+        ("kind: schema-trigger\nnam: prompt\nmatch:\n  prompt: string(required)\n", "unknown_keys",
+            json!({"keys": ["nam"], "allowed": ["kind", "name", "description", "match", "$schema", "types"]}), "Remove each unknown key"),
+        ("kind: schema-trigger\nname: 42\nmatch:\n  prompt: string(required)\n", "wrong_shape",
+            json!({"field": "name", "expected_type": "string", "actual_type": "number"}), "Rewrite the value as a string"),
+        ("kind: schema-trigger\nname: Bad_Name\nmatch:\n  prompt: string(required)\n", "invalid_name",
+            json!({"field": "name", "value": "Bad_Name"}), "Use lowercase letters"),
+        ("kind: schema-trigger\n", "missing_key", json!({"field": "match", "missing_key": "match"}), "Add it"),
+        ("kind: schema-trigger\nmatch:\n  min-match:\n    count: 3\n    of:\n      - prompt: string(required)\n", "count_out_of_range",
+            json!({"count": 3, "children": 1}), "Change the count"),
+        ("kind: schema-trigger\nmatch:\n  $path: '@docs/*.md'\n", "path_pattern",
+            json!({"value": "@docs/*.md", "failure": "magic_root"}), "Start it from a relative path"),
+        ("kind: schema-trigger\nmatch:\n  prompt: string(mni(1))\n", "type_expression",
+            json!({"field": "match.prompt", "grammar": "unknown_option", "option": "mni"}), "`mni` is not a constraint"),
+    ];
+    let mut messages = Vec::new();
+    for (source, rule, operands, remedy) in &cases {
+        let error = simplified_schema::triggers::parse_trigger_envelope_from_str(source).expect_err(source);
+        let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/malformed", "trigger_match");
+        let detail = occurrence.facts().detail();
+        assert_eq!(detail["rule"], *rule, "{detail:#}");
+        for (name, value) in operands.as_object().unwrap() { assert_eq!(&detail[name], value, "{rule}: {detail:#}"); }
+        assert!(event.message().replace('\\', "").contains(remedy), "{rule}: {}", event.message());
+        messages.push(event.message().to_string());
+    }
+    messages.dedup();
+    assert_eq!(messages.len(), cases.len(), "{messages:#?}");
+}
+
+/// The field is the parser's typed operand: the projector never reads it
+/// back out of the message's `` `field`: `` prefix.
+#[test]
+fn a_trigger_refusal_field_comes_from_typed_data_not_the_message_prefix() {
+    let rule = || simplified_schema::TriggerMatchRule::MissingKey { key: "match" };
+    let prefixed = SchemaError::TriggerMatch { message: "`match[1].group`: looks located".into(), span: None, rule: rule(), field: None };
+    let (occurrence, _) = proven("darkmatter.schema_error", &prefixed, "schema/malformed", "trigger_match");
+    assert!(occurrence.facts().detail().get("field").is_none(), "{:#}", occurrence.facts().detail());
+
+    let typed = SchemaError::TriggerMatch { message: "no prefix here".into(), span: None, rule: rule(), field: Some("match[1].group".into()) };
+    let (occurrence, _) = proven("darkmatter.schema_error", &typed, "schema/malformed", "trigger_match");
+    assert_eq!(occurrence.facts().detail()["field"], "match[1].group");
+}
+
+/// The control: a schema constraint already reached the event as typed
+/// operands, so two refusals of one property differ in their facts.
+#[test]
+fn a_frontmatter_value_below_its_minimum_sends_the_limit_and_the_property() {
+    let document = |count: &str| format!("---\n$schema:\n    count: number(min(3))\ncount: {count}\n---\n# Doc\n");
+    let error = compose_error(&[("doc.md", &document("1"))]);
+    let (occurrence, event) = proven("darkmatter.validation_detail", &error, "parameters/invalid-value", "constraint_violation");
+    let detail = occurrence.facts().detail();
+    assert_eq!((detail["property"].as_str(), detail["minimum"].as_u64()), (Some("/count"), Some(3)), "{detail:#}");
+    assert!(event.message().contains('3'), "{}", event.message());
+
+    let error = compose_error(&[("doc.md", &document("many"))]);
+    let (occurrence, _) = proven("darkmatter.validation_detail", &error, "parameters/invalid-type", "type_mismatch");
+    assert!(occurrence.facts().detail().get("minimum").is_none(), "{:#}", occurrence.facts().detail());
+}
+
 #[test]
 fn quoted_parser_and_os_words_are_named_quotations() {
-    let error = SchemaError::Grammar { property: "count".into(), message: "unknown type `integr`".into(), span: 0..6, related: vec![] };
+    let error = SchemaError::Grammar { property: "count".into(), message: "unknown constraint `mni`".into(), span: 0..6, related: vec![], fault: simplified_schema::GrammarRule::UnknownOption.option("mni").ty("number") };
     let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/malformed", "grammar");
-    assert_eq!(occurrence.facts().detail()["parser_message"], "unknown type `integr`");
-    assert!(event.message().contains("The SimplifiedSchema parser reported:") && event.message().contains("integr"), "{}", event.message());
+    let detail = occurrence.facts().detail();
+    assert_eq!((detail["grammar"].as_str(), detail["option"].as_str(), detail["type_name"].as_str()), (Some("unknown_option"), Some("mni"), Some("number")));
+    assert!(detail.get("parser_message").is_none(), "the type grammar's own sentence is not a quotation: {detail}");
+    assert!(event.message().contains("is not a constraint of") && event.message().contains("mni"), "{}", event.message());
+    crate::user_event_sentences::assert_no_inner_sentence(&error, &occurrence, &["unknown constraint `mni`"]);
     let error = SchemaError::Io { path: "schemas/task.yaml".into(), source: std::io::Error::new(std::io::ErrorKind::PermissionDenied, "access denied") };
     let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/not-readable", "io");
     assert_eq!(occurrence.facts().detail()["file"], "schemas/task.yaml");
@@ -118,6 +186,99 @@ fn authored_definition_failures_reach_the_schema_templates() {
         assert_eq!(occurrence.facts().detail()["reason"], reason);
         check_occurrence("darkmatter.schema_error", &occurrence).unwrap();
         rendered(&occurrence);
+    }
+}
+
+/// The first grammar failure of a document whose frontmatter `$schema`
+/// declares `count` as `definition`, through composition.
+fn grammar_failure(definition: &str) -> (darkmatter::markdown::MarkdownError, EventOccurrence, Arc<UserEvent>) {
+    let error = compose_error(&[("doc.md", &format!("---\n$schema:\n  count: {definition}\n---\nbody\n"))]);
+    let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/malformed", "grammar");
+    crate::user_event_sentences::assert_no_inner_sentence(&error, &occurrence, &[]);
+    assert!(occurrence.facts().detail().get("parser_message").is_none(), "{definition}: {}", occurrence.facts().detail());
+    (error, occurrence, event)
+}
+
+/// A type definition, the rule it breaks, the operands the rule sends, and
+/// words of the template's sentence.
+type GrammarCase = (&'static str, &'static str, &'static [(&'static str, &'static str)], &'static str);
+
+#[test]
+fn a_type_grammar_failure_sends_the_rule_and_its_operands() {
+    let text = |occurrence: &EventOccurrence, name: &str| occurrence.facts().detail()[name].as_str().map(str::to_string);
+    let cases: [GrammarCase; 9] = [
+        ("number(mni(1))", "unknown_option", &[("option", "mni")], "is not a constraint"),
+        ("number(min(1, 2))", "argument_count", &[("option", "min")], "takes 1 argument, and 2 are written"),
+        ("number(required(1))", "no_arguments", &[("option", "required")], "is a flag and takes no arguments"),
+        ("number(min(1)", "unclosed", &[("construct", "constraint_list")], "opened and never closed"),
+        ("string(allow-dashes)", "option_not_valid", &[("option", "allow-dashes"), ("other", "alphanumeric")], "it is an option of"),
+        ("\"(string | number)(required)\"", "not_allowed", &[("construct", "group"), ("inner", "constraint_list")], "It does not take a constraint list"),
+        ("\"tuple([string?, number])\"", "required_after_optional", &[("construct", "tuple")], "A required entry follows an optional one"),
+        ("enum", "missing_arguments", &[("option", "enum")], "needs at least one argument"),
+        ("number(non-null)", "removed", &[("option", "non-null")], "no longer part of the language"),
+    ];
+    let mut messages = std::collections::BTreeSet::new();
+    let mut facts = std::collections::BTreeSet::new();
+    for (definition, rule, operands, wording) in cases {
+        let (_, occurrence, event) = grammar_failure(definition);
+        assert_eq!(text(&occurrence, "grammar").as_deref(), Some(rule), "{definition}: {}", occurrence.facts().detail());
+        for (name, value) in operands {
+            assert_eq!(text(&occurrence, name).as_deref(), Some(*value), "{definition}: {}", occurrence.facts().detail());
+        }
+        let message = event.message().replace('\\', "");
+        assert!(message.contains(wording), "{definition}: {message}");
+        assert!(messages.insert(message), "{definition} repeats another failure's message");
+        let mut detail = occurrence.facts().detail().clone();
+        detail.as_object_mut().unwrap().remove("property");
+        assert!(facts.insert(detail.to_string()), "{definition} repeats another failure's facts");
+    }
+    let (_, occurrence, event) = grammar_failure("number(min(1); max(2) required)");
+    let detail = occurrence.facts().detail();
+    assert_eq!((detail["grammar"].as_str(), detail["found"].as_str()), (Some("unexpected"), Some("r")), "{detail}");
+    assert_eq!(detail["expected"], serde_json::json!([";", ")"]));
+    assert!(event.message().contains("The grammar takes one of these there:"), "{}", event.message());
+}
+
+#[test]
+fn a_yaml_shape_refusal_of_a_schema_sends_the_kind_written() {
+    let error = compose_error(&[("doc.md", "---\n$schema:\n  count: 4\n---\nbody\n")]);
+    let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/malformed", "grammar");
+    let detail = occurrence.facts().detail();
+    assert_eq!((detail["grammar"].as_str(), detail["construct"].as_str(), detail["actual_type"].as_str()),
+        (Some("wrong_shape"), Some("property_value"), Some("number")), "{detail}");
+    assert_eq!(detail["expected"], serde_json::json!(["string", "mapping", "null", "sequence"]));
+    assert!(event.message().contains("The YAML value there is a") && event.message().contains("a property's value"), "{}", event.message());
+    crate::user_event_sentences::assert_no_inner_sentence(&error, &occurrence, &[]);
+}
+
+/// Each callable-catalog rule sends its own token and the names involved,
+/// and the template words a remedy for that rule: no two share a message.
+#[test]
+fn a_callable_catalog_failure_sends_the_rule_it_breaks() {
+    use biscuit_file::FileResolutionContext;
+    use darkmatter::markdown::schemas::DarkmatterSchemas;
+    let control = "kind: mutation-schema\ncategories:\n    - State\ntypes:\n    put: |-\n        function(parameters(key: unknown | null); returns(boolean); category(State))\n";
+    let cases = [
+        (control.replace("category(State)", "narrows(key: string; true-implies); category(State)"), "mutation_narrows", None, "Narrowing describes what an expression guard proves"),
+        (control.replace("returns(boolean)", "returns(Missing@this)"), "undeclared_reference", Some("Missing"), "which this catalog does not declare"),
+        (control.replace("; category(State)", ""), "missing_category", None, "names a `category(...)`"),
+        (control.replace("category(State)", "category(Other)"), "undeclared_category", Some("Other"), "does not list"),
+    ];
+    let mut messages = std::collections::BTreeSet::new();
+    for (text, rule, other, wording) in &cases {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("m.yaml");
+        std::fs::write(&path, text).unwrap();
+        let schemas = DarkmatterSchemas::new(FileResolutionContext::new(directory.path()).with_repository_root(directory.path()));
+        let error = schemas.validate_yaml_document(text, &path).expect_err(rule);
+        let (occurrence, event) = proven("darkmatter.schema_error", &error, "schema/malformed", "callable_catalog");
+        let detail = occurrence.facts().detail();
+        assert_eq!((detail["catalog"].as_str(), detail["callable"].as_str(), detail["callable_other"].as_str()), (Some(*rule), Some("put"), *other), "{detail}");
+        let message = event.message().replace('\\', "");
+        assert!(message.contains(wording), "{rule}: {message}");
+        assert!(messages.insert(message), "{rule} repeats another rule's message");
+        let SchemaError::CallableCatalog { message: native, .. } = &error else { panic!("{error:?}") };
+        crate::user_event_sentences::assert_no_inner_sentence(&error, &occurrence, &[native]);
     }
 }
 
@@ -184,7 +345,7 @@ fn a_list_schema_cause_sends_the_schema_token_beneath_the_list_pointer() {
     let error = ExpressionError::List(Box::new(ListLoadError {
         error: ListError::new(ListErrorCode::InvalidDeclaration, "state is malformed")
             .with_reason(ListReason::Invalid).with_source("state.yaml").at("/$schema/count").with_key("$state")
-            .with_cause(SchemaError::Grammar { property: "count".into(), message: "number(min(".into(), span: 0..11, related: vec![] }),
+            .with_cause(SchemaError::Grammar { property: "count".into(), message: "number(min(".into(), span: 0..11, related: vec![], fault: simplified_schema::GrammarRule::Unclosed.at(simplified_schema::GrammarConstruct::ConstraintList).expects(&[")"]) }),
         text: None,
     }));
     let (occurrence, event) = proven("darkmatter.list_error", &error, "schema/malformed", "grammar");
@@ -366,4 +527,18 @@ fn an_unmet_list_requirement_quotes_only_the_validator() {
     assert_eq!((detail["position"].as_str(), detail["key"].as_str()), (Some("requirements"), Some("topic")), "{detail:#}");
     let quoted = detail["validator_message"].as_str().expect("the validator's words");
     assert!(event.message().contains("The validator reported:") && event.message().contains(quoted), "{}", event.message());
+}
+
+/// The pointer this crate writes before the meta-schema validator's words
+/// is a fact of its own, never part of the quotation.
+#[test]
+fn an_invalid_json_schema_quotes_only_the_validators_words() {
+    let error = SchemaError::invalid_json_schema(std::path::Path::new("s.json"), "/properties/x/type".into(), "\"strng\" is not valid");
+    let records = error_diagnostics(&error);
+    let occurrence = records.iter().find_map(|record| record.event.occurrence().cloned()).expect("classified");
+    let detail = occurrence.facts().detail();
+    assert_eq!(detail["schema_path"], "/properties/x/type", "{detail:#}");
+    assert_eq!(detail["validator_message"], "\"strng\" is not valid", "{detail:#}");
+    let message = occurrence.finished().message().replace('\\', "");
+    assert!(message.contains("is not a valid Draft 2020-12 JSON Schema at `/properties/x/type`."), "{message}");
 }

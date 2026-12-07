@@ -144,10 +144,11 @@ macro_rules! absent_targets {
             let text = format!("---\n$schema:\n  target: string\ntarget: {}\n---\nBefore\n\n::{} {{{{ target }}}}\n\nAfter\n", $value, $directive);
             let report = compose_json(&fixture, &text);
             let event = warning(&report, "transclude/missing");
+            assert_eq!(event["detail"]["reason"], "absent_target");
             assert_eq!(event["detail"]["directive"], $directive);
-            assert_eq!(event["detail"]["expression"], "target");
+            assert_eq!(event["detail"]["name"], "target");
             assert_eq!(event["detail"]["failure"], $failure);
-            assert_eq!(event["detail"]["consequence"], "skipped");
+            assert!(event["message"].as_str().is_some_and(|message| message.contains("skipped")), "{event:#}");
             assert!(!report["document"].as_str().unwrap().contains("::"));
             assert_eq!(report["document"].as_str().unwrap().split_whitespace().collect::<Vec<_>>(), ["Before", "After"]);
         }
@@ -155,10 +156,10 @@ macro_rules! absent_targets {
 }
 
 absent_targets! {
-    null_file_target: "file", "null", "null-target",
-    null_code_target: "code", "null", "null-target",
-    null_url_target: "url", "null", "null-target",
-    empty_file_target: "file", "\"\"", "empty-target",
+    null_file_target: "file", "null", "null_target",
+    null_code_target: "code", "null", "null_target",
+    null_url_target: "url", "null", "null_target",
+    empty_file_target: "file", "\"\"", "empty_target",
 }
 
 macro_rules! empty_listings {
@@ -171,8 +172,8 @@ macro_rules! empty_listings {
             let event = warning(&report, "transclude/missing");
             assert_eq!(event["detail"]["directive"], "file-links");
             assert_eq!(event["detail"]["reference"], $reference);
-            assert_eq!(event["detail"]["failure"], "no-matches");
-            assert_eq!(event["detail"]["consequence"], "skipped");
+            assert_eq!(event["detail"]["reason"], "no_matches");
+            assert!(event["message"].as_str().is_some_and(|message| message.contains("produced no links")), "{event:#}");
             assert_eq!(report["document"].as_str().unwrap().split_whitespace().collect::<Vec<_>>(), ["Before", "After"]);
         }
     )+};

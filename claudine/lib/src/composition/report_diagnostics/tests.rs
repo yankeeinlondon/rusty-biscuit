@@ -24,7 +24,7 @@ fn parse_failure() -> MarkdownError {
             rendered: "upper(name".to_string(),
             origin_key: None,
         }),
-        cause: Box::new(ExpressionError::Parse("Expected ')'".to_string())),
+        cause: Box::new(ExpressionError::Parse("Expected ')'".into())),
     }
 }
 

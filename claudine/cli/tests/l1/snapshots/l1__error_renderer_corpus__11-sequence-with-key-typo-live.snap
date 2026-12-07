@@ -14,8 +14,11 @@ expression: "normalize(&stderr, &fixture)"
 ┃ The value was expected from the document's frontmatter.
 ┃
 ┃ write.md:2:1
+┃   ---
 ┃ ▶ agent: goose
 ┃   ^
+┃   $schema:
+┃     topic: string(required)
 ┃
 ┃ property: topic
 

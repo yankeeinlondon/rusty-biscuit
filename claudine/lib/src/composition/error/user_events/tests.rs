@@ -1045,9 +1045,9 @@ mod expression_facts_proofs {
     }
 
     #[test]
-    fn a_malformed_when_condition_quotes_the_parser_under_its_token() {
+    fn a_malformed_when_condition_sends_the_syntax_rule_under_its_token() {
         let occurrence = proven(json!({"start": [{"when": "(", "then": [{"info": "a"}]}]}), "expression/malformed", "when_expression");
-        assert!(occurrence.facts().detail()["parser_message"].is_string());
+        assert_eq!(occurrence.facts().detail()["syntax"], "unexpected_end");
         assert!(occurrence.facts().detail()["property"].is_string());
     }
 
@@ -1068,14 +1068,16 @@ mod expression_facts_proofs {
     }
 
     #[test]
-    fn a_wrong_arity_action_quotes_the_rule_as_a_description() {
-        let error = CompositionError::LifecycleWrongArity {
+    fn a_wrong_arity_action_sends_its_rule_and_never_the_native_text() {
+        let error = CompositionError::LifecycleWrongArity { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::Arity),
             source_path: "prompt.md".into(), property: "start[0].retry".into(), verb: "retry".into(),
             message: "takes at most one argument".into(),
         };
         let occurrence = proven_error(&error, "expression/arguments/invalid-value", "wrong_arity");
         assert_eq!(occurrence.facts().detail()["action"], "retry");
-        assert_eq!(occurrence.facts().detail()["description"], "takes at most one argument");
+        assert_eq!(occurrence.facts().detail()["rule"], "arity");
+        assert!(!occurrence.facts().detail().to_string().contains("takes at most one argument"));
+        assert!(!occurrence.finished().message().contains("takes at most one argument"), "{}", occurrence.finished().message());
     }
 }
 
@@ -1107,7 +1109,7 @@ mod document_facts {
             inline_input: Some(InlinePromptInput::Frontmatter { position: None }),
             provided_overrides: vec!["draft".into()],
             cause: darkmatter::findings::EmptyBodyCause::ExcludedBlocks {
-                blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, authored_column: Some(1), condition: "draft".into() }],
+                blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, authored_column: Some(1), condition: "draft".into(), excerpt: None }],
             },
         };
         let occurrence = proven(&error, "body/empty", "excluded_blocks");

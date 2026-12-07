@@ -134,6 +134,24 @@ fn str_field<'a>(payload: &'a Value, key: &str) -> Option<&'a str> {
     payload.get(key).and_then(Value::as_str)
 }
 
+/// The `cause` of a taint whose provider gave no words for it: an error
+/// result on an envelope that also reports success. An event sends the
+/// token [`unstated_taint`] returns for it, never this text.
+pub(crate) const UNSTATED_ERROR_RESULT: &str = "result.is_error=true on success envelope";
+/// As [`UNSTATED_ERROR_RESULT`], for an error frame followed by a clean
+/// completion.
+pub(crate) const UNSTATED_ERROR_FRAME: &str = "stream error frame";
+
+/// The token for a taint `cause` that is one of Claudine's own placeholders,
+/// or `None` when the cause is the provider's text.
+pub(crate) fn unstated_taint(cause: &str) -> Option<&'static str> {
+    match cause {
+        UNSTATED_ERROR_RESULT => Some("error_result"),
+        UNSTATED_ERROR_FRAME => Some("error_frame"),
+        _ => None,
+    }
+}
+
 // ---------------------------------------------------------------------------
 // claude — stream-session_tainted-result-error
 // ---------------------------------------------------------------------------
@@ -193,7 +211,7 @@ impl BespokeDetector for ClaudeResultTaint {
                     .prior_error
                     .clone()
                     .or_else(|| str_field(payload, "result").map(str::to_string))
-                    .unwrap_or_else(|| "result.is_error=true on success envelope".to_string());
+                    .unwrap_or_else(|| UNSTATED_ERROR_RESULT.to_string());
                 Some(SignalEvent::SessionTainted { cause })
             }
             _ => None,
@@ -223,7 +241,7 @@ impl BespokeDetector for GooseErrorThenComplete {
             Some("error") => {
                 self.error_cause = Some(
                     str_field(payload, "error")
-                        .unwrap_or("stream error frame")
+                        .unwrap_or(UNSTATED_ERROR_FRAME)
                         .to_string(),
                 );
                 None

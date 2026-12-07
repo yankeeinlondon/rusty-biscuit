@@ -57,7 +57,7 @@ fn assert_cap(report: &Value, file: &str, line: u64, mode_error: bool) {
     let rows = errors(report);
     assert_eq!(rows.len(), 1 + usize::from(mode_error), "{report:#}");
     let cap = rows.iter().find(|row| row["detail"]["reason"] == "loop_invalid"
-            && row["detail"]["description"].as_str().unwrap().contains("max` must be"))
+            && row["detail"]["rule"].as_str().is_some_and(|rule| rule.starts_with("loop_max_")))
         .unwrap_or_else(|| panic!("{report:#}"));
     assert_eq!(cap["code"], "lifecycle/invalid-value", "{report:#}");
     assert_eq!(cap["location"]["file"].as_str().unwrap().rsplit(['/', '\\']).next(), Some(file), "{report:#}");
@@ -111,7 +111,7 @@ fn root_flow_cap() {
     let report = report("root-flow-cap", &fields, &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
-    assert!(rows[0]["message"].as_str().unwrap().contains("loop.max"), "{report:#}");
+    assert!(rows[0]["message"].as_str().unwrap().contains("`max`"), "{report:#}");
     assert!(rows[1]["message"].as_str().unwrap().contains("/mode"), "{report:#}");
     assert!(!rows[1]["message"].as_str().unwrap().contains("/max"), "{report:#}");
 }
@@ -191,7 +191,7 @@ fn repeated_referenced_owners_keep_one_cap_each() {
     for name in ["one", "two"] {
         let occurrence: Vec<_> = rows.iter().copied().filter(|row| row["trail"][0]["label"] == name).collect();
         assert_eq!(occurrence.len(), 2, "{report:#}");
-        assert!(occurrence.iter().any(|row| row["location"]["line"] == 8 && row["message"].as_str().unwrap().contains("loop.max")), "{report:#}");
+        assert!(occurrence.iter().any(|row| row["location"]["line"] == 8 && row["message"].as_str().unwrap().contains("`max`")), "{report:#}");
         assert!(occurrence.iter().any(|row| row["location"]["line"] == 4 && row["message"].as_str().unwrap().contains("/mode")), "{report:#}");
     }
 }
@@ -305,7 +305,7 @@ macro_rules! adjacent_loops {
 }
 
 adjacent_loops! {
-    wrong_guard: "{while: []}", 2, 1, "must be a string";
+    wrong_guard: "{while: []}", 2, 1, "A loop condition is an expression written as a string";
     wrong_action: "{while: 'true', action: 5}", 2, 1, "action";
     empty_actions: "{while: 'true', actions: []}", 0, 0, "";
     valid_policy_misplaced: "{while: 'true', on_rate_limit: abort}", 2, 1, "on_rate_limit";
@@ -320,7 +320,7 @@ fn the_authored_stronger_cap_union_keeps_its_own_bound() {
     let rows = errors(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
     assert!(rows.iter().any(|row| row["code"] == SCHEMA && row["message"].as_str().unwrap().contains("/loop/max")), "{report:#}");
-    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("must be greater than zero")), "{report:#}");
+    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("a loop runs at least one pass")), "{report:#}");
 }
 
 #[test]
@@ -331,7 +331,7 @@ fn the_authored_cap_union_keeps_its_distinct_string_constraint() {
     let rows = errors(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
     assert!(rows.iter().any(|row| row["code"] == SCHEMA && row["message"].as_str().unwrap().contains("/loop/max")), "{report:#}");
-    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("must be a positive integer")), "{report:#}");
+    assert!(rows.iter().any(|row| row["message"].as_str().unwrap().contains("a whole number of at least 1")), "{report:#}");
 }
 
 #[test]

@@ -5,3 +5,4 @@
 ┃ doc.md:5:1
 ┃ ▶ ::block when="name == 'World'"
 ┃   ^
+┃   Hello there.

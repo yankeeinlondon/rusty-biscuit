@@ -129,6 +129,7 @@ use crate::numeric::{
     NumberTextError, NumericAdmissionError, admit_number_spelling, format_number, json_number,
 };
 use crate::errors::{GrammarRelated, SchemaError};
+use super::fault::{GrammarConstruct as C, GrammarFault, GrammarRule as R};
 
 use super::alphanumeric::AlphanumericOption;
 use super::narrowing;
@@ -161,6 +162,7 @@ pub fn parse_type_expr(property: &str, input: &str) -> Result<PropertyAtom, Sche
             message: "expected one type, found a `|` union".into(),
             span: 0..input.len(),
             related: Vec::new(),
+            fault: R::UnionNotAllowed.at(C::TypeExpression),
         }),
     }
 }
@@ -208,7 +210,7 @@ pub fn parse_extends_operand(property: &str, input: &str) -> Result<CompositionO
         } else {
             ""
         };
-        return parser.err(
+        return parser.err(R::Unexpected.at(C::Extends),
             format!("unexpected text after the `$extends` operand{hint}"),
             rest..input.trim_end().len().max(rest + 1),
         );
@@ -291,6 +293,7 @@ impl<'a> Lexer<'a> {
         loop {
             let Some(b) = self.peek_byte() else {
                 return Err(GrammarBug {
+                    fault: R::Unclosed.at(C::QuotedString).expects(&[if quote == b'\'' { "'" } else { "\"" }]),
                     message: format!(
                         "unterminated {} string",
                         if quote == b'\'' {
@@ -311,6 +314,7 @@ impl<'a> Lexer<'a> {
                     }
                     None => {
                         return Err(GrammarBug {
+                            fault: R::InvalidValue.at(C::QuotedString).found("\\"),
                             message: "trailing backslash in quoted string".into(),
                             span: start..self.pos,
                         });
@@ -432,6 +436,7 @@ impl<'a> Lexer<'a> {
 /// into [`SchemaError::Grammar`] with the property name attached.
 #[derive(Debug)]
 struct GrammarBug {
+    fault: Box<GrammarFault>,
     message: String,
     span: Range<usize>,
 }
@@ -828,7 +833,7 @@ impl<'a> Parser<'a> {
 
     fn enter(&mut self, at: usize) -> Result<(), SchemaError> {
         if self.nesting >= MAX_TYPE_NESTING {
-            return self.err(
+            return self.err(R::NestingLimit.at(C::TypeExpression).limit(MAX_TYPE_NESTING),
                 format!("type expressions may not nest more than {MAX_TYPE_NESTING} levels deep"),
                 at..at + 1,
             );
@@ -851,21 +856,38 @@ impl<'a> Parser<'a> {
         self.starts_with("{{") && !self.starts_with("{{{") && !self.starts_with("{{!data:")
     }
 
-    fn err<T>(&self, message: impl Into<String>, span: Range<usize>) -> Result<T, SchemaError> {
-        self.err_related(message, span, Vec::new())
+    fn err<T>(
+        &self,
+        fault: impl Into<Box<GrammarFault>>,
+        message: impl Into<String>,
+        span: Range<usize>,
+    ) -> Result<T, SchemaError> {
+        self.err_related(fault, message, span, Vec::new())
     }
 
     fn err_related<T>(
         &self,
+        fault: impl Into<Box<GrammarFault>>,
         message: impl Into<String>,
         span: Range<usize>,
         related: Vec<GrammarRelated>,
     ) -> Result<T, SchemaError> {
+        let mut fault = fault.into();
+        // An unexpected token is the text at the failing span, or the
+        // character the cursor stopped on; at the end of the text there is
+        // none to name.
+        if fault.rule == R::Unexpected && fault.found.is_none() {
+            let written = self.src.get(span.clone()).filter(|text| !text.trim().is_empty());
+            fault.found = written
+                .map(|text| text.trim().to_string())
+                .or_else(|| self.src.get(span.start..).and_then(|rest| rest.chars().next()).map(String::from));
+        }
         Err(SchemaError::Grammar {
             property: self.property.to_string(),
             message: message.into(),
             span,
             related,
+            fault,
         })
     }
 
@@ -880,7 +902,7 @@ impl<'a> Parser<'a> {
             })
             .into_iter()
             .collect();
-        self.err_related(problem.message, problem.span, related)
+        self.err_related(problem.fault, problem.message, problem.span, related)
     }
 
     fn next_token(&mut self, mode: LexMode) -> Result<Token, SchemaError> {
@@ -950,13 +972,14 @@ impl<'a> Parser<'a> {
                         message: e.message,
                         span: e.span,
                         related: Vec::new(),
+                        fault: e.fault,
                     })?;
                     return Ok(Token {
                         tok: Tok::Quoted(s),
                         span,
                     });
                 } else {
-                    return self.err("unexpected quote", start..start + 1);
+                    return self.err(R::Unexpected.at(C::QuotedString), "unexpected quote", start..start + 1);
                 }
             }
             _ => {}
@@ -969,7 +992,7 @@ impl<'a> Parser<'a> {
                 }
                 let (word, span) = self.lex.read_word();
                 if word.is_empty() {
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::TypeExpression),
                         format!("unexpected character `{}`", b as char),
                         start..start + 1,
                     );
@@ -982,7 +1005,7 @@ impl<'a> Parser<'a> {
             LexMode::Outer | LexMode::ConstraintList => {
                 let (ident, span) = self.lex.read_ident();
                 if ident.is_empty() {
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::TypeExpression),
                         format!("unexpected character `{}`", b as char),
                         start..start + 1,
                     );
@@ -1030,12 +1053,12 @@ impl<'a> Parser<'a> {
     /// the last union read returned.
     fn union_err<T>(&self, problem: UnionInvariant) -> Result<T, SchemaError> {
         match problem {
-            UnionInvariant::SecondSuggestion(duplicate) => self.err_related(
+            UnionInvariant::SecondSuggestion(duplicate) => self.err_related(R::Duplicate.at(C::Suggest),
                 SECOND_SUGGESTION,
                 duplicate.span,
                 vec![GrammarRelated { message: FIRST_SUGGESTION.into(), span: duplicate.first_span, arm: None }],
             ),
-            UnionInvariant::DuplicateOverload { first, arm, message } => self.err_related(
+            UnionInvariant::DuplicateOverload { first, arm, message } => self.err_related(R::Duplicate.at(C::Overload),
                 message,
                 self.arm_spans[arm].clone(),
                 vec![GrammarRelated {
@@ -1065,7 +1088,7 @@ impl<'a> Parser<'a> {
                         .filter(|constraint| matches!(constraint, Constraint::Category(_)))
                         .count();
                     if categories > 1 {
-                        return self.err("a type may carry at most one `category`", start..self.lex.pos);
+                        return self.err(R::Duplicate.at(C::Category), "a type may carry at most one `category`", start..self.lex.pos);
                     }
                     arms.push(atom);
                     false
@@ -1119,12 +1142,12 @@ impl<'a> Parser<'a> {
         self.lex.pos += 1;
         let mut arms = self.parse_union_arms()?;
         self.lex.skip_ws();
-        self.expect_byte(b')', "expected `)` to close a grouped type")?;
+        self.expect_byte(b')', C::Group, "expected `)` to close a grouped type")?;
         self.leave();
         self.lex.skip_ws();
         match self.lex.peek_byte() {
             Some(b'(') => {
-                return self.err(
+                return self.err(R::NotAllowed.at(C::Group).inner(C::ConstraintList),
                     "a grouped type takes no constraint list; constrain each option, or the list after `[]`",
                     self.lex.pos..self.lex.pos + 1,
                 );
@@ -1144,7 +1167,7 @@ impl<'a> Parser<'a> {
         }
         let mut atom = arms.pop().expect("a group has an option");
         if atom.is_array || (matches!(atom.ty, TypeExpr::InlineObject(_)) && !atom.constraints.is_empty()) {
-            return self.err(
+            return self.err(R::NotAllowed.at(C::List).inner(C::List),
                 "a list of lists is not supported; group a union of options, as in `(string | number)[]`",
                 open..self.lex.pos,
             );
@@ -1173,12 +1196,12 @@ impl<'a> Parser<'a> {
     fn parse_tuple(&mut self, name_span: Range<usize>) -> Result<PropertyAtom, SchemaError> {
         self.lex.skip_ws();
         if self.lex.peek_byte() != Some(b'(') {
-            return self.err("`tuple` requires an element list, as in `tuple([string, number])`", name_span);
+            return self.err(R::Missing.at(C::Tuple).expects(&["element_list"]), "`tuple` requires an element list, as in `tuple([string, number])`", name_span);
         }
         self.enter(self.lex.pos)?;
         self.lex.pos += 1;
         self.lex.skip_ws();
-        self.expect_byte(b'[', "`tuple(...)` takes a bracketed element list, as in `tuple([string, number])`")?;
+        self.expect_byte(b'[', C::Tuple, "`tuple(...)` takes a bracketed element list, as in `tuple([string, number])`")?;
         let mut tuple = TupleType::default();
         loop {
             self.lex.skip_ws();
@@ -1188,38 +1211,38 @@ impl<'a> Parser<'a> {
             }
             let element_start = self.lex.pos;
             if tuple.spread.is_some() {
-                let message = if self.starts_with("...") {
-                    "a tuple may contain only one spread"
+                let (rule, message) = if self.starts_with("...") {
+                    (R::Duplicate, "a tuple may contain only one spread")
                 } else {
-                    "a spread must be the last tuple element"
+                    (R::NotLast, "a spread must be the last tuple element")
                 };
-                return self.err(message, element_start..element_start + 1);
+                return self.err(rule.at(C::TupleSpread), message, element_start..element_start + 1);
             }
             if self.starts_with("...") {
                 self.lex.pos += 3;
                 let mut arms = self.at_slot_position(SlotPosition::TupleSpread, Self::parse_union_arms)?;
                 if arms.len() != 1 {
-                    return self.err(
+                    return self.err(R::UnionNotAllowed.at(C::TupleSpread),
                         "a spread names one array type; group a union first, as in `...(string | number)[]`",
                         element_start..self.lex.pos,
                     );
                 }
                 let atom = arms.pop().expect("one arm");
                 if !atom.is_array {
-                    return self.err(
+                    return self.err(R::Missing.at(C::TupleSpread).expects(&["list_type"]),
                         "a spread must be an array type, as in `...number[]`",
                         element_start..self.lex.pos,
                     );
                 }
                 if !atom.array_constraints.is_empty() {
-                    return self.err(
+                    return self.err(R::NotAllowed.at(C::TupleSpread).inner(C::ConstraintList),
                         "a spread takes no list constraints; constrain its items, as in `...number(min(0))[]`",
                         element_start..self.lex.pos,
                     );
                 }
                 self.lex.skip_ws();
                 if self.lex.peek_byte() == Some(b'?') {
-                    return self.err(
+                    return self.err(R::OptionalNotAllowed.at(C::TupleSpread),
                         "`?` cannot follow a spread: a spread already matches zero or more values",
                         self.lex.pos..self.lex.pos + 1,
                     );
@@ -1232,7 +1255,7 @@ impl<'a> Parser<'a> {
                 let optional = self.lex.peek_byte() == Some(b'?');
                 if optional {
                     if arms.len() > 1 && !self.single_group {
-                        return self.err(
+                        return self.err(R::UnionNotAllowed.at(C::Tuple),
                             "group a union before `?`, as in `(string | number)?`",
                             self.lex.pos..self.lex.pos + 1,
                         );
@@ -1240,13 +1263,13 @@ impl<'a> Parser<'a> {
                     self.lex.pos += 1;
                     self.lex.skip_ws();
                     if self.lex.peek_byte() == Some(b'|') {
-                        return self.err(
+                        return self.err(R::UnionNotAllowed.at(C::Tuple),
                             "group a union before `?`, as in `(string | number)?`",
                             self.lex.pos..self.lex.pos + 1,
                         );
                     }
                 } else if tuple.elements.last().is_some_and(|element| element.optional) {
-                    return self.err(
+                    return self.err(R::RequiredAfterOptional.at(C::Tuple),
                         "a required tuple element cannot follow an optional one",
                         element_start..self.lex.pos,
                     );
@@ -1261,7 +1284,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 _ => {
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::Tuple).expects(&[",", "]"]),
                         "expected `,` or `]` in a tuple element list",
                         self.lex.pos..self.lex.pos + 1,
                     );
@@ -1286,14 +1309,14 @@ impl<'a> Parser<'a> {
                         | Constraint::Operands(_)
                 )
             }) {
-                return self.err(
+                return self.err(R::OptionNotValid.option(invalid.keyword()).ty("tuple"),
                     format!("constraint `{}` is not valid on `tuple`", invalid.keyword()),
                     name_span,
                 );
             }
         }
         self.lex.skip_ws();
-        self.expect_byte(b')', "expected `;` or `)` after a tuple element list")?;
+        self.expect_byte(b')', C::Tuple, "expected `;` or `)` after a tuple element list")?;
         self.leave();
         self.lex.skip_ws();
         let mut is_array = false;
@@ -1323,7 +1346,7 @@ impl<'a> Parser<'a> {
         let named = !name.is_empty() && self.lex.peek_byte() == Some(b':');
         self.lex.pos = start;
         if named {
-            return self.err("tuple elements cannot be named; a tuple is positional", span);
+            return self.err(R::NotAllowed.at(C::Tuple).inner(C::Name), "tuple elements cannot be named; a tuple is positional", span);
         }
         Ok(())
     }
@@ -1332,7 +1355,7 @@ impl<'a> Parser<'a> {
     fn parse_function(&mut self, name_span: Range<usize>) -> Result<PropertyAtom, SchemaError> {
         self.lex.skip_ws();
         if self.lex.peek_byte() != Some(b'(') {
-            return self.err(
+            return self.err(R::Missing.at(C::Function).expects(&["signature"]),
                 "`function` requires a signature, as in `function(parameters(void); returns(string))`",
                 name_span,
             );
@@ -1354,7 +1377,7 @@ impl<'a> Parser<'a> {
             }
             let (keyword, keyword_span) = self.lex.read_ident();
             if keyword.is_empty() {
-                return self.err("expected a function constraint", self.lex.pos..self.lex.pos + 1);
+                return self.err(R::Missing.at(C::Function).expects(&["constraint"]), "expected a function constraint", self.lex.pos..self.lex.pos + 1);
             }
             self.lex.skip_ws();
             let has_args = self.lex.peek_byte() == Some(b'(');
@@ -1381,7 +1404,7 @@ impl<'a> Parser<'a> {
                     })
                     .into_iter()
                     .collect();
-                return self.err_related(
+                return self.err_related(R::Duplicate.at(C::Function).opt(keyword.to_string()),
                     format!("duplicate `{keyword}` constraint on `function`"),
                     keyword_span,
                     related,
@@ -1395,13 +1418,13 @@ impl<'a> Parser<'a> {
                         self.at_slot_position(SlotPosition::FunctionParameter, |parser| parser.parse_parameters(keyword_span))?,
                     );
                     self.lex.skip_ws();
-                    self.expect_byte(b')', "expected `)` to close `parameters`")?;
+                    self.expect_byte(b')', C::Parameters, "expected `)` to close `parameters`")?;
                 }
                 ("returns", true) => {
                     self.lex.pos += 1;
                     let arms = self.at_slot_position(SlotPosition::FunctionReturn, Self::parse_union_arms)?;
                     self.lex.skip_ws();
-                    self.expect_byte(b')', "expected `)` after the return type")?;
+                    self.expect_byte(b')', C::Returns, "expected `)` after the return type")?;
                     returns = Some(arms_to_def(arms));
                 }
                 ("category", true) => {
@@ -1417,12 +1440,12 @@ impl<'a> Parser<'a> {
                     ExampleForm::Inline(example) => examples.push(example),
                     ExampleForm::Files(files) => constraints.push(Constraint::Example(files)),
                 },
-                ("fallible", true) => return self.err("`fallible` does not take arguments", keyword_span),
+                ("fallible", true) => return self.err(R::NoArguments.option("fallible"), "`fallible` does not take arguments", keyword_span),
                 ("parameters" | "returns" | "category" | "narrows" | "example", false) => {
-                    return self.err(format!("`{keyword}` requires arguments"), keyword_span);
+                    return self.err(R::MissingArguments.option(keyword.to_string()), format!("`{keyword}` requires arguments"), keyword_span);
                 }
                 (other, _) => {
-                    return self.err(
+                    return self.err(R::UnknownOption.option(other.to_string()).ty("function"),
                         format!(
                             "unknown constraint `{other}` on `function`; a function takes `parameters`, \
                              `returns`, `narrows`, `category`, `fallible`, and `example`"
@@ -1439,7 +1462,7 @@ impl<'a> Parser<'a> {
                     break;
                 }
                 _ => {
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::Function).expects(&[";", ")"]),
                         "expected `;` or `)` between function constraints",
                         self.lex.pos..self.lex.pos + 1,
                     );
@@ -1448,13 +1471,13 @@ impl<'a> Parser<'a> {
         }
         self.leave();
         let Some(parameters) = parameters else {
-            return self.err(
+            return self.err(R::Missing.at(C::Function).expects(&["parameters"]),
                 "a `function` requires `parameters(...)`; write `parameters(void)` for none",
                 name_span,
             );
         };
         let Some(returns) = returns else {
-            return self.err("a `function` requires `returns(...)`", name_span);
+            return self.err(R::Missing.at(C::Function).expects(&["returns"]), "a `function` requires `returns(...)`", name_span);
         };
         self.lex.skip_ws();
         let mut is_array = false;
@@ -1470,8 +1493,8 @@ impl<'a> Parser<'a> {
             examples,
             narrows,
         };
-        if let Some((message, span)) = narrowing::clause_problem(&function) {
-            return self.err(message, span);
+        if let Some((fault, message, span)) = narrowing::clause_problem(&function) {
+            return self.err(fault, message, span);
         }
         Ok(PropertyAtom {
             ty: TypeExpr::Function(Box::new(function)),
@@ -1490,7 +1513,7 @@ impl<'a> Parser<'a> {
         self.lex.skip_ws();
         let (parameter, parameter_span) = self.lex.read_ident();
         if parameter.is_empty() {
-            return self.err("`narrows` requires a parameter name", self.lex.pos..self.lex.pos + 1);
+            return self.err(R::Missing.at(C::Narrows).expects(&["parameter_name"]), "`narrows` requires a parameter name", self.lex.pos..self.lex.pos + 1);
         }
         self.lex.skip_ws();
         let mut target = None;
@@ -1502,17 +1525,17 @@ impl<'a> Parser<'a> {
             let mut arms = self.parse_union_arms()?;
             target_span = start..self.lex.pos;
             if arms.len() != 1 {
-                return self.err("a narrowing target must be a single type, not a union", target_span);
+                return self.err(R::UnionNotAllowed.at(C::Narrows), "a narrowing target must be a single type, not a union", target_span);
             }
             let atom = arms.pop().expect("one arm");
-            if let Some(problem) = narrows_target_problem(&atom) {
-                return self.err(problem, target_span);
+            if let Some((fault, problem)) = narrows_target_problem(&atom) {
+                return self.err(fault, problem, target_span);
             }
             target = Some(atom);
             self.lex.skip_ws();
         }
         if self.lex.peek_byte() != Some(b';') {
-            return self.err(
+            return self.err(R::Unexpected.at(C::Narrows).expects(&[";"]),
                 "expected `;` and an implication after the `narrows` parameter, as in `narrows(x: string; true-iff)`",
                 self.lex.pos..self.lex.pos + 1,
             );
@@ -1522,7 +1545,7 @@ impl<'a> Parser<'a> {
         let (word, kind_span) = self.lex.read_ident();
         let Some(kind) = NarrowsKind::from_keyword(&word) else {
             let span = if word.is_empty() { self.lex.pos..self.lex.pos + 1 } else { kind_span };
-            return self.err(
+            return self.err(R::InvalidArgument.option("narrows").expects(&["true-implies", "true-iff", "false-implies"]).found(word.to_string()),
                 format!(
                     "`narrows` requires an implication of `true-implies`, `true-iff`, or `false-implies`, found `{word}`"
                 ),
@@ -1531,7 +1554,7 @@ impl<'a> Parser<'a> {
         };
         self.lex.skip_ws();
         if self.lex.peek_byte() != Some(b')') {
-            return self.err(
+            return self.err(R::Unexpected.at(C::Narrows).expects(&[")"]),
                 "expected `)` after the `narrows` implication; it takes one parameter, an optional type, and one implication",
                 self.lex.pos..self.lex.pos + 1,
             );
@@ -1552,7 +1575,7 @@ impl<'a> Parser<'a> {
     fn parse_parameters(&mut self, keyword_span: Range<usize>) -> Result<FunctionParameters, SchemaError> {
         self.lex.skip_ws();
         if self.lex.peek_byte() == Some(b')') {
-            return self.err(
+            return self.err(R::MissingArguments.option("parameters"),
                 "`parameters()` is not valid; write `parameters(void)` for a function without parameters",
                 keyword_span.start..self.lex.pos + 1,
             );
@@ -1564,7 +1587,7 @@ impl<'a> Parser<'a> {
             match self.lex.peek_byte() {
                 Some(b')') => return Ok(FunctionParameters::Void),
                 Some(b':' | b'?') => {}
-                _ => return self.err("`void` cannot be mixed with other parameters", word_span),
+                _ => return self.err(R::Conflict.option("void").at(C::Parameters), "`void` cannot be mixed with other parameters", word_span),
             }
         }
         self.lex.pos = start;
@@ -1582,16 +1605,16 @@ impl<'a> Parser<'a> {
             }
             let (name, name_span) = self.lex.read_ident();
             if name.is_empty() {
-                return self.err("expected a parameter name", self.lex.pos..self.lex.pos + 1);
+                return self.err(R::Missing.at(C::Parameters).expects(&["parameter_name"]), "expected a parameter name", self.lex.pos..self.lex.pos + 1);
             }
             self.lex.skip_ws();
             if name == "void" && !matches!(self.lex.peek_byte(), Some(b':' | b'?')) {
-                return self.err("`void` cannot be mixed with other parameters", name_span);
+                return self.err(R::Conflict.option("void").at(C::Parameters), "`void` cannot be mixed with other parameters", name_span);
             }
             let optional = self.lex.peek_byte() == Some(b'?');
             if optional {
                 if rest {
-                    return self.err(
+                    return self.err(R::OptionalNotAllowed.at(C::RestParameter),
                         "a rest parameter cannot be optional (`?`): it already accepts zero arguments",
                         self.lex.pos..self.lex.pos + 1,
                     );
@@ -1599,21 +1622,21 @@ impl<'a> Parser<'a> {
                 self.lex.pos += 1;
                 self.lex.skip_ws();
             }
-            self.expect_byte(b':', "expected `:` after a parameter name")?;
+            self.expect_byte(b':', C::Parameters, "expected `:` after a parameter name")?;
             let def = arms_to_def(self.parse_union_arms()?);
             if parameters.iter().any(|parameter| parameter.name == name) {
-                return self.err(format!("duplicate parameter name `{name}`"), name_span);
+                return self.err(R::Duplicate.at(C::Parameters).name(name.to_string()), format!("duplicate parameter name `{name}`"), name_span);
             }
             if parameters.last().is_some_and(|parameter| parameter.rest) {
-                let message = if rest {
-                    "a function may have only one rest parameter"
+                let (rule, message) = if rest {
+                    (R::Duplicate, "a function may have only one rest parameter")
                 } else {
-                    "a rest parameter must be the last parameter"
+                    (R::NotLast, "a rest parameter must be the last parameter")
                 };
-                return self.err(message, parameter_start..self.lex.pos);
+                return self.err(rule.at(C::RestParameter), message, parameter_start..self.lex.pos);
             }
             if !optional && !rest && parameters.iter().any(|parameter| parameter.optional) {
-                return self.err(
+                return self.err(R::RequiredAfterOptional.at(C::Parameters),
                     "a required parameter cannot follow an optional one",
                     parameter_start..self.lex.pos,
                 );
@@ -1624,7 +1647,7 @@ impl<'a> Parser<'a> {
                 Some(b',') => self.lex.pos += 1,
                 Some(b')') => break,
                 _ => {
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::Parameters).expects(&[",", ")"]),
                         "expected `,` or `)` between parameters",
                         self.lex.pos..self.lex.pos + 1,
                     );
@@ -1638,17 +1661,17 @@ impl<'a> Parser<'a> {
     fn read_category_name(&mut self, keyword_span: Range<usize>) -> Result<String, SchemaError> {
         let open = self.lex.pos;
         let Some(close) = (open + 1..self.src.len()).find(|&index| self.lex.bytes[index] == b')') else {
-            return self.err(
+            return self.err(R::Unclosed.at(C::Category).expects(&[")"]),
                 "unterminated `category(...)` (missing `)`)",
                 keyword_span.start..self.src.len(),
             );
         };
         let name = self.src[open + 1..close].trim();
         if name.is_empty() {
-            return self.err("`category` requires a name", keyword_span.start..close + 1);
+            return self.err(R::MissingArguments.option("category"), "`category` requires a name", keyword_span.start..close + 1);
         }
         if name.contains('(') {
-            return self.err("a category name cannot contain `(`", open + 1..close);
+            return self.err(R::InvalidValue.at(C::Category).found("("), "a category name cannot contain `(`", open + 1..close);
         }
         self.lex.pos = close + 1;
         Ok(name.to_string())
@@ -1658,14 +1681,14 @@ impl<'a> Parser<'a> {
     fn read_operands_name(&mut self, keyword_span: Range<usize>) -> Result<String, SchemaError> {
         let open = self.lex.pos;
         let Some(close) = (open + 1..self.src.len()).find(|&index| self.lex.bytes[index] == b')') else {
-            return self.err(
+            return self.err(R::Unclosed.at(C::Operands).expects(&[")"]),
                 "unterminated `operands(...)` (missing `)`)",
                 keyword_span.start..self.src.len(),
             );
         };
         let name = self.src[open + 1..close].trim();
         if super::types::operands_verb(name).is_none() {
-            return self.err(
+            return self.err(R::InvalidArgument.option("operands").expects(&["verb_type_name"]).found(name.to_string()),
                 "`operands` takes a generated verb type name, `<verb>-short` or `<verb>-long`",
                 keyword_span.start..close + 1,
             );
@@ -1685,7 +1708,7 @@ impl<'a> Parser<'a> {
         let open = self.lex.pos;
         let bytes = self.lex.bytes;
         let Some(close) = argument_list_end(bytes, open) else {
-            return self.err(
+            return self.err(R::Unclosed.at(C::Example).expects(&[")"]),
                 "unterminated `example(...)` (missing `)`)",
                 keyword_span.start..self.src.len(),
             );
@@ -1695,12 +1718,12 @@ impl<'a> Parser<'a> {
             let args = self.parse_arglist()?;
             self.expect(Tok::RParen)?;
             if args.is_empty() {
-                return self.err("`example` requires at least one file reference", keyword_span);
+                return self.err(R::MissingArguments.option("example"), "`example` requires at least one file reference", keyword_span);
             }
             return Ok(ExampleForm::Files(args.into_iter().map(|arg| arg.lex).collect()));
         };
         if !inline_allowed {
-            return self.err(
+            return self.err(R::NotAllowed.at(C::TypeExpression).inner(C::InlineExample),
                 "an inline `example(call => result)` is valid only on a `function` type; \
                  other types take example files, as in `example(./example.yaml)`",
                 keyword_span.start..close + 1,
@@ -1722,7 +1745,7 @@ impl<'a> Parser<'a> {
                         (after.start..semicolon, Some(reason.to_string()))
                     }
                     _ => {
-                        return self.err(
+                        return self.err(R::Unexpected.at(C::InlineExample).expects(&["display-only"]),
                             "expected `display-only: REASON` after `;` in an inline example",
                             tail,
                         );
@@ -1735,13 +1758,13 @@ impl<'a> Parser<'a> {
         match parse_spanned(call) {
             Ok(expression) if matches!(expression.kind, SpannedExprKind::FunctionCall { .. } | SpannedExprKind::CallbackCall { .. }) => {}
             Ok(_) => {
-                return self.err(
+                return self.err(R::InvalidArgument.option("example").at(C::InlineExample).expects(&["function_call"]).found(call.to_string()),
                     "an example call must be a function call, as in `min(3, 5)`",
                     call_span,
                 );
             }
             Err(error) => {
-                return self.err(
+                return self.err(R::InvalidExpression.at(C::InlineExample).found(call.to_string()),
                     format!("example call `{call}` is not a valid expression: {error}"),
                     call_span,
                 );
@@ -1757,7 +1780,7 @@ impl<'a> Parser<'a> {
             match value {
                 Ok(value) => ExampleOutcome::Value(value),
                 Err(reason) => {
-                    return self.err(
+                    return self.err(R::InvalidArgument.option("example").at(C::InlineExample).expects(&["literal", "error"]).found(result.to_string()),
                         format!(
                             "an example result must be a literal (`3`, `\"3\"`, `[1, 2]`, \
                              `{{a: 1}}`, `null`, `true`) or `error`: {reason}"
@@ -1795,7 +1818,7 @@ impl<'a> Parser<'a> {
         self.lex.skip_ws();
         if self.lex.peek_byte() == Some(b'[') {
             if !value_constraints.is_empty() {
-                return self.err(
+                return self.err(R::Unexpected.at(C::InlineObject).expects(&["[]"]),
                     "inline object array constraints must follow `[]`",
                     self.lex.pos..self.lex.pos + 1,
                 );
@@ -1818,7 +1841,7 @@ impl<'a> Parser<'a> {
         self.lex.skip_ws();
         let after = self.lex.pos;
         if self.lex.peek_byte() == Some(b'?') {
-            return self.err(
+            return self.err(R::OptionalNotAllowed.at(C::PropertyValue),
                 "`?` marks an optional tuple element or function parameter; a property is \
                  optional unless it is `required`",
                 after..after + 1,
@@ -1830,12 +1853,12 @@ impl<'a> Parser<'a> {
             Tok::Arrow => {
                 let rest = self.src[self.lex.pos..].trim().to_string();
                 if rest.is_empty() {
-                    return self.err("`->` must be followed by a description", next.span);
+                    return self.err(R::Missing.at(C::Description).expects(&["text"]), "`->` must be followed by a description", next.span);
                 }
                 self.lex.pos = self.src.len();
                 Ok(Some(rest))
             }
-            other => self.err(
+            other => self.err(R::Unexpected.at(C::TypeExpression).expects(&["end", "->"]),
                 format!("expected end of expression or `->`, found `{:?}`", other),
                 after..next.span.end,
             ),
@@ -1849,7 +1872,7 @@ impl<'a> Parser<'a> {
     /// [`MAX_INLINE_OBJECT_DEPTH`] (Decision #11).
     fn parse_inline_object_body(&mut self, depth: usize) -> Result<SchemaShape, SchemaError> {
         if depth >= MAX_INLINE_OBJECT_DEPTH {
-            return self.err(
+            return self.err(R::NestingLimit.at(C::InlineObject).limit(MAX_INLINE_OBJECT_DEPTH),
                 format!(
                     "inline objects may not nest more than {MAX_INLINE_OBJECT_DEPTH} levels deep",
                 ),
@@ -1857,7 +1880,7 @@ impl<'a> Parser<'a> {
             );
         }
         // Consume opening `{`.
-        self.expect_byte(b'{', "expected `{` to start an inline object")?;
+        self.expect_byte(b'{', C::InlineObject, "expected `{` to start an inline object")?;
         let mut properties = indexmap::IndexMap::new();
         // Pattern (dictionary) keys are collected separately so literal keys
         // retain precedence during conversion (Feature C).
@@ -1888,7 +1911,7 @@ impl<'a> Parser<'a> {
             } else if self.lex.peek_byte() == Some(b'<') {
                 let (key, _key_span) = self.read_inline_pattern_key()?;
                 self.lex.skip_ws();
-                self.expect_byte(b':', "expected `:` after inline object pattern key")?;
+                self.expect_byte(b':', C::InlineObject, "expected `:` after inline object pattern key")?;
                 self.lex.skip_ws();
                 let def = self.parse_inline_object_property_value(depth)?;
                 pattern_keys.push(PatternKeyDef { key, def });
@@ -1896,19 +1919,19 @@ impl<'a> Parser<'a> {
                 if self.opens_slot() {
                     let start = self.lex.pos;
                     let end = slot_end(self.lex.bytes, start).unwrap_or(start + 2);
-                    return self.err(SlotPosition::PropertyKey.refusal().expect("refused"), start..end);
+                    return self.err(SlotPosition::PropertyKey.fault(), SlotPosition::PropertyKey.refusal().expect("refused"), start..end);
                 }
                 let (name, name_span) = self.read_inline_object_ident()?;
                 if name.is_empty() {
-                    return self.err("expected an inline object property name", name_span);
+                    return self.err(R::Missing.at(C::InlineObject).expects(&["property_name"]), "expected an inline object property name", name_span);
                 }
                 self.lex.skip_ws();
-                self.expect_byte(b':', "expected `:` after inline object property name")?;
+                self.expect_byte(b':', C::InlineObject, "expected `:` after inline object property name")?;
                 self.lex.skip_ws();
                 // Read the property's type expression string (recursively).
                 let def = self.parse_inline_object_property_value(depth)?;
                 if properties.insert(name.clone(), def).is_some() {
-                    return self.err(
+                    return self.err(R::Duplicate.at(C::InlineObject).name(name.to_string()),
                         format!("duplicate property `{name}` in inline object"),
                         name_span,
                     );
@@ -1931,7 +1954,7 @@ impl<'a> Parser<'a> {
                 }
                 Some(other) => {
                     let span = self.lex.pos..self.lex.pos + 1;
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::InlineObject).expects(&[",", "}"]),
                         format!(
                             "expected `,` or `}}` between inline object properties, found `{}`",
                             other as char
@@ -1941,7 +1964,7 @@ impl<'a> Parser<'a> {
                 }
                 None => {
                     let span = self.lex.pos..self.lex.pos;
-                    return self.err(
+                    return self.err(R::Unclosed.at(C::InlineObject).expects(&["}"]),
                         "unterminated inline object (missing `}`)",
                         span,
                     );
@@ -1967,7 +1990,7 @@ impl<'a> Parser<'a> {
         };
         if self.opens_slot() {
             let end = slot_end(self.lex.bytes, start).unwrap_or(start + 2);
-            return self.err(
+            return self.err(R::SlotPosition.at(C::Slot).position("composition_operand"),
                 format!("{what} names an object type; a `{{{{ … }}}}` template cannot be composed"),
                 start..end,
             );
@@ -1975,24 +1998,24 @@ impl<'a> Parser<'a> {
         let (name, name_span) = self.lex.read_ident();
         if name.is_empty() {
             let end = self.src[start..].chars().next().map_or(start, |c| start + c.len_utf8());
-            return self.err(format!("expected a named object type after {what}"), start..end);
+            return self.err(R::Missing.at(C::Composition).expects(&["type_name"]), format!("expected a named object type after {what}"), start..end);
         }
         let after_name = self.lex.pos;
         self.lex.skip_ws();
         let next = self.lex.pos;
         if self.opens_slot() {
             let end = slot_end(self.lex.bytes, next).unwrap_or(next + 2);
-            return self.err(SlotPosition::TypeName.refusal().expect("refused"), name_span.start..end);
+            return self.err(SlotPosition::TypeName.fault(), SlotPosition::TypeName.refusal().expect("refused"), name_span.start..end);
         }
         if self.starts_with("->") {
-            return self.err(
+            return self.err(R::NotAllowed.at(C::Composition).inner(C::Description),
                 "a composition operand takes no description; describe the receiving property instead",
                 next..next + 2,
             );
         }
         let reference = match self.lex.peek_byte() {
             Some(b'(' | b'[') => {
-                return self.err(
+                return self.err(R::NotAllowed.at(C::Composition).inner(C::ConstraintList),
                     "a composition operand takes no constraint list or `[]`; it names an object \
                      whose members are copied, so write constraints on the receiving object",
                     next..next + 1,
@@ -2019,7 +2042,11 @@ impl<'a> Parser<'a> {
                      type named `{name}`, or use raw JSON Schema to declare a literal `$extends` property"
                 ),
             };
-            return self.err(message, name_span);
+            let construct = match site {
+                OperandSite::Spread => C::Composition,
+                OperandSite::Extends => C::Extends,
+            };
+            return self.err(R::BuiltInType.at(construct).ty(name.to_string()), message, name_span);
         }
         Ok(CompositionOperand { name, reference })
     }
@@ -2048,7 +2075,7 @@ impl<'a> Parser<'a> {
         let start = self.lex.pos; // positioned at `<`
         let len = self.lex.bytes.len();
         let Some(pos) = pattern_key_end(self.lex.bytes, start, len) else {
-            return self.err("unterminated pattern key (missing `>`)", start..len);
+            return self.err(R::Unclosed.at(C::PatternKey).expects(&[">"]), "unterminated pattern key (missing `>`)", start..len);
         };
         let raw = &self.src[start..pos];
         let key = PatternKey::parse(raw).map_err(|message| SchemaError::Grammar {
@@ -2056,6 +2083,7 @@ impl<'a> Parser<'a> {
             message,
             span: start..pos,
             related: Vec::new(),
+            fault: R::InvalidValue.at(C::PatternKey).found(raw),
         })?;
         self.lex.pos = pos;
         Ok((key, start..pos))
@@ -2102,13 +2130,13 @@ impl<'a> Parser<'a> {
         let pos = match inline_description_end(bytes, start, bytes.len()) {
             Ok(pos) => pos,
             Err(pos) => {
-                return self.err("unbalanced `)` in inline object description", pos..pos + 1);
+                return self.err(R::Unexpected.at(C::Description).found(")"), "unbalanced `)` in inline object description", pos..pos + 1);
             }
         };
         let raw = &self.src[start..pos];
         let trimmed = raw.trim();
         if trimmed.is_empty() {
-            return self.err(
+            return self.err(R::Missing.at(C::Description).expects(&["text"]),
                 "`->` must be followed by a description",
                 start..pos,
             );
@@ -2117,13 +2145,14 @@ impl<'a> Parser<'a> {
         Ok(trimmed.to_string())
     }
 
-    fn expect_byte(&mut self, expected: u8, msg: &str) -> Result<(), SchemaError> {
+    fn expect_byte(&mut self, expected: u8, construct: C, msg: &str) -> Result<(), SchemaError> {
         let pos = self.lex.pos;
         if self.lex.peek_byte() == Some(expected) {
             self.lex.pos += 1;
             Ok(())
         } else {
             self.err(
+                R::Unexpected.at(construct).expects(&[(expected as char).to_string().as_str()]),
                 format!(
                     "{msg}, found `{}`",
                     self.lex.peek_byte().map(|b| b as char).unwrap_or('\0')
@@ -2143,9 +2172,9 @@ impl<'a> Parser<'a> {
         let name_tok = self.next_token(LexMode::Outer)?;
         let (name, name_span) = match name_tok.tok {
             Tok::Ident(s) => (s, name_tok.span),
-            Tok::Eof => return self.err("expected a type name", 0..0),
+            Tok::Eof => return self.err(R::Missing.at(C::TypeExpression).expects(&["type_name"]), "expected a type name", 0..0),
             other => {
-                return self.err(
+                return self.err(R::Unexpected.at(C::TypeExpression).expects(&["type_name"]),
                     format!("expected a type name, found `{:?}`", other),
                     name_tok.span,
                 );
@@ -2154,7 +2183,7 @@ impl<'a> Parser<'a> {
         // `string{{ … }}`: slot text cannot complete a type name.
         if self.starts_with("{{") {
             let end = slot_end(self.lex.bytes, self.lex.pos).unwrap_or(self.lex.pos + 2);
-            return self.err(SlotPosition::TypeName.refusal().expect("refused"), name_span.start..end);
+            return self.err(SlotPosition::TypeName.fault(), SlotPosition::TypeName.refusal().expect("refused"), name_span.start..end);
         }
         // An explicit `@` reference is detected before the keyword check so
         // that `string@this` names a local type called `string`.
@@ -2223,7 +2252,7 @@ impl<'a> Parser<'a> {
                 )
             })
         {
-            return self.err(
+            return self.err(R::MissingArguments.option("enum"),
                 "`enum` requires a constraint list with at least one member",
                 name_span,
             );
@@ -2240,7 +2269,7 @@ impl<'a> Parser<'a> {
                 )
             })
         {
-            return self.err("literal requires a value", name_span);
+            return self.err(R::MissingArguments.option("literal"), "literal requires a value", name_span);
         }
 
         Ok(PropertyAtom {
@@ -2280,7 +2309,7 @@ impl<'a> Parser<'a> {
                     if !is_array_level => {}
                 Constraint::Default(value) => {
                     let Some(default) = value.as_str() else {
-                        return self.err(
+                        return self.err(R::InvalidArgument.option("default").ty(ty.as_keyword()).expects(&["scalar"]),
                             format!(
                                 "`default` value is not valid on `{}`; expected a scalar semantic value",
                                 ty.as_keyword()
@@ -2299,7 +2328,7 @@ impl<'a> Parser<'a> {
                         _ => unreachable!("semantic type checked above"),
                     };
                     if let Err(error) = result {
-                        return self.err(
+                        return self.err(R::InvalidArgument.option("default").ty(ty.as_keyword()),
                             format!(
                                 "`default` value is not valid on `{}`: {error}",
                                 ty.as_keyword()
@@ -2311,13 +2340,13 @@ impl<'a> Parser<'a> {
                 Constraint::MinItems(_) | Constraint::MaxItems(_) | Constraint::Unique
                     if is_array_level => {}
                 Constraint::TemplateConstraint { slot, .. } => {
-                    return self.err(
+                    return self.err(R::NotAllowed.at(C::ConstraintList).inner(C::Slot).ty(ty.as_keyword()),
                         format!("a `{{{{ … }}}}` slot is not supported on `{}`", ty.as_keyword()),
                         slot.span.clone(),
                     );
                 }
                 other => {
-                    return self.err(
+                    return self.err(R::OptionNotValid.option(other.keyword()).ty(ty.as_keyword()).list(is_array_level),
                         format!(
                             "constraint `{}` is not valid on `{}`{}",
                             other.keyword(),
@@ -2415,7 +2444,7 @@ impl<'a> Parser<'a> {
         let (constraints, is_array, array_constraints) = self.parse_reference_suffix()?;
         let ty = if explicit {
             self.lex.skip_ws();
-            self.expect_byte(b'@', "expected `@` in an imported type reference")?;
+            self.expect_byte(b'@', C::Import, "expected `@` in an imported type reference")?;
             let reference = self.read_fileref()?;
             TypeExpr::Imported { name, reference }
         } else {
@@ -2473,7 +2502,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         };
         if let Some(message) = self.slot_position.refusal() {
-            return self.err(message, slot.span);
+            return self.err(self.slot_position.fault(), message, slot.span);
         }
         let rest = &self.lex.bytes[self.lex.pos..];
         let continues_name = match rest.first() {
@@ -2483,7 +2512,7 @@ impl<'a> Parser<'a> {
             None => false,
         };
         if continues_name {
-            return self.err(SlotPosition::TypeName.refusal().expect("refused"), slot.span.start..self.lex.pos + 1);
+            return self.err(SlotPosition::TypeName.fault(), SlotPosition::TypeName.refusal().expect("refused"), slot.span.start..self.lex.pos + 1);
         }
         let (constraints, is_array, array_constraints) = self.parse_reference_suffix()?;
         Ok(Some(PropertyAtom {
@@ -2510,13 +2539,13 @@ impl<'a> Parser<'a> {
         };
         let raw = self.src[start..pos].trim();
         if raw.is_empty() {
-            return self.err("expected a file reference after `@`", start..pos);
+            return self.err(R::Missing.at(C::Import).expects(&["file_reference"]), "expected a file reference after `@`", start..pos);
         }
         if let Some(offset) = raw.find("{{") {
             let at = start + (self.src[start..pos].len() - self.src[start..pos].trim_start().len()) + offset;
             // The reference ends at a `}`, so the slot's own end is scanned.
             let end = slot_end(bytes, at).unwrap_or(start + self.src[start..pos].trim_end().len());
-            return self.err(SlotPosition::ImportPath.refusal().expect("refused"), at..end);
+            return self.err(SlotPosition::ImportPath.fault(), SlotPosition::ImportPath.refusal().expect("refused"), at..end);
         }
         self.lex.pos = pos;
         Ok(raw.to_string())
@@ -2528,6 +2557,7 @@ impl<'a> Parser<'a> {
             Ok(tok)
         } else {
             self.err(
+                R::Unexpected.at(C::TypeExpression).expects(&[describe_tok(&expected)]),
                 format!(
                     "expected `{}`, found `{:?}`",
                     describe_tok(&expected),
@@ -2588,7 +2618,7 @@ impl<'a> Parser<'a> {
             let constraint_start = self.lex.pos;
             let constraint = self.parse_one_constraint(owner, is_array_level)?;
             if is_suggestion_list(&constraint) && constraints.iter().any(is_suggestion_list) {
-                return self.err(
+                return self.err(R::Duplicate.at(C::Suggest),
                     "a property definition may contain at most one `suggest` constraint",
                     constraint_start..self.lex.pos,
                 );
@@ -2603,11 +2633,11 @@ impl<'a> Parser<'a> {
                 }
                 Some(b')') => break,
                 Some(b',') if owner.takes_options() && !is_array_level && !separated => {
-                    return self.err(MIXED_OPTIONS_MESSAGE, self.lex.pos..self.lex.pos + 1);
+                    return self.err(R::Missing.at(C::AlphanumericOptions).expects(&[";"]), MIXED_OPTIONS_MESSAGE, self.lex.pos..self.lex.pos + 1);
                 }
                 Some(other) => {
                     let span = self.lex.pos..self.lex.pos + 1;
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::ConstraintList).expects(&[";", ")"]),
                         format!(
                             "expected `;` or `)` between constraints, found `{}`",
                             other as char
@@ -2617,7 +2647,7 @@ impl<'a> Parser<'a> {
                 }
                 None => {
                     let span = self.lex.pos..self.lex.pos;
-                    return self.err("unterminated constraint list (missing `)`)", span);
+                    return self.err(R::Unclosed.at(C::ConstraintList).expects(&[")"]), "unterminated constraint list (missing `)`)", span);
                 }
             }
         }
@@ -2643,7 +2673,7 @@ impl<'a> Parser<'a> {
                 && !first.is_empty()
                 && !is_constraint_keyword(&first)
             {
-                return self.err(unknown_option_message(&first), first_span);
+                return self.err(R::UnknownOption.option(first.to_string()).ty("alphanumeric"), unknown_option_message(&first), first_span);
             }
             return Ok((Vec::new(), false));
         }
@@ -2653,20 +2683,20 @@ impl<'a> Parser<'a> {
             self.lex.skip_ws();
             let tok = self.next_token(LexMode::ConstraintList)?;
             let Tok::Ident(name) = tok.tok else {
-                return self.err(
+                return self.err(R::Unexpected.at(C::AlphanumericOptions).expects(&["option"]),
                     format!("expected an `alphanumeric` option, found `{:?}`", tok.tok),
                     tok.span,
                 );
             };
             match AlphanumericOption::from_keyword(&name) {
                 Some(option) if options.contains(&option) => {
-                    return self.err(format!("repeated `alphanumeric` option `{name}`"), tok.span);
+                    return self.err(R::Duplicate.at(C::AlphanumericOptions).name(name.to_string()), format!("repeated `alphanumeric` option `{name}`"), tok.span);
                 }
                 Some(option) => options.push(option),
                 None if is_constraint_keyword(&name) => {
-                    return self.err(MIXED_OPTIONS_MESSAGE, tok.span);
+                    return self.err(R::Missing.at(C::AlphanumericOptions).expects(&[";"]), MIXED_OPTIONS_MESSAGE, tok.span);
                 }
-                None => return self.err(unknown_option_message(&name), tok.span),
+                None => return self.err(R::UnknownOption.option(name.to_string()).ty("alphanumeric"), unknown_option_message(&name), tok.span),
             }
             self.lex.skip_ws();
             match self.lex.peek_byte() {
@@ -2677,13 +2707,13 @@ impl<'a> Parser<'a> {
                 }
                 Some(b')') => return Ok((options, false)),
                 Some(b'(') => {
-                    return self.err(
+                    return self.err(R::NoArguments.option(name.to_string()),
                         format!("`alphanumeric` option `{name}` does not take arguments"),
                         tok.span,
                     );
                 }
                 Some(other) => {
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::AlphanumericOptions).expects(&[",", ";", ")"]),
                         format!(
                             "expected `,`, `;`, or `)` after an `alphanumeric` option, found `{}`",
                             other as char
@@ -2692,7 +2722,7 @@ impl<'a> Parser<'a> {
                     );
                 }
                 None => {
-                    return self.err(
+                    return self.err(R::Unclosed.at(C::ConstraintList).expects(&[")"]),
                         "unterminated constraint list (missing `)`)",
                         self.lex.pos..self.lex.pos,
                     );
@@ -2734,14 +2764,14 @@ impl<'a> Parser<'a> {
             let member = match tok.tok {
                 Tok::Word(s) => {
                     if let Err(NumberTextError::Admission(reason)) = admit_number_spelling(&s) {
-                        return self.err(format!("enum member `{s}` {reason}"), tok.span);
+                        return self.err(R::InvalidValue.at(C::EnumMembers).found(s.to_string()), format!("enum member `{s}` {reason}"), tok.span);
                     }
                     s
                 }
                 Tok::Quoted(s) => s,
                 Tok::Number(n) => format_number(n),
                 other => {
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::EnumMembers).expects(&["member"]),
                         format!("expected enum member, found `{:?}`", other),
                         tok.span,
                     );
@@ -2767,7 +2797,7 @@ impl<'a> Parser<'a> {
                 Some(b')') => return Ok((members, tail)),
                 Some(other) => {
                     let span = self.lex.pos..self.lex.pos + 1;
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::EnumMembers).expects(&[",", ";", ")"]),
                         format!(
                             "expected `,`, `;`, or `)` in enum members, found `{}`",
                             other as char
@@ -2777,7 +2807,7 @@ impl<'a> Parser<'a> {
                 }
                 None => {
                     let span = self.lex.pos..self.lex.pos;
-                    return self.err("unterminated enum members (missing `)`)", span);
+                    return self.err(R::Unclosed.at(C::EnumMembers).expects(&[")"]), "unterminated enum members (missing `)`)", span);
                 }
             }
         }
@@ -2804,7 +2834,7 @@ impl<'a> Parser<'a> {
                 Some(b')') => return Ok(acc),
                 Some(other) => {
                     let span = self.lex.pos..self.lex.pos + 1;
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::ConstraintList).expects(&[";", ")"]),
                         format!(
                             "expected `;` or `)` between constraints, found `{}`",
                             other as char
@@ -2814,7 +2844,7 @@ impl<'a> Parser<'a> {
                 }
                 None => {
                     let span = self.lex.pos..self.lex.pos;
-                    return self.err("unterminated constraint list (missing `)`)", span);
+                    return self.err(R::Unclosed.at(C::ConstraintList).expects(&[")"]), "unterminated constraint list (missing `)`)", span);
                 }
             }
         }
@@ -2829,7 +2859,7 @@ impl<'a> Parser<'a> {
         if let Some(slot) = self.read_slot()? {
             self.lex.skip_ws();
             if !matches!(self.lex.peek_byte(), Some(b';' | b')' | b',') | None) {
-                return self.err(SLOT_WHOLE_ARGUMENT, slot.span.start..self.lex.pos + 1);
+                return self.err(R::SlotPosition.at(C::Slot).position("partial_argument"), SLOT_WHOLE_ARGUMENT, slot.span.start..self.lex.pos + 1);
             }
             let constraints = vec![Constraint::TemplateConstraint {
                 kind: TemplateConstraintKind::Literal,
@@ -2842,12 +2872,12 @@ impl<'a> Parser<'a> {
                     self.parse_remaining_constraints(ListOwner::Type(SimplifiedType::Literal), constraints)
                 }
                 Some(b')') => Ok(constraints),
-                Some(b',') => self.err(
+                Some(b',') => self.err(R::ArgumentCount.option("literal").limit(1),
                     "`literal` takes exactly one value; use `enum(...)` for multiple allowed values",
                     self.lex.pos..self.lex.pos + 1,
                 ),
                 Some(_) => unreachable!("checked above"),
-                None => self.err("unterminated constraint list (missing `)`)", self.lex.pos..self.lex.pos),
+                None => self.err(R::Unclosed.at(C::ConstraintList).expects(&[")"]), "unterminated constraint list (missing `)`)", self.lex.pos..self.lex.pos),
             };
         }
         let tok = self.next_token(LexMode::ArgList)?;
@@ -2860,19 +2890,19 @@ impl<'a> Parser<'a> {
                 match classify_bare_literal(&raw) {
                     BareLiteral::Value(value) => value,
                     BareLiteral::RejectedNull => {
-                        return self.err(
+                        return self.err(R::InvalidValue.at(C::Literal).found("null"),
                             "bare `null` is not a valid literal value; quote it \
                              (`literal('null')`) or drop the optional key",
                             tok.span,
                         );
                     }
                     BareLiteral::RejectedNumber(reason) => {
-                        return self.err(format!("literal value `{raw}` {reason}"), tok.span);
+                        return self.err(R::InvalidValue.at(C::Literal).found(raw.to_string()), format!("literal value `{raw}` {reason}"), tok.span);
                     }
                 }
             }
             other => {
-                return self.err(
+                return self.err(R::Unexpected.at(C::Literal).expects(&["value"]),
                     format!("expected a literal value, found `{other:?}`"),
                     tok.span,
                 );
@@ -2882,7 +2912,7 @@ impl<'a> Parser<'a> {
         let constraints = vec![Constraint::LiteralValue(value)];
         self.lex.skip_ws();
         match self.lex.peek_byte() {
-            Some(b',') => self.err(
+            Some(b',') => self.err(R::ArgumentCount.option("literal").limit(1),
                 "`literal` takes exactly one value; use `enum(...)` for multiple allowed values",
                 self.lex.pos..self.lex.pos + 1,
             ),
@@ -2892,11 +2922,11 @@ impl<'a> Parser<'a> {
                 self.parse_remaining_constraints(ListOwner::Type(SimplifiedType::Literal), constraints)
             }
             Some(b')') => Ok(constraints),
-            Some(other) => self.err(
+            Some(other) => self.err(R::Unexpected.at(C::Literal).expects(&[";", ")"]),
                 format!("expected `;` or `)` after the literal value, found `{}`", other as char),
                 self.lex.pos..self.lex.pos + 1,
             ),
-            None => self.err(
+            None => self.err(R::Unclosed.at(C::ConstraintList).expects(&[")"]),
                 "unterminated constraint list (missing `)`)",
                 self.lex.pos..self.lex.pos,
             ),
@@ -2912,7 +2942,7 @@ impl<'a> Parser<'a> {
         let (keyword, kw_span) = match kw_tok.tok {
             Tok::Ident(s) => (s, kw_tok.span),
             other => {
-                return self.err(
+                return self.err(R::Unexpected.at(C::ConstraintList).expects(&["constraint"]),
                     format!("expected a constraint keyword, found `{:?}`", other),
                     kw_tok.span,
                 );
@@ -2920,15 +2950,21 @@ impl<'a> Parser<'a> {
         };
 
         if AlphanumericOption::from_keyword(&keyword).is_some() {
-            let message = if owner.takes_options() && !is_array_level {
-                format!("`alphanumeric` option `{keyword}` must be written before the first `;`")
+            let (fault, message) = if owner.takes_options() && !is_array_level {
+                (
+                    R::OptionOrder.option(keyword.to_string()),
+                    format!("`alphanumeric` option `{keyword}` must be written before the first `;`"),
+                )
             } else {
-                format!(
-                    "`{keyword}` is an `alphanumeric` option and is not valid on {}",
-                    owner.describe(is_array_level)
+                (
+                    R::OptionNotValid.option(keyword.to_string()).other("alphanumeric").list(is_array_level),
+                    format!(
+                        "`{keyword}` is an `alphanumeric` option and is not valid on {}",
+                        owner.describe(is_array_level)
+                    ),
                 )
             };
-            return self.err(message, kw_span);
+            return self.err(fault, message, kw_span);
         }
 
         // Distinguish bare-keyword constraints from those taking arguments.
@@ -2981,7 +3017,7 @@ impl<'a> Parser<'a> {
                 let args = self.parse_arglist()?;
                 self.expect(Tok::RParen)?;
                 if args.is_empty() {
-                    return self.err(
+                    return self.err(R::MissingArguments.option("forms"),
                         "`forms` requires at least one type keyword",
                         kw_span.start..self.lex.pos,
                     );
@@ -2989,7 +3025,7 @@ impl<'a> Parser<'a> {
                 let mut forms = Vec::with_capacity(args.len());
                 for arg in &args {
                     let Some(ty) = (!arg.quoted).then(|| SimplifiedType::from_keyword(&arg.lex)).flatten() else {
-                        return self.err(
+                        return self.err(R::InvalidArgument.option("forms").expects(&["type_keyword"]).found(arg.lex.to_string()),
                             format!("`forms` lists type keywords; `{}` is not one", arg.lex),
                             arg.span.clone(),
                         );
@@ -3004,24 +3040,24 @@ impl<'a> Parser<'a> {
                 self.check_declaration_option(&keyword, SimplifiedType::Schema, owner, is_array_level, &kw_span)?;
                 self.parse_property_option(kw_span)?
             }
-            ("non-null", _) => return self.err(NON_NULL_REMOVED, kw_span),
+            ("non-null", _) => return self.err(R::Removed.option("non-null").expects(&["not-empty", "required"]), NON_NULL_REMOVED, kw_span),
             ("mapping" | "declared-required" | "container", true) => {
-                return self.err(format!("`{keyword}` does not take arguments"), kw_span);
+                return self.err(R::NoArguments.option(keyword.to_string()), format!("`{keyword}` does not take arguments"), kw_span);
             }
             ("required", true) => {
-                return self.err("`required` does not take arguments", kw_span);
+                return self.err(R::NoArguments.option("required"), "`required` does not take arguments", kw_span);
             }
             ("eager", true) => {
-                return self.err("`eager` does not take arguments", kw_span);
+                return self.err(R::NoArguments.option("eager"), "`eager` does not take arguments", kw_span);
             }
             ("generated", true) => {
-                return self.err("`generated` does not take arguments", kw_span);
+                return self.err(R::NoArguments.option("generated"), "`generated` does not take arguments", kw_span);
             }
             ("isolated", true) => {
-                return self.err("`isolated` does not take arguments", kw_span);
+                return self.err(R::NoArguments.option("isolated"), "`isolated` does not take arguments", kw_span);
             }
             ("deferred", true) => {
-                return self.err("`deferred` does not take arguments", kw_span);
+                return self.err(R::NoArguments.option("deferred"), "`deferred` does not take arguments", kw_span);
             }
             ("default", true) => {
                 self.lex.pos += 1; // consume (
@@ -3030,7 +3066,7 @@ impl<'a> Parser<'a> {
                 if matches!(self.lex.peek_byte(), Some(b'[' | b'{')) && !self.opens_slot() {
                     let value = self.compound_default()?;
                     if owner == ListOwner::Type(SimplifiedType::Null) && !is_array_level {
-                        return self.err(
+                        return self.err(R::InvalidArgument.option("default").ty("null").expects(&["null"]),
                             format!("`default({value})` is not valid on `null`; a `null` default must be null"),
                             start..self.lex.pos,
                         );
@@ -3041,7 +3077,7 @@ impl<'a> Parser<'a> {
                 self.expect(Tok::RParen)?;
                 if let Some(slot) = self.whole_argument_slot(&args)? {
                     if owner == ListOwner::Type(SimplifiedType::Null) && !is_array_level {
-                        return self.err("a `null` default must be null; it cannot be a `{{ … }}` slot", slot.span);
+                        return self.err(R::NotAllowed.at(C::Default).inner(C::Slot).ty("null"), "a `null` default must be null; it cannot be a `{{ … }}` slot", slot.span);
                     }
                     return Ok(Constraint::TemplateConstraint {
                         kind: TemplateConstraintKind::Default,
@@ -3050,18 +3086,18 @@ impl<'a> Parser<'a> {
                     });
                 }
                 if args.len() != 1 {
-                    return self.err(
+                    return self.err(R::ArgumentCount.option("default").limit(1).count(args.len()),
                         format!("`default` takes exactly 1 argument, got {}", args.len()),
                         kw_span,
                     );
                 }
                 let value = arg_to_json(&args[0])
-                    .or_else(|reason| self.err(inadmissible("default", &args[0], reason), args[0].span.clone()))?;
+                    .or_else(|reason| self.err(R::InvalidArgument.option("default").expects(&["number"]).found(args[0].lex.to_string()), inadmissible("default", &args[0], reason), args[0].span.clone()))?;
                 if owner == ListOwner::Type(SimplifiedType::Null)
                     && !is_array_level
                     && !value.is_null()
                 {
-                    return self.err(
+                    return self.err(R::InvalidArgument.option("default").ty("null").expects(&["null"]),
                         format!(
                             "`default({value})` is not valid on `null`; a `null` default must be null"
                         ),
@@ -3082,7 +3118,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 if args.len() != 1 {
-                    return self.err(
+                    return self.err(R::ArgumentCount.option("min").limit(1).count(args.len()),
                         format!("`min` takes exactly 1 argument, got {}", args.len()),
                         kw_span,
                     );
@@ -3110,7 +3146,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 if args.len() != 1 {
-                    return self.err(
+                    return self.err(R::ArgumentCount.option("max").limit(1).count(args.len()),
                         format!("`max` takes exactly 1 argument, got {}", args.len()),
                         kw_span,
                     );
@@ -3138,7 +3174,7 @@ impl<'a> Parser<'a> {
                     });
                 }
                 if args.len() != 1 {
-                    return self.err(
+                    return self.err(R::ArgumentCount.option("pattern").limit(1).count(args.len()),
                         format!("`pattern` takes exactly 1 argument, got {}", args.len()),
                         kw_span,
                     );
@@ -3150,7 +3186,7 @@ impl<'a> Parser<'a> {
                 let args = self.parse_arglist_with(ArgumentList::ListElements)?;
                 self.expect(Tok::RParen)?;
                 if args.is_empty() {
-                    return self.err(
+                    return self.err(R::MissingArguments.option("suggest"),
                         "`suggest` requires at least one candidate",
                         kw_span.start..self.lex.pos,
                     );
@@ -3165,7 +3201,7 @@ impl<'a> Parser<'a> {
                     ) if !is_array_level => ty,
                     ListOwner::Reference if !is_array_level => SimplifiedType::String,
                     _ => {
-                        return self.err(
+                        return self.err(R::OptionNotValid.option("suggest").list(is_array_level),
                             format!("`suggest` is not valid on {}", owner.describe(is_array_level)),
                             kw_span.start..self.lex.pos,
                         );
@@ -3196,7 +3232,7 @@ impl<'a> Parser<'a> {
                     if candidates.iter().any(|existing: &SuggestionCandidate| {
                         existing.interpreted == candidate.interpreted
                     }) {
-                        return self.err("duplicate suggestion candidate", candidate.span);
+                        return self.err(R::Duplicate.at(C::ArgumentList).opt("suggest"), "duplicate suggestion candidate", candidate.span);
                     }
                     candidates.push(candidate);
                 }
@@ -3207,12 +3243,12 @@ impl<'a> Parser<'a> {
                 let args = self.parse_arglist()?;
                 self.expect(Tok::RParen)?;
                 if args.is_empty() {
-                    return self.err("`match` requires at least one glob", kw_span);
+                    return self.err(R::MissingArguments.option("match"), "`match` requires at least one glob", kw_span);
                 }
                 let globs: Vec<String> = args.iter().map(|a| a.lex.clone()).collect();
                 if let Some((index, error)) = crate::file_match::definition_error(&globs) {
                     let span = index.map_or(kw_span.start..self.lex.pos, |index| args[index].span.clone());
-                    return self.err(format!("`match`: {error}"), span);
+                    return self.err(R::InvalidArgument.option("match").expects(&["glob"]), format!("`match`: {error}"), span);
                 }
                 Constraint::Match(globs)
             }
@@ -3221,7 +3257,7 @@ impl<'a> Parser<'a> {
                 let args = self.parse_arglist()?;
                 self.expect(Tok::RParen)?;
                 if args.is_empty() {
-                    return self.err("`scheme` requires at least one scheme", kw_span);
+                    return self.err(R::MissingArguments.option("scheme"), "`scheme` requires at least one scheme", kw_span);
                 }
                 let schemes = args
                     .into_iter()
@@ -3240,7 +3276,7 @@ impl<'a> Parser<'a> {
                 let args = self.parse_arglist()?;
                 self.expect(Tok::RParen)?;
                 if args.len() != 1 {
-                    return self.err(
+                    return self.err(R::ArgumentCount.option("min-keys").limit(1).count(args.len()),
                         format!("`min-keys` takes exactly 1 argument, got {}", args.len()),
                         kw_span,
                     );
@@ -3253,7 +3289,7 @@ impl<'a> Parser<'a> {
                 let args = self.parse_arglist()?;
                 self.expect(Tok::RParen)?;
                 if args.len() != 1 {
-                    return self.err(
+                    return self.err(R::ArgumentCount.option("max-keys").limit(1).count(args.len()),
                         format!("`max-keys` takes exactly 1 argument, got {}", args.len()),
                         kw_span,
                     );
@@ -3266,8 +3302,8 @@ impl<'a> Parser<'a> {
                 let args = self.parse_arglist()?;
                 self.expect(Tok::RParen)?;
                 let keys: Vec<String> = args.into_iter().map(|arg| arg.lex).collect();
-                if let Err(message) = super::types::check_uncounted_keys(&keys) {
-                    return self.err(message, kw_span);
+                if let Err((fault, message)) = super::types::check_uncounted_keys(&keys) {
+                    return self.err(fault, message, kw_span);
                 }
                 Constraint::UncountedKeys(keys)
             }
@@ -3276,11 +3312,11 @@ impl<'a> Parser<'a> {
                 | "forms" | "property",
                 false,
             ) => {
-                return self.err(format!("`{keyword}` requires arguments"), kw_span);
+                return self.err(R::MissingArguments.option(keyword.to_string()), format!("`{keyword}` requires arguments"), kw_span);
             }
             (other, has_args_) => {
                 let suffix = if has_args_ { "(...)" } else { "" };
-                return self.err(format!("unknown constraint `{other}{suffix}`"), kw_span);
+                return self.err(R::UnknownOption.option(other.to_string()), format!("unknown constraint `{other}{suffix}`"), kw_span);
             }
         };
 
@@ -3301,7 +3337,7 @@ impl<'a> Parser<'a> {
         if owner == ListOwner::Type(host) && !is_array_level {
             return Ok(());
         }
-        self.err(
+        self.err(R::OptionNotValid.option(keyword.to_string()).other(host.as_keyword()).list(is_array_level),
             format!(
                 "`{keyword}` is an option of `{}` and is not valid on {}",
                 host.as_keyword(),
@@ -3321,11 +3357,11 @@ impl<'a> Parser<'a> {
         self.lex.skip_ws();
         let (name, _) = self.lex.read_word();
         if name.is_empty() {
-            return self.err("`property` requires a property name", kw_span.start..self.lex.pos.max(open + 1));
+            return self.err(R::Missing.at(C::PropertyDeclaration).expects(&["property_name"]), "`property` requires a property name", kw_span.start..self.lex.pos.max(open + 1));
         }
         self.lex.skip_ws();
         if self.lex.peek_byte() != Some(b',') {
-            return self.err(
+            return self.err(R::Missing.at(C::PropertyDeclaration).expects(&["type_definition"]),
                 "`property` takes a name and a `type-definition(...)`, as in \
                  `property(kind, type-definition(declared-required))`",
                 kw_span.start..self.lex.pos,
@@ -3337,13 +3373,13 @@ impl<'a> Parser<'a> {
         let declaration = self.at_slot_position(SlotPosition::PropertyDeclaration, Self::parse_type_expr)?;
         let declaration_span = declaration_start..self.lex.pos;
         if !matches!(declaration.ty, TypeExpr::Primitive(SimplifiedType::TypeDefinition)) || declaration.is_array {
-            return self.err(
+            return self.err(R::InvalidArgument.option("property").expects(&["type_definition"]).name(name.to_string()),
                 format!("`property({name}, …)` judges a declaration with a `type-definition(...)` expression"),
                 declaration_span,
             );
         }
         self.lex.skip_ws();
-        self.expect_byte(b')', "expected `)` to close `property(...)`")?;
+        self.expect_byte(b')', C::PropertyDeclaration, "expected `)` to close `property(...)`")?;
         self.leave();
         Ok(Constraint::Property {
             name,
@@ -3364,16 +3400,16 @@ impl<'a> Parser<'a> {
         let Some(found) = scan_expression_at(self.src, start) else {
             if rest[2..].trim_start().starts_with("}}") {
                 let end = start + rest.find("}}").map_or(2, |close| close + 2);
-                return self.err("a `{{ … }}` slot needs an expression", start..end);
+                return self.err(R::Missing.at(C::Slot).expects(&["expression"]), "a `{{ … }}` slot needs an expression", start..end);
             }
-            return self.err("unterminated `{{ … }}` slot", start..self.src.len());
+            return self.err(R::Unclosed.at(C::Slot).expects(&["}}"]), "unterminated `{{ … }}` slot", start..self.src.len());
         };
         let inner = &self.src[start + 2..found.end - 2];
         let expression_start = start + 2 + (inner.len() - inner.trim_start().len());
         let expression_span = expression_start..expression_start + found.expression.len();
         if let Err(error) = parse_spanned(&found.expression) {
             let at = (expression_span.start + error.position).min(expression_span.end);
-            return self.err(
+            return self.err(R::InvalidExpression.at(C::Slot),
                 format!("invalid `{{{{ … }}}}` slot expression: {}", error.message),
                 at..(at + 1).min(expression_span.end).max(at),
             );
@@ -3397,7 +3433,7 @@ impl<'a> Parser<'a> {
         self.lex.skip_ws();
         match self.lex.peek_byte() {
             Some(b',' | b';' | b')') | None => Ok(Some(slot)),
-            Some(_) => self.err(message, slot.span.start..self.lex.pos + 1),
+            Some(_) => self.err(R::SlotPosition.at(C::Slot).position("partial_element"), message, slot.span.start..self.lex.pos + 1),
         }
     }
 
@@ -3409,7 +3445,7 @@ impl<'a> Parser<'a> {
             return Ok(None);
         };
         if args.len() != 1 {
-            return self.err(SLOT_WHOLE_ARGUMENT, slot.span.clone());
+            return self.err(R::SlotPosition.at(C::Slot).position("partial_argument"), SLOT_WHOLE_ARGUMENT, slot.span.clone());
         }
         Ok(Some(slot.clone()))
     }
@@ -3474,7 +3510,7 @@ impl<'a> Parser<'a> {
                     slot: None,
                 },
                 other => {
-                    return self.err(format!("expected argument, found `{:?}`", other), tok.span);
+                    return self.err(R::Unexpected.at(C::ArgumentList).expects(&["argument"]), format!("expected argument, found `{:?}`", other), tok.span);
                 }
             };
             args.push(arg);
@@ -3487,7 +3523,7 @@ impl<'a> Parser<'a> {
                 Some(b')') => return Ok(args),
                 Some(other) => {
                     let span = self.lex.pos..self.lex.pos + 1;
-                    return self.err(
+                    return self.err(R::Unexpected.at(C::ArgumentList).expects(&[",", ")"]),
                         format!(
                             "expected `,` or `)` in argument list, found `{}`",
                             other as char
@@ -3497,7 +3533,7 @@ impl<'a> Parser<'a> {
                 }
                 None => {
                     let span = self.lex.pos..self.lex.pos;
-                    return self.err("unterminated argument list (missing `)`)", span);
+                    return self.err(R::Unclosed.at(C::ArgumentList).expects(&[")"]), "unterminated argument list (missing `)`)", span);
                 }
             }
         }
@@ -3625,10 +3661,10 @@ impl Parser<'_> {
         }
         let span = start..self.lex.pos;
         if depth != 0 || in_string {
-            return self.err("`default(...)` has an unclosed JSON list or mapping", span);
+            return self.err(R::Unclosed.at(C::Default).expects(&["]", "}"]), "`default(...)` has an unclosed JSON list or mapping", span);
         }
         let value = strict_json_value(&self.src[span.clone()]).or_else(|reason| {
-            self.err(
+            self.err(R::InvalidValue.at(C::Default),
                 format!(
                     "`default(...)` holds an invalid JSON list or mapping ({reason}); quote a text default that starts with a bracket"
                 ),
@@ -3638,7 +3674,7 @@ impl Parser<'_> {
         self.lex.skip_ws();
         if self.lex.peek_byte() != Some(b')') {
             let at = self.lex.pos..(self.lex.pos + 1).min(self.src.len());
-            return self.err("`default` takes exactly 1 argument; a JSON list or mapping must be the whole argument", at);
+            return self.err(R::ArgumentCount.option("default").limit(1), "`default` takes exactly 1 argument; a JSON list or mapping must be the whole argument", at);
         }
         self.lex.pos += 1;
         Ok(super::convert::normalize_json_number(value))
@@ -3648,11 +3684,11 @@ impl Parser<'_> {
     fn numeric_arg(&self, keyword: &str, arg: &Arg) -> Result<f64, SchemaError> {
         match arg_to_number(arg) {
             Ok(Some(number)) => Ok(number),
-            Ok(None) => self.err(
+            Ok(None) => self.err(R::InvalidArgument.option(keyword.to_string()).expects(&["number"]).found(arg.lex.to_string()),
                 format!("`{keyword}` requires a numeric argument, got `{}`", arg.lex),
                 arg.span.clone(),
             ),
-            Err(reason) => self.err(inadmissible(keyword, arg, reason), arg.span.clone()),
+            Err(reason) => self.err(R::InvalidArgument.option(keyword.to_string()).expects(&["number"]).found(arg.lex.to_string()), inadmissible(keyword, arg, reason), arg.span.clone()),
         }
     }
 }
@@ -3741,6 +3777,30 @@ impl SlotPosition {
     /// Whether a template type may stand here.
     pub(crate) fn allows(self) -> bool {
         matches!(self, Self::PropertyType | Self::TupleElement)
+    }
+
+    /// The snake_case token a [`GrammarFault`] carries as its `position`.
+    pub(crate) fn token(self) -> &'static str {
+        match self {
+            Self::PropertyType => "property_type",
+            Self::TupleElement => "tuple_element",
+            Self::TupleSpread => "tuple_spread",
+            Self::FunctionParameter => "function_parameter",
+            Self::FunctionReturn => "function_return",
+            Self::FunctionNarrows => "function_narrows",
+            Self::PropertyDeclaration => "property_declaration",
+            Self::Root => "root",
+            Self::RootUnionArm => "root_union_arm",
+            Self::PropertyKey => "property_key",
+            Self::PatternKey => "pattern_key",
+            Self::ImportPath => "import_path",
+            Self::TypeName => "type_name",
+        }
+    }
+
+    /// The typed form of [`Self::refusal`].
+    pub(crate) fn fault(self) -> Box<GrammarFault> {
+        R::SlotPosition.at(C::Slot).position(self.token())
     }
 
     /// The position, as the refusal names it.
@@ -3833,16 +3893,17 @@ impl UnionInvariant {
     /// the problem itself records a span (a template type's returned text
     /// has no other coordinates).
     pub(crate) fn into_error(self, property: &str) -> SchemaError {
-        let (message, span, related) = match self {
+        let (fault, message, span, related) = match self {
             Self::SecondSuggestion(duplicate) => (
+                R::Duplicate.at(C::Suggest),
                 SECOND_SUGGESTION.to_string(),
                 duplicate.span,
                 vec![GrammarRelated { message: FIRST_SUGGESTION.into(), span: duplicate.first_span, arm: None }],
             ),
-            Self::DuplicateOverload { message, .. } => (message, 0..0, Vec::new()),
-            Self::Narrows(problem) => (problem.message, problem.span, Vec::new()),
+            Self::DuplicateOverload { message, .. } => (R::Duplicate.at(C::Overload), message, 0..0, Vec::new()),
+            Self::Narrows(problem) => (problem.fault, problem.message, problem.span, Vec::new()),
         };
-        SchemaError::Grammar { property: property.to_string(), message, span, related }
+        SchemaError::Grammar { property: property.to_string(), message, span, related, fault }
     }
 }
 
@@ -3949,6 +4010,7 @@ pub(crate) fn reinterpret_suggestion_candidates(
                 message: "duplicate suggestion candidate".into(),
                 span: candidate.span,
                 related: Vec::new(),
+                fault: R::Duplicate.at(C::ArgumentList).opt("suggest"),
             });
         }
         candidates[index] = candidate;
@@ -4063,6 +4125,7 @@ fn number_to_usize(
                 arg.lex
             ),
             span: arg.span.clone(),
+            fault: R::InvalidArgument.option(constraint).expects(&["non_negative_integer"]).found(arg.lex.to_string()),
             related: Vec::new(),
         });
     }

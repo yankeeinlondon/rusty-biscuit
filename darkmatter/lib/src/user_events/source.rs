@@ -100,6 +100,52 @@ impl CapturedSite {
             .map(|site| site.with_caret(caret))
     }
 
+    /// The authored text at `span` of the Markdown document `source`,
+    /// wherever it was written, with its caret at the span's start. A span
+    /// inside the frontmatter block takes that block, both fences included, as
+    /// its region; any other takes the body, so neither reaches into the
+    /// other. `None` for a span that straddles the closing fence.
+    pub fn authored_text(file: Option<PathBuf>, source: Arc<str>, span: Range<usize>) -> Option<Self> {
+        let region = match biscuit_file::frontmatter::extract_frontmatter_block(&source) {
+            Ok(Some(block)) if span.end <= block.block_span.end => without_bom(&source, block.block_span),
+            Ok(Some(block)) => block.body_span,
+            Ok(None) | Err(_) => without_bom(&source, 0..source.len()),
+        };
+        let written = source.get(span.clone())?.to_string();
+        let caret = span.start;
+        Self::new(file, Arc::clone(&source), EventAnchor::Text { written, span: span.clone() }, region, span)
+            .map(|site| site.with_caret(caret))
+    }
+
+    /// The text at `span` of a plain data file `source` (YAML, JSON, or any
+    /// file that is not Markdown), with its caret at the span's start: the
+    /// whole capture is its region, with no fence boundary.
+    pub fn data_text(file: Option<PathBuf>, source: Arc<str>, span: Range<usize>) -> Option<Self> {
+        let region = without_bom(&source, 0..source.len());
+        let written = source.get(span.clone())?.to_string();
+        let caret = span.start;
+        Self::new(file, Arc::clone(&source), EventAnchor::Text { written, span: span.clone() }, region, span)
+            .map(|site| site.with_caret(caret))
+    }
+
+    /// One-based `line` of the Markdown document `source`, marked whole, for
+    /// a producer that proved a line and no span within it. `caret` is a byte
+    /// within the line, kept only when it is one.
+    pub fn authored_line(file: Option<PathBuf>, source: Arc<str>, line: usize, caret: Option<usize>) -> Option<Self> {
+        let mut start = 0;
+        for _ in 1..line {
+            start += source[start..].find('\n')? + 1;
+        }
+        let end = line_end(&source, source.len(), start);
+        let end = start + without_cr(&source[start..end]).len();
+        let mut site = Self::authored_text(file, source, start..end)?;
+        site.caret = None;
+        Some(match caret {
+            Some(caret) => site.with_caret(start + caret),
+            None => site,
+        })
+    }
+
     /// A legacy one-line capture as a site with no neighbors: the line is the
     /// whole region and is marked, and its caret is kept.
     pub fn from_excerpt(excerpt: &DiagnosticExcerpt) -> Self {

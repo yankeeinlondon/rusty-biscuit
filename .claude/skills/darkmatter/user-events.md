@@ -39,7 +39,16 @@ guide's "Author and verify a template"; internals:
   (and `i` inside a map); `FactsLookup` unwraps `err.` at evaluation. There is
   no `detail.*` alias. `line`/`column` reads, and printing a whole
   coordinate-bearing object (`WHOLE_COORDINATE_OBJECTS`), are
-  `TemplateReason::CoordinateRead`. `err.cause.detail.*` is typed only inside
+  `TemplateReason::CoordinateRead`. Inside `err.detail` (and a proven
+  `err.cause.detail`) the declaration decides, per member
+  (`expressions.rs::coordinate_among`): a number named `line`, `line_number`,
+  or `*_line`, and a number named `column` or `*_column` declared beside one.
+  Such a member is refused in every branch, condition, map item, and callback
+  local, and printing an object that declares or contains one is refused
+  (`holds_position`); completion omits it (`is_coordinate`). It stays
+  declared with a `detail-usage: report` entry. A `column` beside no line
+  (CSV ordinal), `lines`, `byte_offset`, and a string `native_line` are
+  readable. `err.cause.detail.*` is typed only inside
   a `::block` whose condition proves the cause's exact code
   (`proven_cause`).
 - **Pure built-ins only.** Template evaluation sets
@@ -94,7 +103,16 @@ guide's "Author and verify a template"; internals:
   (`lib/tests/l1/user_event_lifecycle_refusals.rs`; Claudine's
   `composition::error::execution_user_events::lifecycle_refusals`). A
   catalog example never proves supply. Update the entry and its test when a
-  producer's detail changes. The migrated families' producers:
+  producer's detail changes. A reason whose causes have different
+  corrections sends a second typed fact that tells them apart, never a
+  coarser token: `failure` (`config::load::error::{GlobFailure,
+  ShellRuleFailure}`), `functions[].cause` (`host::artifact::FactsCause`),
+  `cause` from `registration::schema_cause`, `rule`
+  (`simplified_schema::TriggerMatchRule`), `violation`
+  (`expression::diagnostics::ContractViolation`, carried on
+  `Diagnostic::contract_violation` because the expression wrapper owns the
+  occurrence), and Claudine's `ConfigRule`. The template words one remedy per
+  value; do not add a reason token per wording. The migrated families' producers:
     - `schema/*`, `list/*`, `frontmatter/malformed`:
       `darkmatter.schema_error`, `darkmatter.list_error`,
       `darkmatter.document_events`, `darkmatter.validation_detail.schema`,
@@ -245,8 +263,50 @@ guide's "Author and verify a template"; internals:
   instead of `reason`), and the only free text is a named quotation
   (`parser_message`, `parser_error`, `validator_message`, `os_error`,
   `authored_message`, `provider_message`, `stderr`, `prompt`, `git_error`,
-  `native_line` on the two `parameters` codes a provider can raise, an
-  untyped native `description`, the lifecycle grammar's `replacement`).
+  `native_line` on the two `parameters` codes a provider can raise).
+  A quotation is someone else's words only: a sentence Darkmatter's own
+  parser, grammar, or validator wrote is sent as a rule token with operands
+  instead (`ParseError::failure` → `syntax`/`expected`/`found`;
+  `DirectiveFailure` → `failure`; `lifecycle::ShapeFault` → `rule`,
+  `subject`, `parameters`, …; `RemovedRule`; `LinkFailure`; `RemoteCause` →
+  `remote_failure`; `SuffixRule` → `suffix_failure`; `StoredHashFault` →
+  `hash_failure`), and the template words it. The native `message` field
+  beside each stays for `Display` alone. `lib/tests/l1/user_event_sentences.rs`
+  holds `assert_no_inner_sentence` (use it in every producer test of a typed
+  refusal) and the corpus guard, whose lists name every sentence-shaped
+  detail field with its owner; `PENDING_CLAUDINE` lists the fields only Claudine's producers still
+  fill with a sentence, and `PENDING_DARKMATTER` and `QUOTED_BUT_ALSO_OWN`
+  are empty: a Darkmatter producer never adds to them. A shared template
+  keeps a `description` Claudine still sends (`lifecycle/failed`,
+  `lifecycle/invalid-value`, `expression/arguments/invalid-value`); removing
+  it makes Claudine's event fall back to the unprepared message. An action
+  failure with no classified error is a `lifecycle::error::ActionFault`
+  (`LifecycleErrorInfo::from_action_fault_with` → `action_failure`);
+  `from_action_failure_with` sends the action and no cause. A function failure is an `expression::FunctionFault`
+  (`FunctionRule` → `fault`, operands by field name) on
+  `ExpressionError::ContractViolation`/`Other`, built with
+  `ExpressionError::failed`/`violated` or returned by a handler as
+  `FunctionFailure`; a shell parse failure is a
+  `shell_expansion::ShellSyntax` (`ShellSyntaxRule` → `syntax`) on
+  `ShellExpansionError::ParseDirective` and `ShellBlockError::Parse`; an
+  allowlist template is `config::load::error::TemplateShapeFault` →
+  `shape_failure`; a lifecycle value rule is
+  `LifecycleExprError::Rule`/`LifecycleValueRule` → `value_rule`
+  (`LifecycleExprError::Prose` sends its reason alone). A new failure adds a
+  variant and a template block, never a message read. Typed in the same way:
+  `simplified_schema::GrammarFault` → `grammar` and its operands
+  (`document_schema::grammar_facts`), `CatalogFault` → `catalog`, `callable`
+  (`catalog_facts`), a style value's `rule` and `allowed`, and
+  `yaml_documents::YamlLoadFault` → `rule`, `number` wherever a YAML load
+  quotes no parser. A schema problem's supplier is `via` (a
+  `SupplySite` token), `origin`, and the `SupplyFacts` operands
+  (`supplier_action`, `supplier_key`, `supplier_event`, `setter_argument`;
+  `ProblemSupplier` on `ValidationProblem::supplier`), never its noun; the clause the native message appends
+  (`ValidationProblem::attribute`) is cut from `validator_message` by
+  `ValidationProblem::validator_words`, so append through `attribute`, never
+  by assigning `message`. A remote
+  read refused because the `permissions` block is invalid is reported as
+  that configuration finding, not as a transclusion failure.
   A host can still add display lines after capture with
   `EventOccurrence::with_evidence` (Claudine does, for the provider and exit
   code, a lifecycle phase, and a boundary's context); use that only for
@@ -355,7 +415,12 @@ guide's "Author and verify a template"; internals:
   sources are frozen there, so later evidence can add excerpt context
   (`DiagnosticDisplay.captured`/`captured_related`) but never changes what
   `template_value` quotes. `source_for(target)` returns a site only while it
-  proves the occurrence's current location; a moved finding drops it. Share
+  proves the occurrence's current location; a moved finding drops it. For
+  the primary target it tries `display.captured`, the frozen sources, then
+  the site the record's `DiagnosticExcerpt` retained
+  (`DiagnosticExcerpt::site`, region bounded by `CapturedSite::authored_text`
+  to the frontmatter block or the body), and only then a one-line site built
+  from the excerpt (`CapturedSite::from_excerpt`). Share
   the `Arc<str>` source across occurrences of one document; never read a
   file to build a site.
 

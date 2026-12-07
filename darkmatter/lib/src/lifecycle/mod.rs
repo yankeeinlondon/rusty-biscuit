@@ -96,6 +96,8 @@ pub mod runtime;
 pub mod schema_projection;
 pub mod services;
 pub mod shell_template;
+pub mod shape_rule;
+use shape_rule::{RemovedRule, ShapeFault, ShapeRule};
 mod source_map;
 mod validate;
 

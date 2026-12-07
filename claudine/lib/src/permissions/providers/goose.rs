@@ -82,10 +82,10 @@ impl ProviderPolicyBackend for GoosePolicyBackend {
         let mut layers = Vec::new();
         for source in sources {
             let path = source.path.as_ref().ok_or_else(|| {
-                ClaudineError::PolicySourceDiscovery(format!(
+                ClaudineError::PolicySourceDiscovery(crate::error::Refusal::of(crate::error::Check::PolicySourceWithoutPath).name(&source.id).provider(crate::provider::Provider::Goose).text(format!(
                     "Goose source `{}` is missing a path",
                     source.id
-                ))
+                )))
             })?;
             let content = fs::read_to_string(path).await?;
             let parsed: serde_yaml_ng::Value =

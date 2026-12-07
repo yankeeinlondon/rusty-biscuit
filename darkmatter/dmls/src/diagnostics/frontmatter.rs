@@ -132,9 +132,15 @@ fn diagnostics_under(ctx: &DocumentContext, host: Option<&LifecycleHost>) -> Vec
         let found = diagnostic(
             range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::FM_YAML_PARSE, error.message.clone(),
         );
-        out.push(document_events::attach(ctx, found, "frontmatter/malformed", serde_json::json!({
-            "reason": "yaml_syntax", "parser_message": error.message,
-        })));
+        let mut detail = serde_json::json!({"reason": "yaml_syntax"});
+        match error.rule {
+            None => detail["parser_message"] = error.message.clone().into(),
+            Some(rule) => {
+                detail["rule"] = rule.into();
+                if let Some(alias) = &error.alias { detail["alias"] = alias.clone().into(); }
+            }
+        }
+        out.push(document_events::attach(ctx, found, "frontmatter/malformed", detail));
     }
 
     if let Some(view) = overlay.host.as_deref() {
@@ -1187,9 +1193,10 @@ fn expression_diagnostics(
                         error.diagnostic_code().unwrap_or(code::EXPRESSION_MALFORMED),
                         format!("malformed expression: {}", error.message),
                     );
-                    out.push(document_events::attach(ctx, found, "expression/malformed", serde_json::json!({
-                        "reason": "parse", "parser_message": error.message, "expression": expression, "property": value.entry.pointer,
-                    })));
+                    out.push(document_events::attach(ctx, found, "expression/malformed",
+                        darkmatter::markdown::compose::directive_failure::with_syntax_facts(&error.failure, serde_json::json!({
+                            "reason": "parse", "expression": expression, "property": value.entry.pointer,
+                        }))));
                 }
             }
             Ok(parsed) => {

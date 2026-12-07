@@ -265,7 +265,7 @@ fn a_callable_catalog_validates_against_its_shipped_kind_definition() {
 
     let undeclared = CATALOG.replace("category(Text)", "category(Math)");
     let result = schemas.validate_yaml_document(&undeclared, Path::new("text.yaml"));
-    let Err(SchemaError::CallableCatalog { path, message, span: Some(span), related }) = result else {
+    let Err(SchemaError::CallableCatalog { path, message, span: Some(span), related, .. }) = result else {
         panic!("expected a located catalog error, got {result:?}");
     };
     assert_eq!(path, Path::new("text.yaml"));

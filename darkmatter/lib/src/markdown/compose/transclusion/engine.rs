@@ -661,7 +661,7 @@ impl<'a> TransclusionEngine<'a> {
                 )
             };
             for unknown in &directive.options.unknown_options {
-                report.add_warning(
+                let warning =
                     ComposeWarning::unknown_directive_option(
                         "transclusion",
                         directive.kind.as_str(),
@@ -672,8 +672,9 @@ impl<'a> TransclusionEngine<'a> {
                             directive.kind.as_str()
                         ),
                     )
-                    .at_line(directive.line),
-                );
+                    .at_line(directive.line);
+                let site = crate::markdown::compose::site_scope::DirectiveSite::of_span(self.markdown, origin, &directive.span);
+                report.add_warning(placed(warning, &site));
             }
 
             for error in &directive.options.deferred_set_errors {
@@ -1812,10 +1813,7 @@ impl<'a> TransclusionEngine<'a> {
                         file_links::FileLinksMode::Glob(pattern) => pattern,
                         file_links::FileLinksMode::Dir { path, .. } => path,
                     };
-                    let detail = serde_json::json!({
-                        "reason": message, "directive": "file-links",
-                        "reference": reference, "failure": "no-matches", "consequence": "skipped",
-                    });
+                    let detail = serde_json::json!({"reason": "no_matches", "directive": "file-links", "reference": reference});
                     let warning = ComposeWarning::new("file_links", message)
                         .with_event_facts(Classification::Transclude(Transclude::Missing), detail)
                         .at_line(directive.line);
@@ -2376,16 +2374,17 @@ fn fetched_body(
     url: &url::Url,
     site: Option<transclusion::InclusionSite>,
 ) -> Result<String, transclusion::TransclusionError> {
-    let failed = |reason: String| transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason };
-    match remote_fetch.get_content(url) {
+    use crate::markdown::compose::expression::RemoteCause;
+    let failed = |reason: String, cause, config| transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason, cause, config };
+    match remote_fetch.get_content_typed(url) {
         Ok(Some(body)) => Ok(body),
-        Ok(None) => Err(failed("URL was not registered for fetching".to_string()).at_inclusion(site)),
+        Ok(None) => Err(failed("URL was not registered for fetching".to_string(), RemoteCause::NotRegistered, None).at_inclusion(site)),
         Err(_) if remote_fetch.needs_approval(url) => Err(transclusion::TransclusionError::RemoteNeedsApproval {
             url: url.to_string(),
             host: url.host_str().unwrap_or_default().to_string(),
         }
         .at_inclusion(site)),
-        Err(reason) => Err(failed(reason).at_inclusion(site)),
+        Err(failure) => Err(failed(failure.message, failure.cause, failure.config).at_inclusion(site)),
     }
 }
 

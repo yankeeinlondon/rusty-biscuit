@@ -93,6 +93,52 @@ fn a_body_excerpt_never_pulls_in_frontmatter() {
 }
 
 #[test]
+fn authored_text_takes_the_region_its_span_was_written_in() {
+    let source: Arc<str> = Arc::from("---\ntitle: \"{{ bad( }}\"\nnext: 1\n---\nfirst\nsecond {{ bad( }}\nthird\n");
+    let in_frontmatter = source.find("{{").unwrap();
+    let site = CapturedSite::authored_text(None, Arc::clone(&source), in_frontmatter..in_frontmatter + 10).expect("frontmatter text");
+    assert_eq!(
+        rows(&site, 5),
+        vec![row("---", false), ("title: \"{{ bad( }}\"".to_string(), true, Some(8)), row("next: 1", false), row("---", false)],
+        "a frontmatter site keeps both fences and never reaches the body",
+    );
+    let in_body = source.rfind("{{").unwrap();
+    let site = CapturedSite::authored_text(None, Arc::clone(&source), in_body..in_body + 10).expect("body text");
+    assert_eq!(rows(&site, 5), vec![row("first", false), ("second {{ bad( }}".to_string(), true, Some(7)), row("third", false)]);
+    assert!(Arc::ptr_eq(site.source(), &source), "the capture shares the producer's text");
+    let fence = source.find("---\nfirst").unwrap();
+    assert!(CapturedSite::authored_text(None, source, fence..fence + 6).is_none(), "a span across the closing fence proves no site");
+}
+
+#[test]
+fn an_authored_line_is_marked_whole_with_a_caret_only_when_given() {
+    let source: Arc<str> = Arc::from("---\na: 1\n---\none\r\ntwo\r\nthree\r\n");
+    let site = CapturedSite::authored_line(Some(PathBuf::from("doc.md")), Arc::clone(&source), 5, None).expect("line 5");
+    assert_eq!(site.line(), 5);
+    assert_eq!(rows(&site, 1), vec![row("one", false), row("two", true), row("three", false)]);
+    let site = CapturedSite::authored_line(None, Arc::clone(&source), 5, Some(1)).expect("line 5");
+    assert_eq!(rows(&site, 0), vec![("two".to_string(), true, Some(1))]);
+    assert!(CapturedSite::authored_line(None, source, 40, None).is_none(), "a line the document does not have");
+}
+
+#[test]
+fn data_text_has_no_fence_boundary() {
+    let source: Arc<str> = Arc::from("---\nfirst: 1\n---\nsecond: 2\n");
+    let at = source.find("second").unwrap();
+    let site = CapturedSite::data_text(None, source, at..at + 6).expect("data text");
+    assert_eq!(rows(&site, 2), vec![row("first: 1", false), row("---", false), ("second: 2".to_string(), true, Some(0))]);
+}
+
+#[test]
+fn an_excerpt_named_after_capture_names_its_site_too() {
+    let source: Arc<str> = Arc::from("one\ntwo\nthree\n");
+    let line = DiagnosticExcerpt::anchored_line(None, &source, 2, None, None).expect("line 2").in_file(PathBuf::from("doc.md"));
+    let site = line.site().expect("the retained site");
+    assert!(site.proves(Some(std::path::Path::new("doc.md")), Some(2)));
+    assert_eq!(rows(site, 1), vec![row("one", false), row("two", true), row("three", false)]);
+}
+
+#[test]
 fn crlf_endings_are_stripped_from_every_line() {
     let source = "---\r\na: 1\r\nb: two\r\n---\r\n";
     assert_eq!(rows(&frontmatter(source, "b"), 1), vec![row("a: 1", false), row("b: two", true), row("---", false)]);

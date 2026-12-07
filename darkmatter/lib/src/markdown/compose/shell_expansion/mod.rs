@@ -37,6 +37,7 @@ pub mod policy;
 pub(crate) mod probe;
 pub(crate) mod site;
 pub mod store;
+pub mod syntax;
 pub mod template;
 pub mod tokenize;
 pub mod types;
@@ -49,6 +50,7 @@ pub use policy::{
     check_builtin_blacklist, check_filled_chain, check_template_blacklist, check_template_exclusion,
     check_user_blacklist, check_whitelist, filled_template_needs_approval, normalize_command,
 };
+pub use syntax::{ShellSyntax, ShellSyntaxRule};
 pub use types::{
     ErrorHandling, ErrorHandlingOutcome, PolicyIoTarget, ShellApprovalDecision, ShellApprovalHandler,
     ShellApprovalRequest, ShellChildEnvironment, ShellCommandEntry, ShellCommandOrigin, ShellDirective,

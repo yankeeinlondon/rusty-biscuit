@@ -45,8 +45,9 @@ impl PreparedTemplate {
 
     /// The members of the value `parent` reads (such as `err`, `err.detail`,
     /// `err.related[0]`, or `i`) at `offset`. A location's `line` and
-    /// `column` are never offered, since a template may not read them; a
-    /// declared detail member of either name is.
+    /// `column`, and a detail member declared as a source coordinate, are
+    /// never offered, since a template may not read them; a detail `column`
+    /// declared beside no line is.
     pub fn completion_members(&self, source: &str, offset: usize, parent: &str) -> Vec<String> {
         let split = parent.find(['.', '[']).unwrap_or(parent.len());
         let (root, rest) = parent.split_at(split);
@@ -72,9 +73,12 @@ impl PreparedTemplate {
             }
         };
         let in_detail = |prefix: &str| path == prefix || path.starts_with(&format!("{prefix}.")) || path.starts_with(&format!("{prefix}["));
-        let coordinates_allowed = in_detail("detail") || in_detail("cause.detail");
         let mut names: Vec<String> = names.into_iter()
-            .filter(|name| coordinates_allowed || !matches!(name.as_str(), "line" | "column"))
+            .filter(|name| if in_detail("detail") {
+                !super::expressions::is_coordinate(&self.facts_schema, &path, name)
+            } else {
+                in_detail("cause.detail") || !matches!(name.as_str(), "line" | "column")
+            })
             .collect();
         names.dedup();
         names

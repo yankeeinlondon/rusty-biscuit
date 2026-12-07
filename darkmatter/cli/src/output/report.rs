@@ -545,7 +545,7 @@ pub fn document_failure_records(error: &Report, document: Option<&std::path::Pat
     {
         let reason = yaml.to_string();
         if !record.message.contains(&reason) {
-            *record = record.clone().with_display_note(reason);
+            *record = record.clone().with_display_note(format!("yaml error: {reason}"));
         }
     }
     darkmatter::markdown::compose::report_diagnostics::add_terminal_file_suggestions(&mut records, error.as_ref());

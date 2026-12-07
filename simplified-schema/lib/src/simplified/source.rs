@@ -736,10 +736,10 @@ fn quote_unquoted_slot(
     source: &str,
     source_offset: usize,
 ) -> LocatedDefinitionFailure {
-    let SchemaError::Grammar { property, message, .. } = &*failure.error else {
+    let SchemaError::Grammar { property, fault, .. } = &*failure.error else {
         return failure;
     };
-    if message != super::NON_STRING_PROPERTY_NAME {
+    if (fault.rule, fault.construct) != (crate::GrammarRule::WrongShape, Some(crate::GrammarConstruct::PropertyName)) {
         return failure;
     }
     let slots = crate::slots::unquoted_slot_spans(source);
@@ -761,6 +761,7 @@ fn quote_unquoted_slot(
         message: crate::slots::quote_the_slot_message(source, &slot),
         span: 0..0,
         related: Vec::new(),
+        fault: crate::GrammarRule::SlotPosition.at(crate::GrammarConstruct::Slot).position("unquoted"),
     });
     let located = offset_span(&slot, source_offset);
     failure.authored_span = Some(located.clone());
@@ -3342,6 +3343,7 @@ fn projection_error() -> SchemaError {
         message: "could not project SimplifiedSchema expression spans through YAML source".into(),
         span: 0..0,
         related: Vec::new(),
+        fault: crate::GrammarRule::InvalidValue.at(crate::GrammarConstruct::TypeExpression),
     }
 }
 

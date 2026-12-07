@@ -71,8 +71,9 @@ pub(crate) fn run_stage(
     } else {
         Vec::new()
     };
+    let origin = body.origin.as_ref().filter(|origin| origin.describes(content));
     for region in &pages {
-        super::page_blocks::warn_unknown_options(region, report);
+        super::page_blocks::warn_unknown_options(region, report, &|span| crate::markdown::compose::site_scope::authored_opener(markdown, origin, span));
     }
 
     let lookup = state::ResolvingLookup::new(

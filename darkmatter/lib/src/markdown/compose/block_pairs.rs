@@ -380,6 +380,28 @@ pub(crate) enum BlockPairError {
 }
 
 impl BlockPairError {
+    /// The pairing rule that was broken, as an event sends it.
+    pub(crate) fn failure(&self) -> super::directive_failure::DirectiveFailure {
+        use super::directive_failure::{DirectiveFailure, DirectiveRule};
+        match self {
+            BlockPairError::UnmatchedEnd { .. } => DirectiveFailure::of(DirectiveRule::Unopened).found("::end-block"),
+            BlockPairError::UnmatchedCollectionEnd { closer, .. } => DirectiveFailure::of(DirectiveRule::Unopened).found(*closer),
+            BlockPairError::CrossedClose { closer, open_text, .. } => {
+                DirectiveFailure::of(DirectiveRule::CrossedClose).found(closer.clone()).expected(open_text.clone())
+            }
+            BlockPairError::UnterminatedBlock { opening_text, .. } => DirectiveFailure::of(DirectiveRule::Unclosed).found(opening_text.clone()),
+            BlockPairError::TrailingContent { content, .. } => {
+                DirectiveFailure::of(DirectiveRule::UnexpectedText).option("::end-block").found(content.clone())
+            }
+            BlockPairError::TrailingCollectionContent { closer, content, .. } => {
+                DirectiveFailure::of(DirectiveRule::UnexpectedText).option(*closer).found(content.clone())
+            }
+            BlockPairError::CollectionInShellBody { directive, .. } => {
+                DirectiveFailure::of(DirectiveRule::Misplaced).found(directive.clone()).expected("outside a shell block")
+            }
+        }
+    }
+
     /// The 1-based line the error is reported at: the closer for unmatched and
     /// crossed closers, the opener for an unterminated region.
     pub(crate) fn line(&self) -> usize {
@@ -420,8 +442,8 @@ impl BlockPairError {
 }
 
 /// ` (note)`, or nothing, for an error's `Display`.
-pub(crate) fn note_suffix(note: &Option<String>) -> String {
-    note.as_deref().map(|note| format!(" ({note})")).unwrap_or_default()
+pub(crate) fn note_suffix<S: AsRef<str>>(note: &Option<S>) -> String {
+    note.as_ref().map(AsRef::as_ref).map(|note| format!(" ({note})")).unwrap_or_default()
 }
 
 #[cfg(test)]

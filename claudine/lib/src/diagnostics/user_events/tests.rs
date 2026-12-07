@@ -142,9 +142,9 @@ fn claudine_command_refusals_send_their_tokens() {
     assert_eq!(event["detail"]["parser_message"], parse.to_string());
     for (error, reason) in [
         (ClaudineError::ConfigCreationNotSupported { provider: Provider::Codex }, "config_creation_unsupported"),
-        (ClaudineError::McpProviderNotSupported { provider: Provider::Codex, reason: "export not implemented".into() }, "mcp_unsupported"),
+        (ClaudineError::McpProviderNotSupported { provider: Provider::Codex, reason: crate::error::McpUnsupported::ExportNotImplemented }, "mcp_unsupported"),
         (ClaudineError::PolicyUnsupportedQuery { provider: Provider::Codex, query: "ask rules".into() }, "policy_query_unsupported"),
-        (ClaudineError::PolicyUnsupportedMutation { provider: Provider::Codex, op: "LocalOverride".into() }, "policy_mutation_unsupported"),
+        (ClaudineError::PolicyUnsupportedMutation { provider: Provider::Codex, op: "LocalOverride".into(), kind: crate::error::UnsupportedPolicyChange::LocalOverrideTarget }, "policy_mutation_unsupported"),
     ] {
         let event = config_proven("claudine.claudine_error.commands", &from_claudine_error(&error), "command/invalid-value", reason);
         assert_eq!(event["detail"]["provider"], "codex");
@@ -335,7 +335,7 @@ fn runtime_retry_rejects_malformed_reset_negative_and_overflowing_delay() {
 #[test]
 fn configuration_problems_keep_their_typed_verdict_and_location() {
     use crate::config::load::{ConfigProblem, ConfigProblemKind};
-    let problems = vec![ConfigProblem { file: Some(std::path::PathBuf::from("config.yaml")), pointer: "/bad".into(), line: Some(3), column: Some(2), message: "one YAML document required".into(), kind: ConfigProblemKind::Syntax, parser_message: None }];
+    let problems = vec![ConfigProblem { file: Some(std::path::PathBuf::from("config.yaml")), pointer: "/bad".into(), line: Some(3), column: Some(2), message: "one YAML document required".into(), kind: ConfigProblemKind::Syntax, parser_message: None, rule: None }];
     let error = ClaudineError::ConfigInvalid { problems };
     let event = serde_json::to_value(from_claudine_error(&error).finished()).unwrap();
     assert_eq!(event["code"], "config/malformed");
@@ -363,7 +363,7 @@ fn config_proven(producer: &str, occurrence: &EventOccurrence, code: &str, reaso
 fn configuration_problem_kinds_send_their_token_never_the_message() {
     use crate::config::load::{ConfigProblem, ConfigProblemKind};
     let problem = |kind, pointer: &str| ConfigProblem { file: Some(std::path::PathBuf::from("config.yaml")), pointer: pointer.into(),
-        line: Some(2), column: Some(1), message: "Claudine's own prose".into(), kind, parser_message: None };
+        line: Some(2), column: Some(1), message: "Claudine's own prose".into(), kind, parser_message: None, rule: None };
     for (problem, code, reason) in [
         (problem(ConfigProblemKind::Syntax, ""), "config/malformed", "syntax"),
         (problem(ConfigProblemKind::UnknownKey, "/actions/colour"), "config/invalid-value", "unknown_setting"),
@@ -375,6 +375,93 @@ fn configuration_problem_kinds_send_their_token_never_the_message() {
     }
     let event = from_config_problem(&problem(ConfigProblemKind::UnknownKey, "/actions/colour"), at());
     assert_eq!(event.facts().detail()["name"], "colour");
+}
+
+/// The first problem of `text` read as the user's configuration.
+fn config_refusal(text: &str) -> serde_json::Value {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.yaml");
+    std::fs::write(&path, text).unwrap();
+    let error = crate::config::load::read_document(&path, crate::config::schema::ConfigScope::User).unwrap_err();
+    let ClaudineError::ConfigInvalid { problems } = &error else { panic!("{error:?}") };
+    let occurrence = from_config_problem(&problems[0], at());
+    let reason = occurrence.facts().detail()["reason"].as_str().unwrap().to_string();
+    config_proven("claudine.config_problem", &occurrence, "config/invalid-value", &reason)
+}
+
+/// One pointer, three refusals: each used to send `invalid_setting` and the
+/// pointer alone, so the message could not say what to write instead.
+#[test]
+fn refusals_of_one_setting_send_the_rule_each_broke_and_the_value_as_written() {
+    let pointer = "/guard_settings/repetition/max_repeats";
+    let cases = [
+        ("-1", "constraint_violation", json!({"actual_type": "number", "value": "-1", "minimum": "0"}), "Write a number of at least 0"),
+        ("{a: 1}", "type_mismatch", json!({"actual_type": "object"}), "Write a value of the required type"),
+        ("many", "type_mismatch", json!({"actual_type": "string", "value": "many"}), "is a string (`many`)"),
+    ];
+    let mut messages = Vec::new();
+    for (written, rule, operands, shown) in &cases {
+        let event = config_refusal(&format!("guard_settings:\n  repetition:\n    max_repeats: {written}\n"));
+        let detail = &event["detail"];
+        assert_eq!((detail["reason"].as_str(), detail["property"].as_str(), detail["rule"].as_str()),
+            (Some("invalid_setting"), Some(pointer), Some(*rule)), "{event:#}");
+        for (name, value) in operands.as_object().unwrap() { assert_eq!(&detail[name], value, "{written}: {event:#}"); }
+        assert_eq!(detail.get("value").is_some(), operands.get("value").is_some(), "only a scalar is quoted: {event:#}");
+        let message = event["message"].as_str().unwrap().replace('\\', "");
+        assert!(message.contains(shown), "{written}: {message}");
+        messages.push(message);
+    }
+    messages.dedup();
+    assert_eq!(messages.len(), cases.len(), "{messages:#?}");
+}
+
+/// The control: an unknown key already named the key, and still does.
+#[test]
+fn an_unknown_setting_names_its_key() {
+    let event = config_refusal("guard_settings:\n  repetition:\n    max_repeat: 3\n");
+    assert_eq!((event["detail"]["reason"].as_str(), event["detail"]["name"].as_str()), (Some("unknown_setting"), Some("max_repeat")), "{event:#}");
+    assert!(event["detail"].get("rule").is_none(), "{event:#}");
+    assert!(event["message"].as_str().unwrap().contains("max_repeat"), "{event:#}");
+}
+
+#[test]
+fn rules_the_schema_cannot_state_name_the_settings_they_involve() {
+    let event = config_refusal("preferred_agent: claude\nfavorite_agent: codex\n");
+    assert_eq!((event["detail"]["rule"].as_str(), event["detail"]["name"].as_str(), event["detail"]["other"].as_str()),
+        (Some("exclusive_settings"), Some("favorite_agent"), Some("preferred_agent")), "{event:#}");
+    assert!(event["message"].as_str().unwrap().contains("Keep only one of them"), "{event:#}");
+
+    let event = config_refusal("exit_expressions:\n  - kind: literal\n");
+    assert_eq!((event["detail"]["rule"].as_str(), event["detail"]["name"].as_str(), event["detail"]["other"].as_str()),
+        (Some("requires_one_of"), Some("pattern"), Some("patterns")), "{event:#}");
+    assert!(event["message"].as_str().unwrap().contains("Add one of them"), "{event:#}");
+}
+
+/// A secret written where a number belongs is masked before it is sent.
+#[test]
+fn a_refused_value_is_masked() {
+    let event = config_refusal("guard_settings:\n  repetition:\n    max_repeats: sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789\n");
+    let value = event["detail"]["value"].as_str().unwrap();
+    assert!(!value.contains("abcdefghijklmnopqrstuvwxyz"), "{event:#}");
+    assert!(!event["message"].as_str().unwrap().contains("abcdefghijklmnopqrstuvwxyz"), "{event:#}");
+}
+
+/// Every hook translation failure used to send `adapter` alone.
+#[test]
+fn hook_translation_failures_send_the_field_or_event_they_are_about() {
+    use crate::hook_adapters::AdapterError;
+    let cases = [
+        (AdapterError::MissingField("session_id"), json!({"failure": "missing_field", "field": "session_id"}), "the required field `session_id` is absent"),
+        (AdapterError::InvalidFieldType { field: "tool_input", expected: "an object" },
+            json!({"failure": "invalid_field_type", "field": "tool_input", "expected_type": "an object"}), "`tool_input` is not an object"),
+        (AdapterError::UnknownEvent("PreToolUze".into()), json!({"failure": "unknown_event", "event": "PreToolUze"}), "Correct the event name"),
+    ];
+    for (error, operands, shown) in cases {
+        let occurrence = from_claudine_error(&ClaudineError::Adapter(error));
+        let event = config_proven("claudine.claudine_error.agents", &occurrence, "agent/malformed", "adapter");
+        for (name, value) in operands.as_object().unwrap() { assert_eq!(&event["detail"][name], value, "{event:#}"); }
+        assert!(event["message"].as_str().unwrap().replace('\\', "").contains(shown), "{event:#}");
+    }
 }
 
 /// A YAML syntax error keeps the parser's own words, read from a real file.
@@ -403,7 +490,7 @@ fn configuration_errors_send_typed_tokens_and_quote_only_parsers() {
         (ClaudineError::JsonParse(json), "config/malformed", "json_parse"),
         (ClaudineError::RegexError(regex.clone()), "config/malformed", "regex_invalid"),
         (ClaudineError::ProtectRuleParse { pattern: "(".into(), source: regex }, "config/malformed", "protect_rule_invalid"),
-        (ClaudineError::ConfigValidation("some prose".into()), "config/invalid-value", "config_validation"),
+        (ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::SessionNotFound).value("abc").text("some prose")), "config/invalid-value", "config_validation"),
         (ClaudineError::InvalidReportingDateRange { from: "2026-12-02".into(), to: "2026-12-01".into() }, "config/invalid-value", "invalid_date_range"),
         (ClaudineError::McpServerNotFound { id: "files".into() }, "config/invalid-value", "mcp_server_not_found"),
         (ClaudineError::McpAliasConflict { alias: "fs".into(), existing_id: "files".into() }, "config/invalid-value", "mcp_alias_conflict"),
@@ -414,8 +501,6 @@ fn configuration_errors_send_typed_tokens_and_quote_only_parsers() {
     for (error, code, reason) in cases {
         config_proven("claudine.claudine_error", &from_claudine_error(&error), code, reason);
     }
-    let event = from_claudine_error(&ClaudineError::ConfigValidation("an exit-expression entry has an empty `patterns` list".into()));
-    assert_eq!(event.facts().detail()["description"], "an exit-expression entry has an empty `patterns` list");
     let event = from_claudine_error(&ClaudineError::McpAmbiguousMatch { query: "fi".into(), candidates: vec!["files".into(), "finder".into()] });
     let message = event.finished().message().to_string();
     assert!(message.contains("`files`") && message.contains("`finder`"), "{message}");
@@ -621,6 +706,24 @@ mod agent_session_proofs {
             assert_eq!(detail.get("provider_message").and_then(Value::as_str), quoted.then_some("the provider's words"), "{signal:?}");
             assert_eq!(rendered.contains("claude reported: `the provider's words`."), quoted, "{signal:?}: {rendered}");
         }
+    }
+
+    /// A taint the provider gave no words for sends a token for how it
+    /// contradicted itself, never Claudine's placeholder as a quotation.
+    #[test]
+    fn a_taint_without_provider_words_sends_a_token() {
+        use crate::signals::bespoke::{UNSTATED_ERROR_FRAME, UNSTATED_ERROR_RESULT};
+        let mut messages = Vec::new();
+        for (cause, taint) in [(UNSTATED_ERROR_RESULT, "error_result"), (UNSTATED_ERROR_FRAME, "error_frame")] {
+            let occurrence = from_signal(&SignalEvent::SessionTainted { cause: cause.into() }, Some("goose"), at()).unwrap();
+            let rendered = proven("claudine.signals", &occurrence, "session/incomplete", "session_tainted");
+            let detail = occurrence.facts().detail();
+            assert_eq!(detail["taint"], taint);
+            assert!(detail.get("provider_message").is_none(), "{detail:#}");
+            assert!(!rendered.contains(cause) && !rendered.contains("reported:"), "{rendered}");
+            messages.push(rendered);
+        }
+        assert_ne!(messages[0], messages[1]);
     }
 
     #[test]
@@ -1107,9 +1210,10 @@ mod runtime_proofs {
             assert_eq!(occurrence.facts().detail().get("io_kind").and_then(Value::as_str), quoted.then_some("permission_denied"));
         }
 
-        let linking = ClaudineError::LinkingError("dest has no parent".into());
+        let linking = ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkDestinationWithoutParent).text("dest has no parent"));
         let message = proven("claudine.claudine_error.runtime", &from_claudine_error(&linking), "system/file/not-writable", "linking_failed", "dest has no parent");
-        assert!(message.contains("could not be linked into a provider's folder"), "{message}");
+        assert!(message.contains("would be linked has no parent folder"), "{message}");
+        assert_eq!(from_claudine_error(&linking).facts().detail()["rule"], "link_destination_without_parent");
     }
 
     #[test]
@@ -1207,8 +1311,72 @@ mod runtime_proofs {
         let occurrence = from_harness_error(&HarnessError::ShellCommandDenied { command: "git push".into() });
         let shown = CapturedOccurrence::new(occurrence).to_string().replace('\\', "");
         assert!(shown.contains("The shell command `git push` was denied"), "{shown}");
-        let sourced = CapturedOccurrence::new(from_claudine_error(&ClaudineError::LinkingError("dest has no parent".into())))
-            .with_source(ClaudineError::LinkingError("dest has no parent".into()));
+        let sourced = CapturedOccurrence::new(from_claudine_error(&ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkDestinationWithoutParent).text("dest has no parent"))))
+            .with_source(ClaudineError::LinkingError(crate::error::Refusal::of(crate::error::Check::LinkDestinationWithoutParent).text("dest has no parent")));
         assert_eq!(sourced.to_string(), "linking error: dest has no parent");
     }
+}
+
+/// Refusals raised by the real configuration and policy checks send the check
+/// they failed and its operands; two causes differ in facts and in message,
+/// and none sends the text the check composed.
+#[test]
+fn a_configuration_refusal_sends_the_check_it_failed() {
+    use crate::error::UnsupportedPolicyChange;
+    use crate::provider::Provider;
+    let directory = tempfile::tempdir().unwrap();
+    let missing = directory.path().join("absent-tool").to_string_lossy().into_owned();
+    let steer = |raw: &str| crate::steering::automatic::parse_auto_steer(std::ffi::OsStr::new(raw)).unwrap_err();
+    let cases: Vec<(ClaudineError, &str, &str, &str, &str)> = vec![
+        (steer("maybe"), "claudine.claudine_error", "config/invalid-value", "env_switch_invalid", "is `maybe`, which is not an on/off value"),
+        (steer(""), "claudine.claudine_error", "config/invalid-value", "env_switch_invalid", "is empty or is not Unicode text"),
+        (crate::actions::bash_executor::validate_command(&missing).unwrap_err(), "claudine.claudine_error", "config/invalid-value",
+            "command_missing", "No program exists at"),
+        (crate::actions::bash_executor::validate_command("no-such-program-a1b2c3").unwrap_err(), "claudine.claudine_error", "config/invalid-value",
+            "command_not_on_path", "`no-such-program-a1b2c3` is not on `PATH`"),
+        (ClaudineError::PolicyUnsupportedMutation { provider: Provider::Codex, op: "AllowDomain(\"x\")".into(), kind: UnsupportedPolicyChange::Operation },
+            "claudine.claudine_error.commands", "command/invalid-value", "operation", "settings cannot express this policy change"),
+        (ClaudineError::PolicyUnsupportedMutation { provider: Provider::Codex, op: "LocalOverride target is not supported".into(),
+            kind: UnsupportedPolicyChange::LocalOverrideTarget },
+            "claudine.claudine_error.commands", "command/invalid-value", "local_override_target", "has no local override file"),
+    ];
+    let mut seen: Vec<(serde_json::Value, String)> = Vec::new();
+    for (error, producer, code, rule, sentence) in cases {
+        let occurrence = from_claudine_error(&error);
+        let reason = occurrence.facts().detail()["reason"].as_str().unwrap().to_string();
+        let event = config_proven(producer, &occurrence, code, &reason);
+        assert_eq!(event["detail"]["rule"], rule, "{event:#}");
+        let message = event["message"].as_str().unwrap().to_string();
+        assert!(message.contains(sentence), "{rule}: {message}");
+        let native = error.to_string();
+        let inner = native.rsplit(": ").next().unwrap();
+        assert!(!message.contains(inner) && !event["detail"].to_string().contains(inner), "{rule} sends the native text `{inner}`: {event:#}");
+        assert!(seen.iter().all(|(detail, text)| *detail != event["detail"] && *text != message), "{rule} repeats an earlier case");
+        seen.push((event["detail"].clone(), message));
+    }
+}
+
+/// A configuration refused after its schema passed still names the rule it
+/// broke, through the same entry points a save and a load use.
+#[test]
+fn a_semantic_configuration_refusal_names_its_rule() {
+    use crate::config::schema::ConfigScope;
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("config.yaml");
+    let refused = crate::config::persist::validate_config_text("messenger:\n    active_config: absent\n", &path, ConfigScope::User).unwrap_err();
+    let ClaudineError::ConfigInvalid { problems } = &refused else { panic!("{refused:?}") };
+    let event = config_proven("claudine.config_problem", &from_config_problem(&problems[0], at()), "config/invalid-value", "invalid_setting");
+    assert_eq!(event["detail"]["rule"], "messenger_active_unknown", "{event:#}");
+    assert_eq!(event["detail"]["name"], "absent");
+    let message = event["message"].as_str().unwrap();
+    assert!(message.contains("`absent` is not among the configurations"), "{message}");
+    assert!(!message.contains(&problems[0].message) && !event["detail"].to_string().contains(&problems[0].message), "{event:#}");
+
+    let unread = serde_json::from_value::<u8>(serde_json::json!("text")).unwrap_err();
+    let mut problem = crate::config::load::ConfigProblem::whole(Some(&path), crate::config::load::ConfigProblemKind::InvalidSetting, "x");
+    problem.rule = Some(crate::config::load::ConfigRule::TypedRead);
+    problem.parser_message = Some(unread.to_string());
+    let typed = config_proven("claudine.config_problem", &from_config_problem(&problem, at()), "config/invalid-value", "invalid_setting");
+    assert_eq!(typed["detail"]["rule"], "typed_read");
+    assert_ne!(typed["message"], event["message"]);
 }

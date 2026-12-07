@@ -17,6 +17,7 @@
 //! (`expression::functions`) compiles each function's overloads from these
 //! descriptors and checks catalog/registry parity both ways.
 
+use simplified_schema::CatalogRule;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
@@ -396,6 +397,7 @@ pub(crate) enum CatalogError {
         message: String,
         span: Option<Range<usize>>,
         related: Vec<CatalogRelated>,
+        fault: Box<simplified_schema::CatalogFault>,
     },
 }
 
@@ -405,8 +407,8 @@ impl CatalogError {
     pub(crate) fn into_schema_error(self) -> simplified_schema::SchemaError {
         match self {
             Self::Schema(error) => error,
-            Self::Invalid { path, message, span, related } => {
-                simplified_schema::SchemaError::CallableCatalog { path, message, span, related }
+            Self::Invalid { path, message, span, related, fault } => {
+                simplified_schema::SchemaError::CallableCatalog { path, message, span, related, fault }
             }
         }
     }
@@ -479,17 +481,17 @@ fn read_catalog(
     let expected_kind = expected.kind().filter(|_| expected.is_callable_catalog()).unwrap_or("expression-schema");
     let at = checks::Locator::new(path);
     let document = parse_standalone_schema_document_with_mode(source, path, mode)?
-        .ok_or_else(|| at.file(format!("not a callable catalog; expected `kind: {expected_kind}`")))?;
+        .ok_or_else(|| at.file(CatalogRule::NotACatalog.fault().other(expected_kind), format!("not a callable catalog; expected `kind: {expected_kind}`")))?;
     if document.envelope != expected || !expected.is_callable_catalog() {
         let found = document.envelope.kind().map_or_else(|| "no `kind`".to_string(), |kind| format!("`kind: {kind}`"));
-        return Err(at.file(format!("expected `kind: {expected_kind}`, found {found}")));
+        return Err(at.file(CatalogRule::NotACatalog.fault().other(expected_kind), format!("expected `kind: {expected_kind}`, found {found}")));
     }
     let at = at.with_map(document.named_type_source_map());
     let Some(categories) = document.categories.as_ref() else {
-        return Err(at.file("missing the `categories:` list".into()));
+        return Err(at.file(CatalogRule::MissingCategories.fault(), "missing the `categories:` list".into()));
     };
     let Some(SchemaRoot::Single(types)) = document.schema() else {
-        return Err(at.file("`types:` must be a mapping of named types".into()));
+        return Err(at.file(CatalogRule::TypesShape.fault(), "`types:` must be a mapping of named types".into()));
     };
     let raw_entries = raw_type_entries(source);
 
@@ -510,6 +512,7 @@ fn read_catalog(
                 name,
                 mixed,
                 atoms.len(),
+                CatalogRule::MixedTypes.named(name.as_str()),
                 format!(
                     "`types.{name}` mixes `function(...)` options with other types; a callable is a \
                      `function` or a union of `function`s"
@@ -520,6 +523,7 @@ fn read_catalog(
     }
     if callables.is_empty() {
         return Err(at.declaration(
+            CatalogRule::NoCallable.fault(),
             "`types` declares no callable; a callable catalog needs at least one `function(...)` entry".into(),
         ));
     }
@@ -527,7 +531,7 @@ fn read_catalog(
     if expected == StandaloneSchemaEnvelope::ExpressionSchema {
         for &name in &callable_names {
             if !super::is_callable_name(name) {
-                return Err(at.key(name, format!("`types.{name}` cannot be used as an expression call name")));
+                return Err(at.key(name, CatalogRule::InvalidCallName.named(name), format!("`types.{name}` cannot be used as an expression call name")));
             }
         }
     }
@@ -546,9 +550,9 @@ fn read_catalog(
                 Some((first_index, first)) if first != found => {
                     return Err(at.arm_related(
                         name,
-                        index,
-                        first_index,
+                        (index, first_index),
                         atoms.len(),
+                        CatalogRule::DifferingCategories.named(name.as_str()),
                         format!("`types.{name}`: overloads name different categories (`{first}`, `{found}`)"),
                         format!("overload {} names `{first}`", first_index + 1),
                     ));
@@ -557,7 +561,7 @@ fn read_catalog(
             }
         }
         let Some((_, category)) = category else {
-            return Err(at.key(name, format!("`types.{name}` has no `category(...)`; at least one overload must name one")));
+            return Err(at.key(name, CatalogRule::MissingCategory.named(name.as_str()), format!("`types.{name}` has no `category(...)`; at least one overload must name one")));
         };
         let declarations: Vec<FunctionType> = atoms
             .iter()
@@ -573,6 +577,7 @@ fn read_catalog(
                 name,
                 overload,
                 atoms.len(),
+                CatalogRule::MutationNarrows.named(name.as_str()),
                 format!(
                     "`types.{name}`: a mutation declares no `narrows(...)`; narrowing describes what an \
                      expression guard proves"
@@ -584,7 +589,7 @@ fn read_catalog(
         let category_index = categories
             .iter()
             .position(|declared| declared.name == category)
-            .ok_or_else(|| at.key(name, format!("`types.{name}`: category `{category}` is not in `categories:`")))?;
+            .ok_or_else(|| at.key(name, CatalogRule::UndeclaredCategory.named(name.as_str()).other(category), format!("`types.{name}`: category `{category}` is not in `categories:`")))?;
         let raw = raw_entries.get(name.as_str()).cloned().unwrap_or_default();
         let raw = if raw.len() == atoms.len() { raw } else { vec![None; atoms.len()] };
         functions.push(CatalogFunction {
@@ -654,7 +659,7 @@ fn read_catalog(
             };
             position_in_category[category_index] += 1;
             let examples = project_examples(name, atom, function_type, raw.as_deref(), example_files)
-                .map_err(|message| at.arm(name, overload, overload_count, message))?;
+                .map_err(|message| at.arm(name, overload, overload_count, CatalogRule::Example.named(name), message))?;
             let parameters: Box<[FunctionParameterDescriptor]> = function_type
                 .parameters
                 .as_slice()

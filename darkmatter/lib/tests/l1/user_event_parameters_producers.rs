@@ -242,12 +242,13 @@ fn effect_and_context_failures_send_tokens() {
         (Box::new(EffectError::InvalidKey("a.b".into())), "parameters/invalid-value", "effect_invalid_key"),
         (Box::new(EffectError::PropertyType { op: "increment", prop: "count".into() }), "parameters/invalid-type", "effect_property_type"),
         (Box::new(MarkdownError::CtxMerge(CtxMergeError::InvalidUserCtx { kind: "number".into() })), "parameters/invalid-type", "invalid_user_ctx"),
-        (Box::new(MarkdownError::MalformedStoredHash { property: "hash".into(), reason: "invalid digest".into() }), "parameters/invalid-value", "malformed_stored_hash"),
+        (Box::new(MarkdownError::MalformedStoredHash { property: "hash".into(), reason: "invalid digest".into(), fault: Box::new(darkmatter::markdown::hash::StoredHashFault { value: Some("zz".into()), ..darkmatter::markdown::hash::StoredHashFault::of(darkmatter::markdown::hash::StoredHashRule::NotAHash) }) }), "parameters/invalid-value", "malformed_stored_hash"),
     ];
     for (error, code, reason) in cases {
-        let (_, event) = proven("darkmatter.execution", error.as_ref(), code, reason);
+        let (occurrence, event) = proven("darkmatter.execution", error.as_ref(), code, reason);
         if reason == "malformed_stored_hash" {
-            assert!(event.message().contains("The hash reader reported: `invalid digest`"), "{}", event.message());
+            assert!(event.message().contains("`zz`, which is not a hash of 16 lowercase hexadecimal digits"), "{}", event.message());
+            crate::user_event_sentences::assert_no_generated_sentence(&occurrence, &["invalid digest"]);
         }
     }
 }
@@ -286,5 +287,30 @@ fn a_loaded_value_the_schema_refuses_names_its_data_location() {
     let (occurrence, event) = proven("darkmatter.validation_detail", &error, "parameters/invalid-type", "type_mismatch");
     let location = &occurrence.facts().detail()["data_location"];
     assert_eq!((&location["pointer"], &location["line"]), (&"/1/age".into(), &4.into()), "{location:#}");
-    assert!(event.message().contains("at /1/age, line 4"), "{}", event.message());
+    assert!(event.message().contains("at /1/age.") && !event.message().contains("line 4"), "{}", event.message());
+}
+
+/// Each way a stored hash is malformed sends its own rule and operands, and
+/// the reader's sentence appears nowhere in the event.
+#[test]
+fn a_malformed_stored_hash_sends_the_rule_it_breaks() {
+    use darkmatter::markdown::hash::StoredHash;
+    use serde_json::json;
+    let cases = [
+        (json!(42), json!({"hash_failure": "value_type", "actual_type": "number"}), "and a number is stored"),
+        (json!({"value": "x"}), json!({"hash_failure": "missing_field", "hash_field": "kind"}), "It has no `kind` field"),
+        (json!("abc"), json!({"hash_failure": "component_count", "hash_kind": "simple", "expected_count": 2, "count": 1}), "has 2 parts joined by `-`, and 1 are stored"),
+        (json!("abc-def"), json!({"hash_failure": "not_a_hash", "hash_value": "abc"}), "`abc`, which is not a hash"),
+        (json!({"kind": "nope", "value": "x"}), json!({"hash_failure": "unknown_kind", "hash_value": "nope"}), "`nope`, is not a hash kind"),
+    ];
+    for (stored, facts, wording) in cases {
+        let error = StoredHash::parse(&stored, "hash").expect_err("a malformed stored hash");
+        let (occurrence, event) = proven("darkmatter.execution", &error, "parameters/invalid-value", "malformed_stored_hash");
+        for (name, fact) in facts.as_object().unwrap() {
+            assert_eq!(&occurrence.facts().detail()[name], fact, "{stored}: {:#}", occurrence.facts().detail());
+        }
+        assert!(event.message().contains(wording), "{stored}: {}", event.message());
+        let MarkdownError::MalformedStoredHash { reason, .. } = &error else { panic!("{error}") };
+        crate::user_event_sentences::assert_no_inner_sentence(&error, &occurrence, &[reason]);
+    }
 }

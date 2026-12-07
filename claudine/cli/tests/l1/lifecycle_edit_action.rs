@@ -469,7 +469,7 @@ fn a_side_effect_task_containing_edit_is_refused_without_launching_or_creating()
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(
-        stderr(&output).replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("`edit` opens an editor and is not a task side effect"),
+        stderr(&output).replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains("is `edit`, which opens an editor and cannot run as a task"),
         "{}",
         stderr(&output)
     );

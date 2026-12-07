@@ -10,6 +10,7 @@
 //!
 //! Still rejects: bare `|`, `;`, `<`, `>>`, `$(`, and arbitrary file redirections.
 
+use crate::markdown::compose::shell_expansion::syntax::{ShellSyntax, ShellSyntaxRule};
 use super::types::{
     ChainOperator, CommandAction, PipelineAction, RedirectionConfig, ShellCommandOrigin,
     ShellExpansionError, ShellPipeline, StderrTarget, StdoutTarget,
@@ -82,6 +83,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: 0 },
             message: "Empty command".to_string(),
+            syntax: ShellSyntax::of(ShellSyntaxRule::EmptyCommand),
         });
     }
 
@@ -113,6 +115,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                         ctx: Box::new(ctx.clone()),
                         origin: ShellCommandOrigin::Body { line: 0 },
                         message: "Unterminated single quote".to_string(),
+                        syntax: ShellSyntax::of(ShellSyntaxRule::UnterminatedQuote).with("quote", "single"),
                     });
                 }
             }
@@ -135,6 +138,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                                 ctx: Box::new(ctx.clone()),
                                 origin: ShellCommandOrigin::Body { line: 0 },
                                 message: "Unterminated escape sequence in double quote".to_string(),
+                                syntax: ShellSyntax::of(ShellSyntaxRule::UnterminatedEscape),
                             });
                         }
                     } else if ch == '"' {
@@ -149,6 +153,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                         ctx: Box::new(ctx.clone()),
                         origin: ShellCommandOrigin::Body { line: 0 },
                         message: "Unterminated double quote".to_string(),
+                        syntax: ShellSyntax::of(ShellSyntaxRule::UnterminatedQuote).with("quote", "double"),
                     });
                 }
             }
@@ -167,6 +172,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                         ctx: Box::new(ctx.clone()),
                         origin: ShellCommandOrigin::Body { line: 0 },
                         message: "Trailing backslash".to_string(),
+                        syntax: ShellSyntax::of(ShellSyntaxRule::TrailingBackslash),
                     });
                 }
             }
@@ -191,6 +197,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                         ctx: Box::new(ctx.clone()),
                         origin: ShellCommandOrigin::Body { line: 0 },
                         message: "Shell pipes are not allowed".to_string(),
+                        syntax: ShellSyntax::of(ShellSyntaxRule::Pipe),
                     });
                 }
             }
@@ -200,6 +207,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                     ctx: Box::new(ctx.clone()),
                     origin: ShellCommandOrigin::Body { line: 0 },
                     message: "Command chaining (;) is not allowed".to_string(),
+                    syntax: ShellSyntax::of(ShellSyntaxRule::Semicolon),
                 });
             }
 
@@ -208,6 +216,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                     ctx: Box::new(ctx.clone()),
                     origin: ShellCommandOrigin::Body { line: 0 },
                     message: "Input redirection (<) is not allowed".to_string(),
+                    syntax: ShellSyntax::of(ShellSyntaxRule::InputRedirect),
                 });
             }
 
@@ -217,6 +226,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                         ctx: Box::new(ctx.clone()),
                         origin: ShellCommandOrigin::Body { line: 0 },
                         message: "Append redirection (>>) is not allowed".to_string(),
+                        syntax: ShellSyntax::of(ShellSyntaxRule::AppendRedirect),
                     });
                 }
 
@@ -233,6 +243,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                             ctx: Box::new(ctx.clone()),
                             origin: ShellCommandOrigin::Body { line: 0 },
                             message: "Only >&2 redirection is supported after >&".to_string(),
+                            syntax: ShellSyntax::of(ShellSyntaxRule::RedirectDescriptor).with("accepted", ">&2"),
                         });
                     }
                 } else {
@@ -248,6 +259,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                             message: format!(
                                 "Output redirection to arbitrary files is not allowed (>{target})"
                             ),
+                            syntax: ShellSyntax::of(ShellSyntaxRule::ArbitraryRedirect).with("target", target.to_string()),
                         });
                     }
                 }
@@ -263,6 +275,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                         ctx: Box::new(ctx.clone()),
                         origin: ShellCommandOrigin::Body { line: 0 },
                         message: "Command substitution $() is not allowed".to_string(),
+                        syntax: ShellSyntax::of(ShellSyntaxRule::CommandSubstitution),
                     });
                 }
                 current.push(ch);
@@ -283,6 +296,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                                 ctx: Box::new(ctx.clone()),
                                 origin: ShellCommandOrigin::Body { line: 0 },
                                 message: "Only 2>&1 redirection is supported".to_string(),
+                                syntax: ShellSyntax::of(ShellSyntaxRule::RedirectDescriptor).with("accepted", "2>&1"),
                             });
                         }
                     } else {
@@ -297,6 +311,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
                                 message: format!(
                                     "Stderr redirection to arbitrary files is not allowed (2>{target})"
                                 ),
+                                syntax: ShellSyntax::of(ShellSyntaxRule::ArbitraryRedirect).with("target", target.to_string()).with("stream", "stderr"),
                             });
                         }
                     }
@@ -315,6 +330,7 @@ pub fn tokenize(input: &str, ctx: &SourceContext) -> Result<Vec<ShellToken>, She
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: 0 },
             message: "Empty command".to_string(),
+            syntax: ShellSyntax::of(ShellSyntaxRule::EmptyCommand),
         });
     }
 
@@ -433,6 +449,7 @@ pub fn parse_pipeline(
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: 0 },
             message: format!("Missing command after chain operator '{op_str}'"),
+            syntax: ShellSyntax::of(ShellSyntaxRule::MissingCommandAfterOperator).with("operator", op_str.to_string()),
         });
     }
 
@@ -441,6 +458,7 @@ pub fn parse_pipeline(
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: 0 },
             message: "Empty command".to_string(),
+            syntax: ShellSyntax::of(ShellSyntaxRule::EmptyCommand),
         });
     }
 
@@ -488,6 +506,7 @@ fn build_action(
             ctx: Box::new(ctx.clone()),
             origin: ShellCommandOrigin::Body { line: 0 },
             message: "Missing command before chain operator".to_string(),
+            syntax: ShellSyntax::of(ShellSyntaxRule::MissingCommandBeforeOperator),
         });
     }
     let executable = words.remove(0);

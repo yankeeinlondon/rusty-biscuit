@@ -58,6 +58,15 @@ pub fn attributed_warnings(
 
 fn safe(text: &str) -> String { crate::secrets::mask_secrets(text).into_owned() }
 
+/// The check a refusal failed, as `rule`, with its operands masked.
+fn refusal_facts(reason: &str, refusal: &crate::error::Refusal) -> Value {
+    let mut facts = json!({"reason":reason, "rule":refusal.check.token()});
+    if let Some(name) = &refusal.name { facts["name"] = safe(name).into(); }
+    if let Some(value) = &refusal.value { facts["value"] = safe(value).into(); }
+    if let Some(provider) = refusal.provider { facts["provider"] = provider.as_slug().into(); }
+    facts
+}
+
 /// The operating system's account of a failed file operation: its kind token
 /// and its own message, masked.
 fn io_facts(reason: &str, source: &std::io::Error) -> Value {
@@ -205,17 +214,16 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
             crate::error::ConfigCause::Json5(cause) => ("config/malformed", Caller, Correctable, json!({"reason":"json5_parse", "parser_message":safe(&cause.to_string())})),
             crate::error::ConfigCause::Path(_) => ("config/malformed-path", Caller, Correctable, json!({"reason":"invalid_property_path"})),
         },
-        // These carry no typed facts and no location, so their description
-        // is quoted whole until each site gets a typed variant.
-        ConfigValidation(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"config_validation", "description":safe(description)})),
+        ConfigValidation(refusal) => ("config/invalid-value", Caller, Correctable, refusal_facts("config_validation", refusal)),
         ConfigInvalid { .. } | ConfigConversion { .. } | ConfigEditRefused { .. } =>
             ("config/invalid-value", Caller, Correctable, json!({"reason":"config_invalid"})),
         ChronoParse(source) => ("config/invalid-value", Caller, Correctable, json!({"reason":"date_parse", "parser_message":source.to_string()})),
-        ProtectInvalidPolicy(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"protect_policy_invalid", "description":safe(description)})),
-        ProtectEnforcementMapping(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"protect_enforcement_mapping", "description":safe(description)})),
+        // Nothing constructs these two; their native text is not a fact.
+        ProtectInvalidPolicy(_) => ("config/invalid-value", Caller, Correctable, json!({"reason":"protect_policy_invalid"})),
+        ProtectEnforcementMapping(_) => ("config/invalid-value", Caller, Correctable, json!({"reason":"protect_enforcement_mapping"})),
         PolicyBackendUnavailable(provider) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_backend_unavailable", "provider":provider.as_slug()})),
-        PolicySourceDiscovery(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_source_discovery", "description":safe(description)})),
-        PolicyAmbiguousContext(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_ambiguous_context", "description":safe(description)})),
+        PolicySourceDiscovery(refusal) => ("config/invalid-value", Caller, Correctable, refusal_facts("policy_source_discovery", refusal)),
+        PolicyAmbiguousContext(refusal) => ("config/invalid-value", Caller, Correctable, refusal_facts("policy_ambiguous_context", refusal)),
         InvalidReportingDateRange { from, to } => ("config/invalid-value", Caller, Correctable, json!({"reason":"invalid_date_range", "from":from, "to":to})),
         ConfigWrite { path, source } => {
             use darkmatter::config::write::ConfigWriteError;
@@ -236,8 +244,13 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
             detail["operation"] = "write".into();
             ("system/file/not-writable", Environment, Correctable, detail)
         }
-        // These two carry only Claudine's own sentence, which is not a fact.
-        LinkingError(_) => ("system/file/not-writable", Environment, Correctable, json!({"reason":"linking_failed", "operation":"link"})),
+        LinkingError(refusal) => {
+            let mut detail = json!({"reason":"linking_failed", "operation":"link", "rule":refusal.check.token()});
+            if let Some(path) = &refusal.value { detail["path"] = safe(path).into(); }
+            if let Some(root) = &refusal.name { detail["root"] = safe(root).into(); }
+            ("system/file/not-writable", Environment, Correctable, detail)
+        }
+        // The database's own error has no stable token here; its sentence is not a fact.
         Sqlite(_) => ("system/file/not-readable", Environment, Correctable, json!({"reason":"database_failed"})),
         SystemPromptFileNotFound(reference) => ("parameters/missing-file", Caller, Correctable,
             json!({"reason":"system_prompt_file_not_found", "reference":reference, "via":"caller"})),
@@ -253,7 +266,20 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
                 "failure":darkmatter::markdown::errors::resolution_failure_name(source.resolution_failure())}))
         }
         ProviderNotAvailable(provider) => ("agent/not-installed", Environment, Correctable, json!({"reason":"provider_not_available", "provider":provider})),
-        Adapter(_) => ("agent/malformed", Provider, Transient, json!({"reason":"adapter"})),
+        Adapter(source) => {
+            use crate::hook_adapters::AdapterError;
+            // `Message` has no typed cause; its token says so.
+            let detail = match source {
+                AdapterError::MissingField(field) => json!({"reason":"adapter", "failure":"missing_field", "field":field}),
+                AdapterError::InvalidFieldType { field, expected } =>
+                    json!({"reason":"adapter", "failure":"invalid_field_type", "field":field, "expected_type":expected}),
+                AdapterError::UnknownEvent(event) => json!({"reason":"adapter", "failure":"unknown_event", "event":safe(event)}),
+                AdapterError::ResponseNotSupported { provider, event } =>
+                    json!({"reason":"adapter", "failure":"response_not_supported", "provider":provider.as_slug(), "event":event.as_slug()}),
+                AdapterError::Message(_) => json!({"reason":"adapter", "failure":"unclassified"}),
+            };
+            ("agent/malformed", Provider, Transient, detail)
+        }
         ProviderOverlayUnsupported { provider, reason, selector, .. } => ("agent/unsupported", Caller, Unrecoverable,
             json!({"reason":"provider_overlay_unsupported", "provider":provider.as_slug(), "activation":<&'static str>::from(*reason), "selector":selector})),
         ProviderOverlayFailed { provider, reason, stage, source } => ("agent/launch-failed", Environment, Correctable,
@@ -261,13 +287,13 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
                 "operation":stage.as_str(), "os_error":safe(&source.to_string())})),
         ConfigCreationNotSupported { provider } => ("command/invalid-value", Caller, Correctable,
             json!({"reason":"config_creation_unsupported", "provider":provider.as_slug()})),
-        // These name what is unsupported only in Claudine's own words, quoted whole.
         McpProviderNotSupported { provider, reason } => ("command/invalid-value", Caller, Correctable,
-            json!({"reason":"mcp_unsupported", "provider":provider.as_slug(), "description":safe(reason)})),
-        PolicyUnsupportedQuery { provider, query } => ("command/invalid-value", Caller, Correctable,
-            json!({"reason":"policy_query_unsupported", "provider":provider.as_slug(), "description":safe(query)})),
-        PolicyUnsupportedMutation { provider, op } => ("command/invalid-value", Caller, Correctable,
-            json!({"reason":"policy_mutation_unsupported", "provider":provider.as_slug(), "description":safe(op)})),
+            json!({"reason":"mcp_unsupported", "provider":provider.as_slug(), "rule":reason.token()})),
+        // Nothing constructs this; its native text is not a fact.
+        PolicyUnsupportedQuery { provider, .. } => ("command/invalid-value", Caller, Correctable,
+            json!({"reason":"policy_query_unsupported", "provider":provider.as_slug()})),
+        PolicyUnsupportedMutation { provider, kind, .. } => ("command/invalid-value", Caller, Correctable,
+            json!({"reason":"policy_mutation_unsupported", "provider":provider.as_slug(), "rule":kind.token()})),
         McpCatalogNotFound => ("config/missing-file", Caller, Correctable, json!({"reason":"mcp_catalog_not_found"})),
         McpServerNotFound { id } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_server_not_found", "name":id})),
         McpAliasConflict { alias, existing_id } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_alias_conflict", "name":alias, "other":existing_id})),
@@ -298,8 +324,10 @@ pub fn from_config_problem(problem: &crate::config::load::ConfigProblem, at: Dat
         _ => ("config/invalid-value", "invalid_setting"),
     };
     let property = (!problem.pointer.is_empty()).then(|| problem.pointer.clone());
-    let occurrence = capture(code, json!({"reason":reason, "property":property, "name":problem.unknown_key(),
-        "parser_message":problem.parser_message}), at,
+    let mut detail = json!({"reason":reason, "property":property, "name":problem.unknown_key(),
+        "parser_message":problem.parser_message});
+    if let Some(rule) = &problem.rule { config_rule_facts(rule, &mut detail); }
+    let occurrence = capture(code, detail, at,
         EventOrigin::Caller, EventDisposition::Correctable, EventSeverity::Error);
     let mut facts = occurrence.facts().clone();
     facts.location = problem.file.as_deref().map(|file| darkmatter::user_events::EventLocation {
@@ -308,6 +336,46 @@ pub fn from_config_problem(problem: &crate::config::load::ConfigProblem, at: Dat
         column: problem.column.and_then(std::num::NonZeroUsize::new), section: None,
     });
     EventOccurrence::new(facts).expect("configuration placement preserves the admitted facts")
+}
+
+/// The rule a refused setting broke and its operands, by detail field name.
+/// An authored value is masked and bounded before it is sent.
+fn config_rule_facts(rule: &crate::config::load::ConfigRule, detail: &mut Value) {
+    use crate::config::load::ConfigRule;
+    const VALUE_LIMIT: usize = 80;
+    detail["rule"] = rule.token().into();
+    let path = |path: &std::path::Path| Value::from(biscuit_file::to_forward_slash_string(path));
+    match rule {
+        ConfigRule::Schema(refusal) => {
+            detail["actual_type"] = refusal.actual_type.into();
+            detail["value"] = refusal.value.as_deref().map(|value| {
+                let masked = safe(value);
+                match masked.char_indices().nth(VALUE_LIMIT) {
+                    Some((end, _)) => format!("{}…", &masked[..end]),
+                    None => masked,
+                }
+            }).into();
+            detail["minimum"] = refusal.minimum.clone().into();
+            detail["minimum_items"] = refusal.minimum_items.into();
+            detail["pattern"] = refusal.pattern.clone().into();
+            detail["missing_key"] = refusal.missing_key.clone().into();
+            detail["replacement"] = refusal.replacement.clone().into();
+            detail["validator_message"] = refusal.validator_message.as_deref().map(safe).into();
+        }
+        ConfigRule::ExclusiveSettings { names } | ConfigRule::RequiresOneOf { names } => {
+            detail["name"] = names[0].into();
+            detail["other"] = names[1].into();
+        }
+        ConfigRule::FlatEntry { entry_kind } => detail["entry_kind"] = (*entry_kind).into(),
+        ConfigRule::Unreadable { os_error } => detail["os_error"] = safe(os_error).into(),
+        ConfigRule::Conversion { path: other, .. } => detail["path"] = other.as_deref().map(path).into(),
+        ConfigRule::Refused(refusal) => {
+            if let Some(name) = &refusal.name { detail["name"] = safe(name).into(); }
+            if let Some(value) = &refusal.value { detail["value"] = safe(value).into(); }
+        }
+        // The token is the whole fact.
+        _ => {}
+    }
 }
 
 /// A harness stage proves the operation; its prose does not choose the code.
@@ -522,7 +590,14 @@ pub fn from_signal(signal: &SignalEvent, provider: Option<&str>, at: DateTime<Ut
         TurnLimitReached { limit, message } => { detail["limit"] = json!(limit); detail["provider_message"] = message.as_deref().map(safe).into(); "session/incomplete" }
         SessionTimeLimitReached { limit } => { detail["limit_ms"] = json!(limit.as_ref().and_then(duration_millis)); disposition = EventDisposition::Transient; "session/timed-out/wall-clock" }
         Interrupted { message } => { detail["provider_message"] = message.as_deref().map(safe).into(); origin = EventOrigin::Caller; disposition = EventDisposition::Unrecoverable; "session/interrupted" }
-        SessionTainted { cause } => { detail["provider_message"] = safe(cause).into(); disposition = EventDisposition::Unrecoverable; "session/incomplete" }
+        SessionTainted { cause } => {
+            match crate::signals::bespoke::unstated_taint(cause) {
+                Some(taint) => detail["taint"] = taint.into(),
+                None => detail["provider_message"] = safe(cause).into(),
+            }
+            disposition = EventDisposition::Unrecoverable;
+            "session/incomplete"
+        }
         HumanInputRequested { prompt } => {
             detail["prompt"] = prompt.as_deref().map(safe).into();
             disposition = EventDisposition::NeedsInput;

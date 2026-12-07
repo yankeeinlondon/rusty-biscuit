@@ -930,7 +930,7 @@ impl MdRunEnd {
 
 /// The error a cancelled run selects.
 pub fn cancellation_error() -> LifecycleErrorInfo {
-    LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, "interrupt", "interrupted by the user")
+    LifecycleErrorInfo::from_action_fault_with(&MdDiagnostics, "interrupt", "interrupted by the user", super::error::ActionFault::Interrupted)
 }
 
 /// Drives `config`'s lifecycle through a [`Run`], performing each request on
@@ -1005,7 +1005,9 @@ pub fn drive(host: &mut impl MdRunHost, config: &LifecycleConfig) -> MdRunEnd {
             RequestKind::Recover(_) => Reply::Recovery(RecoveryReply::Aborted(HostFailure {
                 stage: FailureStage::RecoveryRefused,
                 entry: EntryReason::Initial,
-                error: LifecycleErrorInfo::from_action_failure_with(&MdDiagnostics, "recover", "`md` runs no recovery"),
+                error: LifecycleErrorInfo::from_action_fault_with(
+                    &MdDiagnostics, "recover", "`md` runs no recovery", super::error::ActionFault::NoRecovery,
+                ),
             })),
         };
         let cancelled = cancel_if_interrupted(&mut run, host);

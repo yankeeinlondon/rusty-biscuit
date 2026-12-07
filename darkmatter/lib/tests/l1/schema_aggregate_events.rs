@@ -32,6 +32,7 @@ fn preserves_independent_problem_facts_and_validates_the_closed_list() {
             source: Some(DiagnosticSource::file_only(Some(file))),
             supply: Some(SupplySite::Setter),
             origin: Some(EventOrigin::Caller),
+            ..Default::default()
         }),
     ];
     let mut diagnostic = Diagnostic::projected("test.schema", Severity::Error, "invalid", None);

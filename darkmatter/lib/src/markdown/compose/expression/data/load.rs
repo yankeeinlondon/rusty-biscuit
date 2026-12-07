@@ -127,9 +127,12 @@ pub(crate) fn load_data_with_caller(
     let contract = match call.args().get(1) {
         None | Some(Value::Null) => None,
         Some(carrier) => {
-            let written = written_contract(carrier).ok_or_else(|| ExpressionError::ContractViolation {
-                function: FUNCTION.to_string(),
-                message: "argument 1 did not bind to a type definition".to_string(),
+            let written = written_contract(carrier).ok_or_else(|| {
+                ExpressionError::violated(
+                    FUNCTION,
+                    "argument 1 did not bind to a type definition",
+                    crate::markdown::compose::expression::FunctionFault::unbound(1),
+                )
             })?;
             Some(ctx.data.prepare_contract(&written, ctx)?)
         }

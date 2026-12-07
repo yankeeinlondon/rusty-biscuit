@@ -1,6 +1,7 @@
 //! Type definitions for the transclusion phase.
 
 use crate::markdown::compose::ComposeSource;
+use crate::markdown::compose::directive_failure::DirectiveFailure;
 use biscuit_terminal::errors::SourceContext;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -454,14 +455,14 @@ impl InclusionSite {
     }
 
     /// This site with the line of `text`, the text its authored position was
-    /// located in, at that position.
+    /// located in, at that position, and `text` retained around it.
     #[must_use]
-    pub(super) fn with_authored_text(mut self, text: &str) -> Self {
+    pub(super) fn with_authored_text(mut self, text: &std::sync::Arc<str>) -> Self {
         self.excerpt = self.authored.as_ref().and_then(|at| {
-            crate::markdown::compose::expression::DiagnosticExcerpt::at_offset(
+            crate::markdown::compose::expression::DiagnosticExcerpt::anchored(
                 Some(self.file.clone()),
                 text,
-                at.range().start,
+                at.range(),
                 at.line(),
                 at.column(),
             )
@@ -603,6 +604,9 @@ pub enum TransclusionError {
         ctx: Box<SourceContext>,
         line: usize,
         message: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: DirectiveFailure,
         caret_col: Option<usize>,
         /// A body directive's opener when `ctx` is its loaded file, which
         /// makes `line` an authored line; `None` when `line` counts the
@@ -687,6 +691,9 @@ pub enum TransclusionError {
         /// The directive's line in `ctx`.
         line: usize,
         message: String,
+        /// The syntax rule the condition broke, which an event sends in
+        /// place of `message`.
+        failure: simplified_schema::expression::SyntaxFailure,
         /// As for [`Self::ConditionEval`].
         authored: Option<crate::markdown::types::AuthoredSpan>,
     },
@@ -698,7 +705,16 @@ pub enum TransclusionError {
     UrlExecutionDisabled { url: String },
 
     #[error("Remote fetch failed for {url}: {reason}")]
-    RemoteFetchFailed { url: String, reason: String },
+    RemoteFetchFailed {
+        url: String,
+        reason: String,
+        /// Whether `reason` is the HTTP client's words or the runtime's own
+        /// verdict; an event quotes only the former.
+        cause: crate::markdown::compose::expression::RemoteCause,
+        /// The invalid configuration that refused the fetch, which a report
+        /// shows as its own finding in place of this one.
+        config: Option<Box<crate::config::load::ConfigError>>,
+    },
 
     /// The URL's host needs an approval (`permissions.network: ask`) this
     /// run did not give; composition has no prompt for it, so nothing was
@@ -1258,7 +1274,7 @@ impl biscuit_terminal::errors::BlockError for TransclusionError {
                     Prose::escape_text(url)
                 )),
 
-            TransclusionError::RemoteFetchFailed { url, reason } => StatusBlock::new(StatusState::Error)
+            TransclusionError::RemoteFetchFailed { url, reason, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new("TransclusionError", "remote fetch failed"))
                 .body(format!(
                     "Fetching <cyan>{}</cyan> failed: {}",

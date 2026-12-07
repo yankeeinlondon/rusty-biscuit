@@ -120,7 +120,8 @@ fn live_preflight_gives_a_bodyless_root_the_string_edit(#[case] file: &str, #[ca
     let message = format!("`prompt` must be string, but it is {actual}");
     assert_eq!(stderr.matches(&message).count(), 1, "{stderr}");
     assert!(stderr.contains(&format!("{message}. Write a value of that type.")), "{stderr}");
-    assert_eq!(stderr.matches(&format!("┃ {file}:3:9 ┃ ▶ prompt: [review] ┃ ^")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("┃ {file}:3:9 ┃ ")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ ▶ prompt: [review] ┃ ^").count(), 1, "{stderr}");
     assert!(!stderr.contains("remove it"), "{stderr}");
     assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
 }
@@ -187,7 +188,8 @@ fn sequence_root_array_still_previews_the_separate_prompt_file(#[case] file: &st
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(stderr.contains("`prompt` must be string, but it is array. Write a value of that type."), "{stderr}");
-    assert_eq!(stderr.matches(&format!("┃ {file}:3:9 ┃ ▶ prompt: [review] ┃ ^")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("┃ {file}:3:9 ┃ ")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ ▶ prompt: [review] ┃ ^").count(), 1, "{stderr}");
     assert!(!stderr.contains("remove it"), "{stderr}");
     assert!(!fixture.cwd().join("launches").exists(), "{output:?}");
 }

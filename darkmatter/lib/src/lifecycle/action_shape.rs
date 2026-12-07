@@ -25,6 +25,7 @@ pub(super) fn parse_short_form(
             message: format!(
                 "`{verb}` takes a single string, not a list; use `{verb}: \"…\"` or the long form"
             ),
+            fault: ShapeFault::of(ShapeRule::SingleString),
         });
     }
     let args = classify_positional_value(verb, value, source_file, property)?;
@@ -54,6 +55,7 @@ fn classify_positional_value(
                 property: property_name.to_string(),
                 action: verb.to_string(),
                 message: format!("`{operand}` is not a valid value: {source}"),
+                fault: ShapeFault::of(ShapeRule::InvalidValue).name(operand),
                 source: Some(source),
             }
         })
@@ -266,6 +268,7 @@ fn check_exact_positional_arity(
             property: property_name.to_string(),
             verb: verb.to_string(),
             message,
+            fault: ShapeFault::of(ShapeRule::Arity).count(args.len()).bounds(expected, Some(expected)),
         });
     }
     Ok(())
@@ -294,6 +297,7 @@ fn check_optional_positional_arity(
             property: property_name.to_string(),
             verb: verb.to_string(),
             message,
+            fault: ShapeFault::of(ShapeRule::Arity).count(args.len()).bounds(min, Some(max)),
         });
     }
     Ok(())
@@ -332,11 +336,17 @@ fn check_positional_signature(
             signature.display_overloads()
         ),
     };
+    let fault = ShapeFault::of(ShapeRule::Arity).count(supplied).signatures(signature.display_overloads());
+    let fault = match signature.overloads() {
+        [only] => fault.bounds(only.min_count(), only.max_count()),
+        _ => fault,
+    };
     Err(LifecycleError::LifecycleWrongArity {
         source_path: source_file.to_path_buf(),
         property: property_name.to_string(),
         verb: verb.to_string(),
         message,
+        fault,
     })
 }
 
@@ -467,6 +477,7 @@ pub(super) fn build_action_from_params(
                 property: property.to_string(),
                 action: verb.to_string(),
                 message: format!("`{verb}` requires a `text` parameter"),
+                fault: ShapeFault::of(ShapeRule::MissingParameter).names(["text"]),
                 source: None,
             }
         })?;
@@ -482,6 +493,7 @@ pub(super) fn build_action_from_params(
                 property: property.to_string(),
                 action: verb.to_string(),
                 message: "`shell` requires a `command` parameter".to_string(),
+                fault: ShapeFault::of(ShapeRule::MissingParameter).names(["command"]),
                 source: None,
             }
         })?;
@@ -505,6 +517,7 @@ pub(super) fn build_action_from_params(
             property: property.to_string(),
             action: verb.to_string(),
             message: "`edit` requires a `file` parameter".to_string(),
+            fault: ShapeFault::of(ShapeRule::MissingParameter).names(["file"]),
         })?;
         let flag = |expr: Option<Expr>| match expr {
             Some(Expr::BoolLiteral(flag)) => Some(flag),
@@ -575,12 +588,14 @@ fn parse_lifecycle_control_long(
     property: &str,
 ) -> Result<Option<LifecycleControlAction>, LifecycleError> {
     use LifecycleControlAction as A;
-    let invalid_args = |message: String| LifecycleError::LifecycleInvalidArgs {
+    let invalid_args = |message: String, fault: ShapeFault| LifecycleError::LifecycleInvalidArgs {
         source_path: source_file.to_path_buf(),
         property: property.to_string(),
         action: verb.to_string(),
         message,
+        fault,
     };
+    let missing = |name: &str| ShapeFault::of(ShapeRule::MissingParameter).names([name]);
 
     let control = match verb {
         "stop" => A::Stop,
@@ -590,7 +605,7 @@ fn parse_lifecycle_control_long(
         },
         "proxy" => A::Proxy {
             target: params.remove("target").ok_or_else(|| {
-                invalid_args("`proxy` requires a `target` parameter".to_string())
+                invalid_args("`proxy` requires a `target` parameter".to_string(), missing("target"))
             })?,
             // An omitted `with:` and an authored `with: {}` are the same empty
             // overlay.
@@ -602,9 +617,10 @@ fn parse_lifecycle_control_long(
                 Some(expr) => {
                     let raw = expr_to_string(&expr);
                     let parsed = RetryBackoff::parse(&raw).ok_or_else(|| {
-                        invalid_args(format!(
-                            "`retry.backoff` must be `fixed` or `exponential`, got `{raw}`"
-                        ))
+                        invalid_args(
+                            format!("`retry.backoff` must be `fixed` or `exponential`, got `{raw}`"),
+                            ShapeFault::of(ShapeRule::RetryBackoff).value(raw.as_str()),
+                        )
                     })?;
                     Some(parsed)
                 }
@@ -620,13 +636,13 @@ fn parse_lifecycle_control_long(
         }
         "resume" => A::Resume {
             message: params.remove("message").ok_or_else(|| {
-                invalid_args("`resume` requires a `message` parameter".to_string())
+                invalid_args("`resume` requires a `message` parameter".to_string(), missing("message"))
             })?,
             max_attempts: params.remove("max_attempts"),
         },
         "defer" => A::Defer {
             delay: params.remove("delay").ok_or_else(|| {
-                invalid_args("`defer` requires a `delay` parameter".to_string())
+                invalid_args("`defer` requires a `delay` parameter".to_string(), missing("delay"))
             })?,
             reason: params.remove("reason"),
         },
@@ -638,14 +654,17 @@ fn parse_lifecycle_control_long(
             code: match params.remove("code") {
                 None => 0,
                 Some(code) => break_code(&code).ok_or_else(|| {
-                    invalid_args(format!("`break.code` must be an integer from 0 to 255, got `{code}`"))
+                    invalid_args(
+                        format!("`break.code` must be an integer from 0 to 255, got `{code}`"),
+                        ShapeFault::of(ShapeRule::BreakCode).value(code.to_string()),
+                    )
                 })?,
             },
         },
         "prep" => A::Prep {
             target: prep_target(
                 params.remove("target").ok_or_else(|| {
-                    invalid_args("`prep` requires a `target` parameter".to_string())
+                    invalid_args("`prep` requires a `target` parameter".to_string(), missing("target"))
                 })?,
                 source_file,
                 property,
@@ -667,6 +686,7 @@ fn break_reason(reason: Expr, source_file: &Path, property: &str) -> Result<Expr
             property: property.to_string(),
             action: "break".to_string(),
             message: format!("`break.reason` must be a string, got `{reason}`"),
+            fault: ShapeFault::of(ShapeRule::BreakReason).value(reason.to_string()),
         }),
         reason => Ok(reason),
     }
@@ -686,13 +706,15 @@ fn break_code(code: &Expr) -> Option<u8> {
 
 /// A `prep` target is a non-empty file reference or an interpolation.
 fn prep_target(target: Expr, source_file: &Path, property: &str) -> Result<Expr, LifecycleError> {
-    let message = match &target {
-        Expr::StringLiteral(text) if text.trim().is_empty() => {
-            "`prep.target` cannot be empty; name the document, group, or sequence to run".to_string()
-        }
-        Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => {
-            format!("`prep.target` must be a file reference string, got `{target}`")
-        }
+    let (message, fault) = match &target {
+        Expr::StringLiteral(text) if text.trim().is_empty() => (
+            "`prep.target` cannot be empty; name the document, group, or sequence to run".to_string(),
+            ShapeFault::of(ShapeRule::PrepTargetEmpty),
+        ),
+        Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => (
+            format!("`prep.target` must be a file reference string, got `{target}`"),
+            ShapeFault::of(ShapeRule::PrepTargetType).value(target.to_string()),
+        ),
         _ => return Ok(target),
     };
     Err(LifecycleError::LifecycleInvalidArgs {
@@ -700,6 +722,7 @@ fn prep_target(target: Expr, source_file: &Path, property: &str) -> Result<Expr,
         property: property.to_string(),
         action: "prep".to_string(),
         message,
+        fault,
     })
 }
 
@@ -716,6 +739,7 @@ fn edit_file(file: Expr, source_file: &Path, property: &str) -> Result<Expr, Lif
         property: property.to_string(),
         action: "edit".to_string(),
         message: message.to_string(),
+        fault: ShapeFault::of(ShapeRule::EditFileBlank),
     })
 }
 
@@ -761,7 +785,7 @@ pub(crate) fn edit_target_problem(value: &serde_json::Value) -> Option<&'static 
 /// ## Errors
 ///
 /// The message the parser and schema validation both report for `name`.
-pub(crate) fn literal_flag(name: &str, value: &serde_json::Value) -> Result<Option<bool>, String> {
+pub(crate) fn literal_flag(name: &str, value: &serde_json::Value) -> Result<Option<bool>, (String, ShapeFault)> {
     if value.is_null() {
         return Ok(None);
     }
@@ -771,7 +795,10 @@ pub(crate) fn literal_flag(name: &str, value: &serde_json::Value) -> Result<Opti
     }
     match bind(&shape, value) {
         Ok(bound) => Ok(bound.value().as_bool()),
-        Err(_) => Err(format!("`{name}` must be a boolean, got {}", json_type_name(value))),
+        Err(_) => Err((
+            format!("`{name}` must be a boolean, got {}", json_type_name(value)),
+            ShapeFault::of(ShapeRule::FlagType).name(name).actual_type(json_type_name(value)),
+        )),
     }
 }
 
@@ -782,7 +809,7 @@ pub(crate) fn edit_flag_problem(key: &str, value: &serde_json::Value) -> Option<
     if !matches!(key, "create_new" | "gui") {
         return None;
     }
-    literal_flag(&format!("edit.{key}"), value).err()
+    literal_flag(&format!("edit.{key}"), value).err().map(|(message, _)| message)
 }
 
 /// Collect key/value action arguments in the positional order of the one
@@ -801,27 +828,26 @@ fn collect_named_signature_args(
     let keys: Vec<&str> = params_map.keys().map(String::as_str).collect();
     let overload = signature.select_named(&keys).map_err(|mismatch| {
         let several = signature.overloads().len() > 1;
-        let message = match mismatch {
-            LongFormMismatch::Missing { overload, missing } if several => format!(
-                "`{verb}` is missing required parameter(s): {} (overload `{}`)",
-                missing.join(", "),
-                overload.display()
+        let overloads = signature.display_overloads();
+        let (message, fault) = match mismatch {
+            LongFormMismatch::Missing { overload, missing } if several => (
+                format!("`{verb}` is missing required parameter(s): {} (overload `{}`)", missing.join(", "), overload.display()),
+                ShapeFault::of(ShapeRule::MissingParameter).names(missing.iter().map(ToString::to_string)).signatures(overload.display().to_string()),
             ),
-            LongFormMismatch::Missing { missing, .. } => {
-                format!("`{verb}` is missing required parameter(s): {}", missing.join(", "))
-            }
-            LongFormMismatch::Unknown(unknown) => format!(
-                "unknown parameter(s): {}; `{verb}` takes {}",
-                unknown.join(", "),
-                signature.display_overloads()
+            LongFormMismatch::Missing { missing, .. } => (
+                format!("`{verb}` is missing required parameter(s): {}", missing.join(", ")),
+                ShapeFault::of(ShapeRule::MissingParameter).names(missing.iter().map(ToString::to_string)),
+            ),
+            LongFormMismatch::Unknown(unknown) => (
+                format!("unknown parameter(s): {}; `{verb}` takes {overloads}", unknown.join(", ")),
+                ShapeFault::of(ShapeRule::UnknownParameter).names(unknown.iter().map(ToString::to_string)).signatures(overloads),
             ),
             LongFormMismatch::Unrelated => {
                 let mut keys = keys.clone();
                 keys.sort_unstable();
-                format!(
-                    "no overload of `{verb}` takes {} together; overloads: {}",
-                    keys.join(", "),
-                    signature.display_overloads()
+                (
+                    format!("no overload of `{verb}` takes {} together; overloads: {overloads}", keys.join(", ")),
+                    ShapeFault::of(ShapeRule::NoOverload).names(keys.iter().copied()).signatures(overloads),
                 )
             }
         };
@@ -830,6 +856,7 @@ fn collect_named_signature_args(
             property: property.to_string(),
             action: verb.to_string(),
             message,
+            fault,
             source: None,
         }
     })?;
@@ -854,6 +881,7 @@ fn reject_extra_params(
         property: property.to_string(),
         action: verb.to_string(),
         message: format!("unknown parameter(s): {}", keys.join(", ")),
+        fault: ShapeFault::of(ShapeRule::UnknownParameter).names(keys.iter().copied()),
         source: None,
     })
 }

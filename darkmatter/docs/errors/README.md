@@ -23,10 +23,9 @@ unfinished expression `title +`:
 ```text
 ■ Error: Malformed Expression (expression/malformed)
 ┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
-┃ Check for an unbalanced bracket or quote, a missing operand, or a stray pair of
-┃ double braces inside the expression.
 ┃
-┃ The expression parser reported: ``expected an expression after `+` at position 7``
+┃ The expression ends early, where the parser expected expression. Complete it: an
+┃ operator needs a value after it, and every opening bracket needs its closing one.
 ┃
 ┃ doc.md:3
 ```
@@ -100,18 +99,16 @@ found, so it never points at the wrong line:
 | the file, but no proven position | the path alone |
 | a value supplied from outside the document (`--set`, a setter, a host such as Claudine), an inserted construct, or a position proven only in rewritten text | the location, with no excerpt |
 
-For example, a template that places `::code {{ err.location }}` still
-renders this when the producer held no authored text for the site:
+For example, `md compose doc.md --set '{"count":"abc"}'` against a schema
+that declares `count: number` reports a value that is not text of the
+document, so the template's `::code {{ err.location }}` shows nothing and the
+entry ends with the file alone:
 
 ```text
-■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
-┃ A substitution reads `nmae`, which has no value at run time and no type in the
-┃ document's `$schema`. Did you mean `name`?
+■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
+┃ …
 ┃
-┃ Check the spelling. If the value is optional, declare it in the document's `$schema`
-┃ so an empty value is expected.
-┃
-┃ doc.md:5
+┃ doc.md
 ```
 
 A value the document did not write names the file alone, and the message
@@ -158,6 +155,35 @@ when the problem was found:
 ┃   ---
 ```
 
+A problem in the body shows the lines the author wrote around it. For
+`doc.md` holding a `title` in its frontmatter and this body:
+
+```markdown
+Before one.
+Before two.
+{{ missing }}
+After one.
+After two.
+```
+
+`md compose doc.md` reports:
+
+```text
+■ Warning: Undefined Variable: missing (interpolate/undefined-untyped)
+┃ …
+┃
+┃ doc.md:6
+┃   Before one.
+┃   Before two.
+┃ ▶ {{ missing }}
+┃   After one.
+┃   After two.
+```
+
+The same holds for a failed expression, a directive that cannot be parsed, a
+`::file` or `::code` whose target is missing, a broken link or image, and a
+block that left the body empty.
+
 - The lines have no line-number gutter; `▶` flags every line of the site,
   and the location above the lines is the only place a line number appears.
   When the event's location has a column, that location shows it too
@@ -169,6 +195,10 @@ when the problem was found:
 - A placed excerpt is the only source text a classified entry shows, and
   its location is not repeated in the evidence below. A related row whose
   site is placed keeps only its note.
+- A problem in a transcluded file shows that file's lines, never the lines
+  of the document that included it. A child's failure that the including
+  document tolerates is reported at the `::file` line, so it shows the
+  including document's lines around that directive.
 - When nothing was captured for the site (a value supplied from outside the
   document, a cause or related index that does not exist), the template's
   placement shows nothing and the entry keeps its normal location.

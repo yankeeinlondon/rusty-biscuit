@@ -102,7 +102,7 @@ impl LifecycleCause {
                 MarkdownError::Interpolation { cause, .. } => Some(cause),
                 _ => None,
             },
-            LifecycleExprError::Prose(_) | LifecycleExprError::Context(_) => None,
+            LifecycleExprError::Prose(_) | LifecycleExprError::Rule { .. } | LifecycleExprError::Context(_) => None,
         }
     }
 }
@@ -127,7 +127,7 @@ impl StdError for LifecycleCause {
             LifecycleExprError::Evaluate(error) => Some(error.as_ref()),
             LifecycleExprError::Compose(error) => Some(error.as_ref()),
             LifecycleExprError::Context(error) => Some(error.as_ref()),
-            LifecycleExprError::Prose(_) => None,
+            LifecycleExprError::Prose(_) | LifecycleExprError::Rule { .. } => None,
         }
     }
 }
@@ -218,11 +218,33 @@ impl LifecycleErrorInfo {
         info
     }
 
-    /// Capture a failed lifecycle action when no typed underlying diagnostic is available.
+    /// Capture a failed lifecycle action when no typed underlying diagnostic
+    /// is available. `msg` is the native message; the event names the action
+    /// and no cause. Use [`Self::from_action_fault_with`] when the cause is
+    /// known.
     pub fn from_action_failure_with(
         catalog: &dyn DiagnosticCatalog,
         verb: impl Into<String>,
         msg: impl Into<String>,
+    ) -> Self {
+        Self::action_failure(catalog, verb, msg, None)
+    }
+
+    /// [`Self::from_action_failure_with`] whose event also sends `fault`.
+    pub fn from_action_fault_with(
+        catalog: &dyn DiagnosticCatalog,
+        verb: impl Into<String>,
+        msg: impl Into<String>,
+        fault: super::error::ActionFault,
+    ) -> Self {
+        Self::action_failure(catalog, verb, msg, Some(fault))
+    }
+
+    fn action_failure(
+        catalog: &dyn DiagnosticCatalog,
+        verb: impl Into<String>,
+        msg: impl Into<String>,
+        fault: Option<super::error::ActionFault>,
     ) -> Self {
         let variant = verb.into();
         let msg = concise_message(&msg.into());
@@ -230,10 +252,13 @@ impl LifecycleErrorInfo {
         let mut record = crate::markdown::compose::expression::Diagnostic::projected(
             "dm.lifecycle.failure", crate::findings::Severity::Error, msg.clone(), None,
         );
-        // No classified cause exists, so the action's own account of the
-        // failure is quoted.
-        crate::user_events::document::attach(&mut record, "lifecycle/failed",
-            serde_json::json!({"reason": "action_failed", "action": variant, "description": msg}), true);
+        let mut detail = serde_json::Map::new();
+        detail.insert("reason".to_string(), "action_failed".into());
+        detail.insert("action".to_string(), variant.clone().into());
+        if let Some(fault) = &fault {
+            fault.write_facts(&mut detail);
+        }
+        crate::user_events::document::attach(&mut record, "lifecycle/failed", serde_json::Value::Object(detail), true);
         Self {
             kind: "LifecycleAction",
             variant,

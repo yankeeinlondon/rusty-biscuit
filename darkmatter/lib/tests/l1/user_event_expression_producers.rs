@@ -13,6 +13,7 @@ use darkmatter::markdown::{Markdown, MarkdownError};
 use darkmatter::user_events::catalog::EventOccurrence;
 use darkmatter::user_events::producer_contracts::check_occurrence;
 use darkmatter::user_events::{EventApp, UserEvent};
+use serde_json::json;
 use tempfile::TempDir;
 
 const FALLBACK: &str = "The message for this event could not be prepared.";
@@ -70,10 +71,12 @@ fn warning_occurrence(warnings: &[ComposeWarning], code: &str) -> EventOccurrenc
 fn direct_expression_failures_send_their_variant_token_and_operands() {
     use darkmatter::markdown::compose::ContextGroup;
     let cases: Vec<(ExpressionError, &str, &str, &[&str])> = vec![
-        (ExpressionError::Parse("unexpected closing delimiter".into()), "expression/malformed", "parse", &["parser_message"]),
+        (ExpressionError::Parse(darkmatter::markdown::compose::expression::SyntaxError::typed("unexpected closing delimiter",
+            darkmatter::markdown::compose::expression::SyntaxFailure::of(darkmatter::markdown::compose::expression::SyntaxRule::UnexpectedToken).found(")"))),
+            "expression/malformed", "parse", &["syntax", "found"]),
         (ExpressionError::Arithmetic { op: "Addition" }, "expression/invalid-type", "arithmetic", &["name", "expected_type"]),
-        (ExpressionError::ContractViolation { function: "one".into(), message: "outside the accepted range".into() },
-            "expression/arguments/invalid-value", "contract_violation", &["name", "description"]),
+        (ExpressionError::ContractViolation { function: "one".into(), message: "outside the accepted range".into(), fault: None },
+            "expression/arguments/invalid-value", "contract_violation", &["name"]),
         (ExpressionError::ReservedRootPathUnknown { root: "current", path: "current.not_declared".into() },
             "expression/unknown", "reserved_root_path_unknown", &["name", "root"]),
         (ExpressionError::ContextNotCaptured { key: "branch".into(), group: ContextGroup::Git },
@@ -86,6 +89,39 @@ fn direct_expression_failures_send_their_variant_token_and_operands() {
             assert!(!detail[*operand].is_null(), "{code}/{reason}: {operand} missing from {detail:#}");
         }
     }
+}
+
+/// A function failure sends its rule and operands, never its native
+/// message, and two rules with different repairs word different messages.
+#[test]
+fn a_function_failure_sends_its_fault_and_operands_not_its_message() {
+    use darkmatter::markdown::compose::expression::{FunctionFault, FunctionRule};
+    let native_message = "count 0 exceeds the supported maximum";
+    let range = ExpressionError::violated(
+        "recent_commits",
+        native_message,
+        FunctionFault::new(FunctionRule::OutOfRange).with("parameter", "count").with("value", "0").with("minimum", 1),
+    );
+    let option = ExpressionError::failed(
+        "pr_list",
+        "direction must be ascending or descending",
+        FunctionFault::new(FunctionRule::UnknownOption).with("parameter", "direction").with("value", "up").with("allowed", vec!["ascending", "descending"]),
+    );
+    let (range_error, option_error) = (range, option);
+    let range = native("darkmatter.expression_events", &range_error, "expression/arguments/invalid-value", "contract_violation");
+    let option = native("darkmatter.expression_events", &option_error, "expression/arguments/invalid-value", "function_error");
+    let detail = range.facts().detail();
+    assert_eq!((&detail["fault"], &detail["parameter"], &detail["value"], &detail["minimum"]), (&json!("out_of_range"), &json!("count"), &json!("0"), &json!(1)));
+    assert_eq!(option.facts().detail()["fault"], "unknown_option");
+    assert_eq!(option.facts().detail()["allowed"], json!(["ascending", "descending"]));
+    assert!(range.facts().detail().get("description").is_none() && option.facts().detail().get("description").is_none());
+    crate::user_event_sentences::assert_no_inner_sentence(&range_error, &range, &[native_message]);
+    crate::user_event_sentences::assert_no_inner_sentence(&option_error, &option, &["direction must be ascending or descending"]);
+    let words = |occurrence: &EventOccurrence| occurrence.finished().message().replace('\\', "");
+    let (range_words, option_words) = (words(&range), words(&option));
+    assert!(range_words.contains("is outside the range") && range_words.contains("at least 1"), "{range_words}");
+    assert!(option_words.contains("does not accept. Use one of:"), "{option_words}");
+    assert_ne!(range_words, option_words);
 }
 
 #[test]
@@ -161,39 +197,56 @@ fn a_composed_unknown_function_reaches_the_report_with_its_suggestion() {
 }
 
 #[test]
-fn condition_failures_carry_the_condition_site_and_the_parser_wording() {
+fn condition_failures_carry_the_condition_site_and_the_syntax_rule() {
     use biscuit_terminal::errors::SourceContext;
     use darkmatter::markdown::compose::conditions::ConditionError;
     use darkmatter::markdown::compose::page_blocks::PageBlockError;
     let dir = TempDir::new().unwrap();
     let ctx = Box::new(SourceContext::new(dir.path().join("doc.md"), "doc.md".into(), "::block when=\"true )\"\nbody\n::end-block\n"));
-    let error = MarkdownError::from(PageBlockError::from(ConditionError::Parse {
+    use darkmatter::markdown::compose::expression::{SyntaxFailure, SyntaxRule};
+    let error = MarkdownError::from(PageBlockError::from(ConditionError::Parse { failure: SyntaxFailure::of(SyntaxRule::UnexpectedToken).found(")"),
         ctx, expr: "true )".into(), line: 1, message: "unexpected closing parenthesis".into(), span: 5..6, authored: None }));
     let occurrence = native("darkmatter.expression_events", &error, "expression/malformed", "parse");
     let detail = occurrence.facts().detail();
     assert_eq!(detail["via"], "condition");
     assert_eq!(detail["expression"], "true )");
-    assert_eq!(detail["parser_message"], "unexpected closing parenthesis");
+    assert_eq!(detail["syntax"], "unexpected_token");
+    assert_eq!(detail["found"], ")");
+    crate::user_event_sentences::assert_no_generated_sentence(&occurrence, &["unexpected closing parenthesis"]);
 }
 
 #[test]
-fn collection_failures_send_tokens_and_quote_only_named_descriptions() {
+fn collection_failures_send_typed_facts_and_never_their_own_sentences() {
     use darkmatter::markdown::SourceRef;
-    use darkmatter::markdown::compose::collection_blocks::{CollectionError, CollectionKind, CollectionSite};
+    use darkmatter::markdown::compose::collection_blocks::{CollectionError, CollectionKind, CollectionSite, PatternFailure, PatternRule};
+    use darkmatter::markdown::compose::expression::CallbackRule;
     use darkmatter::markdown::compose::expression::iteration::IterationPath;
     let site = || CollectionSite { source: Box::new(SourceRef::Effective { rendered: "::map data".into(), origin_key: None }), iteration_path: IterationPath::empty() };
     let untyped = MarkdownError::from(CollectionError::UntypedSource { site: site(), kind: CollectionKind::Filter, reference: "data".into() });
     let occurrence = native("darkmatter.expression_events", &untyped, "collection/untyped-source", "untyped_source");
     assert_eq!(occurrence.facts().detail()["directive"], "filter");
     assert_eq!(occurrence.facts().detail()["reference"], "data");
-    for (error, code, reason) in [
-        (CollectionError::InvalidSource { site: site(), kind: CollectionKind::Map, reference: "data".into(), message: "not iterable".into() },
-            "collection/not-iterable", "invalid_source"),
-        (CollectionError::InvalidCallback { site: site(), message: "protected local name".into() }, "expression/malformed", "invalid_callback"),
-        (CollectionError::PatternMismatch { site: site(), message: "cannot destructure a number".into() }, "collection/invalid-type", "pattern_mismatch"),
+    const SENTENCE: &str = "the engine's own sentence about this refusal";
+    let pattern = |rule, role, field: Option<&str>| CollectionError::PatternMismatch { site: site(), message: SENTENCE.into(),
+        mismatch: PatternFailure { rule, role, field: field.map(str::to_string), entry_type: Some("number".into()) } };
+    for (error, code, reason, facts) in [
+        (CollectionError::InvalidSource { site: site(), kind: CollectionKind::Map, reference: "data".into(), message: SENTENCE.into(), actual_type: "number".into(), declared: true },
+            "collection/not-iterable", "invalid_source", json!({"actual_type": "number", "declared": true})),
+        (CollectionError::InvalidSource { site: site(), kind: CollectionKind::Map, reference: "data".into(), message: SENTENCE.into(), actual_type: "string".into(), declared: false },
+            "collection/not-iterable", "invalid_source", json!({"actual_type": "string", "declared": false})),
+        (CollectionError::InvalidCallback { site: site(), message: SENTENCE.into(), rule: CallbackRule::NotAccepted },
+            "expression/malformed", "invalid_callback", json!({"failure": "not_accepted"})),
+        (CollectionError::InvalidCallback { site: site(), message: SENTENCE.into(), rule: CallbackRule::ItemMissingField("title".into()) },
+            "expression/malformed", "invalid_callback", json!({"failure": "pattern_missing_field", "field": "title"})),
+        (pattern(PatternRule::NotAnObject, "callback", None), "collection/invalid-type", "pattern_mismatch",
+            json!({"failure": "not_an_object", "role": "callback", "entry_type": "number"})),
+        (pattern(PatternRule::MissingField, "sort", Some("rank")), "collection/invalid-type", "pattern_mismatch",
+            json!({"failure": "missing_field", "role": "sort", "field": "rank", "entry_type": "number"})),
     ] {
         let occurrence = native("darkmatter.expression_events", &MarkdownError::from(error), code, reason);
-        assert!(occurrence.facts().detail()["description"].is_string(), "{code}");
+        let detail = occurrence.facts().detail();
+        for (name, fact) in facts.as_object().unwrap() { assert_eq!(&detail[name], fact, "{code} {name}"); }
+        crate::user_event_sentences::assert_no_generated_sentence(&occurrence, &[SENTENCE]);
     }
 }
 
@@ -243,7 +296,7 @@ fn a_recovered_untyped_collection_source_names_the_reference_and_directive() {
 }
 
 #[test]
-fn lifecycle_parse_refusals_send_their_action_and_parser_wording() {
+fn lifecycle_parse_refusals_send_their_action_and_syntax_rule() {
     use darkmatter::lifecycle::md_host;
     use serde_json::json;
     for (input, reason) in [
@@ -252,7 +305,9 @@ fn lifecycle_parse_refusals_send_their_action_and_parser_wording() {
     ] {
         let error = md_host::parse_lifecycle(&input, Path::new("doc.md"), None).unwrap_err();
         let occurrence = native("darkmatter.expression_lifecycle", &error, "expression/malformed", reason);
-        assert!(occurrence.facts().detail()["parser_message"].is_string(), "{reason}");
+        assert_eq!(occurrence.facts().detail()["syntax"], "unexpected_end", "{reason}");
+        assert_eq!(occurrence.facts().detail()["expected"], "expression", "{reason}");
+        crate::user_event_sentences::assert_no_inner_sentence(&error, &occurrence, &[]);
     }
 }
 

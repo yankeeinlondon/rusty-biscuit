@@ -1171,6 +1171,8 @@ fn build_problem(
         (!raw.is_empty()).then(|| JsonPointer::parse(raw))
     };
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         path,
         message,
@@ -2733,6 +2735,8 @@ fn placement_hint(
 fn near_miss_problem(segments: &[String], key: &str, candidate: &str, hint: String) -> ValidationProblem {
     let instance_path = JsonPointer::from_segments(segments.to_vec());
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         path: instance_path.as_pointer_string(),
         message: format!("key `{key}` is not a declared field, so it is kept as data"),
         kind: ValidationProblemKind::Invalid,
@@ -3760,6 +3764,8 @@ mod tests {
         arm_index: Option<usize>,
     ) -> ValidationProblem {
         ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: path.to_string(),
             message: "msg".to_string(),

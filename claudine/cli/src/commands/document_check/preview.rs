@@ -205,7 +205,7 @@ impl Check {
         cause: &darkmatter::findings::EmptyBodyCause,
     ) {
         let mut detail = cause.event_detail();
-        let (message, hint, source) = if let Some(input) = inline_input {
+        let (message, hint, source, excerpt) = if let Some(input) = inline_input {
             let (input, source) = match input {
                 InlinePromptInput::Frontmatter { position: Some((line, column)) } => {
                     (input, DiagnosticSource::at(Some(file.to_path_buf()), line, column))
@@ -226,8 +226,9 @@ impl Check {
             };
             let (message, hint) = input.finding_text(cause);
             detail["input"] = input.token().into();
-            (message, hint, source)
+            (message, hint, source, None)
         } else {
+            let excerpt = cause.authored_excerpt().cloned().map(|excerpt| excerpt.in_file(file.to_path_buf()));
             let file = Some(file.to_path_buf());
             let source = match cause.authored_position() {
                 Some((line, column)) => DiagnosticSource::at(file, line, column),
@@ -237,12 +238,14 @@ impl Check {
                 format!("the prompt for this task is empty: {}", cause.phrase()),
                 cause.hint(claudine::composition::prompt_body()),
                 source,
+                excerpt,
             )
         };
         self.push_row(
             task.subject,
             classified(Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Error, message, hint)
                 .with_source(source)
+                .with_excerpt(excerpt)
                 .with_trail(task.trail.clone()), "body/empty", detail),
         );
     }

@@ -127,7 +127,10 @@ fn assert_row(mutation: Mutation, construct: Construct, present: Present) {
     } else {
         assert_eq!(run.status, Some(1), "{label}: {}", run.stderr);
         assert!(run.stderr.contains(&format!("./{read}.md")), "{label}: refuses `{read}.md`: {}", run.stderr);
-        assert!(!run.stderr.contains(&format!("./{other}.md")), "{label}: never names `{other}.md`: {}", run.stderr);
+        // The excerpt's context lines show the frontmatter as written, which
+        // holds the other target; only the entry's own text is judged.
+        let entry: String = run.stderr.lines().filter(|line| !line.trim_start().starts_with("┃   ")).collect::<Vec<_>>().join("\n");
+        assert!(!entry.contains(&format!("./{other}.md")), "{label}: never names `{other}.md`: {}", run.stderr);
         assert!(run.stderr.contains("0 ok, 1 broken"), "{label}: counts the read target once: {}", run.stderr);
     }
 

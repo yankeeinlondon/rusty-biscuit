@@ -243,8 +243,8 @@ mod tests {
 
     #[test]
     fn draft_tree_and_standin_sets_match_registry() {
-        let draft: serde_yaml_ng::Value = serde_yaml_ng::from_str(include_str!("../../../features/2026-11-30-log-entries/mappings/alt-mapping.yaml")).unwrap();
-        let standin = include_str!("../../../features/2026-11-30-log-entries/classification.yaml");
+        let draft: serde_yaml_ng::Value = serde_yaml_ng::from_str(include_str!("../../../features/_completed/2026-11-30-log-entries/mappings/alt-mapping.yaml")).unwrap();
+        let standin = include_str!("../../../features/_completed/2026-11-30-log-entries/classification.yaml");
         let mut leaves = BTreeSet::new();
         let mut draft_prefixes = BTreeSet::new();
         for (ty, entries) in draft.as_mapping().unwrap() {

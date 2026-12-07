@@ -99,7 +99,8 @@ fn the_winning_missing_target_refuses(section: &str, with_target: &str, setter: 
     let (code, errors) = dry(&fixture, &args);
     assert_eq!(code, Some(2), "{errors:#?}");
     assert!(!errors.is_empty(), "{args:?}");
-    assert!(errors.iter().all(|row| row["detail"]["supplier"].as_str().is_some_and(|named| named.contains(supplier))), "{errors:#?}");
+    let key = supplier.trim_start_matches("with.");
+    assert!(errors.iter().all(|row| row["detail"]["supplier"] == "with" && row["detail"]["supplier_key"] == key), "{errors:#?}");
     let (code, words, prompts) = live(&fixture, &args, "");
     assert!(code != Some(0) && prompts.is_empty() && words.contains(supplier), "{words}");
 }

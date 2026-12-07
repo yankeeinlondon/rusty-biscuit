@@ -137,6 +137,7 @@ pub(crate) fn changed_reference(path: &Path) -> Option<darkmatter::markdown::com
 /// the walk reports the deferral beside it, never this error.
 pub(crate) fn changed_reference_failure(path: &Path) -> CompositionError {
     CompositionError::sequence_invalid(
+        crate::composition::error::Fault::of(crate::composition::error::SequenceRule::WrittenBeforeRead),
         "the run's initializer writes this file before it is read",
         crate::composition::SequenceSite::file(path),
     )

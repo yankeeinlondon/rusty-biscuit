@@ -1,7 +1,7 @@
 //! Preserve the editor's diagnostic envelope while attaching the typed
 //! document occurrence at the outcome that produced it.
 
-use darkmatter::findings::{Diagnostic as Finding, DiagnosticExcerpt, DiagnosticRelated, DiagnosticSource, Severity};
+use darkmatter::findings::{Diagnostic as Finding, DiagnosticRelated, DiagnosticSource, Severity};
 use lsp_types::{Diagnostic, DiagnosticSeverity, NumberOrString};
 use serde_json::Value;
 
@@ -60,9 +60,7 @@ pub(crate) fn project(ctx: &DocumentContext, mut diagnostic: Diagnostic, project
     };
     let mut finding = Finding::projected(code, severity, diagnostic.message.clone(), None)
         .with_source(DiagnosticSource::at(Some(ctx.path.to_path_buf()), range.start.line as usize + 1, column.unwrap_or(1)));
-    finding.display.excerpt = ctx.source_map.lsp_to_byte(range.start).and_then(|offset| {
-        DiagnosticExcerpt::at_offset(Some(ctx.path.to_path_buf()), ctx.text, offset, range.start.line as usize + 1, column?)
-    });
+    finding.display.excerpt = column.and_then(|column| ctx.excerpt_at(range, column));
     finding.related = diagnostic.related_information.iter().flatten().filter_map(|related| {
         let file = crate::workspace::uri_to_file_path(&related.location.uri)?;
         let at = related.location.range.start;

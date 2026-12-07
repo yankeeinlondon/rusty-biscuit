@@ -355,6 +355,9 @@ impl CompositionError {
                     Some((line, column)) => DiagnosticSource::at(file, line, column),
                     None => DiagnosticSource::file_only(file),
                 });
+                if inline_input.is_none() {
+                    record.display.excerpt = cause.authored_excerpt().cloned().map(|excerpt| excerpt.in_file(source_path.to_path_buf()));
+                }
             }
         }
         if let Self::InlinePromptDirectiveFailed { source_path, property, message, .. } = error {
@@ -701,33 +704,34 @@ fn parameter_facts(error: &CompositionError) -> Option<serde_json::Value> {
 
 /// The typed facts of an `expression/*` verdict whose leaf carried no
 /// classified occurrence: a `reason` token naming the native variant, plus
-/// the operands that variant proves. Parser wording is quoted as
-/// `parser_message`; an action grammar's untyped rule text as `description`.
+/// the operands that variant proves. A parse failure sends the parser's typed
+/// syntax rule; an action grammar's untyped rule text travels as `description`.
 fn expression_facts(error: &CompositionError) -> Option<serde_json::Value> {
     use CompositionError as E;
+    use darkmatter::markdown::compose::directive_failure::with_syntax_facts;
     use super::ActionExprError;
     let mut facts = match error {
         E::LifecycleActionInvalidLongForm { property, action, source: Some(source), .. } => match source {
-            ActionExprError::Parse(parse) => json!({"reason": "action_expression", "property": property, "action": action, "parser_message": parse.message}),
-            ActionExprError::SpanParse(span) => json!({"reason": "action_expression", "property": property, "action": action,
-                "parser_message": span.source.message, "expression": span.expression}),
+            ActionExprError::Parse(parse) => with_syntax_facts(&parse.failure, json!({"reason": "action_expression", "property": property, "action": action})),
+            ActionExprError::SpanParse(span) => with_syntax_facts(&span.source.failure,
+                json!({"reason": "action_expression", "property": property, "action": action, "expression": span.expression})),
             ActionExprError::Invalid(_) => return None,
         },
-        E::LifecycleWhenExpressionInvalid { property, source, .. } => json!({"reason": "when_expression", "property": property, "parser_message": source.message}),
+        E::LifecycleWhenExpressionInvalid { property, source, .. } => with_syntax_facts(&source.failure, json!({"reason": "when_expression", "property": property})),
         E::TaskWhenInvalid { property, actual_type, source, .. } => {
             let mut facts = json!({"reason": "task_when", "property": property});
-            if let Some(source) = source { facts["parser_message"] = source.message.clone().into(); }
+            if let Some(source) = source { facts = with_syntax_facts(&source.failure, facts); }
             if let Some(actual) = actual_type { facts["actual_type"] = (*actual).into(); }
             facts
         }
         E::LoopExpressionInvalid { condition, source, .. } => {
             let mut facts = json!({"reason": "loop_expression", "expression": condition});
-            if let super::LoopExpressionCause::Parse(parse) = source { facts["parser_message"] = parse.message.clone().into(); }
+            if let super::LoopExpressionCause::Parse(parse) = source { facts = with_syntax_facts(&parse.failure, facts); }
             facts
         }
         E::LoopActionExpressionInvalid { expression, source, .. } => {
             let mut facts = json!({"reason": "loop_action_expression", "expression": expression});
-            if let super::LoopExpressionCause::Parse(parse) = source { facts["parser_message"] = parse.message.clone().into(); }
+            if let super::LoopExpressionCause::Parse(parse) = source { facts = with_syntax_facts(&parse.failure, facts); }
             facts
         }
         E::SequenceExpressionFailed { expression, .. } => json!({"reason": "sequence_expression", "expression": expression}),
@@ -762,8 +766,12 @@ fn expression_facts(error: &CompositionError) -> Option<serde_json::Value> {
             "property": property.as_ref().unwrap_or(event), "event": event,
         }),
         E::SequenceTaskValueResolution { task, field, .. } => json!({"reason": "task_value", "task": task, "property": field}),
-        E::LifecycleWrongArity { property, verb, message, .. } => json!({"reason": "wrong_arity", "property": property, "action": verb, "description": message}),
-        E::LifecycleInvalidArgs { property, action, message, .. } => json!({"reason": "invalid_args", "property": property, "action": action, "description": message}),
+        E::LifecycleWrongArity { property, verb: action, fault, .. } | E::LifecycleInvalidArgs { property, action, fault, .. } => {
+            let reason = if matches!(error, E::LifecycleWrongArity { .. }) { "wrong_arity" } else { "invalid_args" };
+            let mut facts = json!({"reason": reason, "property": property, "action": action});
+            if let Some(detail) = facts.as_object_mut() { fault.write_facts(detail); }
+            facts
+        }
         _ => return None,
     };
     if facts.get("property").is_none() && let Some(property) = error.sequence_site().and_then(|site| site.property.clone()) {

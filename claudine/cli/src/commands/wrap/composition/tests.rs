@@ -1266,10 +1266,9 @@ fn preflight_blocked_and_finalize_stacks_reuse_prepared_file_resolution() {
     assert_eq!(texts, vec!["blocked-owned", "finalize-owned"]);
 }
 
-/// The `err` global carried into the blocked stack must surface the
-/// preflight failure message so a user-authored `blocked` stack can reference
-/// `{{ err.message }}` meaningfully. Verifies the err_info contract: the helper
-/// threads the failure description into the stack evaluation context.
+/// The `err` global reaches the blocked stack, so a user-authored `blocked`
+/// stack can read `{{ err.message }}`. An action failure with no classified
+/// cause names its action there; the text the caller assembled is not sent.
 #[test]
 fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     use claudine::composition::{
@@ -1317,9 +1316,8 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     drop(guard);
 
     let calls = emitter.stderr_calls();
-    // Only the blocked stack ran a stderr action; the err.message text must
-    // appear verbatim, proving the err global propagated into the stack
-    // expression evaluation.
+    // Only the blocked stack ran a stderr action; the prepared message
+    // names the action, proving the err global reached the stack.
     let blocked_stack_texts: Vec<&str> = calls
         .iter()
         .filter(|(s, _)| *s == LifecycleSignal::Blocked)
@@ -1328,7 +1326,7 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     assert!(
         blocked_stack_texts
             .iter()
-            .any(|t| t.contains("shell command 'rm' is blacklisted")),
+            .any(|t| t.contains("The `shell_approval` lifecycle action could not complete") && !t.contains("blacklisted")),
         "blocked.stack must see err.message; got {calls:?}"
     );
 }

@@ -5,6 +5,7 @@ detail-usage:
     certain: lifecycle
     schema_path: report
     schema_default.path: report
+    data_location.line: report
     data_location.column: report
     data_location.byte_offset: report
     validation_problems[].code: lifecycle
@@ -28,6 +29,11 @@ $schema:
         reason: enum(constraint_violation, kind_check, parameter_binding, setter_number, index_out_of_range, path_missing, removal_conflict, malformed_stored_hash, effect_invalid_key, shell_value_embedded_nul, shell_value_guard_refinement, empty_agent_list, unsupported_interactive_schema, autocomplete_over_cap, invalid_timeout, invalid_model, argument_rejected, selection_key_as_data; required) -> what was wrong, as a token a lifecycle handler can match
         property: string -> the property whose value is refused
         via: string -> where the value came from
+        setter_argument: string -> the `key=value` setter as written, when one supplied the value
+        supplier_action: string -> the lifecycle action whose `with:` supplied the value
+        supplier_key: string -> the `with:` key that supplied the value
+        supplier_event: string -> the lifecycle event whose stack set the value
+        edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
         value: any -> the value as written or passed
         name: string -> the placeholder a shell command fills
@@ -51,7 +57,14 @@ $schema:
         minimum_items: number -> the fewest items the declaration allows
         pattern: string -> the pattern the value must match
         missing_key: string -> the key every type-compatible alternative requires
-        validator_message: string -> the schema validator's own wording, or the stored-hash reader's
+        validator_message: string -> the schema validator's own wording
+        hash_failure: enum(value_type, unknown_kind, field_type, ignored_entry_type, missing_field, detailed_shape, component_count, not_a_hash, section_level, shape_mismatch) -> for `malformed_stored_hash`, the rule the stored hash breaks
+        hash_field: string -> the field inside the stored hash the rule is about
+        hash_value: string -> the offending text as stored
+        hash_kind: string -> the hash kind the stored value was read as
+        expected_count: number -> how many `-`-joined components the hash kind takes
+        count: number -> how many components the stored hash holds
+        parser_message: string -> the JSON reader's own words for a detailed stored hash it could not decode, quoted
         certain: boolean -> whether the problem is proven rather than inferred
         schema_path: string -> where the failing rule sits in the compiled schema
         schema_default:
@@ -128,8 +141,40 @@ The setter for `{{ err.detail.property ? err.detail.property : "/" }}` both remo
 ::block when="err.detail.reason == 'malformed_stored_hash'"
 The hash stored in `{{ err.detail.property ? err.detail.property : "/" }}` is not in the expected form. Remove the property so the next run records it again.
 
-::block when="err.detail.validator_message"
-The hash reader reported: `{{ err.detail.validator_message }}`
+::block when="err.detail.hash_failure == 'value_type'"
+A stored hash is a string or a mapping, and {{ err.detail.actual_type == "null" ? "null" : err.detail.actual_type == "object" ? "an object" : "a " + err.detail.actual_type }} is stored.
+::end-block
+
+::block when="err.detail.hash_failure == 'unknown_kind'"
+Its `kind`, `{{ err.detail.hash_value }}`, is not a hash kind.
+::end-block
+
+::block when="err.detail.hash_failure == 'field_type' || err.detail.hash_failure == 'ignored_entry_type'"
+{{ err.detail.hash_failure == "ignored_entry_type" ? "Every entry of" : "Its field" }} `{{ err.detail.hash_field }}` {{ err.detail.hash_failure == "ignored_entry_type" ? "must be a string" : err.detail.hash_field == "ignored" ? "must be a list of strings" : "must be a string" }}, and {{ err.detail.actual_type == "null" ? "null" : err.detail.actual_type == "object" ? "an object" : "a " + err.detail.actual_type }} is stored.
+::end-block
+
+::block when="err.detail.hash_failure == 'missing_field'"
+It has no `{{ err.detail.hash_field }}` field.
+::end-block
+
+::block when="err.detail.hash_failure == 'detailed_shape'"
+Its detailed value cannot be decoded.{{ err.detail.parser_message ? " The JSON reader reported: `" + err.detail.parser_message + "`" : "" }}
+::end-block
+
+::block when="err.detail.hash_failure == 'component_count'"
+{{ err.detail.hash_kind ? "A hash of kind `" + err.detail.hash_kind + "`" : "This hash" }} has {{ err.detail.expected_count }} parts joined by `-`, and {{ err.detail.count }} are stored.
+::end-block
+
+::block when="err.detail.hash_failure == 'not_a_hash'"
+{{ err.detail.hash_field ? "Its field `" + err.detail.hash_field + "` holds" : "It holds" }} `{{ err.detail.hash_value }}`, which is not a hash of 16 lowercase hexadecimal digits.
+::end-block
+
+::block when="err.detail.hash_failure == 'section_level'"
+`{{ err.detail.hash_field }}` is {{ err.detail.hash_value }}, and a heading level runs from 1 to 6.
+::end-block
+
+::block when="err.detail.hash_failure == 'shape_mismatch'"
+The stored value's form does not match its hash kind.
 ::end-block
 ::end-block
 
@@ -162,7 +207,7 @@ The timeout `{{ err.detail.value }}`{{ err.detail.file ? " in " + err.detail.fil
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_model'"
-{{ err.detail.provider ? err.detail.provider : "The provider" }} does not know the model{{ err.detail.via ? " chosen by " + (err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? "a task's with: values" : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via) : "" }}{{ is_number(err.detail.exit_code) ? " (exit code " : "" }}{{ err.detail.exit_code }}{{ is_number(err.detail.exit_code) ? ")" : "" }}. Choose a model the provider lists.
+{{ err.detail.provider ? err.detail.provider : "The provider" }} does not know the model{{ err.detail.via ? " chosen by " + (err.detail.via == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.via == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.via == "directive_set" ? "the including directive's `set` option" : err.detail.via == "data" ? "data the caller supplied" : err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's with: values") : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via) : "" }}{{ is_number(err.detail.exit_code) ? " (exit code " : "" }}{{ err.detail.exit_code }}{{ is_number(err.detail.exit_code) ? ")" : "" }}. Choose a model the provider lists.
 
 ::block when="err.detail.variable"
 The environment variable `{{ err.detail.variable }}` chose it.
@@ -234,7 +279,7 @@ The value given was `{{ err.detail.value }}`.
 ::end-block
 
 ::block when="err.detail.via && err.detail.reason != 'invalid_model'"
-The value comes from {{ err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? "a task's with: values" : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via }}.
+The value comes from {{ err.detail.via == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.via == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.via == "directive_set" ? "the including directive's `set` option" : err.detail.via == "data" ? "data the caller supplied" : err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's with: values") : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via }}.
 ::end-block
 
 ::block when="err.detail.schema_default"
@@ -242,7 +287,7 @@ The value is the schema default declared at `{{ err.detail.schema_default.schema
 ::end-block
 
 ::block when="err.detail.data_location"
-The failing value is in the data file `{{ err.detail.data_location.file }}`{{ err.detail.data_location.pointer ? " at " + err.detail.data_location.pointer : "" }}{{ is_number(err.detail.data_location.line) ? ", line " : "" }}{{ err.detail.data_location.line }}.
+The failing value is in the data file `{{ err.detail.data_location.file }}`{{ err.detail.data_location.pointer ? " at " + err.detail.data_location.pointer : "" }}.
 ::end-block
 
 ::block when="err.detail.validation_problems"
@@ -254,3 +299,11 @@ The schema check found these problems, in order:
 ::end-block
 
 ::code {{ err.location }}
+
+::block when="err.detail.edit_path"
+`{{ err.detail.edit_path }}` was not set, and the file is unchanged.
+::end-block
+
+::block when="err.detail.setter_argument"
+The setter was written as `{{ err.detail.setter_argument }}`.
+::end-block

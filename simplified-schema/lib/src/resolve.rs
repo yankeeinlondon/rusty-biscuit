@@ -1834,10 +1834,7 @@ pub(crate) fn classify_json_schema_text(path: &Path, text: &str) -> Result<Value
         });
     }
     if let Err(error) = jsonschema::draft202012::meta::validate(&value) {
-        return Err(SchemaError::InvalidJsonSchema {
-            path: path.to_path_buf(),
-            message: format!("at `{}`: {error}", error.instance_path()),
-        });
+        return Err(SchemaError::invalid_json_schema(path, error.instance_path().to_string(), &error.to_string()));
     }
     Ok(value)
 }
@@ -3527,6 +3524,7 @@ impl ImportEngine<'_> {
                     .into(),
                 span: 0..0,
                 related: Vec::new(),
+                fault: crate::GrammarRule::Duplicate.at(crate::GrammarConstruct::Suggest),
             });
         }
         Ok(FlatUnion { arms: out, markers })
@@ -4675,6 +4673,7 @@ fn apply_import_postfix(
             message: "`suggest` is not valid at the array level".into(),
             span: array_constraints.iter().find_map(suggestion_list_span).unwrap_or(0..0),
             related: Vec::new(),
+            fault: crate::GrammarRule::OptionNotValid.option("suggest").list(true),
         });
     }
 
@@ -4690,6 +4689,7 @@ fn apply_import_postfix(
                 ),
                 span: constraints.iter().find_map(suggestion_list_span).unwrap_or(0..0),
                 related: Vec::new(),
+                fault: crate::GrammarRule::OptionNotValid.option("suggest").ty(format!("{name}@{reference}")),
             });
         };
         for constraint in &mut constraints {
@@ -4718,6 +4718,7 @@ fn apply_import_postfix(
             message: "a property definition may contain at most one `suggest` constraint".into(),
             span,
             related: Vec::new(),
+            fault: crate::GrammarRule::Duplicate.at(crate::GrammarConstruct::Suggest),
         });
     }
 

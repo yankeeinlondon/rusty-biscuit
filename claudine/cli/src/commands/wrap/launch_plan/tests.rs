@@ -1153,6 +1153,7 @@ fn replay_keeps_the_permission_overlay_failure() {
     let event = crate::output::error_walker::selected_occurrence(&error).unwrap().finished();
     assert_eq!(event.facts().classification.as_str(), "config/invalid-value");
     assert_eq!(event.facts().detail()["reason"], "config_validation");
-    assert_eq!(event.facts().detail()["description"], "existing OPENCODE_CONFIG_CONTENT is not valid JSON");
+    assert_eq!(event.facts().detail()["rule"], "existing_not_json");
+    assert_eq!(event.facts().detail()["name"], "OPENCODE_CONFIG_CONTENT");
     assert!(!event.message().contains("fixture-baseline-must-stay-redacted"));
 }

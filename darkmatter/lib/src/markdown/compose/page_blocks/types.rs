@@ -18,6 +18,9 @@ pub enum PageBlockError {
         line: usize,
         /// The reason, without a line.
         message: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: crate::markdown::compose::directive_failure::DirectiveFailure,
         /// Another line the reason refers to, counted like `line` (such as
         /// where a region a closer misses was opened).
         note: Option<String>,

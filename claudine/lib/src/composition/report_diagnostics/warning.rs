@@ -103,7 +103,8 @@ pub fn authored_value_sites<'a>(
     properties: impl IntoIterator<Item = &'a str>,
 ) -> std::collections::BTreeMap<String, (DiagnosticSource, Option<DiagnosticExcerpt>)> {
     let text = document.original_text.as_str();
-    let span = if is_yaml_source(&document.resolved_path) {
+    let plain_yaml = is_yaml_source(&document.resolved_path);
+    let span = if plain_yaml {
         0..text.len()
     } else {
         let Ok(Some(block)) = biscuit_file::frontmatter::extract_frontmatter_block(text) else { return Default::default() };
@@ -111,11 +112,20 @@ pub fn authored_value_sites<'a>(
     };
     let index = YamlLocations::new(&text[span.clone()]);
     let positions = SourcePositions::new(text);
+    // One shared copy of the document for every site this call captures.
+    let retained = std::cell::LazyCell::new(|| std::sync::Arc::<str>::from(text));
     properties.into_iter().filter_map(|property| {
         let offset = span.start + index.value_offset(&[YamlPathSegment::Key(property.to_string())])?;
         let (line, column) = positions.position(offset)?;
         let file = Some(document.resolved_path.clone());
-        let excerpt = DiagnosticExcerpt::at_offset(file.clone(), text, offset, line, column);
+        let excerpt = DiagnosticExcerpt::at_offset(file.clone(), text, offset, line, column).map(|excerpt| {
+            if plain_yaml {
+                let site = darkmatter::user_events::source::CapturedSite::data_text(file.clone(), std::sync::Arc::clone(&retained), offset..offset);
+                excerpt.with_site(site)
+            } else {
+                excerpt.retaining(&retained, offset..offset)
+            }
+        });
         Some((property.to_string(), (DiagnosticSource::at(file, line, column), excerpt)))
     }).collect()
 }

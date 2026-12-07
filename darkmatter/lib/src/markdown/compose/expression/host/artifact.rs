@@ -155,9 +155,41 @@ pub(crate) struct FactsNameConflict {
     pub(crate) later: FactsNameSite,
 }
 
+/// Why a function has no usable facts, as the class of repair it needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FactsCause {
+    Absent,
+    Unreadable,
+    /// The file as a whole is not the artifact's shape.
+    Malformed,
+    UnknownFormatVersion,
+    /// The artifact was generated from another revision of the catalog.
+    StaleCatalog,
+    MissingEntry,
+    InvalidEntry,
+    NameConflict,
+}
+
+impl FactsCause {
+    pub(crate) const fn token(self) -> &'static str {
+        match self {
+            Self::Absent => "artifact_absent",
+            Self::Unreadable => "artifact_unreadable",
+            Self::Malformed => "artifact_malformed",
+            Self::UnknownFormatVersion => "unknown_format_version",
+            Self::StaleCatalog => "stale_catalog",
+            Self::MissingEntry => "missing_entry",
+            Self::InvalidEntry => "invalid_entry",
+            Self::NameConflict => "name_conflict",
+        }
+    }
+}
+
 pub(crate) struct AnalysisSites {
     /// Positions inside the facts file for structural or binding failures.
     pub(crate) failures: HashMap<String, ReasonSite>,
+    /// Every incomplete function's cause, by canonical name.
+    pub(crate) causes: HashMap<String, FactsCause>,
     /// A name conflict can involve the facts file, catalog or built-in source.
     pub(crate) conflict: Option<FactsNameConflict>,
 }
@@ -175,8 +207,9 @@ pub(crate) fn analysis_only_sited(
     let names = catalog.function_names();
     validate_names(names.iter().map(|name| (*name, &[][..]))).map_err(NameConflict::into_error)?;
     let file = format!("the facts artifact `{}`", facts_path.display());
-    let mut sites = AnalysisSites { failures: HashMap::new(), conflict: None };
+    let mut sites = AnalysisSites { failures: HashMap::new(), causes: HashMap::new(), conflict: None };
     let mut fail = |name: &str, fault: Fault| {
+        sites.causes.insert(name.to_string(), fault.cause);
         if let Some(site) = fault.site {
             sites.failures.insert(name.to_string(), site);
         }
@@ -190,7 +223,7 @@ pub(crate) fn analysis_only_sited(
         Ok(entries) => names
             .iter()
             .map(|name| match entries.get(*name) {
-                None => fail(name, Pointer::root().join("functions").fault("the facts artifact has no entry for it")),
+                None => fail(name, Pointer::root().join("functions").fault("the facts artifact has no entry for it").because(FactsCause::MissingEntry)),
                 Some(entry) => match rebuild(&catalog, name, entry) {
                     Ok((aliases, registration)) => HostFunction {
                         canonical: (*name).to_string(),
@@ -200,7 +233,7 @@ pub(crate) fn analysis_only_sited(
                             handler: None,
                         },
                     },
-                    Err(fault) => fail(name, fault.prefixed("its facts artifact entry")),
+                    Err(fault) => fail(name, fault.prefixed("its facts artifact entry").because(FactsCause::InvalidEntry)),
                 },
             })
             .collect(),
@@ -218,6 +251,7 @@ pub(crate) fn analysis_only_sited(
             });
             let error = conflict.into_error();
             let reason = format!("{file} is invalid: {error}");
+            sites.causes = names.iter().map(|name| ((*name).to_string(), FactsCause::NameConflict)).collect();
             names.iter().map(|name| incomplete(name, reason.clone())).collect()
         }
     };
@@ -317,6 +351,7 @@ pub(crate) fn sorted(value: Value) -> Value {
 struct Fault {
     reason: String,
     site: Option<ReasonSite>,
+    cause: FactsCause,
 }
 
 impl Fault {
@@ -324,6 +359,10 @@ impl Fault {
     /// `…``, `its facts artifact entry`).
     fn prefixed(self, subject: &str) -> Self {
         Self { reason: format!("{subject} {}", self.reason), ..self }
+    }
+
+    fn because(self, cause: FactsCause) -> Self {
+        Self { cause, ..self }
     }
 }
 
@@ -347,7 +386,7 @@ impl Pointer {
     }
 
     fn fault(&self, reason: impl Into<String>) -> Fault {
-        Fault { reason: reason.into(), site: Some(self.site()) }
+        Fault { reason: reason.into(), site: Some(self.site()), cause: FactsCause::Malformed }
     }
 }
 
@@ -388,7 +427,7 @@ fn parsed(text: &str) -> Result<Value, Fault> {
         let (crate::strict_json::StrictJsonError::Invalid(cause) | crate::strict_json::StrictJsonError::Trailing(cause)) = &error;
         // `serde_json` reports line 0 only for an error that has no position.
         let site = (cause.line() > 0).then(|| ReasonSite::Position(cause.line(), cause.column()));
-        Fault { reason: error.to_string(), site }
+        Fault { reason: error.to_string(), site, cause: FactsCause::Malformed }
     })
 }
 
@@ -400,11 +439,11 @@ fn read_entries(
     names: &[&str],
     artifact: FactsArtifact<'_>,
 ) -> Result<Map<String, Value>, Fault> {
-    let unplaced = |reason: String| Fault { reason, site: None };
+    let unplaced = |reason: String, cause| Fault { reason, site: None, cause };
     let text = match artifact {
         FactsArtifact::Text(text) => text,
-        FactsArtifact::Absent => return Err(unplaced("is absent".to_string())),
-        FactsArtifact::Unreadable(error) => return Err(unplaced(format!("cannot be read: {error}"))),
+        FactsArtifact::Absent => return Err(unplaced("is absent".to_string(), FactsCause::Absent)),
+        FactsArtifact::Unreadable(error) => return Err(unplaced(format!("cannot be read: {error}"), FactsCause::Unreadable)),
     };
     let root_at = Pointer::root();
     let root = parsed(text)?;
@@ -419,7 +458,7 @@ fn read_entries(
         Some(other) => {
             return Err(version_at.fault(format!(
                 "has unknown `format_version` {other}; this reader understands {FACTS_ARTIFACT_FORMAT_VERSION}"
-            )));
+            )).because(FactsCause::UnknownFormatVersion));
         }
         None => return Err(version_at.fault(format!("has `format_version` {} instead of an integer", describe(version)))),
     }
@@ -429,7 +468,7 @@ fn read_entries(
         return Err(hash_at.fault(format!(
             "records catalog hash `{hash}`, but the loaded catalog's hash is `{}`; regenerate the artifact",
             catalog.version()
-        )));
+        )).because(FactsCause::StaleCatalog));
     }
     let functions_at = root_at.join("functions");
     let functions = need(&root, "functions", None, &root_at)?;

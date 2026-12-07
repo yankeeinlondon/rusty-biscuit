@@ -972,7 +972,7 @@ mod corpus {
             ),
             (
                 "ClaudineError::ConfigValidation",
-                Box::new(ClaudineError::ConfigValidation("bad field".to_string())),
+                Box::new(ClaudineError::ConfigValidation(claudine::error::Refusal::of(claudine::error::Check::SessionNotFound).text("bad field"))),
             ),
             (
                 "ClaudineError::McpCatalogNotFound",
@@ -982,7 +982,7 @@ mod corpus {
                 "ClaudineError::McpProviderNotSupported",
                 Box::new(ClaudineError::McpProviderNotSupported {
                     provider: Provider::Goose,
-                    reason: "no MCP".to_string(),
+                    reason: claudine::error::McpUnsupported::NoMcp,
                 }),
             ),
             (
@@ -1012,7 +1012,7 @@ mod corpus {
             ),
             (
                 "ClaudineError::LinkingError",
-                Box::new(ClaudineError::LinkingError("link failed".to_string())),
+                Box::new(ClaudineError::LinkingError(claudine::error::Refusal::of(claudine::error::Check::LinkDestinationWithoutParent).text("link failed"))),
             ),
             (
                 "ClaudineError::UrlError",
@@ -1225,7 +1225,7 @@ mod corpus {
             // `default-values`, and a target that is not a plain reference.
             (
                 "CompositionError::SequenceTaskOptionInvalid",
-                Box::new(CompositionError::SequenceTaskOptionInvalid {
+                Box::new(CompositionError::SequenceTaskOptionInvalid { fault: claudine::composition::Fault::of(claudine::composition::SequenceRule::OptionNotRead),
                     option: "with".to_string(),
                     executable: Some(claudine::composition::ExecutableField::Shell),
                     inline: false,
@@ -1355,7 +1355,7 @@ mod corpus {
             (
                 "CompositionError::ComposeFailed(ExpressionInvalid)",
                 Box::new(CompositionError::ComposeFailed(interpolation_failure(
-                    ExpressionError::Parse("unbalanced parenthesis".to_string()),
+                    ExpressionError::Parse("unbalanced parenthesis".into()),
                 ))),
             ),
         ]

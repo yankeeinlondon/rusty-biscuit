@@ -54,17 +54,18 @@ mod terminal;
 pub mod test_hooks;
 
 use super::host;
+pub(crate) use super::fault::{FunctionFailure, FunctionFault, FunctionRule};
 use super::call_binding::{self, BoundCall, CallBindingError, FunctionRegistration, RegistrationError};
 use super::catalog::{FunctionCatalog, expression_function_catalog};
 
 /// A handler that computes from bound arguments alone.
-pub(crate) type PureFn = fn(&BoundCall<'_>) -> Result<Value, String>;
+pub(crate) type PureFn = fn(&BoundCall<'_>) -> Result<Value, FunctionFailure>;
 /// A handler that also reads the document resolution context.
 pub(crate) type ContextFn = fn(&BoundCall<'_>, &ResolutionContext) -> Result<Value, ExpressionError>;
 /// A handler that reads the request's captured clock reading, and nothing
 /// else outside its arguments. Without a resolution context it reads the
 /// clock once for the call.
-pub(crate) type ClockFn = fn(&BoundCall<'_>, &ClockReading) -> Result<Value, String>;
+pub(crate) type ClockFn = fn(&BoundCall<'_>, &ClockReading) -> Result<Value, FunctionFailure>;
 /// A function's own reading of a binding failure: the domain error the
 /// failed call means (`load_data`'s scalar contract is
 /// `dm.data.not_a_container`, not a generic type error), or `None` to keep
@@ -719,21 +720,36 @@ pub fn is_empty(value: &Value) -> bool {
 /// or a declared type the accessor reads). `Err` only when a handler and its
 /// catalog signature disagree, so a defect surfaces as a domain error rather
 /// than a panic.
-fn bound<T>(value: Option<T>, name: &str, index: usize) -> Result<T, String> {
-    value.ok_or_else(|| format!("{name}() argument {} did not bind to the type its handler reads", index + 1))
+fn bound<T>(value: Option<T>, name: &str, index: usize) -> Result<T, FunctionFailure> {
+    value.ok_or_else(|| {
+        FunctionFailure::new(
+            format!("{name}() argument {} did not bind to the type its handler reads", index + 1),
+            FunctionFault::unbound(index + 1),
+        )
+    })
+}
+
+/// [`json_number`] as a handler's result.
+fn finite(value: f64) -> Result<Value, FunctionFailure> {
+    json_number(value).map_err(|message| FunctionFailure::new(message, FunctionFault::new(FunctionRule::NotFinite)))
 }
 
 /// The numeric value of a bound `numberlike` (delivered as sent: a number,
 /// or numeric text) or of a selected `number` fallback. Text goes through
 /// the one canonical numeric-text parser the engine uses, so `number()` and
 /// `round()` agree with binding on every spelling.
-fn numberlike_value(value: &Value, name: &str) -> Result<f64, String> {
+fn numberlike_value(value: &Value, name: &str) -> Result<f64, FunctionFailure> {
     let admitted = match value {
         Value::Number(number) => numeric::admit_json_number(number).map_err(NumberTextError::Admission),
         Value::String(text) => numeric::admit_number_text(text),
         _ => Err(NumberTextError::NotANumber),
     };
-    admitted.map_err(|reason| format!("{name}() received a value that is not numeric ({reason}): {value}"))
+    admitted.map_err(|reason| {
+        FunctionFailure::new(
+            format!("{name}() received a value that is not numeric ({reason}): {value}"),
+            FunctionFault::new(FunctionRule::NotNumeric).with("value", scalar_string(value)),
+        )
+    })
 }
 
 
@@ -1098,32 +1114,36 @@ fn passive_refusal(
 /// Calls a host function through the same steps as a built-in pure handler:
 /// bind, count the entry, compute, check the return.
 fn call_host(entry: &host::HostEntry, name: &str, args: &[Value]) -> Result<Value, ExpressionError> {
-    let failure = |message: String| ExpressionError::Other {
-        function: name.to_string(),
-        message,
-    };
+    let failure = |message: String, fault: FunctionFault| ExpressionError::failed(name, message, fault);
     let (registration, handler) = match entry.state() {
         host::FunctionState::Complete {
             registration,
             handler: Some(handler),
         } => (registration, handler),
         host::FunctionState::Complete { handler: None, .. } => {
-            return Err(failure(format!(
-                "host function {}() requires the host runtime",
-                entry.canonical()
-            )));
+            return Err(failure(
+                format!("host function {}() requires the host runtime", entry.canonical()),
+                FunctionFault::new(FunctionRule::HostRuntimeRequired),
+            ));
         }
         host::FunctionState::Incomplete { reason } => {
-            return Err(failure(format!(
-                "host function {}() requires the host runtime, and its analysis is incomplete: {reason}",
-                entry.canonical()
-            )));
+            return Err(failure(
+                format!(
+                    "host function {}() requires the host runtime, and its analysis is incomplete: {reason}",
+                    entry.canonical()
+                ),
+                FunctionFault::new(FunctionRule::HostRuntimeRequired).with("analysis_incomplete", true),
+            ));
         }
     };
     let call = registration.bind_call(args).map_err(call_error)?;
     #[cfg(any(test, feature = "effects-instrumentation"))]
     test_hooks::record_entry(entry.canonical());
-    let value = handler(&call).map_err(failure)?;
+    // The host's own words, quoted under a name that says whose they are.
+    let value = handler(&call).map_err(|message| {
+        let fault = FunctionFault::new(FunctionRule::HostFailed).with("host_error", message.clone());
+        failure(message, fault)
+    })?;
     registration.check_return(&call, &value).map_err(call_error)?;
     Ok(value)
 }
@@ -1147,14 +1167,15 @@ fn call_entry(
     // body, so this is a broken call contract, never a handler failure that
     // a lenient surface could demote or `try` could recover.
     let Some(handler) = entry.binding.handler else {
-        return Err(ExpressionError::ContractViolation {
-            function: canonical.to_string(),
-            message: if entry.binding.evaluation == EvaluationMode::Lazy {
+        return Err(ExpressionError::violated(
+            canonical,
+            if entry.binding.evaluation == EvaluationMode::Lazy {
                 format!("{canonical}() evaluates its arguments lazily and is called only by the evaluator")
             } else {
                 format!("{canonical}() requires evaluator-owned callback evaluation")
             },
-        });
+            FunctionFault::new(FunctionRule::InternalDefect).with("defect", "evaluator_only"),
+        ));
     };
     let context = match handler {
         FunctionHandler::Context(_) => match ctx {
@@ -1162,12 +1183,11 @@ fn call_entry(
             // An opt-out or test lookup with no document surface; recoverable,
             // so it does not read as an unknown symbol.
             None => {
-                return Err(ExpressionError::Other {
-                    function: name.to_string(),
-                    message: format!(
-                        "Filesystem function '{name}' requires a document resolution context, which is unavailable here"
-                    ),
-                });
+                return Err(ExpressionError::failed(
+                    name,
+                    format!("Filesystem function '{name}' requires a document resolution context, which is unavailable here"),
+                    FunctionFault::new(FunctionRule::ContextRequired),
+                ));
             }
         },
         FunctionHandler::Pure(_) | FunctionHandler::Clock(_) => None,
@@ -1178,10 +1198,7 @@ fn call_entry(
     })?;
     #[cfg(any(test, feature = "effects-instrumentation"))]
     test_hooks::record_entry(canonical);
-    let domain = |message: String| ExpressionError::Other {
-        function: name.to_string(),
-        message,
-    };
+    let domain = |failure: FunctionFailure| ExpressionError::failed(name, failure.message, failure.fault);
     // A slot's gate sees every input the call observed before its result
     // can reach the slot; the read sites have already asked before reading.
     if let (Some(context), FunctionHandler::Context(handler)) = (context, handler)
@@ -2403,7 +2420,7 @@ mod registration_tests {
         // call never runs the recovery rule.
         let error = call_function("try", &[Value::Null, serde_json::json!(7)], None).expect("registered").unwrap_err();
         assert!(
-            matches!(&error, ExpressionError::ContractViolation { function, message }
+            matches!(&error, ExpressionError::ContractViolation { function, message, .. }
                 if function == "try" && message.contains("evaluates its arguments lazily")),
             "{error:?}"
         );
@@ -2424,7 +2441,7 @@ mod registration_tests {
         for (name, args, explanation) in cases {
             let error = call_function(name, &args, None).expect("registered").unwrap_err();
             assert!(
-                matches!(&error, ExpressionError::ContractViolation { function, message }
+                matches!(&error, ExpressionError::ContractViolation { function, message, .. }
                     if function == name && message.contains(explanation)),
                 "{name}: {error:?}"
             );

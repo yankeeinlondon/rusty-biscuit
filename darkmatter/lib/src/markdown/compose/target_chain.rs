@@ -54,7 +54,7 @@ pub enum TargetSelection<T> {
 /// A chain that does not follow the grammar; composition rejects the
 /// directive with this message.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TargetChainError(pub String);
+pub struct TargetChainError(pub String, pub crate::markdown::compose::directive_failure::DirectiveFailure);
 
 /// An alternative's text and its byte range within the raw chain.
 type RawAlternative<'a> = (&'a str, std::ops::Range<usize>);
@@ -87,6 +87,8 @@ pub(crate) fn split_target_chain(
             if index != last {
                 return Err(TargetChainError(
                     "'false' can only appear as the last item in a fallback chain".to_string(),
+                    crate::markdown::compose::directive_failure::DirectiveFailure::of(
+                        crate::markdown::compose::directive_failure::DirectiveRule::InvalidValue).found("false").expected("false as the last alternative"),
                 ));
             }
             suppress = true;
@@ -95,7 +97,10 @@ pub(crate) fn split_target_chain(
         }
     }
     if alternatives.is_empty() && !suppress {
-        return Err(TargetChainError("No file targets specified".to_string()));
+        return Err(TargetChainError(
+            "No file targets specified".to_string(),
+            crate::markdown::compose::directive_failure::DirectiveFailure::of(crate::markdown::compose::directive_failure::DirectiveRule::MissingTarget),
+        ));
     }
     Ok((alternatives, suppress))
 }

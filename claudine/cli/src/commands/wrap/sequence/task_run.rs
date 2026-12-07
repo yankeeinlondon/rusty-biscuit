@@ -937,6 +937,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             InvocationContextError::ResolutionContext(source) => CompositionError::ResolutionContext(source),
             InvocationContextError::SourceWithoutParent(path) => CompositionError::SequenceReferenceInvalid {
                 context: task.label.clone(), path, problem: "the source has no authoring directory".into(),
+                fault: composition::Fault::of(composition::SequenceRule::DocumentWithoutFolder),
                 site: Box::new(task.error_site()),
             },
         })?;

@@ -78,6 +78,7 @@ fn reject_nested_spans<'n>(
                         source_file: source_path.to_path_buf(),
                         unknown_field: None,
                         expected_fields: Vec::new(),
+                        fault: ShapeFault::of(ShapeRule::MissingAuthoredSource),
                     });
                 }
             }

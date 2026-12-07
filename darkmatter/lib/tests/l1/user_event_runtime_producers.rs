@@ -21,7 +21,7 @@ use darkmatter::markdown::compose::{ComposeWarning, ShellCommandOrigin, ShellExp
 use darkmatter::user_events::catalog::EventOccurrence;
 use darkmatter::user_events::producer_contracts::check_occurrence;
 use darkmatter::user_events::{UserEvent, execution};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 const FALLBACK: &str = "The message for this event could not be prepared.";
 
@@ -133,10 +133,25 @@ fn a_timeout_carries_its_limit_in_milliseconds() {
 
 #[test]
 fn a_malformed_command_names_the_check_that_refused_it() {
-    let parse = ShellExpansionError::ParseDirective { ctx: context(), origin: body(), message: "unterminated quote".into() };
-    let (detail, event) = proven(SHELL, &parse, "shell/malformed", "parse_directive");
-    assert_eq!(detail["parser_message"], "unterminated quote");
-    assert!(text(&event).contains("The shell directive parser reported: `unterminated quote`"), "{}", event.message());
+    use darkmatter::markdown::compose::shell_expansion::{ShellSyntax, ShellSyntaxRule};
+    let parse = |message: &str, syntax: ShellSyntax| ShellExpansionError::ParseDirective { ctx: context(), origin: body(), message: message.into(), syntax };
+    let quote = parse("Unterminated single quote", ShellSyntax::of(ShellSyntaxRule::UnterminatedQuote).with("quote", "single"));
+    let redirect = parse(
+        "Output redirection to arbitrary files is not allowed (>out.txt)",
+        ShellSyntax::of(ShellSyntaxRule::ArbitraryRedirect).with("target", "out.txt"),
+    );
+    let (quote_detail, quote_event) = proven(SHELL, &quote, "shell/malformed", "parse_directive");
+    let (redirect_detail, redirect_event) = proven(SHELL, &redirect, "shell/malformed", "parse_directive");
+    assert_eq!((&quote_detail["syntax"], &quote_detail["quote"]), (&json!("unterminated_quote"), &json!("single")));
+    assert_eq!((&redirect_detail["syntax"], &redirect_detail["target"]), (&json!("arbitrary_redirect"), &json!("out.txt")));
+    for (error, detail, event) in [(&quote, &quote_detail, &quote_event), (&redirect, &redirect_detail, &redirect_event)] {
+        assert!(detail.get("parser_message").is_none(), "{detail:#}");
+        let ShellExpansionError::ParseDirective { message, .. } = error else { unreachable!() };
+        assert!(!event.message().contains(message.as_str()), "the native message is not shown: {}", event.message());
+    }
+    assert!(text(&quote_event).contains("A single quote is opened and never closed. Close it."), "{}", quote_event.message());
+    assert!(text(&redirect_event).contains("Redirecting output to `out.txt` is not allowed."), "{}", redirect_event.message());
+    assert_ne!(quote_event.message(), redirect_event.message());
 
     let grammar = ShellExpansionError::TemplateGrammar { ctx: context(), command: "cat {{ file }} | wc".into(), reason: TemplateGrammarError::Pipe, origin: body() };
     let (detail, event) = proven(SHELL, &grammar, "shell/malformed", "template_grammar");

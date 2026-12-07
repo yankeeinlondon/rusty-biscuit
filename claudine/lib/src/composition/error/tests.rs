@@ -164,7 +164,7 @@ fn enrich_omits_the_excerpt_when_nothing_is_locatable() {
             origin_key: None,
         }),
         cause: Box::new(darkmatter::markdown::compose::expression::ExpressionError::Parse(
-            "boom".to_string(),
+            "boom".into(),
         )),
     })
     .enrich_frontmatter(&source, true);
@@ -246,6 +246,7 @@ fn enrich_frontmatter_parse_error_windows_the_reported_line() {
     let md_err = MarkdownError::FrontmatterParse {
         ctx,
         source: yaml_err,
+        fault: None,
     };
     let err = CompositionError::FrontmatterParse(md_err).enrich_frontmatter(&source, true);
 
@@ -271,7 +272,7 @@ fn enrich_frontmatter_interpolation_focuses_on_receiving_key() {
             rendered: "frontmatter(spec, 'x')".to_string(),
             origin_key: Some("iteration".to_string()),
         }),
-        cause: Box::new(ExpressionError::Parse("boom".to_string())),
+        cause: Box::new(ExpressionError::Parse("boom".into())),
     };
     let err = CompositionError::ComposeFailed(md_err);
     assert!(
@@ -462,7 +463,7 @@ fn loop_iteration_failed_falls_back_when_no_exit_reason() {
 fn loop_invalid_names_its_file_and_key() {
     // A loop configuration error names the file and the offending key, and
     // renders distinctly from the runtime-fault variants above.
-    let err = CompositionError::LoopInvalid {
+    let err = CompositionError::LoopInvalid { fault: crate::composition::Fault::of(crate::composition::LoopRule::ConditionMissing),
         source_path: PathBuf::from("prompts/count.md"),
         property: "loop.max".to_string(),
         message: "`loop.max` must be greater than zero".to_string(),
@@ -1166,6 +1167,7 @@ fn shell_expansion_detail_command_is_null_for_command_less_variant() {
             ctx: Box::new(ctx),
             origin: ShellCommandOrigin::Body { line: 1 },
             message: "bad directive".to_string(),
+            syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
         }),
     };
     let detail = err.detail();
@@ -1277,7 +1279,7 @@ fn lifecycle_unknown_verb_display_includes_rewrite() {
 
 #[test]
 fn lifecycle_wrong_arity_display_includes_message() {
-    let err = CompositionError::LifecycleWrongArity {
+    let err = CompositionError::LifecycleWrongArity { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::Arity),
         source_path: PathBuf::from("prompts/plan.md"),
         property: "success".to_string(),
         verb: "set_frontmatter".to_string(),
@@ -1362,7 +1364,7 @@ fn lifecycle_object_data_parameter_display_mentions_param() {
 
 #[test]
 fn removed_grammar_names_the_path_spelling_and_replacement() {
-    let err = CompositionError::RemovedGrammar {
+    let err = CompositionError::RemovedGrammar { spelling: crate::composition::RemovedSpelling::LoopFailFast,
         source_path: PathBuf::from("prompts/plan.md"),
         path: "start.stack".to_string(),
         removed: "stack".to_string(),
@@ -2340,7 +2342,7 @@ fn parse_error() -> ParseError {
 #[test]
 fn lifecycle_when_expression_invalid_twins_with_the_shape_variant() {
     let message = format!("`when` is not a valid expression: {}", parse_error());
-    let plain = CompositionError::LifecycleStackInvalidShape {
+    let plain = CompositionError::LifecycleStackInvalidShape { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::ItemType),
         source_path: PathBuf::from("run.md"),
         property: "start".to_string(),
         message: message.clone(),
@@ -2382,14 +2384,14 @@ fn lifecycle_when_expression_invalid_twins_with_the_shape_variant() {
 fn lifecycle_action_invalid_long_form_source_twins_with_the_sourceless_shape() {
     let cause = ActionExprError::Parse(Box::new(parse_error()));
     let message = format!("`x` is not a valid value: {cause}");
-    let plain = CompositionError::LifecycleActionInvalidLongForm {
+    let plain = CompositionError::LifecycleActionInvalidLongForm { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::InvalidValue),
         source_path: PathBuf::from("run.md"),
         property: "start".to_string(),
         action: "set".to_string(),
         message: message.clone(),
         source: None,
     };
-    let sourced = CompositionError::LifecycleActionInvalidLongForm {
+    let sourced = CompositionError::LifecycleActionInvalidLongForm { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::InvalidValue),
         source_path: PathBuf::from("run.md"),
         property: "start".to_string(),
         action: "set".to_string(),
@@ -2453,7 +2455,7 @@ fn loop_expression_invalid_names_its_stage() {
 /// messages from the cause's stage, so batch 5 can drop it in per stage.
 #[test]
 fn loop_action_expression_invalid_twins_with_invalid_action_at_both_stages() {
-    let parse_twin = CompositionError::InvalidAction {
+    let parse_twin = CompositionError::InvalidAction { fault: crate::composition::Fault::of(crate::composition::LoopActionRule::ReservedProperty),
         iteration: 2,
         action_index: 1,
         total_actions: 3,
@@ -2476,7 +2478,7 @@ fn loop_action_expression_invalid_twins_with_invalid_action_at_both_stages() {
     let eval_cause = ExpressionError::UnknownFunction {
         name: "nope".to_string(),
     };
-    let eval_twin = CompositionError::InvalidAction {
+    let eval_twin = CompositionError::InvalidAction { fault: crate::composition::Fault::of(crate::composition::LoopActionRule::ReservedProperty),
         iteration: 2,
         action_index: 1,
         total_actions: 3,
@@ -3563,7 +3565,7 @@ fn assert_rows_follow(rows: &[String], heading: &str, items: &[&str]) {
 
 #[test]
 fn lifecycle_invalid_property_lists_each_expected_field_on_its_own_row() {
-    let err = CompositionError::LifecycleInvalid {
+    let err = CompositionError::LifecycleInvalid { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::LoopType),
         property: "success".into(),
         message: "unknown field `speek`".into(),
         source_file: PathBuf::from("prompts/run.md"),
@@ -3627,7 +3629,7 @@ fn composed_body_empty_names_each_excluded_block_and_claims_nothing_else() {
         inline_input: None,
         provided_overrides: Vec::new(),
         cause: darkmatter::findings::EmptyBodyCause::ExcludedBlocks {
-            blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, authored_column: Some(1), condition: "review".into() }],
+            blocks: vec![darkmatter::findings::ExcludedBlock { line: 4, authored_column: Some(1), condition: "review".into(), excerpt: None }],
         },
     };
     let rows = display_rows(&err);
@@ -4239,7 +4241,7 @@ fn every_wrapper_of_an_unknown_current_member_keeps_its_code_and_path() {
 
     const PATH: &str = "current.claudine_pidd";
     let unknown = || ExpressionError::ReservedRootPathUnknown { root: "current", path: PATH.to_string() };
-    let other = || ExpressionError::Parse("boom".to_string());
+    let other = || ExpressionError::Parse("boom".into());
     let loop_until = |cause: ExpressionError| CompositionError::LoopEvaluationFailed {
         source_path: PathBuf::from("flow.md"),
         property: "loop.until".to_string(),
@@ -4342,7 +4344,7 @@ fn an_unknown_current_member_has_its_own_code_at_every_site() {
 
     let unknown =
         || ExpressionError::ReservedRootPathUnknown { root: "current", path: "current.claudine_pidd".to_string() };
-    let other = || ExpressionError::Parse("boom".to_string());
+    let other = || ExpressionError::Parse("boom".into());
     let compose = |cause: ExpressionError| {
         CompositionError::ComposeFailed(MarkdownError::Interpolation {
             key: None,

@@ -1999,7 +1999,7 @@ carry a further typed fact a `failure` handler can match:
 
 | `reason` | Extra detail |
 | --- | --- |
-| `grammar` | `parser_message`: the SimplifiedSchema parser's own words for the type string that does not parse |
+| `grammar` | `grammar`: the rule the type string breaks (`unknown_option`, `unclosed`, `unexpected`, `not_allowed`, `duplicate`, …), with the operands that rule has: `construct`, `option`, `type_name`, `other`, `expected[]`, `found`, `limit`, `position`. The message is written from these; the parser's sentence is not quoted |
 | `convert` | `cause: function_type` when a description-only `function` type sits where a value is typed (a `function` type describes a callable, so it has no JSON Schema form) |
 | `schema_document` | `parser_message`: the JSON or YAML parser's own words, quoted, when the schema file's text does not parse |
 

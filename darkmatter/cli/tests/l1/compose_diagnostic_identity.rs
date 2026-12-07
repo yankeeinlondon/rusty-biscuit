@@ -59,6 +59,6 @@ fn compose_reports_a_bad_expression_beside_a_replacement_once() {
     assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(warning_count(&output.stderr, "■ Error: "), 1, "{stderr}");
-    assert_eq!(warning_count(&output.stderr, "The expression parser reported: `Expected expression, found '>'"), 1, "{stderr}");
+    assert_eq!(warning_count(&output.stderr, "The parser expected expression here and found `>`."), 1, "{stderr}");
     assert!(stderr.contains("doc.md:4:13"), "{stderr}");
 }

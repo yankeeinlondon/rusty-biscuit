@@ -382,13 +382,12 @@ pub(crate) fn rewrite_directive_targets<L: EvaluationLookup>(
                         reason.description(),
                     );
                     let failure = match reason {
-                        AbsentTargetReason::Null => "null-target",
-                        AbsentTargetReason::EmptyString => "empty-target",
+                        AbsentTargetReason::Null => "null_target",
+                        AbsentTargetReason::EmptyString => "empty_target",
                     };
                     let detail = serde_json::json!({
-                        "reason": message, "expression": expression_name,
-                        "directive": directive_name.trim_start_matches("::"),
-                        "failure": failure, "consequence": "skipped",
+                        "reason": "absent_target", "name": expression_name,
+                        "directive": directive_name.trim_start_matches("::"), "failure": failure,
                     });
                     warnings.push(
                         ComposeWarning::new("interpolation", message)

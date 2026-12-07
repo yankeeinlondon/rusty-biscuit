@@ -55,17 +55,20 @@ fn live_words(fixture: &CliProcessFixture, args: &[&str]) -> String {
     crate::common::report_words(&String::from_utf8_lossy(&output.stderr))
 }
 
-fn assert_supplied_schema_row(fixture: &CliProcessFixture, args: &[&str], supplier: &str) {
+/// `supplier` is the supplying operation's `via` token, the detail field
+/// holding the name it proves, and that name.
+fn assert_supplied_schema_row(fixture: &CliProcessFixture, args: &[&str], supplier: (&str, &str, &str)) {
     let row = one_row(fixture, args, "parameters/invalid-type");
     assert_file_only(&row, "typed.md");
     assert_eq!(row["detail"]["reason"], "type_mismatch", "{row:#?}");
-    assert!(row["message"].as_str().is_some_and(|message| message.contains(supplier)), "{row:#?}");
+    let (via, field, name) = supplier;
+    assert_eq!((&row["detail"]["via"], &row["detail"][field]), (&Value::from(via), &Value::from(name)), "{row:#?}");
 }
 
 #[test]
 fn a_schema_row_for_a_setter_value_has_no_document_position() {
     let fixture = stage("supplied-origin-schema", &[("typed.md", TYPED)]);
-    assert_supplied_schema_row(&fixture, &["compose", "typed.md", "qty=abc"], "the command-line setter `qty=abc`");
+    assert_supplied_schema_row(&fixture, &["compose", "typed.md", "qty=abc"], ("setter", "setter_argument", "qty=abc"));
     fs::write(fixture.cwd().join("typed.md"), TYPED.replace("qty: 3", "qty: abc")).unwrap();
     let row = one_row(&fixture, &["compose", "typed.md"], "parameters/invalid-type");
     assert_eq!(row["location"]["line"], 5, "{row:#?}");
@@ -76,15 +79,15 @@ fn a_schema_row_for_a_sequence_supplied_value_has_no_document_position() {
     let sequence = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n    with:\n      qty: abc\n";
     let plain = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./typed.md\n";
     let fixture = stage("supplied-origin-sequence-schema", &[("typed.md", TYPED), ("seq.yaml", sequence), ("plain.yaml", plain)]);
-    assert_supplied_schema_row(&fixture, &["sequence", "seq.yaml"], "the task's `with.qty`");
-    assert_supplied_schema_row(&fixture, &["sequence", "plain.yaml", "qty=abc"], "the command-line setter `qty=abc`");
+    assert_supplied_schema_row(&fixture, &["sequence", "seq.yaml"], ("with", "supplier_key", "qty"));
+    assert_supplied_schema_row(&fixture, &["sequence", "plain.yaml", "qty=abc"], ("setter", "setter_argument", "qty=abc"));
 }
 
 #[test]
 fn a_live_schema_failure_shows_no_excerpt_of_a_displaced_value() {
     let fixture = stage("supplied-origin-schema-live", &[("typed.md", TYPED)]);
     let words = live_words(&fixture, &["compose", "typed.md", "qty=abc"]);
-    assert!(words.contains("setter `qty=abc`") || words.contains("setter qty=abc"), "{words}");
+    assert!(words.contains("The value comes from a setter. The setter was written as `qty=abc`."), "{words}");
     assert!(!words.contains("qty: 3"), "{words}");
     // The document's own value is excerpted.
     fs::write(fixture.cwd().join("typed.md"), TYPED.replace("qty: 3", "qty: abc")).unwrap();

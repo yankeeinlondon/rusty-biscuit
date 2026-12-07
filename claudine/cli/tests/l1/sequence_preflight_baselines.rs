@@ -148,8 +148,8 @@ mod boundaries {
             &format!("agent: goose\nsequence:\n  - name: fan\n    group:\n      tasks: []\n{FINALIZE}"),
         )],
         facets = "sequence/invalid-type sequence correctable author",
-        cause = ("is invalid: `tasks` must declare at least one task", "is invalid: `tasks` must declare at least one task"),
-        rows = &["task fan (sequence[0])", "is invalid: `tasks` must declare at least one task"];
+        cause = ("The group declares no tasks", "The group declares no tasks"),
+        rows = &["task fan (sequence[0])", "The group declares no tasks"];
 
         /// A `prompt:` names a file that does not exist.
         prompt_load: files = &[(

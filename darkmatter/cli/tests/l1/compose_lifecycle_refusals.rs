@@ -205,7 +205,7 @@ fn a_document_failure_is_one_entry_before_the_failed_and_finalize_output() {
         assert_eq!(stderr.lines().filter(|line| *line == row).count(), 1, "{row:?} in: {stderr}");
     }
     assert!(!stderr.contains(" │ "), "no line-number gutter: {stderr}");
-    assert_eq!(stderr.matches("Check the arguments against the function's description.").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("The expression divides by zero. Guard the divisor.").count(), 1, "{stderr}");
     let failed = stderr.find("failed saw ").expect("`failed` ran");
     let finalized = stderr.find("finalized").expect("`finalize` ran");
     assert!(entry < failed && failed < finalized, "{stderr}");

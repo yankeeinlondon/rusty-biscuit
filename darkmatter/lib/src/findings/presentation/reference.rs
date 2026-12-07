@@ -216,7 +216,7 @@ impl ReferencePresentation {
             record = record.with_display_note(detail);
         }
         if let Some(supplier) = issue.supplier.as_deref() {
-            record = record.with_display_note(format!("the value came from {supplier}"));
+            record = record.with_display_note(format!("the value came from {}", supplier.noun));
         }
         record
     }
@@ -319,7 +319,7 @@ impl ReferencePresentation {
         let hint = remedy.as_deref().map(|hint| format!("hint: {hint}"));
         // A detail that restates the remedy is shown once, as the hint.
         let detail = issue.detail.as_deref().filter(|detail| Some(*detail) != remedy.as_deref());
-        let supplied = issue.supplier.as_deref().map(|supplier| format!("the value came from {supplier}"));
+        let supplied = issue.supplier.as_deref().map(|supplier| format!("the value came from {}", supplier.noun));
         // The hint's code spans stay whole when the row wraps.
         let hint = hint.map(|hint| {
             markup(&format!("<dim>{}</dim>", biscuit_terminal::components::prose::InlineProse::escape_text_outside_code_spans(&hint)))

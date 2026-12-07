@@ -26,7 +26,7 @@ fn shell_terminal_and_approval_failures_keep_legacy_fields_and_typed_facts() {
         (ShellExpansionError::Blacklisted { ctx: context(), command: "build --check".into(), reason: "blacklist rule".into(), origin: origin() }, "shell/not-approved/rejected"),
         (ShellExpansionError::ApprovalRequired { ctx: context(), command: "build --check".into(), save_target: None, exclusion: None, origin: origin(), suggested_rules: Box::default() }, "shell/not-approved/non-interactive"),
         (ShellExpansionError::SkippedInDryRun { ctx: context(), command: "build --check".into(), origin: origin() }, "shell/not-approved/non-interactive"),
-        (ShellExpansionError::ParseDirective { ctx: context(), origin: origin(), message: "unterminated command".into() }, "shell/malformed"),
+        (ShellExpansionError::ParseDirective { ctx: context(), origin: origin(), message: "unterminated command".into(), syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed) }, "shell/malformed"),
         (ShellExpansionError::TemplateValueRejected { ctx: context(), command: "tool {{ token }}".into(), placeholder: "token".into(), declared_type: "string".into(), reason: darkmatter::markdown::compose::shell_expansion::template::RejectReason::EmbeddedNul, origin: origin() }, "parameters/invalid-value"),
         (ShellExpansionError::TemplateValueRejected { ctx: context(), command: "tool {{ token }}".into(), placeholder: "token".into(), declared_type: "string".into(), reason: darkmatter::markdown::compose::shell_expansion::template::RejectReason::NotScalar, origin: origin() }, "parameters/invalid-type"),
     ];
@@ -363,7 +363,7 @@ fn compose_catch_all_keeps_typed_parameter_failures_and_legacy_fields() {
     use darkmatter::markdown::compose::context::merge::CtxMergeError;
     for (error, code, property) in [
         (MarkdownError::CtxMerge(CtxMergeError::InvalidUserCtx { kind: "number".into() }), "parameters/invalid-type", "ctx"),
-        (MarkdownError::MalformedStoredHash { property: "hash".into(), reason: "invalid digest".into() }, "parameters/invalid-value", "hash"),
+        (MarkdownError::MalformedStoredHash { property: "hash".into(), reason: "invalid digest".into(), fault: Box::new(darkmatter::markdown::hash::StoredHashFault::of(darkmatter::markdown::hash::StoredHashRule::NotAHash)) }, "parameters/invalid-value", "hash"),
     ] {
         let records = error_diagnostics(&error);
         let record = &records[0];

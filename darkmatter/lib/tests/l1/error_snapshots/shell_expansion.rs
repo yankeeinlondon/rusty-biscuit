@@ -24,6 +24,7 @@ fn parse_directive_shows_origin_and_syntax_hint() {
         ctx: Box::new(test_ctx("", "doc.md")),
         origin: body_origin(),
         message: "unterminated quote".into(),
+        syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
     };
     let out = render(&err);
     assert_contains_all(
@@ -200,6 +201,7 @@ fn labeled_rows_render_on_their_own_lines() {
                 ctx: ctx(),
                 origin: body_origin(),
                 message: "unterminated quote".into(),
+                syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
             },
             &["Origin:", "Message:"],
         ),

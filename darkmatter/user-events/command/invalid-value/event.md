@@ -25,7 +25,7 @@ $schema:
         failure: enum(missing_value, extra_value, too_few_values, attached_only) -> how the forwarded value does not fit the provider's switch
         readings: "{ provider: string(required), accepts: enum(none, one_value, optional_value, number, values, unknown; required), takes_word: boolean(required) }[] -> how each candidate provider types the switch and reads the word after it"
         parser_message: string -> the parser's own message, quoted
-        description: string -> Claudine's description of what is unsupported, quoted
+        rule: enum(no_mcp, no_config_path, export_not_implemented, local_override_target, operation) -> why the provider cannot do what was asked
         certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: command/invalid-value
@@ -98,8 +98,28 @@ Choosing a file from a partial name needs an interactive terminal. Name the file
 Claudine cannot create a configuration for {{ err.detail.provider }}. Create it with the provider's own tools.
 ::end-block
 
-::block when="err.detail.reason == 'mcp_unsupported' || err.detail.reason == 'policy_query_unsupported' || err.detail.reason == 'policy_mutation_unsupported'"
-{{ err.detail.reason == "mcp_unsupported" ? "This MCP operation" : err.detail.reason == "policy_query_unsupported" ? "This policy query" : "This policy change" }} is not supported for {{ err.detail.provider }}: {{ err.detail.description }}. Choose another provider or scope.
+::block when="err.detail.reason == 'mcp_unsupported' && err.detail.rule == 'no_mcp'"
+{{ err.detail.provider }} has no MCP support, so this MCP operation cannot run for it. Choose another provider.
+::end-block
+
+::block when="err.detail.reason == 'mcp_unsupported' && err.detail.rule == 'no_config_path'"
+{{ err.detail.provider }} keeps no MCP configuration file for this scope, so this MCP operation cannot run there. Choose another scope or provider.
+::end-block
+
+::block when="err.detail.reason == 'mcp_unsupported' && err.detail.rule == 'export_not_implemented'"
+Claudine cannot export MCP servers to {{ err.detail.provider }} yet. Add the server with the provider's own tools, or choose another provider.
+::end-block
+
+::block when="err.detail.reason == 'policy_query_unsupported'"
+This policy query is not supported for {{ err.detail.provider }}. Choose another provider.
+::end-block
+
+::block when="err.detail.reason == 'policy_mutation_unsupported' && err.detail.rule == 'local_override_target'"
+{{ err.detail.provider }} has no local override file, so a policy change cannot be written there. Write the change to the user or repository scope.
+::end-block
+
+::block when="err.detail.reason == 'policy_mutation_unsupported' && err.detail.rule != 'local_override_target'"
+{{ err.detail.provider }}'s settings cannot express this policy change. Make the change with the provider's own tools, or choose another provider.
 ::end-block
 
 ::block when="err.detail.reason == 'switch_before_file' || err.detail.reason == 'separator_before_file'"

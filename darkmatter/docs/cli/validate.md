@@ -147,9 +147,9 @@ check:
 ```text
 $ md validate refs doc.md --output plain     # line 3 of doc.md is a bare `::file`
 ■ Error: Malformed Directive (directive/malformed)
-┃ This directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.
+┃ This directive cannot be read as written.
 ┃
-┃ The parser reported: `Expected value, found end of directive`
+┃ It names nothing to act on. Write the target after the directive keyword.
 ┃
 ┃ doc.md:3:1
 ┃ ▶ ::file

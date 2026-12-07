@@ -111,10 +111,19 @@ message means editing Markdown, not Rust.
   not reach a classified entry, so prose sent that way is simply not shown.
 - **Quote outside text as evidence.** Text from outside the tool, or text an
   author wrote, such as an operating-system error, a provider's message, or
-  a parser's complaint, is a fact. Declare it under a name that says what it
-  is (`os_error`, `provider_message`, `parser_message`, `validator_message`,
-  `authored_message`, `description`) and show it after the template's own
-  explanation.
+  a third-party parser's complaint, is a fact. Declare it under a name that
+  says what it is (`os_error`, `provider_message`, `parser_message`,
+  `validator_message`, `authored_message`, or `description` for a schema
+  author's description) and show it after the template's own explanation.
+- **A quotation is never the tool's own sentence.** When Darkmatter's own
+  parser, grammar, or validator refuses something, the producer sends the
+  rule it broke as a token with its operands (`syntax: unexpected_end`,
+  `failure: missing_target`, `rule: stack_type` with `actual_type: number`)
+  and the template writes the explanation and the remedy for that token. A
+  sentence the tool generated, including a lead-in or a note added around a
+  third-party parser's words, never travels under a quotation name. A test
+  over the shipped templates lists every sentence-shaped detail field with
+  whose words it carries, and fails on a new one.
 - **Every declared fact has a reader.** A template declares only the facts
   its producers send, and each one is either read by the title or body or
   listed under `detail-usage` with the reader that needs it (`lifecycle` or
@@ -236,9 +245,10 @@ producer captured the authored text of that site:
 
 An excerpt is always text of the file as written, never a line of
 rewritten text, so it cannot point at text the author never saw. A
-location with no excerpt still appears, as it does when the check that
-found the problem did not keep the authored line: Claudine's own findings,
-such as the missing prompt file above, show their location without one.
+location with no excerpt still appears when the check that found the
+problem did not keep the authored line. Claudine's own findings keep it
+where they can: the missing prompt file above shows the `prompt:` line of
+the sequence file under its location.
 
 ### Rendering is separate
 

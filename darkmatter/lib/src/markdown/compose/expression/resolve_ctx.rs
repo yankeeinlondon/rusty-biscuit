@@ -473,9 +473,12 @@ impl ResolutionContext {
             return remote_fetch.cached_provider_query(key, query);
         }
         let slot = {
-            let mut queries = self.provider_queries.lock().map_err(|_| ExpressionError::Other {
-                function: function.to_string(),
-                message: "provider query cache lock was poisoned".to_string(),
+            let mut queries = self.provider_queries.lock().map_err(|_| {
+                ExpressionError::failed(
+                    function,
+                    "provider query cache lock was poisoned",
+                    super::FunctionFault::new(super::FunctionRule::InternalDefect).with("defect", "lock_poisoned"),
+                )
             })?;
             queries.entry(key).or_default().clone()
         };
@@ -524,7 +527,7 @@ impl ResolutionContext {
     ///   or the fetch failed.
     pub(crate) fn fetch_remote_text(&self, raw: &str) -> Result<Option<String>, RemoteTextError> {
         let invalid = |e: url::ParseError| {
-            RemoteTextError::Failed(RemoteFetchFailure::new(RemoteReadKind::InvalidReference, format!("invalid URL {raw:?}: {e}")))
+            RemoteTextError::Failed(RemoteFetchFailure::new(RemoteReadKind::InvalidReference, super::RemoteCause::InvalidUrl, format!("invalid URL {raw:?}: {e}")))
         };
         // An editor observation answers only from a fresh cache entry and
         // never registers or starts a fetch.
@@ -550,6 +553,7 @@ impl ResolutionContext {
             // runtime's own failure, never the source's.
             Ok(None) => Err(RemoteTextError::Failed(RemoteFetchFailure::new(
                 RemoteReadKind::Infrastructure,
+                super::RemoteCause::NotRegistered,
                 format!("remote URL {raw:?} could not be fetched"),
             ))),
             // An invalid configuration keeps its own located message.

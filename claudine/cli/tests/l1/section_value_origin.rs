@@ -56,12 +56,16 @@ fn assert_live_refusal(fixture: &CliProcessFixture, args: &[&str], expected: &[&
     assert!(!fixture.cwd().join("launches").exists(), "{stderr}");
 }
 
-fn assert_file_only(row: &Value, file: &str, supplier: &str) {
+/// `supplier` is the supplying operation's token and `operand` the one name
+/// it proves: a setter's argument, or a `with` key.
+fn assert_file_only(row: &Value, file: &str, supplier: &str, operand: &str) {
     assert_eq!(row["code"], MISSING, "{row:#?}");
     assert!(row["location"]["file"].as_str().is_some_and(|path| path.ends_with(file)), "{row:#?}");
     assert!(row["location"]["line"].is_null() && row["location"]["column"].is_null(), "{row:#?}");
     assert!(row.get("span").is_none(), "no legacy span or excerpt of the displaced value: {row:#?}");
     assert_eq!(row["detail"]["supplier"], supplier, "{row:#?}");
+    let field = if supplier == "setter" { "setter_argument" } else { "supplier_key" };
+    assert_eq!(row["detail"][field], operand, "{row:#?}");
 }
 
 fn assert_authored(row: &Value, file: &str) {
@@ -75,7 +79,7 @@ fn a_task_with_section_is_cited_at_its_supplier() {
     let sequence = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n    with:\n      prologue: ./clip.md\n";
     let fixture = stage("section-origin-task-with", &[("p.md", PROMPT), ("seq.yaml", sequence)]);
     let row = dry_error(&fixture, &["sequence", "seq.yaml"]);
-    assert_file_only(&row, "p.md", "the task's `with.prologue`");
+    assert_file_only(&row, "p.md", "with", "prologue");
     assert_live_refusal(&fixture, &["sequence", "seq.yaml"], &["./clip.md"]);
 
     // Without the `with:`, a missing target of the document's own is at its value.
@@ -90,7 +94,7 @@ fn a_task_with_section_is_cited_at_its_supplier() {
 fn a_setter_section_is_cited_at_its_supplier() {
     let fixture = stage("section-origin-setter", &[("doc.md", PROMPT)]);
     let row = dry_error(&fixture, &["compose", "doc.md", "prologue=./clip.md"]);
-    assert_file_only(&row, "doc.md", "the command-line setter `prologue=./clip.md`");
+    assert_file_only(&row, "doc.md", "setter", "prologue=./clip.md");
     assert_live_refusal(&fixture, &["compose", "doc.md", "prologue=./clip.md"], &["./clip.md"]);
 }
 
@@ -104,7 +108,7 @@ fn an_inline_prompt_blank_section_keeps_its_code_and_line() {
     assert_eq!(row["location"]["line"], 3, "{row:#?}");
     assert_eq!(row["detail"]["reason"], "section_shape", "{row:#?}");
     assert!(row["message"].as_str().is_some_and(|message| message.contains("`prologue: []`") && !message.contains("::file")), "{row:#?}");
-    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "inl.md:3 ▶ prologue:"]);
+    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "inl.md:3 ---", "▶ prologue:"]);
 }
 
 /// The prompt of a direct or inline composition writing `key: ./old.md`.
@@ -121,13 +125,13 @@ fn a_setter_over_a_section(key: &str, inline: bool, ignore_invalid: bool) {
     let fixture = stage(&format!("section-origin-{key}-{inline}-{ignore_invalid}"), &[]);
     let command = if inline { "inline-compose" } else { "compose" };
     let setter = format!("{key}=./clip.md");
-    let supplier = format!("the command-line setter `{setter}`");
+    let supplier = format!("the setter `{setter}`");
     fs::write(fixture.cwd().join("doc.md"), declaring(key, inline, ignore_invalid)).unwrap();
     let args = [command, "doc.md", setter.as_str()];
     let rows = dry_rows(&fixture, &args);
     let [row] = rows.as_slice() else { panic!("{rows:#?}") };
     assert_eq!(row["severity"], if ignore_invalid { "warn" } else { "error" }, "{row:#?}");
-    assert_file_only(row, "doc.md", &supplier);
+    assert_file_only(row, "doc.md", "setter", &setter);
     assert!(!fixture.cwd().join("launches").exists());
 
     let output = run(&fixture, &args);
@@ -196,7 +200,7 @@ fn a_task_with_section(key: &str, ignore_invalid: bool, places: [&str; 2]) {
         assert_eq!(rows.len(), occurrences, "{shape}: {rows:#?}");
         for row in &rows {
             assert_eq!(row["severity"], if ignore_invalid { "warn" } else { "error" }, "{shape}: {row:#?}");
-            assert_file_only(row, "p.md", &format!("the task's `with.{key}`"));
+            assert_file_only(row, "p.md", "with", key);
             assert!(row["trail"].as_array().is_some_and(|trail| !trail.is_empty()), "{shape}: {row:#?}");
         }
     }

@@ -134,7 +134,8 @@ fn live_task_reports_the_body_cause(
         assert!(report.contains(expected), "missing {expected:?} in {report}");
     }
     if let Some(line) = line {
-        assert!(report.contains(&format!("`review` at line {line}")), "{report}");
+        assert!(report.contains("- `review`") && !report.contains("`review` at line"), "{report}");
+        assert!(report.contains(&format!("{file}:{line}")), "the location link carries the line: {report}");
     } else {
         assert!(!report.contains("its condition was false"), "{report}");
     }
@@ -204,9 +205,9 @@ fn the_catalog_preview_keeps_the_healthy_leg() {
 }
 
 #[rstest]
-#[case::direct_compose(&["compose", CHILD], "`review` at line 5")]
-#[case::invocation_body(&["sequence", CHILD], "`review` at line 6")]
-fn body_failure_controls_keep_their_cause_and_hint(#[case] args: &[&str], #[case] location: &str) {
+#[case::direct_compose(&["compose", CHILD], 5)]
+#[case::invocation_body(&["sequence", CHILD], 6)]
+fn body_failure_controls_keep_their_cause_and_hint(#[case] args: &[&str], #[case] line: usize) {
     let fixture = CliProcessFixture::named("sequence-live-empty-body-control");
     fixture.install_fake_provider("goose");
     let fields = if args[0] == "sequence" {
@@ -218,7 +219,8 @@ fn body_failure_controls_keep_their_cause_and_hint(#[case] args: &[&str], #[case
     let output = run(&fixture, args);
     let report = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{report}");
-    assert!(report.contains(location) && report.contains(BLOCK_HINT), "{report}");
+    assert!(report.contains("- `review`") && !report.contains("`review` at line") && report.contains(BLOCK_HINT), "{report}");
+    assert!(report.contains(&format!("{CHILD}:{line}")), "the location link carries the line: {report}");
     assert!(!fixture.cwd().join("launches").exists(), "{report}");
 }
 
@@ -244,7 +246,8 @@ fn a_root_body_step_uses_the_condition_at_its_turn(#[case] review: bool, #[case]
         assert!(!report.contains(BLOCK_HINT), "{report}");
     } else {
         assert!(report.contains("step 2/2 failed") && !report.contains("Sequence preflight found"), "{report}");
-        for expected in ["body-task", "body.md", CONDITION, "`review` at line 4", BLOCK_HINT] {
+        assert!(!report.contains("`review` at line"), "{report}");
+        for expected in ["body-task", "body.md", CONDITION, "- `review`", "body.md:4", BLOCK_HINT] {
             assert!(report.contains(expected), "missing {expected:?} in {report}");
         }
         assert!(!launches.join("launch-2.txt").exists());

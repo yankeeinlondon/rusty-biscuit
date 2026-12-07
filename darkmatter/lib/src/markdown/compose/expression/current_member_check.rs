@@ -176,7 +176,7 @@ pub fn unknown_current_member_at<'e>(link: &'e (dyn std::error::Error + 'static)
         match error {
             LifecycleExprError::Evaluate(inner) => expression(inner),
             LifecycleExprError::Compose(inner) => markdown(inner),
-            LifecycleExprError::Prose(_) | LifecycleExprError::Context(_) => None,
+            LifecycleExprError::Prose(_) | LifecycleExprError::Rule { .. } | LifecycleExprError::Context(_) => None,
         }
     }
 

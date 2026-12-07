@@ -87,9 +87,7 @@ impl CompiledExitExpressions {
         let mut compiled: Vec<CompiledEntry> = Vec::with_capacity(entries.len());
         for entry in entries {
             if entry.patterns.is_empty() {
-                return Err(ClaudineError::ConfigValidation(
-                    "exit-expression entry has an empty `patterns` list".to_string(),
-                ));
+                return Err(ClaudineError::ConfigValidation(crate::error::Refusal::of(crate::error::Check::ExitPatternsEmpty).text("exit-expression entry has an empty `patterns` list".to_string(),)));
             }
             for pattern in &entry.patterns {
                 match entry.kind {

@@ -276,6 +276,21 @@ table, Markdown frontmatter `$schema`, or an imported named-type file) is
 exact supplied text, and `parser_message` the JSON/YAML parser's own words
 when the text does not parse (`None` for every other rejection; hosts quote
 it as `schema/malformed`'s `detail.parser_message`).
+`SchemaError::Grammar` and `TriggerMatchRule::TypeExpression` carry a
+`GrammarFault` (`simplified/fault.rs`: a `GrammarRule` token, a
+`GrammarConstruct`, and operands), and `SchemaError::CallableCatalog` a
+`CatalogFault`; every new grammar or catalog refusal names a rule there,
+because hosts word the message from the fault (`SchemaError::grammar_fault()`)
+and never quote `message`. A YAML load refusal that is not the parser's is
+recovered as `yaml_documents::yaml_load_fault(text)` (`YamlLoadFault`), and a
+host that appends a supplier to `ValidationProblem::message` does it with
+`ValidationProblem::attribute` (or `attribute_to`, which also records the
+typed `ProblemSupplier` on `ValidationProblem::supplier`) so
+`validator_words()` stays the validator's.
+`SchemaError::InvalidJsonSchema { path, pointer, message }` keeps the
+validator's own words apart from the schema pointer
+(`json_schema_validator_words()`; build it with
+`SchemaError::invalid_json_schema`).
 `SchemaError::Convert { property, message, cause }` carries
 `cause: Option<ConvertCause>`; `ConvertCause::FunctionType` marks a
 description-only `function` type in a value position (`simplified/convert.rs`),

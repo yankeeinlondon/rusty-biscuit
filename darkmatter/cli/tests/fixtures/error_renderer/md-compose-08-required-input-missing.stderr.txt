@@ -5,7 +5,10 @@
 ┃ The value was expected from the document's frontmatter.
 ┃
 ┃ doc.md:2:1
+┃   ---
 ┃ ▶ agent: goose
 ┃   ^
+┃   $schema:
+┃     topic: string(required)
 ┃
 ┃ property: topic

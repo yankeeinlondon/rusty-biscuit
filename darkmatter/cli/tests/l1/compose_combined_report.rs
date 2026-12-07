@@ -141,8 +141,10 @@ notes.md
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ notes.md:6:1
+  ┃   ::block when=\"draft\"
   ┃ ▶ ::file ./missing.md
   ┃   ^
+  ┃   ::end-block
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 "
@@ -162,7 +164,7 @@ fn a_later_expression_failure_leaves_the_empty_body_unchecked() {
         [
             "  ■ Error: Missing File for Link: ./missing-one.md (link/missing-file) No file exists at the hyperlink destination `./missing-one.md`. Create the file, or correct the link.",
             "  ■ Error: Missing File for Link: ./missing-two.md (link/missing-file) No file exists at the hyperlink destination `./missing-two.md`. Create the file, or correct the link.",
-            "  ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)",
+            "  ℹ not checked: empty body (the document did not compose: Invalid Argument Value: division (expression/arguments/invalid-value))",
         ],
         "{}",
         run.stderr
@@ -175,7 +177,7 @@ const BROKEN_AND_FAILING: &str = "---\ntitle: x\n---\nhello\n\n{{ 3 / 0 }}\n\n::
 
 /// The row the expression failure leaves for the empty-body check.
 const UNCHECKED_BY_DIVISION: &str =
-    "not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)";
+    "not checked: empty body (the document did not compose: Invalid Argument Value: division (expression/arguments/invalid-value))";
 
 /// The headline of each finding in a combined report: an entry's header
 /// with the first line of its message, and each not-checked row.
@@ -283,6 +285,8 @@ doc.md
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ doc.md:8:1
+  ┃   {{ 3 / 1 }}
+  ┃
   ┃ ▶ ::file ./missing.md
   ┃   ^
 
@@ -346,7 +350,7 @@ fn the_missing_transclusion_recovery_still_composes() {
     assert_eq!(run.stderr.matches("The body is empty").count(), 1, "{}", run.stderr);
     assert_eq!(run.stderr.matches("notes.md:5:1").count(), 1, "{}", run.stderr);
     assert_eq!(run.stderr.matches(EMPTY_BODY_FIX).count(), 1, "{}", run.stderr);
-    assert!(!run.stderr.contains("./missing.md"), "{}", run.stderr);
+    assert!(!run.stderr.contains("(transclude/missing-file)"), "{}", run.stderr);
     assert!(!run.stderr.contains("Checked"), "{}", run.stderr);
 }
 
@@ -402,7 +406,7 @@ fn successful_empty_body_warning(lifecycle: bool, allow_missing: bool, visible: 
         let location = if lifecycle { "notes.md:6:1" } else { "notes.md:4:1" };
         assert_eq!(run.stderr.matches(location).count(), 1, "{}", run.stderr);
         assert_eq!(run.stderr.matches(hint).count(), 1, "{}", run.stderr);
-        assert!(!run.stderr.contains("./missing.md"), "{}", run.stderr);
+        assert!(!run.stderr.contains("(transclude/missing-file)"), "{}", run.stderr);
         assert!(!run.stderr.contains("Checked notes.md"), "{}", run.stderr);
         if lifecycle {
             let initialize = run.stderr.find("initialized").unwrap();
@@ -823,7 +827,7 @@ const EXCLUDED_AND_WARNED: &str =
 /// The rows of the report a reference stop prints with the hyperlink
 /// warning, the missing inclusion, and the unchecked body.
 const WARNED_ROWS: [&str; 3] =
-    ["  ■ Warning: Empty Link: [x]() (link/empty) The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.", "  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.", "  ℹ not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)"];
+    ["  ■ Warning: Empty Link: [x]() (link/empty) The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.", "  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file) No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.", "  ℹ not checked: empty body (the document did not compose: Invalid Argument Value: division (expression/arguments/invalid-value))"];
 
 /// The walk's inclusion stop keeps the reference check's warnings, as a
 /// refused check's report keeps them; a data output holds each once.
@@ -1029,7 +1033,7 @@ fn recovered_references_survive_a_later_stop(lifecycle: bool, stop: &str) {
     let init = if lifecycle { INITIALIZE } else { "" };
     let (fields, body, code, reason, deny) = match stop {
         "empty" => ("", "::file ./gone.md\n", "body/empty", "The body is empty", true),
-        "child" => ("", "Visible.\n\n::file ./gone.md\n\n::file ./child.md\n", "expression/arguments/invalid-value", "Division by zero", true),
+        "child" => ("", "Visible.\n\n::file ./gone.md\n\n::file ./child.md\n", "expression/arguments/invalid-value", "divides by zero", true),
         "approval" => ("prologue: '$(echo ./section.md)'\n", "Visible.\n\n::file ./gone.md\n", "transclude/not-ready", "before approval", false),
         _ => unreachable!(),
     };

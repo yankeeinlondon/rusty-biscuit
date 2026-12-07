@@ -489,6 +489,7 @@ impl TaskExecution<'_> {
                     let diagnostic = TaskDiagnostic::from_composition(TaskStage::Primary,
                         &CompositionError::SequenceTaskUnsupported {
                             task: self.label(), construct: "nested container recovery".into(), detail: format!("{decision:?}"),
+                            fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ContainerRecovery),
                             site: Box::new(self.task.error_site()),
                         });
                     error = Some(diagnostic.info);
@@ -656,7 +657,7 @@ impl TaskExecution<'_> {
         }
         for document in &fresh.prompt_documents {
             if self.graph.prompt_document(&document.path).is_none() {
-                return Err(CompositionError::sequence_invalid("nested source introduced an unapproved prompt document", self.task.error_site()));
+                return Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NestedUnapprovedPrompt), "nested source introduced an unapproved prompt document", self.task.error_site()));
             }
         }
         if let Some(authorization) = self.graph.shell_authorization() {
@@ -713,6 +714,7 @@ impl TaskExecution<'_> {
                 return Err(CompositionError::SequenceTaskUnsupported {
                     task: self.label(), construct: "container proxy".into(),
                     detail: format!("target `{target}` was not approved during sequence preflight"),
+                    fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ProxyTargetUnapproved).subject(target.to_string()),
                     site: Box::new(self.task.error_site()),
                 });
             };

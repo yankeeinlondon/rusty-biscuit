@@ -10,6 +10,8 @@ task review (sequence[0])
   ┃ to their fallback values.
   ┃
   ┃ seq.yaml:6:21
+  ┃       compose: ./ask.md
+  ┃       with: { agent: claude }
   ┃ ▶     default-values: 5
   ┃                       ^
 

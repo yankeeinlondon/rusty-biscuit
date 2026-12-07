@@ -242,6 +242,8 @@ fn a_contract_mismatch_runs_no_later_action() {
         json!({ "file": read_entry(&data), "pointer": "/1", "line": 1, "column": 5 }),
         "{record:#}"
     );
+    let message = record["message"].as_str().unwrap();
+    assert!(message.contains("at /1: the contract expects number") && !message.contains("line 1"), "{message}");
     assert_eq!(envelope["read_set"], json!([read_entry(&data)]), "{envelope:#}");
     assert!(!fixture.cwd().join("sentinel").exists(), "the later command must not run: {envelope:#}");
 }
@@ -332,7 +334,7 @@ fn a_contract_mismatch_in_markdown_mode_is_reported_on_stderr() {
     for expected in [
         "■ Error: Data Does Not Match Its Contract: number[] (data/invalid-type)".to_owned(),
         format!("`{}` does not match its contract `number[]`", read_entry(&data)),
-        "the contract expects number at /1".to_owned(),
+        "at /1: the data holds text that cannot be read as number".to_owned(),
         "┃ doc.md:1:8".to_owned(),
     ] {
         assert!(stderr.contains(&expected), "{expected:?} in: {stderr}");
@@ -555,7 +557,8 @@ fn an_explicit_name_list_of_the_wrong_width_is_located() {
     assert_eq!(record["code"], "data/malformed", "{record:#}");
     assert_eq!((&record["detail"]["reason"], &record["detail"]["names"], &record["detail"]["fields"], &record["detail"]["line"]),
         (&json!("header_width"), &json!(2), &json!(3), &json!(2)), "{record:#}");
-    assert!(record["message"].as_str().unwrap_or_default().contains("names 2 columns, but the first record of"), "{record:#}");
+    let message = record["message"].as_str().unwrap_or_default();
+    assert!(message.contains("names 2 columns, but the first record of") && !message.contains("line 2"), "{record:#}");
     let data = fixture.cwd().join("data.csv");
     assert_eq!(record["detail"]["data_location"], json!({ "file": read_entry(&data), "line": 2, "column": 1 }), "{record:#}");
     assert!(!fixture.cwd().join("sentinel").exists(), "the later command must not run: {envelope:#}");
@@ -585,7 +588,7 @@ fn a_destination_schema_failure_names_the_expression_and_the_data() {
         "{record:#}"
     );
     let message = record["message"].as_str().unwrap();
-    assert!(message.contains("at /1/age, line 4"), "{message}");
+    assert!(message.contains("at /1/age.") && !message.contains("line 4"), "{message}");
 }
 
 /// The Markdown-mode report shows the same two positions.

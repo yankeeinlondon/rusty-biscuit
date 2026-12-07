@@ -3,6 +3,8 @@ title: '{{ err.detail.reason == "host_conflict" ? "Two Manifests Claim One Host"
 severity: error
 detail-usage:
     certain: lifecycle
+    functions[].cause: lifecycle
+    functions[].pointer: report
 $schema:
     detail:
         $constraints: {closed: true}
@@ -14,7 +16,7 @@ $schema:
         manifests: string[] -> the other manifests that claim the host
         function: string -> the expression function name both catalogs claim, without letter case
         declared_name: string -> the name declared more than once
-        functions: string[] -> the expression functions left incomplete by the conflict
+        functions: "{ name: string(required), cause: enum(artifact_absent, artifact_unreadable, artifact_malformed, unknown_format_version, stale_catalog, missing_entry, invalid_entry, name_conflict; required), pointer: string }[]"
         certain: boolean -> whether the verdict is proven rather than inferred
 example:
     code: integration/conflict
@@ -54,7 +56,7 @@ The name `{{ err.detail.declared_name }}` is declared more than once. Names are 
 These expression functions are incomplete because two declarations of them conflict:
 
 ::map err.detail.functions
-- `{{ i }}`
+- `{{ i.name }}`
 ::end-map
 
 Keep one declaration of each.

@@ -66,7 +66,7 @@ use std::{ops::Range, path::{Path, PathBuf}};
 use indexmap::IndexMap;
 use serde_yaml_ng::Value as YamlValue;
 
-use crate::errors::{CatalogRelated, SchemaError};
+use crate::errors::{CatalogFault, CatalogRelated, CatalogRule, SchemaError};
 
 use super::{
     Constraint, PropertyAtom, PropertyDef, SchemaDeclaration, SchemaShape, SchemaSourceMap, SchemaSourcePath,
@@ -678,10 +678,18 @@ struct DocumentChecks<'a> {
 }
 
 impl DocumentChecks<'_> {
-    fn error(&self, message: String, span: Option<Range<usize>>, related: Vec<CatalogRelated>) -> SchemaError {
+    /// `fault` is the verdict a callable catalog reports; an ordinary schema
+    /// document keeps the message alone.
+    fn error(
+        &self,
+        fault: Box<CatalogFault>,
+        message: String,
+        span: Option<Range<usize>>,
+        related: Vec<CatalogRelated>,
+    ) -> SchemaError {
         let path = self.path.to_path_buf();
         if self.callable {
-            SchemaError::CallableCatalog { path, message, span, related }
+            SchemaError::CallableCatalog { path, message, span, related, fault }
         } else {
             SchemaError::SchemaDocument { path, message, source: None, span, parser_message: None }
         }
@@ -691,7 +699,9 @@ impl DocumentChecks<'_> {
         if self.callable && !failure.related.is_empty() {
             let span = failure.authored_span.or(failure.value_span);
             let related = failure.related.into_iter().map(|entry| self.related(entry.message, Some(entry.span))).collect();
-            self.error(failure.error.to_string(), span, related)
+            let mut fault = CatalogRule::Grammar.fault();
+            fault.grammar = failure.error.grammar_fault().cloned().map(Box::new);
+            self.error(fault, failure.error.to_string(), span, related)
         } else {
             failure.into_document_error(self.path, context)
         }
@@ -704,7 +714,7 @@ impl DocumentChecks<'_> {
     /// A selected definition may admit forms the category reader still refuses.
     fn categories(&self, source: &str, value: &serde_json::Value) -> Result<Vec<SchemaCategory>, SchemaError> {
         let Some(entries) = value.as_array() else {
-            return Err(self.error("`categories` is not a list of category entries".into(), top_level_value_span(source, "categories"), Vec::new()));
+            return Err(self.error(CatalogRule::CategoriesShape.fault(), "`categories` is not a list of category entries".into(), top_level_value_span(source, "categories"), Vec::new()));
         };
         let span = |positions: &crate::PositionMap, index: usize, offset| {
             let key = crate::yaml_documents::locating_problem(&["categories".to_string(), index.to_string()]);
@@ -712,7 +722,7 @@ impl DocumentChecks<'_> {
         };
         let mut categories: Vec<SchemaCategory> = Vec::with_capacity(entries.len());
         for (index, entry) in entries.iter().enumerate() {
-            let at = |message: String, first: Option<usize>| {
+            let at = |fault: Box<CatalogFault>, message: String, first: Option<usize>| {
                 let body = source.strip_prefix('\u{feff}').unwrap_or(source);
                 let offset = source.len() - body.len();
                 let positions = crate::PositionMap::deferred(std::sync::Arc::from(body));
@@ -720,26 +730,26 @@ impl DocumentChecks<'_> {
                     .map(|first| self.related("the earlier category is declared here".into(), span(&positions, first, offset)))
                     .into_iter()
                     .collect();
-                self.error(format!("`categories[{index}]`: {message}"), span(&positions, index, offset), related)
+                self.error(fault, format!("`categories[{index}]`: {message}"), span(&positions, index, offset), related)
             };
             let Some(text) = entry.as_str() else {
-                return Err(at("a category entry is not a string".into(), None));
+                return Err(at(CatalogRule::CategoryEntryShape.fault(), "a category entry is not a string".into(), None));
             };
             let (name, description) = match text.split_once("->") {
                 Some((name, description)) => {
                     let description = description.trim();
                     if description.is_empty() {
-                        return Err(at("`->` must be followed by a description".into(), None));
+                        return Err(at(CatalogRule::CategoryDescription.fault(), "`->` must be followed by a description".into(), None));
                     }
                     (name.trim(), Some(description.to_string()))
                 }
                 None => (text.trim(), None),
             };
             if name.is_empty() {
-                return Err(at("a category name cannot be blank".into(), None));
+                return Err(at(CatalogRule::CategoryBlank.fault(), "a category name cannot be blank".into(), None));
             }
             if let Some(first) = categories.iter().position(|category| category.name == name) {
-                return Err(at(format!(
+                return Err(at(CatalogRule::DuplicateCategory.named(name), format!(
                     "duplicate category `{name}` (first declared at `categories[{first}]`)"
                 ), Some(first)));
             }
@@ -772,6 +782,7 @@ impl DocumentChecks<'_> {
                 && let Some((first, later, message)) = duplicate_overload(arms, Some(named))
             {
                 return Err(self.error(
+                    CatalogRule::DuplicateOverload.named(name.as_str()),
                     format!("`types.{name}`: {message}"),
                     definition_span(Some(later)),
                     vec![self.related(FIRST_OVERLOAD.into(), definition_span(Some(first)))],
@@ -796,6 +807,7 @@ impl DocumentChecks<'_> {
                 });
                 if let Some(category) = undeclared {
                     return Err(self.error(
+                        CatalogRule::UndeclaredCategory.named(name.as_str()).other(category.as_str()),
                         format!("`types.{name}`: category `{category}` is not declared in `categories:`"),
                         definition_span(matches!(def, PropertyDef::Union(_)).then_some(index)),
                         Vec::new(),

@@ -6,7 +6,10 @@ doc.md
   ┃ or correct the reference.
   ┃
   ┃ doc.md:3:11
+  ┃   ---
+  ┃   agent: goose
   ┃ ▶ prologue: ./intro.md
   ┃             ^
+  ┃   ---
 
 Checked 1 reference across 1 document: 0 ok, 1 broken

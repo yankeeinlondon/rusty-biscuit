@@ -11,8 +11,11 @@ doc.md
   ┃ it with `claudine sequence` instead.
   ┃
   ┃ doc.md:4:11
+  ┃   agent: claude
+  ┃   prompt: Review this draft.
   ┃ ▶ sequence: []
   ┃             ^
+  ┃   ---
 
   ℹ not checked: preview (the invocation's prompt declaration was refused)
 

@@ -1671,10 +1671,21 @@ warning for it before the provider starts:
 
 ```text
 ■ Warning: Malformed Schema (schema/malformed)
-┃ A field of this schema-trigger file is malformed. The file may hold only
-┃ `kind`, `name`, `description`, `match`, `$schema`, and `types`, and `match`
-┃ must follow the trigger match grammar. Remove any other key, and correct
-┃ the field the location names.
+┃ This schema-trigger file holds keys the trigger grammar does not declare:
+┃
+┃ - `title`
+┃ - `notes`
+┃
+┃ Only these keys may be written there:
+┃
+┃ - `kind`
+┃ - `name`
+┃ - `description`
+┃ - `match`
+┃ - `$schema`
+┃ - `types`
+┃
+┃ Remove each unknown key, or correct its spelling.
 ┃
 ┃ /home/me/schemas/memory.yaml
 ```

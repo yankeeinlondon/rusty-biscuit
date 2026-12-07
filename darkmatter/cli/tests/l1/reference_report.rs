@@ -42,13 +42,19 @@ docs/root.md
   ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/root.md:3:1
+  ┃   # Root
+  ┃
   ┃ ▶ [gone](./gone.md)
   ┃   ^
+  ┃
+  ┃   ::file child.md
 
   ■ Error: Missing File for Image: ./image.png (image/missing-file)
   ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
   ┃
   ┃ docs/root.md:7:1
+  ┃   ::file child.md
+  ┃
   ┃ ▶ ![image](./image.png)
   ┃   ^
 
@@ -57,6 +63,8 @@ docs/child.md (transcluded at root.md:5)
   ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/child.md:3:1
+  ┃   # Child
+  ┃
   ┃ ▶ [gone](./child-gone.md)
   ┃   ^
 

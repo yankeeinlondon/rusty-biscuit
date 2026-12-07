@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use darkmatter::markdown::Markdown;
-use darkmatter::markdown::compose::expression::{ExpressionError, RemoteReadKind};
+use darkmatter::markdown::compose::expression::{ExpressionError, RemoteCause, RemoteReadKind};
 use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostic, warning_diagnostic};
 use darkmatter::markdown::compose::transclusion::TransclusionError;
 use darkmatter::markdown::compose::{ComposeContext, ComposeOptions};
@@ -189,7 +189,7 @@ fn a_read_function_miss_names_the_expression_that_called_it() {
 fn a_list_template_read_names_its_list_place() {
     use darkmatter::markdown::lists::{ListError, ListErrorCode};
     let cause = ExpressionError::RemoteRead {
-        function: "load_data", reference: "https://example.com/rows.json".into(), kind: RemoteReadKind::Transport, message: "connection refused".into(),
+        function: "load_data", reference: "https://example.com/rows.json".into(), kind: RemoteReadKind::Transport, message: "connection refused".into(), cause: RemoteCause::Provider, config: None,
     };
     let error = ListError::new(ListErrorCode::TemplateExpression, "load_data failed").at("/template/who").with_row(2).with_key("who").with_cause(cause);
     let (occurrence, event) = proven_error("darkmatter.list_template_references", &error, "transclude/not-readable", "transport");
@@ -210,10 +210,29 @@ fn remote_and_resolver_failures_send_a_token_and_typed_operands() {
     let disabled: MarkdownError = TransclusionError::UrlExecutionDisabled { url: url.into() }.into();
     proven_error(producer, &disabled, "transclude/not-approved/non-interactive", "url_execution_disabled");
 
-    // The remote runtime's words are quoted under their own name.
-    let fetch: MarkdownError = TransclusionError::RemoteFetchFailed { url: url.into(), reason: "HTTP 503".into() }.into();
+    // Only the HTTP client's words are quoted as a provider's.
+    let fetch: MarkdownError = TransclusionError::RemoteFetchFailed { url: url.into(), reason: "HTTP 503".into(), cause: RemoteCause::Provider, config: None }.into();
     let (occurrence, _) = proven_error(producer, &fetch, "transclude/not-readable", "remote_fetch_failed");
     assert_eq!(occurrence.facts().detail()["provider_message"], "HTTP 503");
+    assert!(occurrence.facts().detail().get("remote_failure").is_none());
+
+    // A verdict the remote runtime reached itself is a token, and each one
+    // reads with its own correction; its sentence is never a provider's.
+    let mut messages = std::collections::BTreeSet::new();
+    for (cause, token, wording) in [
+        (RemoteCause::InvalidConfiguration, "invalid_configuration", "the configuration is invalid"),
+        (RemoteCause::InvalidUtf8, "invalid_utf8", "not UTF-8 text"),
+        (RemoteCause::NotRegistered, "not_registered", "a defect in Darkmatter"),
+    ] {
+        const OWN: &str = "the remote runtime's own sentence";
+        let own: MarkdownError = TransclusionError::RemoteFetchFailed { url: url.into(), reason: OWN.into(), cause, config: None }.into();
+        let (occurrence, event) = proven_error(producer, &own, "transclude/not-readable", "remote_fetch_failed");
+        assert_eq!(occurrence.facts().detail()["remote_failure"], token);
+        assert!(occurrence.facts().detail().get("provider_message").is_none(), "{token}");
+        assert!(event.message().contains(wording), "{token}: {}", event.message());
+        crate::user_event_sentences::assert_no_generated_sentence(&occurrence, &[OWN]);
+        assert!(messages.insert(event.message().to_string()), "{token}");
+    }
 
     let unset: MarkdownError = TransclusionError::FileReference(biscuit_file::FileReferenceError::MissingEnvironmentVariable { name: "DOCS_HOME".into() }).into();
     let (occurrence, _) = proven_error(producer, &unset, "transclude/not-ready", "missing_environment_variable");
@@ -233,7 +252,7 @@ fn remote_and_resolver_failures_send_a_token_and_typed_operands() {
     assert_eq!(occurrence.facts().detail()["reference"], "../outside.md");
     assert!(event.message().contains("leaves the file tree"), "{}", event.message());
 
-    let remote = ExpressionError::RemoteRead { function: "load_data", reference: url.into(), kind: RemoteReadKind::Transport, message: "connection refused".into() };
+    let remote = ExpressionError::RemoteRead { function: "load_data", reference: url.into(), kind: RemoteReadKind::Transport, message: "connection refused".into(), cause: RemoteCause::Provider, config: None };
     let (occurrence, _) = proven_error(producer, &remote, "transclude/not-readable", "transport");
     assert_eq!((occurrence.facts().detail()["name"].as_str(), occurrence.facts().detail()["provider_message"].as_str()), (Some("load_data"), Some("connection refused")));
 }

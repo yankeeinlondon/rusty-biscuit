@@ -59,7 +59,7 @@
         "certain": false
       },
       "title": "Empty Document Body",
-      "message": "The body would be empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `draft` at line 5\n\nSupply values that make a condition true, or add text outside the conditional blocks."
+      "message": "The body would be empty, so there is nothing to render or send.\n\nEvery block was left out because its condition was false:\n\n- `draft`\n\nSupply values that make a condition true, or add text outside the conditional blocks."
     }
   ],
   "summary": {

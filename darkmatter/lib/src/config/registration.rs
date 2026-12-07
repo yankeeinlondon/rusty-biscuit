@@ -80,7 +80,7 @@ use super::load::{ConfigSnapshot, Registration, SourcePosition, line_column};
 use crate::lifecycle::host_profile::{self, HostLifecycleProfile};
 use crate::markdown::compose::expression::host::FactsArtifact;
 use crate::markdown::compose::expression::catalog::{builtin_name_related, embedded_catalog_source};
-use crate::markdown::compose::expression::host::artifact::{FactsNameSite, analysis_only_sited};
+use crate::markdown::compose::expression::host::artifact::{FactsNameSite, ReasonSite, analysis_only_sited};
 use crate::markdown::compose::expression::{
     Availability, BindingView, HostFunctionCatalog, HostFunctions, HostGlobals, RuntimeBinding, ScopeId, Severity,
     UnavailabilityReason, is_reserved_namespace,
@@ -783,6 +783,21 @@ struct Refusal {
 /// what it refused. A classified `integration/*` event sends
 /// [`Self::token`] as `detail.reason` and [`Self::facts`] beside it; its
 /// template writes the explanation, so no native sentence reaches the event.
+/// One function a catalog declares but its facts artifact does not complete.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IncompleteFunction {
+    #[allow(missing_docs)]
+    pub name: String,
+    /// The class of repair, as a snake_case token: the artifact as a whole
+    /// (`artifact_absent`, `artifact_unreadable`, `artifact_malformed`,
+    /// `unknown_format_version`, `stale_catalog`), this function's entry
+    /// (`missing_entry`, `invalid_entry`), or `name_conflict`.
+    pub cause: &'static str,
+    /// The JSON pointer of the refused value in the artifact, when the
+    /// reader judged one.
+    pub pointer: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 #[allow(missing_docs)]
@@ -802,7 +817,7 @@ pub enum RegistrationReason {
     /// The manifest is not UTF-8 text.
     ManifestNotUtf8,
     /// The YAML parser refused the manifest; its own message is quoted.
-    ManifestYamlSyntax { parser_message: String },
+    ManifestYamlSyntax { parser_message: Option<String> },
     /// The manifest is empty.
     ManifestEmpty,
     /// The manifest is not a mapping.
@@ -860,7 +875,7 @@ pub enum RegistrationReason {
     /// A member is not UTF-8 text.
     MemberNotUtf8,
     /// The YAML parser refused a member; its own message is quoted.
-    MemberYamlSyntax { parser_message: String },
+    MemberYamlSyntax { parser_message: Option<String> },
     /// A member's envelope (`kind`, `name`, `format`) is refused at `field`
     /// (`.`-joined below a top-level key; `None` for the whole document),
     /// which `absent` says is missing rather than written wrong.
@@ -874,7 +889,8 @@ pub enum RegistrationReason {
     /// `rows-property` names a property that is not a list.
     RowsPropertyNotList { rows_property: String },
     /// A types-only library is invalid.
-    LibraryInvalid,
+    /// As [`Self::CatalogInvalid`], for a types-only library.
+    LibraryInvalid { cause: String, parser_message: Option<String>, grammar: Option<Box<simplified_schema::GrammarFault>> },
     /// A types-only library is not a schema document.
     NotASchemaDocument,
     /// A types-only library declares `$schema`.
@@ -886,7 +902,16 @@ pub enum RegistrationReason {
     /// A namespace file is not a namespace schema.
     NotANamespaceSchema,
     /// A namespace schema is invalid.
-    NamespaceInvalid,
+    /// `failure` says which part of the namespace schema is refused
+    /// (`envelope`, `unresolved_schema`, `not_one_object`); `cause` and
+    /// `parser_message`, and `grammar` are as [`Self::CatalogInvalid`], when
+    /// a schema refusal is behind it.
+    NamespaceInvalid {
+        failure: &'static str,
+        cause: Option<String>,
+        parser_message: Option<String>,
+        grammar: Option<Box<simplified_schema::GrammarFault>>,
+    },
     /// A namespace name is not a valid root.
     NamespaceNameInvalid { namespace: String },
     /// A namespace name is reserved (`null`, a Darkmatter global).
@@ -923,12 +948,21 @@ pub enum RegistrationReason {
     LifecycleRootUndeclared { root: String },
     /// The lifecycle artifact records another host.
     LifecycleHostMismatch { host: String, recorded: String },
-    /// An expression catalog does not load.
-    CatalogInvalid,
+    /// An expression catalog does not load. `cause` is the reason token of
+    /// the schema refusal behind it; `parser_message` quotes the YAML
+    /// parser when that is what refused the text, and `grammar` is the type
+    /// grammar's verdict when a type string is what failed.
+    CatalogInvalid {
+        cause: String,
+        parser_message: Option<String>,
+        grammar: Option<Box<simplified_schema::GrammarFault>>,
+        /// The callable rule the catalog broke, when that is what refused it.
+        catalog: Option<Box<simplified_schema::CatalogFault>>,
+    },
     /// An expression catalog's facts companion does not load.
     FactsInvalid,
     /// Functions of a catalog are incomplete.
-    FunctionsIncomplete { functions: Vec<String> },
+    FunctionsIncomplete { functions: Vec<IncompleteFunction> },
     /// Two catalogs claim one function name.
     FunctionNameConflict { function: String },
     /// Two files declare one `name`.
@@ -987,13 +1021,13 @@ impl RegistrationReason {
             Self::ListRenderingKinds { .. } => "list_rendering_kinds",
             Self::RowsPropertyUndeclared { .. } => "rows_property_undeclared",
             Self::RowsPropertyNotList { .. } => "rows_property_not_list",
-            Self::LibraryInvalid => "library_invalid",
+            Self::LibraryInvalid { .. } => "library_invalid",
             Self::NotASchemaDocument => "not_a_schema_document",
             Self::LibraryDeclaresSchema => "library_declares_schema",
             Self::LibraryWithoutTypes => "library_without_types",
             Self::NotABundleMember { .. } => "not_a_bundle_member",
             Self::NotANamespaceSchema => "not_a_namespace_schema",
-            Self::NamespaceInvalid => "namespace_invalid",
+            Self::NamespaceInvalid { .. } => "namespace_invalid",
             Self::NamespaceNameInvalid { .. } => "namespace_name_invalid",
             Self::NamespaceReserved { .. } => "namespace_reserved",
             Self::NamespaceDuplicate { .. } => "namespace_duplicate",
@@ -1012,7 +1046,7 @@ impl RegistrationReason {
             Self::LifecycleArtifactInvalid => "lifecycle_artifact_invalid",
             Self::LifecycleRootUndeclared { .. } => "lifecycle_root_undeclared",
             Self::LifecycleHostMismatch { .. } => "lifecycle_host_mismatch",
-            Self::CatalogInvalid => "catalog_invalid",
+            Self::CatalogInvalid { .. } => "catalog_invalid",
             Self::FactsInvalid => "facts_invalid",
             Self::FunctionsIncomplete { .. } => "functions_incomplete",
             Self::FunctionNameConflict { .. } => "function_name_conflict",
@@ -1031,9 +1065,10 @@ impl RegistrationReason {
         match self {
             Self::ManifestUnreadable { os_error } => put("os_error", json!(os_error)),
             Self::InvalidBundleName { bundle } => put("bundle", json!(bundle)),
-            Self::ManifestYamlSyntax { parser_message }
-            | Self::NotAHostManifest { parser_message }
-            | Self::MemberYamlSyntax { parser_message } => put("parser_message", json!(parser_message)),
+            Self::NotAHostManifest { parser_message } => put("parser_message", json!(parser_message)),
+            Self::ManifestYamlSyntax { parser_message } | Self::MemberYamlSyntax { parser_message } => {
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+            }
             Self::UnknownManifestField { field } | Self::MissingManifestField { field } => put("field", json!(field)),
             Self::ManifestContract { validator_message } => put("validator_message", json!(validator_message)),
             Self::UnsupportedFormat { version } => put("version", json!(version)),
@@ -1091,7 +1126,38 @@ impl RegistrationReason {
                 if let Some(field) = field { put("field", json!(field)); }
                 put("absent", json!(absent));
             }
-            Self::FunctionsIncomplete { functions } => put("functions", json!(functions)),
+            Self::CatalogInvalid { cause, parser_message, grammar, catalog } => {
+                put("cause", json!(cause));
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+                for (name, value) in grammar.iter().flat_map(|fault| member_grammar_facts(fault)) { put(name, value); }
+                if let Some(catalog) = catalog {
+                    put("catalog", json!(catalog.rule.token()));
+                    if let Some(name) = &catalog.name { put("callable", json!(name)); }
+                    if let Some(other) = &catalog.other { put("callable_other", json!(other)); }
+                }
+            }
+            Self::LibraryInvalid { cause, parser_message, grammar } => {
+                put("cause", json!(cause));
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+                for (name, value) in grammar.iter().flat_map(|fault| member_grammar_facts(fault)) { put(name, value); }
+            }
+            Self::NamespaceInvalid { failure, cause, parser_message, grammar } => {
+                put("failure", json!(failure));
+                if let Some(cause) = cause { put("cause", json!(cause)); }
+                if let Some(message) = parser_message { put("parser_message", json!(message)); }
+                for (name, value) in grammar.iter().flat_map(|fault| member_grammar_facts(fault)) { put(name, value); }
+            }
+            Self::FunctionsIncomplete { functions } => put(
+                "functions",
+                functions
+                    .iter()
+                    .map(|function| {
+                        let mut entry = json!({"name": function.name, "cause": function.cause});
+                        if let Some(pointer) = &function.pointer { entry["pointer"] = json!(pointer); }
+                        entry
+                    })
+                    .collect(),
+            ),
             Self::FunctionNameConflict { function } => put("function", json!(function)),
             Self::DuplicateName { declared_name } => put("declared_name", json!(declared_name)),
             Self::HostConflict { host, manifests } => {
@@ -2153,11 +2219,12 @@ struct MemberKindRefusal {
     message: String,
 }
 
-/// The YAML parser's own message in `error`, quoted as a parser message.
-fn parser_message(error: &simplified_schema::SchemaError) -> String {
+/// The YAML parser's own message in `error`; `None` when the refusal is not
+/// the parser's, since this crate's wording of it is never a quotation.
+fn parser_message(error: &simplified_schema::SchemaError) -> Option<String> {
     match error {
-        simplified_schema::SchemaError::SchemaDocument { message, .. } => message.clone(),
-        other => other.to_string(),
+        simplified_schema::SchemaError::SchemaDocument { parser_message, .. } => parser_message.clone(),
+        _ => None,
     }
 }
 
@@ -2172,7 +2239,8 @@ fn library(text: &str, location: &Path) -> Result<Option<String>, LocatedMessage
     let document = simplified_schema::parse_standalone_schema_document(text, location)
         .map_err(|error| {
             let site = locate::schema_error(&error, location, &|path: &Path| (path == location).then_some(text));
-            (site.at, RegistrationReason::LibraryInvalid, format!("the type library is invalid: {error}"))
+            let (cause, parser_message, grammar) = schema_cause(&error);
+            (site.at, RegistrationReason::LibraryInvalid { cause, parser_message, grammar }, format!("the type library is invalid: {error}"))
         })?
         .ok_or_else(|| (None, RegistrationReason::NotASchemaDocument, "the file is not a schema document".to_string()))?;
     if document.exports_schema {
@@ -2311,7 +2379,7 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
         let refusal = Refusal {
             at: error.span().map(|span| line_column(text, span.start)),
             related: error.related().iter().map(|related| catalog_related(snapshot, related)).collect(),
-            ..refuse(&pair.catalog, RegistrationReason::CatalogInvalid, format!("the expression catalog does not load: {error}"))
+            ..refuse(&pair.catalog, catalog_invalid(error.schema_error()), format!("the expression catalog does not load: {error}"))
         };
         (refusal, None)
     })?;
@@ -2331,7 +2399,17 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
     let incomplete = set.functions.incomplete_functions();
     if let Some((function, _)) = incomplete.first() {
         let reasons: Vec<String> = incomplete.iter().map(|(name, reason)| format!("`{name}`: {reason}")).collect();
-        let functions = incomplete.iter().map(|(name, _)| name.to_string()).collect();
+        let functions = incomplete
+            .iter()
+            .map(|(name, _)| IncompleteFunction {
+                name: (*name).to_string(),
+                cause: sites.causes.get(*name).map_or("artifact_malformed", |cause| cause.token()),
+                pointer: match sites.failures.get(*name) {
+                    Some(ReasonSite::Field(segments)) => Some(locate::artifact_pointer(segments)),
+                    _ => None,
+                },
+            })
+            .collect();
         let reason = RegistrationReason::FunctionsIncomplete { functions };
         let mut refusal = refuse(&pair.facts, reason, format!("its functions are incomplete: {}", reasons.join("; ")));
         if let Some(conflict) = sites.conflict {
@@ -2348,6 +2426,39 @@ fn load_functions(snapshot: &VerifiedSnapshot, pair: &BundleCompanion) -> Result
         return Err((refusal, Some(set)));
     }
     Ok(set)
+}
+
+/// A member's type-grammar verdict as `integration/malformed` declares it:
+/// the schema family's grammar facts, with `name` and `other` renamed because
+/// that template already uses both for the member.
+fn member_grammar_facts(fault: &simplified_schema::GrammarFault) -> impl Iterator<Item = (&'static str, serde_json::Value)> {
+    crate::user_events::document_schema::grammar_facts(fault).into_iter().map(|(name, value)| {
+        (match name { "name" => "grammar_name", "other" => "grammar_other", other => other }, value)
+    })
+}
+
+/// The reason token of the typed schema error behind a member's refusal,
+/// the YAML or JSON parser's words when it quotes them, and the type
+/// grammar's verdict when a type string is what failed.
+pub(super) fn schema_cause(
+    error: &simplified_schema::SchemaError,
+) -> (String, Option<String>, Option<Box<simplified_schema::GrammarFault>>) {
+    let facts = crate::user_events::document_schema::schema_facts(error);
+    let text = |name: &str| facts.get(name).and_then(serde_json::Value::as_str).map(str::to_string);
+    (
+        text("reason").unwrap_or_else(|| "schema_document".to_string()),
+        text("parser_message"),
+        error.grammar_fault().cloned().map(Box::new),
+    )
+}
+
+fn catalog_invalid(error: &simplified_schema::SchemaError) -> RegistrationReason {
+    let (cause, parser_message, grammar) = schema_cause(error);
+    let catalog = match error {
+        simplified_schema::SchemaError::CallableCatalog { fault, .. } => Some(fault.clone()),
+        _ => None,
+    };
+    RegistrationReason::CatalogInvalid { cause, parser_message, grammar, catalog }
 }
 
 /// Maps a claim to the bytes that authored it, including a built-in's

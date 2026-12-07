@@ -190,6 +190,9 @@ pub enum RemoteReadError {
         host: String,
         /// The configuration error.
         message: String,
+        /// The typed configuration error, which a report shows as its own
+        /// finding in place of this refusal.
+        config: Box<crate::config::load::ConfigError>,
     },
     /// URL validation failure.
     #[error("invalid URL '{url}': {reason}")]

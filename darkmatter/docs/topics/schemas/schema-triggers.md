@@ -31,11 +31,26 @@ match:
 
 Composing a prompt that declares no `$schema` still succeeds. The composed
 document goes to stdout, and stderr carries one warning that names the
-trigger file and says what a trigger file may hold:
+trigger file, lists the keys it does not accept, and says which keys a
+trigger file may hold:
 
 ```text
 ■ Warning: Malformed Schema (schema/malformed)
-┃ A field of this schema-trigger file is malformed. The file may hold only `kind`, `name`, `description`, `match`, `$schema`, and `types`, and `match` must follow the trigger match grammar. Remove any other key, and correct the field the location names.
+┃ This schema-trigger file holds keys the trigger grammar does not declare:
+┃
+┃ - `title`
+┃ - `notes`
+┃
+┃ Only these keys may be written there:
+┃
+┃ - `kind`
+┃ - `name`
+┃ - `description`
+┃ - `match`
+┃ - `$schema`
+┃ - `types`
+┃
+┃ Remove each unknown key, or correct its spelling.
 ┃
 ┃ schemas/memory.yaml
 ```
@@ -212,7 +227,8 @@ are omitted):
 The record's message explains the typed failure, and `detail.reason` names
 it with a token a handler can match, such as `trigger_envelope_yaml` (the
 file is not valid YAML; the parser's words are in `detail.parser_message`),
-`trigger_match` (a malformed field, named in `detail.field`), or
+`trigger_match` (a malformed field, named in `detail.field`, with the
+broken rule in `detail.rule`, such as `unknown_keys` or `path_pattern`), or
 `trigger_vacuous_match`. An embedded trigger without a proven file location
 omits `location`.
 
@@ -270,7 +286,7 @@ No shell commands discovered.
 
 No ICMP probes discovered.
 ■ Warning: Malformed Schema (schema/malformed)
-┃ A field of this schema-trigger file is malformed. …
+┃ This schema-trigger file holds keys the trigger grammar does not declare: …
 ┃
 ┃ schemas/memory.yaml
 ```
@@ -308,7 +324,7 @@ $ cat docs/prompt.md
 ::file ../alpha/docs/child.md when=false
 $ md compose --deny expression/malformed --deny expression/not-allowed --deny internal/bug --deny schema/conflict --deny schema/cycle --deny schema/empty --deny schema/invalid-type --deny schema/malformed --deny schema/malformed-path --deny schema/missing-file --deny schema/not-allowed --deny schema/not-approved/non-interactive --deny schema/not-approved/rejected --deny schema/not-readable --deny schema/unknown docs/prompt.md
 ■ Warning: Malformed Schema (schema/malformed)
-┃ A field of this schema-trigger file is malformed. …
+┃ This schema-trigger file holds keys the trigger grammar does not declare: …
 ┃
 ┃ alpha/schemas/memory.yaml
 $ echo $?

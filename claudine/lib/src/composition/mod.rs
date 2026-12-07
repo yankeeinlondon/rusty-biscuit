@@ -85,7 +85,8 @@ pub use coordinator::{
 pub use darkmatter::markdown::compose::shell_expansion::{ShellCommandOrigin, ShellExpansionError};
 pub(crate) use error::unknown_current_member_in;
 pub use error::{
-    ActionExprError, CompositionError, DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
+    ActionExprError, CompositionError, Fault, FaultFacts, LoopActionRule, LoopRule, ProxyBootstrapStage, RemovedRule, RemovedSpelling, Rule, SequenceRule, ShapeFault, ShapeRule,
+    DroppedOptional, DroppedOptionalSource, SequenceTaskProviderProblem,
     DroppedOptionalStage, FileReferenceContext, InlinePromptInput, InteractiveShape, LOOP_RATE_LIMITED_EXIT_CODE, LaunchTask,
     LifecycleEvaluationReason, LoopExpressionCause, MarkdownLoadCause, MissingProperty,
     SequenceExpressionCause,

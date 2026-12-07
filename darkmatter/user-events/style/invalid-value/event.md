@@ -15,7 +15,8 @@ $schema:
         second: string -> the other spelling, as written
         name: string -> the setter path segment or open object involved
         key: string -> the key a setter value repeats
-        validator_message: string -> the style validator's statement of what it accepts, quoted
+        rule: enum(integer_range, empty, negative, malformed_percent, malformed_ch, percent_range, unsupported_unit, zero_width, unrecognized, malformed_opacity, opacity_range, non_hex_digit, hex_length, rules_not_mapping, unknown_rule, rule_value) -> which rule of the value the style validator found broken
+        allowed: string[] -> the names or values the field accepts
         parser_message: string -> the decoder's, path parser's, or highlighter's own words, quoted
         reference: string -> the `--style` argument as written, or the malformed CSS `@import` target
         file: string -> the file the argument opened
@@ -34,7 +35,7 @@ example:
         reason: invalid_length
         property: style.page
         value: 2px
-        validator_message: 'unsupported unit `px`; allowed: ch, %'
+        rule: unsupported_unit
         via: frontmatter
         certain: true
 ---
@@ -48,7 +49,7 @@ example:
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_length'"
-`{{ err.detail.value }}` is not a length `{{ err.detail.property }}` accepts. Write a length in a supported unit.
+`{{ err.detail.value }}` is not a length `{{ err.detail.property }}` accepts: {{ err.detail.rule == "integer_range" ? "a bare number must be a whole number from 0 to 4294967295. Write a smaller whole number, or a length with a unit" : err.detail.rule == "empty" ? "it is empty. Write a length such as `2ch` or `50%`" : err.detail.rule == "negative" ? "a length cannot be negative. Write zero or a positive length" : err.detail.rule == "malformed_percent" ? "the number before `%` cannot be read. Write a percentage such as `50%`" : err.detail.rule == "malformed_ch" ? "the number before `ch` cannot be read. Write a whole number of characters such as `2ch`" : err.detail.rule == "percent_range" ? "a percentage runs from 0 to 100. Write one in that range" : err.detail.rule == "zero_width" ? "a page width must be greater than zero. Write a positive width" : "its unit is not supported. Write the length in `ch` or `%`" }}.
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_percent'"
@@ -56,15 +57,15 @@ example:
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_color'"
-`{{ err.detail.value }}` is not a color `{{ err.detail.property }}` accepts. Write a named color or a hex value.
+`{{ err.detail.value }}` is not a color `{{ err.detail.property }}` accepts: {{ err.detail.rule == "empty" ? "it is empty. Write a Tailwind color name, a hex value, or a web color name" : err.detail.rule == "malformed_opacity" ? "the opacity after `/` is not a whole number. Write it as a whole number from 0 to 100" : err.detail.rule == "opacity_range" ? "the opacity after `/` is above 100. Write a whole number from 0 to 100" : err.detail.rule == "non_hex_digit" ? "a character after `#` is not a hexadecimal digit. Use only `0`-`9` and `a`-`f`" : err.detail.rule == "hex_length" ? "a hex color has 3, 6, or 8 digits after `#`. Write one of those lengths" : "it is not a color name this renderer knows. Write a Tailwind color name, a hex value, or a web color name" }}.
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_name'"
-`{{ err.detail.value }}` is not a name `{{ err.detail.property }}` accepts. Choose one of its names.
+`{{ err.detail.value }}` is not a name `{{ err.detail.property }}` accepts. Choose one of the names listed below.
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_rule'"
-A formatting rule under `{{ err.detail.property }}` is invalid. Correct the rule.
+{{ err.detail.rule == "rules_not_mapping" ? "`" + err.detail.property + "` must be a mapping of formatting rules. Write each rule as `name: value` under it." : err.detail.rule == "unknown_rule" ? "`" + err.detail.property + "` is not a formatting rule. Use one of the rule names listed below, or remove it." : "The formatting rule `" + err.detail.property + "` holds a value it does not accept. Write one of the values listed below." }}
 ::end-block
 
 ::block when="err.detail.reason == 'strict'"
@@ -115,8 +116,12 @@ Syntax highlighting failed while rendering a code block. Check the code block's 
 The style value at `{{ err.detail.property }}` was refused. Correct it.
 ::end-block
 
-::block when="err.detail.validator_message"
-The style validator reported: `{{ err.detail.validator_message }}`
+::block when="err.detail.allowed"
+It accepts:
+
+::map err.detail.allowed
+- `{{ i }}`
+::end-map
 ::end-block
 
 ::block when="err.detail.parser_message"

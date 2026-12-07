@@ -30,7 +30,7 @@ fn finite_expression_failures_keep_their_typed_split() {
         (ExpressionError::Parse("unexpected closing delimiter".into()), "expression/malformed"),
         (ExpressionError::UnknownFunction { name: "minn".into() }, "expression/unknown"),
         (ExpressionError::Arithmetic { op: "Addition" }, "expression/invalid-type"),
-        (ExpressionError::ContractViolation { function: "one".into(), message: "outside the accepted range".into() }, "expression/arguments/invalid-value"),
+        (ExpressionError::ContractViolation { function: "one".into(), message: "outside the accepted range".into(), fault: None }, "expression/arguments/invalid-value"),
         (ExpressionError::ReservedRootPathUnknown { root: "current", path: "current.not_declared".into() }, "expression/unknown"),
     ] {
         let records = classified(&error, code);
@@ -181,7 +181,7 @@ fn transclusion_failure_discriminators_preserve_approval_cycle_and_target_facts(
         (TransclusionError::MaxDepthExceeded { max_depth: 10 }, "expression/runaway"),
         (TransclusionError::UrlExecutionDisabled { url: "https://example.com/doc.md".into() }, "transclude/not-approved/non-interactive"),
         (TransclusionError::RemoteNeedsApproval { url: "https://example.com/doc.md".into(), host: "example.com".into() }, "transclude/not-approved/non-interactive"),
-        (TransclusionError::RemoteFetchFailed { url: "https://example.com/doc.md".into(), reason: "connection refused".into() }, "transclude/not-readable"),
+        (TransclusionError::RemoteFetchFailed { url: "https://example.com/doc.md".into(), reason: "connection refused".into(), cause: darkmatter::markdown::compose::expression::RemoteCause::Provider, config: None }, "transclude/not-readable"),
         (TransclusionError::Relevel("would exceed H6".into()), "heading/invalid-value"),
     ] {
         let error = MarkdownError::from(error);
@@ -201,9 +201,10 @@ fn collection_failures_keep_source_kind_and_callback_cause() {
         assert_eq!(records[0].user_event().unwrap().facts().detail()["directive"], kind.opener());
     }
     for (error, code) in [
-        (CollectionError::InvalidSource { site: site(), kind: CollectionKind::Map, reference: "data".into(), message: "not iterable".into() }, "collection/not-iterable"),
-        (CollectionError::InvalidCallback { site: site(), message: "protected local name".into() }, "expression/malformed"),
-        (CollectionError::PatternMismatch { site: site(), message: "cannot destructure a number".into() }, "collection/invalid-type"),
+        (CollectionError::InvalidSource { site: site(), kind: CollectionKind::Map, reference: "data".into(), message: "not iterable".into(), actual_type: "number".into(), declared: false }, "collection/not-iterable"),
+        (CollectionError::InvalidCallback { site: site(), message: "protected local name".into(), rule: darkmatter::markdown::compose::expression::CallbackRule::NotAccepted }, "expression/malformed"),
+        (CollectionError::PatternMismatch { site: site(), message: "cannot destructure a number".into(),
+            mismatch: darkmatter::markdown::compose::collection_blocks::PatternFailure { rule: darkmatter::markdown::compose::collection_blocks::PatternRule::NotAnObject, role: "callback", field: None, entry_type: Some("number".into()) } }, "collection/invalid-type"),
         (CollectionError::InvalidSortKey { site: site(), message: "sort key is boolean".into(), found: "boolean".into(), earlier: None }, "directive/invalid-option"),
         (CollectionError::CallbackFailed { site: site(), cause: Box::new(ExpressionError::UnknownFunction { name: "unknown_fn".into() }) }, "expression/unknown"),
     ] {
@@ -220,7 +221,7 @@ fn typed_directive_structure_distinguishes_unopened_unclosed_and_malformed() {
     for (error, code) in [
         (PageBlockError::UnmatchedEnd { ctx: ctx(), line: 1, authored: None }, "directive/unopened"),
         (PageBlockError::UnterminatedBlock { ctx: ctx(), opening_line: 1, opening_text: "::block".into(), authored: None }, "directive/unclosed"),
-        (PageBlockError::ParseDirective { ctx: ctx(), line: 1, message: "invalid option".into(), note: None, authored: None }, "directive/malformed"),
+        (PageBlockError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected), ctx: ctx(), line: 1, message: "invalid option".into(), note: None, authored: None }, "directive/malformed"),
     ] {
         classified(&MarkdownError::from(error), code);
     }
@@ -295,7 +296,7 @@ fn condition_parse_and_evaluation_use_expression_categories_with_condition_site(
     let dir = TempDir::new().unwrap();
     let ctx = || Box::new(SourceContext::new(dir.path().join("doc.md"), "doc.md".into(), "::block when=\"true )\"\nbody\n::end-block\n"));
     for (condition, code) in [
-        (ConditionError::Parse { ctx: ctx(), expr: "true )".into(), line: 1, message: "unexpected closing parenthesis".into(), span: 5..6, authored: None }, "expression/malformed"),
+        (ConditionError::Parse { failure: darkmatter::markdown::compose::expression::SyntaxFailure::of(darkmatter::markdown::compose::expression::SyntaxRule::UnexpectedToken), ctx: ctx(), expr: "true )".into(), line: 1, message: "unexpected closing parenthesis".into(), span: 5..6, authored: None }, "expression/malformed"),
         (ConditionError::Eval { ctx: ctx(), expr: "minn(1)".into(), line: 1, cause: Box::new(ExpressionError::UnknownFunction { name: "minn".into() }), authored: None }, "expression/unknown"),
     ] {
         let error = MarkdownError::from(PageBlockError::from(condition));

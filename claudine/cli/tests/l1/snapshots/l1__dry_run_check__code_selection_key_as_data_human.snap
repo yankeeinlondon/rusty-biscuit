@@ -13,8 +13,12 @@ task ask (sequence[0])
   ┃ fallback in `default-values:`.
   ┃
   ┃ seq.yaml:3:5
+  ┃   sequence:
+  ┃     - name: ask
   ┃ ▶     agent: claude
   ┃       ^
+  ┃       prompt: ./ask.md
+  ┃       with: { agent: claude }
 
 ask uses Claude model default (provider default)
 

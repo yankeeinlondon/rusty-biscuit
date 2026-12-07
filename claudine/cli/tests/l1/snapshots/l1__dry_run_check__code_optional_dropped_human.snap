@@ -17,8 +17,11 @@ doc.md
   ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:5:8
+  ┃   $schema:
+  ┃     topic: enum(rust, go)
   ┃ ▶ topic: python
   ┃          ^
+  ┃   ---
   ┃
   ┃ dropped optional schema property `topic` (from frontmatter, at pre-
   ┃ validation): "python" is not one of "rust" or "go"

@@ -79,6 +79,7 @@ pub mod diagnostics;
 pub(crate) mod equality;
 pub(crate) mod fm_namespace;
 pub mod error;
+pub mod fault;
 pub mod file_suggestions;
 pub mod functions;
 pub mod host;
@@ -134,7 +135,7 @@ pub use catalog::{
 pub use functions::test_hooks as function_test_hooks;
 pub use ctx::CtxLookup;
 pub use diagnostics::{
-    DataLocation, Diagnostic, DiagnosticDisplay, DiagnosticExcerpt, DiagnosticRelated, DiagnosticSource, ExpressionDiagnostic, GrantNeeded, INCOMPATIBLE_CALL_CODE, LegacyTrailProjection, ReferenceDetails, SchemaDefaultOrigin, Severity,
+    ContractViolation, DataLocation, Diagnostic, DiagnosticDisplay, DiagnosticExcerpt, DiagnosticRelated, DiagnosticSource, ExpressionDiagnostic, GrantNeeded, INCOMPATIBLE_CALL_CODE, LegacyTrailProjection, ReferenceDetails, SchemaDefaultOrigin, Severity,
     UNCERTAIN_CALL_CODE, UNDECLARED_MEMBER_CODE, UNKNOWN_CURRENT_MEMBER_CODE,
     call_severity, expression_call_diagnostics, one_based_position,
 };
@@ -152,9 +153,10 @@ pub use deferred::{defer_templates, is_deferred_template, is_deferred_value, is_
 pub use fm_namespace::{
     FRONTMATTER_ROOT, FmPath, fm_namespace_path, resolve_fm_namespace_in_object,
 };
+pub use fault::{FunctionFault, FunctionRule};
 pub use error::{
     CallerFileDiagnosticProvenance, ExpressionError, FileRefFailure, ListLoadError,
-    FileReferenceDiagnostic, ProviderFailureKind, RemoteReadKind,
+    CallbackRule, FileReferenceDiagnostic, ProviderFailureKind, RemoteCause, RemoteReadKind, SyntaxError,
 };
 pub use file_suggestions::{collect_sibling_candidates, suggest_sibling_files};
 pub(crate) use path_projection::{
@@ -170,7 +172,7 @@ pub use scope::{
 pub use lint::{ExpressionLint, ExpressionLintKind, is_whole_value_span, lint_expression, lint_spanned};
 pub use lexer::{ExpressionFinder, ExpressionLocation, ExpressionScanResult, InterpolationLiteral, LiteralTokenLocation};
 pub use simplified_schema::expression::lexer::{
-    ComparisonOp, Lexer, LexerError, Token, identifier_prefix_start, lex_spanned,
+    ComparisonOp, Lexer, LexerError, SyntaxFailure, SyntaxRule, Token, identifier_prefix_start, lex_spanned,
 };
 pub use simplified_schema::expression::parser::{
     ParseError, Parser, parse, parse_callback, parse_callback_spanned, parse_spanned,
@@ -233,10 +235,11 @@ fn require_number(value: &Value, op_label: &'static str) -> Result<f64, Expressi
     match arithmetic_operand(value) {
         ArithmeticOperand::Number(number) => Ok(number),
         ArithmeticOperand::NotNumeric => Err(ExpressionError::Arithmetic { op: op_label }),
-        ArithmeticOperand::Inadmissible(reason) => Err(ExpressionError::Other {
-            function: op_label.to_string(),
-            message: format!("The number {} {reason}", scalar_string(value)),
-        }),
+        ArithmeticOperand::Inadmissible(reason) => Err(ExpressionError::failed(
+            op_label,
+            format!("The number {} {reason}", scalar_string(value)),
+            FunctionFault::new(FunctionRule::NotFinite).with("value", scalar_string(value)),
+        )),
     }
 }
 
@@ -472,10 +475,11 @@ fn admit_pure_builtin(name: &str) -> Result<(), ExpressionError> {
     if functions::dispatches_outside_builtins(name)
         || functions::builtin_slot_class(name) != Some(functions::SlotClass::Pure)
     {
-        return Err(ExpressionError::ContractViolation {
-            function: name.to_ascii_lowercase(),
-            message: "only pure built-in functions may be called here".to_string(),
-        });
+        return Err(ExpressionError::violated(
+            name.to_ascii_lowercase(),
+            "only pure built-in functions may be called here",
+            FunctionFault::new(FunctionRule::PureOnly),
+        ));
     }
     Ok(())
 }
@@ -809,7 +813,10 @@ fn evaluate_node<L: EvaluationLookup, O: MissingRootObserver>(
         }
         Expr::StringLiteral(s) => Ok(Value::String(s.clone())),
         Expr::NumberLiteral(n) => number_literal(*n)
-            .ok_or_else(|| ExpressionError::Parse(format!("Invalid numeric literal: {n}"))),
+            .ok_or_else(|| ExpressionError::Parse(SyntaxError::typed(
+                format!("Invalid numeric literal: {n}"),
+                SyntaxFailure::of(SyntaxRule::InvalidNumber).found(n.to_string()),
+            ))),
         Expr::BoolLiteral(b) => Ok(Value::Bool(*b)),
         Expr::ArrayLiteral(items) => items
             .iter()
@@ -853,10 +860,7 @@ fn evaluate_node<L: EvaluationLookup, O: MissingRootObserver>(
                 return Ok(Value::Null);
             }
             let num = require_number(&value, "Unary '-'")?;
-            json_number(-num).map_err(|message| ExpressionError::Other {
-                function: "Unary '-'".to_string(),
-                message,
-            })
+            json_number(-num).map_err(|message| ExpressionError::failed("Unary '-'", message, FunctionFault::new(FunctionRule::NotFinite)))
         }
         Expr::Binary { op, left, right } => {
             let left = evaluate_expr(left, lookup, operand, observer, budget)?;
@@ -1059,28 +1063,19 @@ fn evaluate_binary(op: BinaryOp, left: &Value, right: &Value) -> Result<Value, E
         BinaryOp::Mul => lhs * rhs,
         BinaryOp::Div => {
             if rhs == 0.0 {
-                return Err(ExpressionError::Other {
-                    function: "division".to_string(),
-                    message: "Division by zero".to_string(),
-                });
+                return Err(ExpressionError::failed("division", "Division by zero", FunctionFault::new(FunctionRule::DivisionByZero)));
             }
             lhs / rhs
         }
         BinaryOp::Mod => {
             if rhs == 0.0 {
-                return Err(ExpressionError::Other {
-                    function: "remainder".to_string(),
-                    message: "Remainder by zero".to_string(),
-                });
+                return Err(ExpressionError::failed("remainder", "Remainder by zero", FunctionFault::new(FunctionRule::RemainderByZero)));
             }
             // C-style remainder: sign follows dividend (Rust's `%` already does this for f64).
             lhs % rhs
         }
     };
-    json_number(result).map_err(|message| ExpressionError::Other {
-        function: label.to_string(),
-        message,
-    })
+    json_number(result).map_err(|message| ExpressionError::failed(label, message, FunctionFault::new(FunctionRule::NotFinite)))
 }
 
 fn evaluate_index(base: &Value, index: &Value) -> Value {
@@ -1159,15 +1154,15 @@ fn evaluate_callback_function<L: EvaluationLookup, O: MissingRootObserver>(
     admit_editor_call(&name, lookup)?;
     let registration = functions::function_registration(&name).ok_or_else(|| unknown_function_error(&name))?;
     registration.check_arity(args.len()).map_err(|error| ExpressionError::Call(Box::new(error)))?;
-    let invalid = |message: String| ExpressionError::InvalidCallback { span: 0..0, message };
+    let invalid = |message: String, rule: CallbackRule| ExpressionError::InvalidCallback { span: 0..0, message, rule };
     if registration.evaluation() != EvaluationMode::Callback {
-        return Err(invalid(format!("{name} does not accept inline callbacks")));
+        return Err(invalid(format!("{name} does not accept inline callbacks"), CallbackRule::NotAccepted));
     }
     let [CallArgument::Value(input), CallArgument::Callback(callback)] = args else {
-        return Err(invalid(format!("{name} requires an iterable and one inline callback")));
+        return Err(invalid(format!("{name} requires an iterable and one inline callback"), CallbackRule::Arguments));
     };
     check_local_names(callback.pattern.names(), lookup.binding_view())
-        .map_err(|error| invalid(error.to_string()))?;
+        .map_err(|error| invalid(error.to_string(), CallbackRule::ProtectedName(error)))?;
     let value = evaluate_expr(input, lookup, scope.call_argument(&name, 0, args.len()), observer, budget)?;
     let value = registration.bind_callback_value(0, value)
         .map_err(|error| ExpressionError::Call(Box::new(error)))?;
@@ -1196,7 +1191,10 @@ fn evaluate_callback_function<L: EvaluationLookup, O: MissingRootObserver>(
             BindingPattern::Identifier(name) => vec![(name.clone(), entry.retained())],
             BindingPattern::Fields(fields) => fields.iter().map(|field| {
                 entry.field(field).map(|value| (field.clone(), value.into_owned()))
-                    .ok_or_else(|| invalid(format!("item has no field `{field}` required by the callback pattern")))
+                    .ok_or_else(|| invalid(
+                        format!("item has no field `{field}` required by the callback pattern"),
+                        CallbackRule::ItemMissingField(field.clone()),
+                    ))
             }).collect::<Result<Vec<_>, _>>().map_err(&wrap)?,
         };
         let frame = match lookup.lexical_scope() {
@@ -1292,10 +1290,11 @@ fn admit_list_call<L: EvaluationLookup>(name: &str, lookup: &L) -> Result<(), Ex
         Some(context)
             if context.lists.is_rendering() && functions::slot_class(name) == Some(functions::SlotClass::Rejected) =>
         {
-            Err(ExpressionError::ContractViolation {
-                function: name.to_string(),
-                message: "a list template may not call a function with an effect".to_string(),
-            })
+            Err(ExpressionError::violated(
+                name,
+                "a list template may not call a function with an effect",
+                FunctionFault::new(FunctionRule::EffectInListTemplate),
+            ))
         }
         _ => Ok(()),
     }

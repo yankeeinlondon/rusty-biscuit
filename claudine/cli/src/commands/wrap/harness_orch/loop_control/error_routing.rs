@@ -456,7 +456,7 @@ pub(super) fn handoff_without_owning_coordinator(
 pub(super) fn target_bootstrap_failed(
     prompt: &AttemptPromptPreparation<'_>,
     coordinator: &super::coordinator::ActiveDocumentCoordinator,
-    reason: &str,
+    stage: claudine::composition::ProxyBootstrapStage,
 ) -> color_eyre::eyre::Report {
     let target_path = prompt.prompt_state.source_path.clone();
     let (source_path, property) = coordinator.active_provenance().map_or_else(
@@ -472,7 +472,8 @@ pub(super) fn target_bootstrap_failed(
         target_path,
         source_path,
         property,
-        reason: reason.to_string(),
+        reason: stage.reason().to_string(),
+        stage,
     }
     .into()
 }

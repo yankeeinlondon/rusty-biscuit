@@ -196,6 +196,7 @@ fn diff_components(
         _ => Err(malformed(
             property,
             "stored value shape does not match its kind",
+            super::stored::StoredHashFault::of(super::stored::StoredHashRule::ShapeMismatch),
         )),
     }
 }
@@ -214,6 +215,7 @@ fn split_flat<'a>(
                 "expected {expected} '-'-joined hash components, found {}",
                 parts.len()
             ),
+            super::stored::StoredHashFault::of(super::stored::StoredHashRule::ComponentCount).counts(expected, parts.len()),
         ));
     }
     Ok(parts)

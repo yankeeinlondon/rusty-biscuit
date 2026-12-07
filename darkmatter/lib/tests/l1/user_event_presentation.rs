@@ -239,7 +239,10 @@ fn anonymous_parse_evidence_keeps_its_line_without_a_serialized_file() {
     assert_eq!(value["code"], "frontmatter/malformed");
     assert!(value.get("location").is_none(), "anonymous input has no file: {value:#}");
     let text = LogEntry::new(occurrence, None).plain();
-    assert!(text.contains("(unnamed input):4:13\n┃ ▶   - id: '@' magic lookup emits results\n┃               ^"), "{text}");
+    assert!(
+        text.contains("(unnamed input):4:13\n┃   phases: 5\n┃   findings:\n┃ ▶   - id: '@' magic lookup emits results\n┃               ^\n┃   ---"),
+        "{text}"
+    );
     assert!(!text.contains("4 │"), "{text}");
 }
 
@@ -442,7 +445,7 @@ mod placed_excerpts {
         record.notes.push(NOTE.into());
         record.source = Some(DiagnosticSource { file: Some("doc.md".into()), line: Some(3), column: Some(7), section: None, inserted: false });
         darkmatter::user_events::document::attach(&mut record, "expression/malformed",
-            json!({"reason": "parse", "expression": "title +", "parser_message": "expected an expression after `+` at position 7"}), true);
+            json!({"reason": "parse", "expression": "title +", "syntax": "unexpected_end", "expected": "expression"}), true);
         let record = record.with_note(LATE)
             .with_excerpt(Some(DiagnosticExcerpt::of_line(Some("doc.md".into()), "Hello {{ title + }}", 3, Some(7), Some(6))));
         let occurrence = record.event.occurrence().unwrap();
@@ -451,9 +454,9 @@ mod placed_excerpts {
         let published = serde_json::to_value(&entry).unwrap();
         assert_eq!(published, serde_json::to_value(&record).unwrap());
         assert_eq!(published["detail"], json!({"reason": "parse", "expression": "title +",
-            "parser_message": "expected an expression after `+` at position 7", "certain": true}));
+            "syntax": "unexpected_end", "expected": "expression", "certain": true}));
         for view in views(&entry) {
-            assert!(view.contains("Check for an unbalanced bracket or quote, a missing operand"), "{view}");
+            assert!(view.contains("Complete it: an operator needs a value after it"), "{view}");
             assert!(view.contains("▶ Hello {{ title + }}"), "{view}");
             for absent in [HINT, NOTE, LATE] {
                 assert!(!view.contains(absent), "{absent} in:\n{view}");
@@ -462,6 +465,82 @@ mod placed_excerpts {
         for absent in [HINT, NOTE, LATE] {
             assert!(!published.to_string().contains(absent), "{absent} in {published}");
         }
+    }
+
+    /// A body with two neighbors on each side of a malformed substitution,
+    /// below frontmatter that must never be shown for it.
+    const BODY_DOC: &str = "---\ntitle: demo\n---\nBefore one.\nBefore two.\nHello {{ title + }}\nAfter one.\nAfter two.\n";
+
+    /// An `expression/malformed` record at the substitution of `source`,
+    /// its excerpt anchored in that retained source.
+    fn anchored_record(source: &Arc<str>) -> Diagnostic {
+        let start = source.find("{{").unwrap();
+        let mut record = Diagnostic::projected("dm.expression.parse_failure", Severity::Error, "Expected an expression", None);
+        record.source = Some(DiagnosticSource { file: Some("doc.md".into()), line: Some(6), column: Some(7), section: None, inserted: false });
+        darkmatter::user_events::document::attach(&mut record, "expression/malformed",
+            json!({"reason": "parse", "expression": "title +", "syntax": "unexpected_end", "expected": "expression"}), true);
+        record.with_excerpt(DiagnosticExcerpt::anchored(Some("doc.md".into()), source, start..start + "{{ title + }}".len(), 6, 7))
+    }
+
+    #[test]
+    fn an_anchored_excerpt_shows_its_authored_neighbors_in_every_view_and_shares_its_source() {
+        let source: Arc<str> = Arc::from(BODY_DOC);
+        let record = anchored_record(&source);
+        let occurrence = record.event.occurrence().unwrap();
+        let site = occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).expect("the retained site");
+        assert!(Arc::ptr_eq(site.source(), &source), "the document is shared, not copied per finding");
+        assert_eq!(site.region(), BODY_DOC.find("Before one.").unwrap()..BODY_DOC.len(), "a body site's region excludes the frontmatter");
+        let entry = LogEntry::new(occurrence, None);
+        for view in views(&entry) {
+            let shown: Vec<usize> = ["Before one.", "Before two.", "Hello {{ title + }}", "After one.", "After two."]
+                .iter().map(|line| position(&view, line)).collect();
+            assert!(shown.is_sorted(), "{view}");
+            assert!(!view.contains("title: demo"), "{view}");
+            assert_eq!(view.matches("doc.md:6:7").count(), 1, "{view}");
+        }
+        assert!(entry.plain().contains("┃   Before two.\n┃ ▶ Hello {{ title + }}\n┃         ^\n┃   After one."), "{}", entry.plain());
+        let message = occurrence.finished().message().to_string();
+        assert!(!message.contains("Before two.") && !message.contains("After one."), "{message}");
+        assert!(!serde_json::to_string(&entry).unwrap().contains("Before two."));
+    }
+
+    #[test]
+    fn a_one_line_capture_still_shows_only_its_line() {
+        let line = DiagnosticExcerpt::of_line(Some("doc.md".into()), "Hello {{ title + }}", 6, Some(7), Some(6));
+        assert!(line.site().is_none(), "a producer holding one line retains no site");
+        let source: Arc<str> = Arc::from(BODY_DOC);
+        let record = anchored_record(&source).with_excerpt(Some(line));
+        let plain = LogEntry::new(record.event.occurrence().unwrap(), None).plain();
+        assert!(plain.contains("▶ Hello {{ title + }}"), "{plain}");
+        assert!(!plain.contains("Before two.") && !plain.contains("After one."), "{plain}");
+    }
+
+    #[test]
+    fn a_retained_site_is_dropped_when_its_record_moves_or_names_inserted_text() {
+        let source: Arc<str> = Arc::from(BODY_DOC);
+        let moved = |line, inserted| {
+            let mut record = anchored_record(&source);
+            let excerpt = record.display.excerpt.clone();
+            record.set_location(Some(DiagnosticSource { file: Some("doc.md".into()), line: Some(line), column: Some(7), section: None, inserted }));
+            // A holder that restores the old line cannot restore its claim.
+            record.with_excerpt(excerpt)
+        };
+        for (line, inserted, why) in [(8, false, "moved to another line"), (6, true, "names inserted text")] {
+            let record = moved(line, inserted);
+            let occurrence = record.event.occurrence().unwrap();
+            assert!(occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_none(), "{why}");
+            let plain = LogEntry::new(occurrence, None).plain();
+            assert!(!plain.contains("Before two.") && !plain.contains("▶"), "{why}:\n{plain}");
+        }
+    }
+
+    #[test]
+    fn an_anchor_on_another_line_than_its_record_retains_nothing() {
+        let source: Arc<str> = Arc::from(BODY_DOC);
+        let start = source.find("{{").unwrap();
+        assert!(DiagnosticExcerpt::anchored(Some("doc.md".into()), &source, start..start + 2, 6, 7).unwrap().site().is_some());
+        let wrong = DiagnosticExcerpt::anchored(Some("doc.md".into()), &source, start..start + 2, 9, 7).unwrap();
+        assert!(wrong.site().is_none(), "a site that does not start on the claimed line is not retained");
     }
 
     #[test]

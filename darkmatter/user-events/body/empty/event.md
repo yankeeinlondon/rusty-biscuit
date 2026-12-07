@@ -10,6 +10,7 @@ $schema:
         overrides: string[] -> the top-level keys the caller supplied
         certain: boolean -> false when a passive check predicts the body would be empty
 detail-usage:
+    blocks[].line: report
     blocks[].authored_column: report
 example:
     code: body/empty
@@ -56,7 +57,7 @@ The inline prompt holds only whitespace.
 Every block was left out because its condition was false:
 
 ::map err.detail.blocks
-- `{{ i.condition }}` at line {{ i.line }}{{ err.detail.input ? " of the inline prompt" : "" }}
+- `{{ i.condition }}`{{ err.detail.input ? " in the inline prompt" : "" }}
 ::end-map
 
 Supply values that make a condition true, or add text outside the conditional blocks.

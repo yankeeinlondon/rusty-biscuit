@@ -48,7 +48,7 @@ fn an_action_failure_projects_a_finished_event_without_legacy_aliases() {
     assert_eq!(value["code"], "lifecycle/failed");
     assert_eq!(value["detail"]["action"], "shell");
     assert_eq!(value["detail"]["reason"], "action_failed");
-    assert_eq!(value["detail"]["description"], "command `x` exited with code 2");
+    assert!(value["detail"].get("description").is_none(), "the native message is not a fact: {value:#}");
     for retired in ["msg", "variant", "category", "is_transient", "reset_at", "retry_after_ms"] {
         assert!(value.get(retired).is_none(), "{retired}");
     }

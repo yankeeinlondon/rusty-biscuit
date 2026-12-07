@@ -11,7 +11,7 @@ use super::helpers::{assert_contains_all, render, render_with_ansi, test_ctx_lin
 
 #[test]
 fn parse_directive_shows_line_and_hint() {
-    let err = PageBlockError::ParseDirective {
+    let err = PageBlockError::ParseDirective { failure: darkmatter::markdown::compose::directive_failure::DirectiveFailure::of(darkmatter::markdown::compose::directive_failure::DirectiveRule::Expected),
         ctx: Box::new(test_ctx_lines(15, "test.md")),
         line: 12,
         message: "unexpected token".into(),
@@ -117,7 +117,7 @@ fn unterminated_block_emits_ansi_styling() {
 
 #[test]
 fn condition_delegates_inner_block() {
-    let err = PageBlockError::Condition(Box::new(ConditionError::Parse {
+    let err = PageBlockError::Condition(Box::new(ConditionError::Parse { failure: darkmatter::markdown::compose::expression::SyntaxFailure::of(darkmatter::markdown::compose::expression::SyntaxRule::UnexpectedToken),
         ctx: Box::new(test_ctx_lines(8, "test.md")),
         expr: "a &&& b".into(),
         line: 4,

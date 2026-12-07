@@ -206,7 +206,7 @@ sequence:
     );
 
     assert_eq!(code, 1, "stderr:\n{stderr}");
-    assert!(stderr.contains("removed") && stderr.contains("set fail_fast on a group object"), "{stderr}");
+    assert!(stderr.contains("(lifecycle/removed)") && stderr.contains("`fail_fast` is a key of a `group:` object only"), "{stderr}");
     assert!(trace(fixture.cwd()).is_empty(), "no task may run: {stderr}");
 }
 
@@ -239,7 +239,7 @@ sequence:
     );
 
     assert_eq!(code, 1, "stderr:\n{stderr}");
-    assert!(stderr.contains("removed") && stderr.contains("set fail_fast on a group object"), "{stderr}");
+    assert!(stderr.contains("(lifecycle/removed)") && stderr.contains("`fail_fast` is a key of a `group:` object only"), "{stderr}");
     assert!(trace(fixture.cwd()).is_empty(), "no task may run: {stderr}");
 }
 
@@ -563,7 +563,7 @@ sequence:
     );
 
     assert_eq!(code, 1, "stderr:\n{stderr}");
-    assert!(stderr.contains("removed") && stderr.contains("setup") && stderr.contains("preceding"), "{stderr}");
+    assert!(stderr.contains("removed") && stderr.contains("setup") && stderr.contains("as its own task ahead of this one"), "{stderr}");
     assert!(!stderr.contains("shared is from-late"), "{stderr}");
     assert!(common::launch_recorder::launches(&launches).is_empty(), "a removed setup launched a provider");
 }

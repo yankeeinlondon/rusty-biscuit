@@ -93,11 +93,11 @@ macro_rules! runtime_case {
             let info = LifecycleErrorInfo::from_action_failure($label, "original failure");
             let value = assert_event(&info, $code, $disposition);
             assert_eq!(value["severity"], $severity, "{value:#}");
-            // An action failure quotes the runtime's text apart from its
-            // token; a run verdict names its label, and the text Claudine
-            // assembled for the action is not a fact.
+            // A run verdict sends its label alone. An action failure with no
+            // classified cause still quotes its account as `description`.
             if $code == "lifecycle/failed" {
-                assert_eq!(value["detail"]["description"], "original failure", "{value:#}");
+                assert_eq!(value["detail"], serde_json::json!({"reason": "action_failed", "action": $label,
+                    "description": "original failure"}), "{value:#}");
             } else {
                 assert_eq!(value["detail"], serde_json::json!({"reason": $label}), "{value:#}");
             }
@@ -472,9 +472,9 @@ fn err_msg_is_hygiened_for_a_hostile_action_failure() {
         "\u{1b}[31mboom\u{1b}[0m\nsecond line\r\nthird line\n{}",
         "x".repeat(500)
     );
-    let value = LifecycleErrorInfo::from_action_failure("shell", hostile).to_value();
-    assert_eq!(value["detail"]["reason"], "action_failed");
-    let msg = value["detail"]["description"].as_str().expect("the action retains its literal account");
+    let info = LifecycleErrorInfo::from_action_failure("shell", hostile);
+    let msg = info.msg.as_str();
+    assert_eq!(info.to_value()["detail"], serde_json::json!({"reason": "action_failed", "action": "shell", "description": msg}));
 
     assert!(!msg.is_empty());
     assert!(!msg.contains('\u{1b}'), "escape bytes survived: {msg:?}");

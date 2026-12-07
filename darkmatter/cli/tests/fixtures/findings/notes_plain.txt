@@ -3,18 +3,24 @@ notes.md
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ notes.md:6:1
+  ┃   ::block when="draft"
   ┃ ▶ ::file ./missing.md
   ┃   ^
+  ┃   ::end-block
 
   ■ Warning: Empty Document Body (body/empty)
   ┃ The body would be empty, so there is nothing to render or send.
   ┃
   ┃ Every block was left out because its condition was false:
   ┃
-  ┃ - `draft` at line 5
+  ┃ - `draft`
   ┃
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
   ┃ notes.md:5:1
+  ┃ ▶ ::block when="draft"
+  ┃   ^
+  ┃   ::file ./missing.md
+  ┃   ::end-block
 
 Checked notes.md: 1 error, 1 warning

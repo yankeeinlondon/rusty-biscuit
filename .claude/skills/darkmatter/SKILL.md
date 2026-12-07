@@ -182,7 +182,7 @@ callable catalogs (`kind: expression-schema`, `kind: mutation-schema`;
 `StandaloneSchemaEnvelope::is_callable_catalog`) are admitted strictly, are
 never a `$schema` target, import source, or `schema_files.rs` resolution
 (`NotSchemaReason::CallableCatalog`), and report callable failures as
-`SchemaError::CallableCatalog { path, message, span, related }` (code
+`SchemaError::CallableCatalog { path, message, span, related, fault }` (`fault` the `CatalogFault` rule token and callable name its event sends; code
 `schema/invalid-type`) from the one Darkmatter catalog reader that
 registration, `md schema validate`, and DMLS share (`library-surfaces.md`). A `$schema` target must export
 `$schema` (YAML) or be a JSON object declaring Draft 2020-12; anything else is

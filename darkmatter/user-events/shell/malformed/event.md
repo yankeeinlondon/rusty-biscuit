@@ -8,7 +8,32 @@ $schema:
         $constraints: {closed: true}
         reason: enum(parse_directive, shell_block_parse, template_grammar, template_target, dynamic_command_shape, unevaluated_dependency_shape, invalid_suffix; required) -> which check refused the command, as a token a lifecycle handler can match
         command: string -> the command as authored, never with filled values
-        parser_message: string -> the shell directive parser's own message, quoted
+        syntax: enum(unparsed, empty_command, unterminated_quote, unterminated_escape, trailing_backslash, unterminated_continuation, pipe, semicolon, input_redirect, append_redirect, redirect_descriptor, arbitrary_redirect, command_substitution, missing_command_after_operator, missing_command_before_operator, no_command_after_options, option_arity, timeout_not_integer, timeout_zero, timeout_not_last, exit_code_not_integer, interpolation_changed_shape, interpolated_text_unparsed, executable_from_interpolation, template_without_placeholder, ternary_condition_empty, ternary_missing_colon, ternary_branch_shape, ternary_nested, ternary_condition_unparsed, ternary_branch_unparsed, no_command, survived_expansion, missing_closing_paren, not_whole_value, block_flag_syntax, block_identifier_expected, block_colon_for_equals, block_missing_equals, block_option_value, block_unknown_option, block_pair_expected, block_pairs, no_cache_not_boolean, invalid_suffix) -> for `parse_directive` and `shell_block_parse`, the rule of the shell grammar the text breaks
+        quote: enum(single, double) -> the kind of quote left open
+        accepted: string -> the one spelling the grammar accepts in this place
+        target: string -> the redirection target as written
+        stream: enum(stderr) -> the stream redirected, when it is not standard output
+        operator: string -> the chain operator as written
+        option: string -> the option the rule is about, as written
+        count: number -> how many arguments the option takes
+        value: string -> the value the rule refuses, as written
+        change: enum(quoting, action_count, executable, operator, commands) -> what an inserted value changed about the command
+        count_before: number -> how many chained commands the authored text has
+        count_after: number -> how many chained commands the text has once values are inserted
+        action: number -> the 0-based chained command the change is in
+        before: string -> the program the authored text runs
+        after: string -> the program the text runs once values are inserted
+        branch: enum(then-branch, else-branch) -> the ternary branch the rule is about
+        resolved: boolean -> whether the rule was broken only after values were inserted
+        suggestion: string -> the option name that was probably meant
+        pair: enum(exit_code, find) -> the two-part value the option takes
+        pairing: enum(unopened, crossed_close, unclosed, trailing_text, misplaced) -> how a block's opener and closer fail to pair
+        closer: string -> the closing line as written
+        opening: string -> the opening line as written
+        found: string -> the text found where none belongs
+        suffix_failure: enum(duplicate, second_result, trailing_text, empty, timeout_zero, timeout_not_integer, unknown) -> for `invalid_suffix`, the rule the text after the `$( … )` value breaks
+        suffix: string -> the rejected text as written, which is a suffix, a timeout's value, or the trailing text
+        other_suffix: string -> the earlier suffix a repeated or second result suffix conflicts with
         grammar: enum(program_word_hole, redirect_hole, pipe, semicolon, background, input_redirect, arbitrary_redirect, command_substitution, unterminated, control_character, interpolation_literal, empty, conditional) -> the shell construct a command with placeholders may not use
         target_failure: enum(not_found, interpreter, not_native, unreadable) -> why the command's program cannot be run without a shell
         program: string -> the program word as authored
@@ -34,12 +59,164 @@ example:
         certain: true
 ---
 
-::block when="err.detail.reason == 'parse_directive' || err.detail.reason == 'shell_block_parse'"
-{{ err.detail.reason == "shell_block_parse" ? "A `::shell-block`" : "A shell command" }} cannot be read{{ err.detail.parser_message ? ". The shell directive parser reported: `" + err.detail.parser_message + "`" : "" }}. Correct the command's syntax and quoting.
+::block when="(err.detail.reason == 'parse_directive' || err.detail.reason == 'shell_block_parse') && err.detail.syntax != 'invalid_suffix'"
+{{ err.detail.reason == "shell_block_parse" ? "A `::shell-block`" : "A shell command" }} cannot be read.{{ err.detail.syntax && err.detail.syntax != "unparsed" ? "" : " Correct the command's syntax and quoting." }}
 ::end-block
 
-::block when="err.detail.reason == 'invalid_suffix'"
-The text after a `$( … )` shell value is not a valid suffix{{ err.detail.parser_message ? ". The suffix parser reported: `" + err.detail.parser_message + "`" : "" }}. Keep only suffixes such as `::ok`, `::exit-code`, or `::result`, each at most once.
+::block when="err.detail.syntax == 'empty_command' || err.detail.syntax == 'no_command_after_options'"
+{{ err.detail.syntax == "empty_command" ? "No command is written" : "Only options are written, and no command follows them" }}. Write the command to run.
+::end-block
+
+::block when="err.detail.syntax == 'unterminated_quote'"
+A {{ err.detail.quote }} quote is opened and never closed. Close it.
+::end-block
+
+::block when="err.detail.syntax == 'unterminated_escape' || err.detail.syntax == 'trailing_backslash' || err.detail.syntax == 'unterminated_continuation'"
+{{ err.detail.syntax == "unterminated_escape" ? "A backslash inside double quotes has nothing after it" : err.detail.syntax == "trailing_backslash" ? "The command ends with a backslash" : "The last line ends with a line continuation and nothing follows" }}. Remove the backslash, or write what it escapes.
+::end-block
+
+::block when="err.detail.syntax == 'pipe' || err.detail.syntax == 'semicolon'"
+{{ err.detail.syntax == "pipe" ? "Pipes (`|`) are" : "Chaining commands with `;` is" }} not allowed. Run one command, or chain commands with `&&` or `||`.
+::end-block
+
+::block when="err.detail.syntax == 'input_redirect' || err.detail.syntax == 'append_redirect'"
+{{ err.detail.syntax == "input_redirect" ? "Input redirection (`<`)" : "Append redirection (`>>`)" }} is not allowed. Remove it.
+::end-block
+
+::block when="err.detail.syntax == 'redirect_descriptor'"
+Only `{{ err.detail.accepted }}` may be written in this redirection. Write `{{ err.detail.accepted }}`, or remove the redirection.
+::end-block
+
+::block when="err.detail.syntax == 'arbitrary_redirect'"
+Redirecting {{ err.detail.stream == "stderr" ? "standard error" : "output" }} to `{{ err.detail.target }}` is not allowed. Remove the redirection, or send it to `/dev/null`.
+::end-block
+
+::block when="err.detail.syntax == 'command_substitution'"
+Command substitution (`$( … )` inside the command) is not allowed. Run the inner command as its own value.
+::end-block
+
+::block when="err.detail.syntax == 'missing_command_after_operator' || err.detail.syntax == 'missing_command_before_operator'"
+{{ err.detail.syntax == "missing_command_after_operator" ? "Nothing follows the chain operator `" + err.detail.operator + "`" : "The command starts with a chain operator" }}. Write a command on both sides of the operator, or remove it.
+::end-block
+
+::block when="err.detail.syntax == 'option_arity'"
+`{{ err.detail.option }}` takes {{ err.detail.count }} argument{{ err.detail.count == 1 ? "" : "s" }}. Write {{ err.detail.count == 1 ? "it" : "them" }} after the option.
+::end-block
+
+::block when="err.detail.syntax == 'timeout_not_integer' || err.detail.syntax == 'timeout_zero'"
+{{ err.detail.syntax == "timeout_zero" ? "The timeout is zero" : "`" + err.detail.value + "` is not a whole number of seconds" }}. Write the timeout as a whole number of seconds greater than zero.
+::end-block
+
+::block when="err.detail.syntax == 'timeout_not_last'"
+`::timeout:N` must be the last token on the `::shell` line. Move it to the end.
+::end-block
+
+::block when="err.detail.syntax == 'exit_code_not_integer'"
+`{{ err.detail.option }}` takes an exit code, and `{{ err.detail.value }}` is not a whole number. Write the exit code as a number.
+::end-block
+
+::block when="err.detail.syntax == 'interpolation_changed_shape'"
+A value inserted into the command changed {{ err.detail.change == "quoting" ? "how the command is quoted or parsed" : err.detail.change == "action_count" ? "the number of chained commands from " + err.detail.count_before + " to " + err.detail.count_after : err.detail.change == "executable" ? "the program it runs" + (err.detail.before ? " from `" + err.detail.before + "`" : "") + (err.detail.after ? " to `" + err.detail.after + "`" : "") : err.detail.change == "operator" ? "a chain operator or redirection" : "how the block's commands are split" }}. A value may supply a command's arguments, never its program or structure; correct the value.
+
+::block when="err.detail.action || err.detail.action == 0"
+The change is in chained command number {{ err.detail.action + 1 }}.
+::end-block
+::end-block
+
+::block when="err.detail.syntax == 'interpolated_text_unparsed'"
+Once its values are inserted, the text no longer parses as a command. Correct the values.
+::end-block
+
+::block when="err.detail.syntax == 'executable_from_interpolation'"
+The program to run comes from an inserted value{{ err.detail.branch ? ", in the " + err.detail.branch + " of the ternary" : "" }}. Write the program's name in the document.
+::end-block
+
+::block when="err.detail.syntax == 'template_without_placeholder'"
+The value runs as a template, and its command has no placeholder. Add a placeholder, or write a plain command.
+::end-block
+
+::block when="err.detail.syntax == 'ternary_condition_empty' || err.detail.syntax == 'ternary_condition_unparsed'"
+The ternary's condition is {{ err.detail.syntax == "ternary_condition_unparsed" ? "not a valid expression" : err.detail.resolved ? "empty once its values are inserted" : "empty" }}. Write a condition before the `?`.
+::end-block
+
+::block when="err.detail.syntax == 'ternary_missing_colon'"
+The ternary has a `?` and no `:` after it. Write both branches, as `$(condition ? command : command)`.
+::end-block
+
+::block when="err.detail.syntax == 'ternary_branch_shape' || err.detail.syntax == 'ternary_nested' || err.detail.syntax == 'ternary_branch_unparsed'"
+The {{ err.detail.branch }} of the ternary {{ err.detail.syntax == "ternary_nested" ? "contains another `?`, and nested ternaries are not supported" : err.detail.syntax == "ternary_branch_unparsed" ? "is not a valid expression" : "must be a command, an expression value, or an empty string" }}. Correct that branch.
+::end-block
+
+::block when="err.detail.syntax == 'no_command'"
+The `$( … )` value holds only expression content and no shell command. Write it as an interpolation instead of a shell value.
+::end-block
+
+::block when="err.detail.syntax == 'survived_expansion'"
+The value is still a whole `$( … )` expression after shell expansion. A command's output may not itself be a shell value; change the command.
+::end-block
+
+::block when="err.detail.syntax == 'missing_closing_paren' || err.detail.syntax == 'not_whole_value'"
+{{ err.detail.syntax == "missing_closing_paren" ? "The `$(` is never closed" : "The value is not a whole `$( … )` shell expression" }}. Write the whole value as `$(command)`.
+::end-block
+
+::block when="err.detail.syntax == 'block_flag_syntax' || err.detail.syntax == 'block_colon_for_equals' || err.detail.syntax == 'block_missing_equals' || err.detail.syntax == 'block_option_value'"
+`{{ err.detail.option }}` {{ err.detail.syntax == "block_flag_syntax" ? "is written as a flag" : err.detail.syntax == "block_colon_for_equals" ? "is followed by `:`" : err.detail.syntax == "block_missing_equals" ? "has no `=` after it" : "has a value that cannot be read" }}. Shell block options are written `name="value"`.
+::end-block
+
+::block when="err.detail.syntax == 'block_identifier_expected'"
+An option name is expected on the `::shell-block` line. Shell block options are written `name="value"`.
+::end-block
+
+::block when="err.detail.syntax == 'block_unknown_option'"
+`{{ err.detail.option }}` is not a shell block option.{{ err.detail.suggestion ? " `" + err.detail.suggestion + "` is one." : "" }} Correct the option's name.
+::end-block
+
+::block when="err.detail.syntax == 'block_pair_expected'"
+`{{ err.detail.option }}` takes {{ err.detail.pair == "exit_code" ? "an exit code and text, written `N,text`" : "text to find and text to show, written `find,text`" }}. Write both parts.
+::end-block
+
+::block when="err.detail.syntax == 'no_cache_not_boolean'"
+`no_cache` is `{{ err.detail.value }}`, and it takes `true` or `false`. Write one of the two.
+::end-block
+
+::block when="err.detail.syntax == 'block_pairs'"
+{{ err.detail.pairing == "unopened" ? "`" + err.detail.closer + "` closes nothing" : err.detail.pairing == "crossed_close" ? "`" + err.detail.closer + "` does not close the open `" + err.detail.opening + "`" : err.detail.pairing == "unclosed" ? "`" + err.detail.opening + "` is never closed" : err.detail.pairing == "trailing_text" ? "`" + err.detail.found + "` follows `" + err.detail.closer + "` on its line" : "`" + err.detail.found + "` is not allowed inside a shell block" }}. Correct the block's opening and closing lines.
+::end-block
+
+::block when="err.detail.reason == 'invalid_suffix' || err.detail.syntax == 'invalid_suffix'"
+The text after a `$( … )` shell value is not a valid suffix.
+
+::block when="err.detail.suffix_failure == 'duplicate'"
+`{{ err.detail.suffix }}` appears twice. Write each suffix once.
+::end-block
+
+::block when="err.detail.suffix_failure == 'second_result'"
+`{{ err.detail.other_suffix }}` and `{{ err.detail.suffix }}` both choose what the value becomes. Keep one of `::ok`, `::exit-code`, and `::result`.
+::end-block
+
+::block when="err.detail.suffix_failure == 'trailing_text'"
+`{{ err.detail.suffix }}` follows the closing parenthesis and is not a suffix. Remove it, or write a suffix, which starts with `::`.
+::end-block
+
+::block when="err.detail.suffix_failure == 'empty'"
+A `::` has no suffix name after it. Remove it, or name the suffix.
+::end-block
+
+::block when="err.detail.suffix_failure == 'timeout_zero'"
+`::timeout:0` allows the command no time. Write a number of seconds greater than zero.
+::end-block
+
+::block when="err.detail.suffix_failure == 'timeout_not_integer'"
+The `::timeout` suffix needs a whole number of seconds{{ err.detail.suffix ? ", and `" + err.detail.suffix + "` is not one" : "" }}. Write it as `::timeout:N`, for example `::timeout:30`.
+::end-block
+
+::block when="err.detail.suffix_failure == 'unknown'"
+`{{ err.detail.suffix }}` is not a suffix Darkmatter knows.
+::end-block
+
+::block when="!err.detail.suffix_failure || err.detail.suffix_failure == 'unknown' || err.detail.suffix_failure == 'empty' || err.detail.suffix_failure == 'trailing_text'"
+The suffixes are `::ok`, `::exit-code`, `::result`, `::no-cache`, and `::timeout:N`, each at most once.
+::end-block
 ::end-block
 
 ::block when="err.detail.reason == 'template_grammar'"

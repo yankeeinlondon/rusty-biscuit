@@ -1081,7 +1081,7 @@ fn a_document_error_from_render_is_one_entry_at_its_line() {
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
     assert!(stderr.starts_with("■ Error: Malformed Frontmatter (frontmatter/malformed)\n"), "{stderr}");
-    assert!(stderr.contains("┃ doc.md:3:1\n┃ ▶ ---\n┃   ^\n"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md:3:1\n┃   ---\n┃   title: [\n┃ ▶ ---\n┃   ^\n"), "{stderr}");
 }
 
 /// A file argument that resolves to nothing is an entry that keeps its

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use darkmatter::findings::{Diagnostic, Severity};
-use darkmatter::lifecycle::error::{LifecycleError, LifecycleExprError};
+use darkmatter::lifecycle::error::{LifecycleError, LifecycleExprError, RemovedRule, ShapeFault, ShapeRule};
 use darkmatter::lifecycle::executor::LifecycleRunFailure;
 use darkmatter::lifecycle::{LifecycleErrorInfo, LifecycleEvaluationReason, md_host};
 use darkmatter::markdown::compose::report_diagnostics::error_diagnostics;
@@ -67,26 +67,77 @@ fn the_lifecycle_parser_sends_a_token_for_each_grammar_verdict() {
     }
 }
 
+/// Each refusal reaches the public record as its rule token and operands;
+/// two causes under one `reason` send different facts and read differently,
+/// and no sentence the parser wrote for `Display` travels with them.
+#[test]
+fn the_lifecycle_parser_sends_the_broken_rule_and_its_operands() {
+    let cases = [
+        (json!({"composed": 42}), "darkmatter.lifecycle_grammar", "lifecycle/invalid-type", "stack_invalid_shape",
+            json!({"rule": "stack_type", "actual_type": "number"}), "a number is written"),
+        (json!({"composed": [42]}), "darkmatter.lifecycle_grammar", "lifecycle/invalid-type", "stack_invalid_shape",
+            json!({"rule": "item_type", "actual_type": "number"}), "A list item must be a verb name or a dictionary"),
+        (json!({"composed": [{"then": [{"info": "a"}]}]}), "darkmatter.lifecycle_grammar", "lifecycle/invalid-type", "stack_invalid_shape",
+            json!({"rule": "branch_without_when", "subject": "then"}), "has no `when`"),
+        (json!({"composed": [{"when": "true", "then": []}]}), "darkmatter.lifecycle_grammar", "lifecycle/invalid-type", "stack_invalid_shape",
+            json!({"rule": "branch_empty", "subject": "then"}), "with no action in it"),
+        (json!({"composed": [{"info": {"text": "a", "bogus": "b"}}]}), "darkmatter.lifecycle_grammar", "lifecycle/invalid-type",
+            "action_invalid_long_form", json!({"rule": "unknown_parameter", "parameters": ["bogus"], "action": "info"}), "- `bogus`"),
+        (json!({"composed": [{"info": {}}]}), "darkmatter.lifecycle_grammar", "lifecycle/invalid-type", "action_invalid_long_form",
+            json!({"rule": "missing_parameter", "parameters": ["text"], "action": "info"}), "- `text`"),
+        (json!({"composed": {"action": "info"}}), "darkmatter.lifecycle_grammar", "lifecycle/removed", "removed_grammar",
+            json!({"rule": "action_verb", "action": "info", "name": "action"}), "Write the verb as the key, as `- info: …`"),
+        (json!({"composed": {"say_first": "hi"}}), "darkmatter.lifecycle_grammar", "lifecycle/removed", "removed_grammar",
+            json!({"rule": "say_first", "name": "say_first"}), "Use `say`"),
+        (json!({"composed": [{"info": ["a", "b"]}]}), "darkmatter.expression_lifecycle", "expression/arguments/invalid-value", "wrong_arity",
+            json!({"rule": "arity", "count": 2, "action": "info"}), "was given 2 arguments"),
+    ];
+    let mut messages = std::collections::BTreeSet::new();
+    for (input, producer, code, reason, facts, wording) in cases {
+        let error = md_host::parse_lifecycle(&input, Path::new("doc.md"), None).unwrap_err();
+        let records = error_diagnostics(&error);
+        let occurrence = records[0].event.occurrence().cloned().unwrap_or_else(|| panic!("{input}: {error} has no occurrence"));
+        let (_, event) = proven(producer, &occurrence, code, reason, &error.to_string());
+        let detail = occurrence.facts().detail();
+        for (name, fact) in facts.as_object().unwrap() { assert_eq!(&detail[name], fact, "{input}: {name} in {detail:#}"); }
+        assert!(detail.get("description").is_none() && detail.get("parser_message").is_none(), "{input}: {detail:#}");
+        assert!(event.message().contains(wording), "{input}: {}", event.message());
+        crate::user_event_sentences::assert_no_inner_sentence(&error, &occurrence, &[inner_message(&error)]);
+        assert!(messages.insert(event.message().to_string()), "{input}: two causes share one message");
+    }
+}
+
+/// The sentence a grammar variant wrote for its own `Display`.
+fn inner_message(error: &LifecycleError) -> &str {
+    match error {
+        LifecycleError::LifecycleInvalid { message, .. } | LifecycleError::LifecycleStackInvalidShape { message, .. }
+        | LifecycleError::LifecycleActionInvalidLongForm { message, .. } | LifecycleError::LifecycleWrongArity { message, .. }
+        | LifecycleError::LifecycleInvalidArgs { message, .. } => message,
+        LifecycleError::RemovedGrammar { replacement, .. } => replacement,
+        _ => "",
+    }
+}
+
 #[test]
 fn every_lifecycle_grammar_variant_supplies_only_its_claimed_facts() {
     let doc = PathBuf::from("doc.md");
     let cases = [
         (LifecycleError::LifecycleInvalid { property: "success".into(), message: "unknown field `speek`".into(), source_file: doc.clone(),
-            unknown_field: Some("speek".into()), expected_fields: vec!["say".into(), "info".into()] }, "lifecycle/unknown", "unknown_field"),
+            unknown_field: Some("speek".into()), expected_fields: vec!["say".into(), "info".into()], fault: ShapeFault::of(ShapeRule::LoopType) }, "lifecycle/unknown", "unknown_field"),
         (LifecycleError::LifecycleInvalid { property: "loop".into(), message: "`loop` must be an object, got string".into(),
-            source_file: doc.clone(), unknown_field: None, expected_fields: Vec::new() }, "lifecycle/invalid-value", "invalid_property"),
+            source_file: doc.clone(), unknown_field: None, expected_fields: Vec::new(), fault: ShapeFault::of(ShapeRule::LoopType).actual_type("string") }, "lifecycle/invalid-value", "invalid_property"),
         (LifecycleError::LifecycleSayConflict("success[0]".into()), "lifecycle/conflict", "say_conflict"),
         (LifecycleError::LifecycleUnknownEffect("success[0].effect".into(), "boing".into()), "lifecycle/unknown", "unknown_effect"),
         (LifecycleError::LifecycleUnknownVerb { source_path: doc.clone(), property: "start[0].seet".into(), verb: "seet".into(),
             rewrite: "; did you mean `set`?".into() }, "lifecycle/unknown", "unknown_verb"),
         (LifecycleError::RemovedGrammar { source_path: doc.clone(), path: "start.stack".into(), removed: "stack".into(),
-            replacement: "write the event as an ordered list of actions".into() }, "lifecycle/removed", "removed_grammar"),
+            replacement: "write the event as an ordered list of actions".into(), rule: RemovedRule::Stack, action: None }, "lifecycle/removed", "removed_grammar"),
         (LifecycleError::LifecycleStackInvalidShape { source_path: doc.clone(), property: "start[0].then".into(),
-            message: "an empty explicit branch".into() }, "lifecycle/invalid-type", "stack_invalid_shape"),
+            message: "an empty explicit branch".into(), fault: ShapeFault::of(ShapeRule::BranchEmpty).name("then") }, "lifecycle/invalid-type", "stack_invalid_shape"),
         (LifecycleError::LifecycleActionInvalidShortForm { source_path: doc.clone(), property: "start[0]".into(), raw: String::new(),
             message: "action cannot be empty".into() }, "lifecycle/invalid-value", "empty_action"),
         (LifecycleError::LifecycleActionInvalidLongForm { source_path: doc.clone(), property: "start[0].shell".into(),
-            action: "shell".into(), message: "unknown parameter `cmd`".into(), source: None }, "lifecycle/invalid-type", "action_invalid_long_form"),
+            action: "shell".into(), message: "unknown parameter `cmd`".into(), fault: ShapeFault::of(ShapeRule::UnknownParameter).names(["cmd"]), source: None }, "lifecycle/invalid-type", "action_invalid_long_form"),
         (LifecycleError::LifecycleObjectDataThroughInterpolationPositional { source_path: doc.clone(), property: "start[0].info".into(),
             verb: "info".into() }, "lifecycle/invalid-type", "object_data_positional"),
         (LifecycleError::LifecycleObjectDataThroughInterpolationParameter { source_path: doc.clone(), property: "start[0].notify".into(),
@@ -128,7 +179,7 @@ fn grammar_facts_name_the_authored_operands() {
     assert_eq!((unknown["action"].as_str(), unknown["suggestion"].as_str()), (Some("seet"), Some("set")));
 
     let field = detail(LifecycleError::LifecycleInvalid { property: "success".into(), message: String::new(), source_file: doc.clone(),
-        unknown_field: Some("speek".into()), expected_fields: vec!["say".into()] });
+        unknown_field: Some("speek".into()), expected_fields: vec!["say".into()], fault: ShapeFault::of(ShapeRule::LoopType) });
     assert_eq!((field["name"].clone(), field["expected"].clone()), (json!("speek"), json!(["say"])));
 
     let set = detail(LifecycleError::LifecycleSetNotMapping { source_path: doc.clone(), property: "start[0]".into(), path: "set".into(),
@@ -146,15 +197,67 @@ fn grammar_facts_name_the_authored_operands() {
     assert!(object.message().contains("`{{ … }}`"), "the escape stays literal: {}", object.message());
 }
 
+/// A lifecycle value rule sends its token and operands; a caller's free-form
+/// account sends neither a rule nor its sentence.
 #[test]
-fn a_prose_expression_failure_quotes_only_its_own_words() {
-    let error = LifecycleExprError::prose("`retry` count must be a whole number");
-    let mut records = [Diagnostic::projected("dm.lifecycle.failure", Severity::Error, error.to_string(), None)];
-    execution::attach_error(&error, &mut records);
-    let occurrence = records[0].event.occurrence().cloned().expect("a prose failure is classified");
-    let (paths, event) = proven("darkmatter.lifecycle_expression", &occurrence, "lifecycle/invalid-value", "lifecycle_expression", "");
-    assert!(paths.iter().any(|path| path == "description"), "{paths:?}");
-    assert!(event.message().contains("count must be a whole number"), "{}", event.message());
+fn a_lifecycle_value_failure_sends_its_rule_and_never_its_native_message() {
+    use darkmatter::lifecycle::error::LifecycleValueRule;
+    let occurrence = |error: &LifecycleExprError| {
+        let mut records = [Diagnostic::projected("dm.lifecycle.failure", Severity::Error, error.to_string(), None)];
+        execution::attach_error(error, &mut records);
+        records[0].event.occurrence().cloned().expect("an expression failure is classified")
+    };
+    let number = LifecycleExprError::rule("expected a number, got \"x\"", LifecycleValueRule::NotANumber { value: "\"x\"".into() });
+    let template = LifecycleExprError::rule(
+        "the value holds `{{ a }}`, but `start` becomes the target's lifecycle configuration",
+        LifecycleValueRule::TemplateInConfiguration { key: "start".into(), found: "{{ a }}".into() },
+    );
+    let prose = LifecycleExprError::prose("`retry` count must be a whole number");
+    let mut messages = Vec::new();
+    for (error, rule) in [(&number, Some("not_a_number")), (&template, Some("template_in_configuration")), (&prose, None)] {
+        let found = occurrence(error);
+        let (paths, event) = proven("darkmatter.lifecycle_expression", &found, "lifecycle/invalid-value", "lifecycle_expression", "");
+        assert!(!paths.iter().any(|path| path == "description"), "{paths:?}");
+        assert_eq!(found.facts().detail().get("value_rule").and_then(serde_json::Value::as_str), rule, "{:#}", found.facts().detail());
+        crate::user_event_sentences::assert_no_inner_sentence(error, &found, &[]);
+        messages.push(event.message().to_string());
+    }
+    assert!(messages[0].contains("which is not a number"), "{}", messages[0]);
+    assert!(messages[1].contains("where template syntax would run as an instruction"), "{}", messages[1]);
+    assert!(messages[0] != messages[1] && messages[1] != messages[2]);
+}
+
+/// An action failure with no classified error sends its cause as a token
+/// with operands; one whose cause nothing names sends the action alone.
+#[test]
+fn an_action_failure_sends_its_fault_and_never_its_native_message() {
+    use darkmatter::lifecycle::error::ActionFault;
+    let unapproved = "`start[0].shell` runs `deploy {env}`, which pre-flight never approved";
+    let unmatched = "recursive file reference `**/notes.md` matched no file";
+    let cases = [
+        (unapproved, Some(ActionFault::CommandNotApproved { command: "deploy {env}".into() }), Some("command_not_approved"), ("command", "deploy {env}")),
+        (unmatched, Some(ActionFault::RecursiveUnmatched { reference: "**/notes.md".into() }), Some("recursive_unmatched"), ("reference", "**/notes.md")),
+        ("some native account", None, None, ("action", "shell")),
+    ];
+    let mut messages = Vec::new();
+    for (native, fault, token, (field, value)) in cases {
+        let info = match fault {
+            Some(fault) => LifecycleErrorInfo::from_action_fault_with(&md_host::MdDiagnostics, "shell", native, fault),
+            None => LifecycleErrorInfo::from_action_failure_with(&md_host::MdDiagnostics, "shell", native),
+        };
+        assert_eq!(info.msg, native, "the native message stays for display");
+        let found = info.event.occurrence().cloned().expect("an action failure is classified");
+        let (paths, event) = proven("darkmatter.lifecycle_action_failure", &found, "lifecycle/failed", "action_failed", native);
+        assert!(!paths.iter().any(|path| path == "description"), "{paths:?}");
+        let detail = found.facts().detail();
+        assert_eq!(detail.get("action_failure").and_then(Value::as_str), token, "{detail:#}");
+        assert_eq!(detail[field], value, "{detail:#}");
+        crate::user_event_sentences::assert_no_inner_sentence(&std::io::Error::other(native), &found, &[]);
+        messages.push(event.message().to_string());
+    }
+    assert!(messages[0].contains("runs `deploy {env}`, which the pre-flight check approved neither as written nor by its shape"), "{}", messages[0]);
+    assert!(messages[1].contains("the recursive reference matched no file"), "{}", messages[1]);
+    assert!(messages[2].contains("The `shell` lifecycle action could not complete."), "{}", messages[2]);
 }
 
 fn run_failure(failure: &LifecycleRunFailure) -> EventOccurrence {

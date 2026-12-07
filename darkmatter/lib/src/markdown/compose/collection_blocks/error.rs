@@ -25,6 +25,53 @@ pub struct CollectionSite {
 /// A collection region failed to parse, type-check, or run.
 ///
 /// Every variant is request-fatal in the pipeline: no partial collection
+/// What a field pattern could not bind, and where in the region it sits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PatternFailure {
+    /// Whether the value is no object or lacks one named field.
+    pub rule: PatternRule,
+    /// The expression whose pattern failed, as the author names it
+    /// (`callback`, `filter`, `sort`, …), or `body` for the pattern the
+    /// mapped result must satisfy.
+    pub role: &'static str,
+    /// The field the pattern names and the value lacks.
+    pub field: Option<String>,
+    /// The item's declared type, or the kind of the value reached.
+    pub entry_type: Option<String>,
+}
+
+/// The two ways a field pattern fails to bind.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternRule {
+    /// A field pattern over something that is not an object.
+    NotAnObject,
+    /// A field pattern naming a field the object does not have.
+    MissingField,
+}
+
+impl PatternFailure {
+    /// The typed form of a declared-type mismatch.
+    pub fn declared(role: &'static str, mismatch: &crate::markdown::compose::expression::PatternMismatch) -> Self {
+        use crate::markdown::compose::expression::PatternMismatch;
+        match mismatch {
+            PatternMismatch::NotAnObject { entry } => {
+                Self { rule: PatternRule::NotAnObject, role, field: None, entry_type: Some(entry.clone()) }
+            }
+            PatternMismatch::MissingField { field, entry } => {
+                Self { rule: PatternRule::MissingField, role, field: Some(field.clone()), entry_type: Some(entry.clone()) }
+            }
+        }
+    }
+
+    /// The rule's event token.
+    pub fn token(&self) -> &'static str {
+        match self.rule {
+            PatternRule::NotAnObject => "not_an_object",
+            PatternRule::MissingField => "missing_field",
+        }
+    }
+}
+
 /// result is returned after an unhandled failure.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum CollectionError {
@@ -35,6 +82,9 @@ pub enum CollectionError {
         site: CollectionSite,
         /// What is wrong, without a line.
         message: String,
+        /// The grammar rule the header or pairing broke, which an event
+        /// sends in place of `message`.
+        failure: crate::markdown::compose::directive_failure::DirectiveFailure,
         /// Another line a pairing reason refers to (such as where a region
         /// a closer misses was opened), counted in the scanned body; the
         /// compose stage moves it to the loaded file's line, or drops it
@@ -64,6 +114,11 @@ pub enum CollectionError {
         reference: String,
         /// Why it is unsuitable.
         message: String,
+        /// The type that cannot be iterated: the declared alternatives
+        /// joined with ` | `, or the kind of the value reached at runtime.
+        actual_type: String,
+        /// Whether the declaration proves it, rather than the value reached.
+        declared: bool,
     },
 
     /// Callback grammar, or a parameter that collides with a protected name.
@@ -73,6 +128,9 @@ pub enum CollectionError {
         site: CollectionSite,
         /// What is wrong.
         message: String,
+        /// The rule that refused the callback, which an event sends in
+        /// place of `message`.
+        rule: crate::markdown::compose::expression::CallbackRule,
     },
 
     /// Input or result destructuring is incompatible with the item type.
@@ -82,6 +140,8 @@ pub enum CollectionError {
         site: CollectionSite,
         /// What is incompatible.
         message: String,
+        /// The typed form of `message`, which an event sends in its place.
+        mismatch: PatternFailure,
     },
 
     /// A sort key is null, missing, a boolean, a container, or mixed.
@@ -137,9 +197,9 @@ impl CollectionError {
         origin: Option<&super::super::body_origin::BodyOrigin>,
         data: Option<&super::super::body_origin::DataRanges>,
     ) -> Self {
-        let Self::Malformed { site, message, note: Some(note) } = self else { return self };
+        let Self::Malformed { site, message, failure, note: Some(note) } = self else { return self };
         if !matches!(markdown.source(), Some(super::super::ComposeSource::File(_))) {
-            return Self::Malformed { site, message, note: Some(note) };
+            return Self::Malformed { site, message, failure, note: Some(note) };
         }
         let data = data.filter(|data| data.describes(markdown.content()));
         let note = match super::super::block_pairs::scan_block_pairs_in(markdown.content(), data) {
@@ -148,7 +208,7 @@ impl CollectionError {
             }
             _ => None,
         };
-        Self::Malformed { site, message, note }
+        Self::Malformed { site, message, failure, note }
     }
 }
 

@@ -75,11 +75,11 @@ fn claudine_representatives() -> Vec<ClaudineError> {
             path: PathBuf::from("/x/lock"),
         },
         // io.write_failed (linking)
-        ClaudineError::LinkingError("link failed".to_string()),
+        ClaudineError::LinkingError(claudine::error::Refusal::of(claudine::error::Check::LinkDestinationWithoutParent).text("link failed")),
         // io.network
         ClaudineError::UrlError(url::ParseError::EmptyHost),
         // config.invalid (string)
-        ClaudineError::ConfigValidation("bad field".to_string()),
+        ClaudineError::ConfigValidation(claudine::error::Refusal::of(claudine::error::Check::SessionNotFound).text("bad field")),
         // config.invalid (typed parse source)
         ClaudineError::ConfigNotFound(PathBuf::from("/x/config.toml")),
         // config.invalid (policy native parse, carries field)
@@ -97,7 +97,7 @@ fn claudine_representatives() -> Vec<ClaudineError> {
         // usage.unsupported (mcp)
         ClaudineError::McpProviderNotSupported {
             provider: Provider::Goose,
-            reason: "no MCP".to_string(),
+            reason: claudine::error::McpUnsupported::NoMcp,
         },
         // usage.unsupported (config creation)
         ClaudineError::ConfigCreationNotSupported {
@@ -183,7 +183,7 @@ fn composition_representatives() -> Vec<CompositionError> {
             source: std::io::Error::other("x"),
         },
         // composition.lifecycle_invalid
-        CompositionError::LifecycleInvalid {
+        CompositionError::LifecycleInvalid { fault: darkmatter::lifecycle::error::ShapeFault::of(darkmatter::lifecycle::error::ShapeRule::LoopType),
             property: "success".to_string(),
             message: "bad".to_string(),
             source_file: PathBuf::from("p.md"),
@@ -210,7 +210,7 @@ fn composition_representatives() -> Vec<CompositionError> {
             property: "start".to_string(),
         },
         // composition.task_option_invalid
-        CompositionError::SequenceTaskOptionInvalid {
+        CompositionError::SequenceTaskOptionInvalid { fault: claudine::composition::Fault::of(claudine::composition::SequenceRule::OptionNotRead),
             option: "with".to_string(),
             executable: Some(claudine::composition::ExecutableField::Task),
             inline: false,

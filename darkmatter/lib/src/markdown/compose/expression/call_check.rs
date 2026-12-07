@@ -957,7 +957,7 @@ pub struct ArgumentCheck {
 #[derive(Debug, Clone, PartialEq)]
 pub enum CallProblem {
     /// A callback pattern cannot bind its projected input or uses a protected name.
-    InvalidCallback { span: SourceSpan, message: String },
+    InvalidCallback { span: SourceSpan, message: String, rule: super::CallbackRule },
     /// No overload takes this many arguments.
     Arity {
         supplied: usize,
@@ -1789,14 +1789,16 @@ pub fn check_expression_calls(expr: &SpannedExpr, site: &TypeScope<'_>) -> Vec<C
                     if check.problem.is_none() && !accepts_callback {
                         check.problem = Some(CallProblem::InvalidCallback {
                             span: callback.span(), message: format!("{name}: this argument position does not accept an inline callback"),
+                            rule: super::CallbackRule::PositionNotAccepted,
                         });
                         break;
                     }
                     let error = super::check_local_names(callback.pattern.erase().names(), local_site.declared().binding_view())
-                        .err().map(|error| error.to_string())
-                        .or_else(|| callback_scope(callback, args, &local_site).err().map(|error| error.to_string()));
-                    if let Some(message) = error {
-                        check.problem = Some(CallProblem::InvalidCallback { span: callback.pattern_span.clone(), message });
+                        .err().map(|error| (error.to_string(), super::CallbackRule::ProtectedName(error)))
+                        .or_else(|| callback_scope(callback, args, &local_site).err()
+                            .map(|error| (error.to_string(), super::CallbackRule::Pattern(error))));
+                    if let Some((message, rule)) = error {
+                        check.problem = Some(CallProblem::InvalidCallback { span: callback.pattern_span.clone(), message, rule });
                         break;
                     }
                 }

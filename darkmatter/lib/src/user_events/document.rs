@@ -75,7 +75,7 @@ pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value
 /// template, so a runtime capture never prepares the catalog. A template whose
 /// declaration cannot be read admits every field, leaving the verdict to the
 /// template's own validation.
-pub(crate) fn declares_detail(code: &str, field: &str) -> bool {
+pub fn declares_detail(code: &str, field: &str) -> bool {
     use std::sync::OnceLock;
     static DECLARED: OnceLock<Vec<OnceLock<Option<Vec<String>>>>> = OnceLock::new();
     let sources = super::catalog::embedded_sources();

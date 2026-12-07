@@ -535,7 +535,7 @@ fn push_on_disk_locus(
         SourceRef::Supplied { supplier } => {
             body.push(Prose::new(format!(
                 "The value came from {}, not from the document.",
-                Prose::escape_text_outside_code_spans(supplier)
+                Prose::escape_text_outside_code_spans(&supplier.noun)
             )));
         }
         SourceRef::Effective { .. } => {}
@@ -921,6 +921,7 @@ mod tests {
         let untyped = ExpressionError::Other {
             function: "frontmatter".to_string(),
             message: "remote read denied for host 'blocked.example'".to_string(),
+            fault: None,
         };
         assert_eq!(denied.to_string(), untyped.to_string());
         let source = effective_source("doc");
@@ -1008,7 +1009,7 @@ mod tests {
             None,
             "> invalid",
             &SourceRef::OnDiskSpan { context, span },
-            &ExpressionError::Parse("Expected expression".to_string()),
+            &ExpressionError::Parse("Expected expression".into()),
         );
 
         let out = strip_escape_codes(block.render_optimistic(Some(80)));
@@ -1052,7 +1053,7 @@ mod tests {
             Some("note"),
             "min(1)",
             &SourceRef::OnDiskSpan { context, span },
-            &ExpressionError::Parse("arity".to_string()),
+            &ExpressionError::Parse("arity".into()),
         );
 
         let out = strip_escape_codes(block.render_optimistic(Some(80)));
@@ -1069,7 +1070,7 @@ mod tests {
             None,
             "> invalid",
             &SourceRef::Effective { rendered: "> invalid".to_string(), origin_key: None },
-            &ExpressionError::Parse("Expected expression".to_string()),
+            &ExpressionError::Parse("Expected expression".into()),
         );
 
         let out = strip_escape_codes(block.render_optimistic(Some(80)));
@@ -1390,6 +1391,8 @@ mod tests {
 
     fn problem_with_description(description: Option<&str>) -> ValidationProblem {
         ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: "/title".to_string(),
             message: "expected string".to_string(),

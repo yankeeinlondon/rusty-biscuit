@@ -13,6 +13,8 @@ task review (sequence[0])
   ┃ assigned there. Rename `with.seq.index`.
   ┃
   ┃ seq.yaml:6:28
+  ┃     - name: review
+  ┃       compose: ./ask.md
   ┃ ▶     with: { agent: claude, 'seq.index': parsing }
   ┃                              ^
 

@@ -179,10 +179,9 @@ pub struct ReferenceIssue {
     /// `None` for every other issue. Not serialized.
     pub resolution: Option<std::sync::Arc<biscuit_file::DetailedResolution>>,
     /// Who supplied the `prologue:`/`epilogue:` value the issue is about,
-    /// when the document did not write it (a phrase completing "the value
-    /// came from …"); the issue then has no position in the document.
-    /// `None` for every other issue. Not serialized.
-    pub supplier: Option<String>,
+    /// when the document did not write it; the issue then has no position in
+    /// the document. `None` for every other issue. Not serialized.
+    pub supplier: Option<Box<crate::markdown::compose::SupplyFacts>>,
     /// Shared classified occurrence; excluded from the legacy wire record.
     pub event: crate::user_events::catalog::EventAttachment,
     /// The typed failure loading a fragment target, retained without parsing its text.
@@ -996,10 +995,10 @@ fn name_suppliers(issues: &mut [ReferenceIssue], records: &[(ReferenceRecord, us
             .iter()
             .find(|(record, _)| record.id == issue.reference_id && record.origin.source == issue.origin.source)
             .and_then(|(record, _)| record.attributes.get(super::graph::SUPPLIED_BY_ATTRIBUTE))
-            .and_then(serde_json::Value::as_str);
+            .and_then(|facts| serde_json::from_value::<crate::markdown::compose::SupplyFacts>(facts.clone()).ok());
         if let Some(supplier) = supplier {
-            issue.message = format!("{} (the value came from {supplier})", issue.message);
-            issue.supplier = Some(supplier.to_string());
+            issue.message = format!("{} (the value came from {})", issue.message, supplier.noun);
+            issue.supplier = Some(Box::new(supplier));
         }
     }
 }
@@ -1018,16 +1017,7 @@ fn inclusion_site(record: &ReferenceRecord) -> Option<crate::markdown::compose::
         });
         // An inserted location names the construct that wrote the
         // reference, whose line is not the reference's own.
-        let excerpt = location.filter(|location| !location.inserted).and_then(|location| {
-            let (text, caret) = location.line_text.get()?;
-            Some(crate::markdown::compose::expression::DiagnosticExcerpt::of_line(
-                Some(file.clone()),
-                text,
-                location.line,
-                Some(location.column),
-                Some(caret),
-            ))
-        });
+        let excerpt = location.and_then(|location| location.excerpt(Some(file.clone())));
         crate::markdown::compose::InclusionSite::new(file.clone(), authored).with_excerpt(excerpt)
     })
 }

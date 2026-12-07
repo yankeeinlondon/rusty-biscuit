@@ -81,7 +81,7 @@ use super::cancellation;
 use super::context::{LifecycleCause, LifecycleErrorInfo, LifecycleEvaluationReason};
 use super::effects::{LifecycleEffects, dispatch_communication};
 use super::envelope::DiagnosticCatalog;
-use super::error::LifecycleExprError;
+use super::error::{ActionFault, LifecycleExprError, LifecycleValueRule};
 use super::services::{LifecycleServices, MissingServiceError};
 use super::shell_template::{LifecycleShellMode, LifecycleShellTemplate};
 use super::registry::EventRegistry;
@@ -350,7 +350,7 @@ impl<'a> StackExecutor<'a> {
                 self.dispatch_side_effect(&func.function, &func.args, working)
             }
             _ => {
-                return Err(self.action_failure("side_effect", "value is not a side-effect action"));
+                return Err(self.action_fault("side_effect", "value is not a side-effect action", ActionFault::NotSideEffect));
             }
         };
         match dispatched {
@@ -414,6 +414,12 @@ impl<'a> StackExecutor<'a> {
     /// catalog.
     fn action_failure(&self, verb: impl Into<String>, msg: impl Into<String>) -> LifecycleErrorInfo {
         LifecycleErrorInfo::from_action_failure_with(self.catalog, verb, msg)
+    }
+
+    /// [`LifecycleErrorInfo::from_action_fault_with`] in this executor's
+    /// catalog.
+    fn action_fault(&self, verb: impl Into<String>, msg: impl Into<String>, fault: ActionFault) -> LifecycleErrorInfo {
+        LifecycleErrorInfo::from_action_fault_with(self.catalog, verb, msg, fault)
     }
 
     /// Build resolution state for expressions authored by `source_path`.
@@ -947,12 +953,13 @@ impl<'a> StackExecutor<'a> {
     /// A site with a placeholder that pre-flight approved in neither mode.
     fn not_approved(&self, verb: &str, property: &str, authored: &str) -> ActionFailure {
         ActionFailure::Evaluation(
-            self.action_failure(
+            self.action_fault(
                 verb.to_string(),
                 format!(
                     "`{property}` runs `{authored}`, which pre-flight never approved as its bytes or \
                      its shape, so it cannot run"
                 ),
+                ActionFault::CommandNotApproved { command: authored.to_string() },
             )
             .at_property(property.to_string()),
         )
@@ -1057,13 +1064,13 @@ impl<'a> StackExecutor<'a> {
         // verb, or an effect-engine error). Binding already checked arity for
         // every typed verb; the missing-argument error stays as a guard should
         // the typed catalog and this dispatch table ever diverge.
-        let dispatch_err = |msg: String| ActionFailure::Dispatch(self.action_failure(verb, msg));
+        let dispatch_err = |msg: String, fault: ActionFault| ActionFailure::Dispatch(self.action_fault(verb, msg, fault));
         let engine = self.inputs.effect_engine;
         let s = |idx: usize| -> Result<String, ActionFailure> {
             values
                 .get(idx)
                 .map(scalar_string)
-                .ok_or_else(|| dispatch_err(format!("`{verb}` is missing a required argument")))
+                .ok_or_else(|| dispatch_err(format!("`{verb}` is missing a required argument"), ActionFault::MissingArgument))
         };
         let path = |idx: usize| -> Result<String, ActionFailure> {
             let raw = s(idx)?;
@@ -1073,7 +1080,7 @@ impl<'a> StackExecutor<'a> {
             values
                 .get(idx)
                 .cloned()
-                .ok_or_else(|| dispatch_err(format!("`{verb}` is missing a required argument")))
+                .ok_or_else(|| dispatch_err(format!("`{verb}` is missing a required argument"), ActionFault::MissingArgument))
         };
 
         // Every written value is the product of one evaluation, so it is data:
@@ -1103,7 +1110,7 @@ impl<'a> StackExecutor<'a> {
             "append_line" => engine.append_line(&path(0)?, &s(1)?).map(Value::String),
             "append_jsonl" => engine.append_jsonl(&path(0)?, v(1)?).map(Value::String),
             "http_post" => engine.http_post(&s(0)?, s(1)?.into_bytes()),
-            other => return Err(dispatch_err(format!("unknown side effect `{other}`"))),
+            other => return Err(dispatch_err(format!("unknown side effect `{other}`"), ActionFault::UnknownEffect { name: other.to_string() })),
         };
         // The engine ran: a failed effect may still have written a file.
         self.inputs.host.side_effect_attempted();
@@ -1212,12 +1219,13 @@ impl<'a> StackExecutor<'a> {
         for (key, shell) in set.shell_values() {
             let Some(resolved) = shell.resolved.as_ref() else {
                 return Err(ActionFailure::Evaluation(
-                    self.action_failure(
+                    self.action_fault(
                         "set",
                         format!(
                             "`{property}.{key}` runs a command that pre-flight never resolved or \
                              approved, so it cannot run"
                         ),
+                        ActionFault::CommandUnresolved,
                     )
                     .at_property(format!("{property}.{key}")),
                 ));
@@ -1268,7 +1276,7 @@ impl<'a> StackExecutor<'a> {
         match outcome {
             Ok(results) if !interrupted() => Ok(results),
             Ok(_) => Err(ActionFailure::Evaluation(
-                self.action_failure("set", "the run was interrupted while a `set` command ran")
+                self.action_fault("set", "the run was interrupted while a `set` command ran", ActionFault::Interrupted)
                     .at_property(property.to_string()),
             )),
             Err(error @ ShellRunError::BeforePreflight) => Err(ActionFailure::Evaluation(
@@ -1298,11 +1306,16 @@ impl<'a> StackExecutor<'a> {
             Ok(path) => Ok(path.to_string_lossy().into_owned()),
             Err(MutationTargetError::Reference(error)) => Err(ActionFailure::Dispatch(self.error_or_action(verb, &error))),
             Err(MutationTargetError::NoLocalTarget) => Err(ActionFailure::Dispatch(
-                self.action_failure(verb, format!("file reference `{raw}` has no local mutation target")),
+                self.action_fault(
+                    verb,
+                    format!("file reference `{raw}` has no local mutation target"),
+                    ActionFault::NoLocalTarget { reference: raw.to_string() },
+                ),
             )),
-            Err(MutationTargetError::UnmatchedRecursive) => Err(ActionFailure::Dispatch(self.action_failure(
+            Err(MutationTargetError::UnmatchedRecursive) => Err(ActionFailure::Dispatch(self.action_fault(
                 verb,
                 format!("recursive file reference `{raw}` matched no file, and a search directory is never a new filename"),
+                ActionFault::RecursiveUnmatched { reference: raw.to_string() },
             ))),
             Err(MutationTargetError::Outside(error)) => Err(ActionFailure::Dispatch(self.error_or_action(verb, &error))),
         }
@@ -1369,12 +1382,13 @@ impl<'a> StackExecutor<'a> {
         let raw = match edit_file_value(&value).into_owned() {
             Value::String(text) if !text.trim().is_empty() => text,
             Value::String(_) => {
-                return Err(ActionFailure::Evaluation(self.action_failure("edit", "`edit` needs a non-blank path")));
+                return Err(ActionFailure::Evaluation(self.action_fault("edit", "`edit` needs a non-blank path", ActionFault::BlankPath)));
             }
             other => {
-                return Err(ActionFailure::Evaluation(self.action_failure(
+                return Err(ActionFailure::Evaluation(self.action_fault(
                     "edit",
                     format!("`edit` needs a string path, got {}", json_type_name(&other)),
+                    ActionFault::PathType { actual_type: json_type_name(&other).to_string() },
                 )));
             }
         };
@@ -1384,7 +1398,7 @@ impl<'a> StackExecutor<'a> {
         let cancelled = || cancellation::cause_with(|| self.inputs.host.interrupted()).is_some();
         if cancelled() {
             return Err(ActionFailure::Evaluation(
-                self.action_failure("edit", "the run was cancelled, so `edit` did not open an editor"),
+                self.action_fault("edit", "the run was cancelled, so `edit` did not open an editor", ActionFault::CancelledBeforeEdit),
             ));
         }
         let Some(service) = self.inputs.host.editor() else {
@@ -1413,7 +1427,7 @@ impl<'a> StackExecutor<'a> {
     }
 
     fn edit_cancelled(&self) -> ActionFailure {
-        ActionFailure::Evaluation(self.action_failure("edit", "the run was cancelled while an `edit` was open"))
+        ActionFailure::Evaluation(self.action_fault("edit", "the run was cancelled while an `edit` was open", ActionFault::CancelledDuringEdit))
     }
 
     fn edit_failed(&self, property: &str, target: PathBuf, error: EditError) -> ActionFailure {
@@ -1797,10 +1811,10 @@ impl<'a> StackExecutor<'a> {
             // Only a `set` mapping holds one, and `set` runs it separately.
             WithValue::Shell(shell) => Err((
                 String::new(),
-                LifecycleExprError::prose(format!(
-                    "`{}` is a shell value, which only a `set` action runs",
-                    shell.authored
-                )),
+                LifecycleExprError::rule(
+                    format!("`{}` is a shell value, which only a `set` action runs", shell.authored),
+                    LifecycleValueRule::ShellValueOutsideSet { value: shell.authored.to_string() },
+                ),
             )),
             WithValue::Scalar(expr) => self.resolve_typed_value(expr, fm).map_err(|msg| (String::new(), msg)),
             WithValue::Array(items) => items
@@ -1855,11 +1869,17 @@ impl<'a> StackExecutor<'a> {
         let value = self.eval_expr(expr, fm)?;
         let n = value
             .as_f64()
-            .ok_or_else(|| LifecycleExprError::prose(format!("expected a number, got {value}")))?;
+            .ok_or_else(|| {
+                LifecycleExprError::rule(
+                    format!("expected a number, got {value}"),
+                    LifecycleValueRule::NotANumber { value: value.to_string() },
+                )
+            })?;
         if n < 0.0 || n.fract() != 0.0 {
-            return Err(LifecycleExprError::prose(format!(
-                "expected a non-negative whole number, got {n}"
-            )));
+            return Err(LifecycleExprError::rule(
+                format!("expected a non-negative whole number, got {n}"),
+                LifecycleValueRule::NotAWholeNumber { value: n.to_string() },
+            ));
         }
         Ok(Some(n as u32))
     }
@@ -2030,10 +2050,13 @@ fn reject_control_plane_template(
         None => Ok(resolved),
         Some((suffix, span)) => Err((
             suffix,
-            LifecycleExprError::prose(format!(
-                "the value holds `{span}`, but `{key}` becomes the target's lifecycle \
-                 configuration, where template syntax would run as an instruction"
-            )),
+            LifecycleExprError::rule(
+                format!(
+                    "the value holds `{span}`, but `{key}` becomes the target's lifecycle \
+                     configuration, where template syntax would run as an instruction"
+                ),
+                LifecycleValueRule::TemplateInConfiguration { key: key.to_string(), found: span.to_string() },
+            ),
         )),
     }
 }

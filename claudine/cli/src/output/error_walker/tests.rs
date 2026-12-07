@@ -274,7 +274,7 @@ fn a_wrapped_parse_failure_reports_darkmatters_record() {
         key: None,
         expression: "upper(name".to_string(),
         source: Box::new(darkmatter::markdown::SourceRef::Effective { rendered: "upper(name".to_string(), origin_key: None }),
-        cause: Box::new(darkmatter::markdown::compose::expression::ExpressionError::Parse("Expected ')'".to_string())),
+        cause: Box::new(darkmatter::markdown::compose::expression::ExpressionError::Parse("Expected ')'".into())),
     });
     let records = failure_diagnostics(document_failure(&err).expect("a document failure"), &ReportContext::default());
     assert_eq!(records[0].code, "dm.expression.parse_failure");
@@ -428,6 +428,7 @@ fn renders_frontmatter_parse_block_through_composition_error() {
     let md = MarkdownError::FrontmatterParse {
         ctx,
         source: yaml_err,
+        fault: None,
     };
     let report: Report = eyre!(claudine::composition::CompositionError::FrontmatterParse(md));
 

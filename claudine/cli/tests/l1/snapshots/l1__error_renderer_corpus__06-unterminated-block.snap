@@ -10,6 +10,7 @@ real entries:
 ┃ doc.md:5:1
 ┃ ▶ ::block when="name == 'World'"
 ┃   ^
+┃   Hello there.
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -22,6 +23,7 @@ doc.md
   ┃ doc.md:5:1
   ┃ ▶ ::block when="name == 'World'"
   ┃   ^
+  ┃   Hello there.
 
 doc.md uses Goose model default (provider default)
 

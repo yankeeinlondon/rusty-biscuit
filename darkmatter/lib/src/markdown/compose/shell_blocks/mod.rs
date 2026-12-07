@@ -11,6 +11,7 @@ pub mod types;
 
 pub use types::ShellBlockError;
 
+use crate::markdown::compose::shell_expansion::syntax::{ShellSyntax, ShellSyntaxRule};
 use super::shell_expansion::site::{SiteFrame, SiteScope, TemplateSite, prepare_refreshed_site, prepare_site};
 use super::shell_expansion::template::HoleEvaluator;
 use super::shell_expansion::types::{ShellCommandOrigin, ShellDirective, ShellExpansionError, ShellExpansionRuntime};
@@ -156,8 +157,9 @@ fn run_shell_blocks(
         message: e.to_string(),
         excerpt: SourceExcerpt::default(),
         source_file: source_file.clone(),
-        note: e.note_with(|line| Some(line + line_offset)),
+        note: e.note_with(|line| Some(line + line_offset)).map(Into::into),
         authored: None,
+        syntax: pair_syntax(&e),
     })?;
 
     // Filter for shell blocks only
@@ -277,6 +279,7 @@ fn run_shell_blocks(
                                 command_line: command_line + line_offset,
                             },
                             message: "the block's interpolated text does not parse as commands".to_string(),
+                            syntax: ShellSyntax::of(ShellSyntaxRule::InterpolatedTextUnparsed),
                         };
                         commands.push((Err(unread), site, command_line, offset));
                         continue;
@@ -443,6 +446,28 @@ pub(crate) fn split_block_commands(
 /// `masked_body` is the block body with every data byte masked; it splits
 /// into the same commands as the real body unless data contributed a line
 /// break, a continuation, or command structure.
+/// How a block's opener and closer fail to pair, as the `pairing` token and
+/// the lines' own text.
+fn pair_syntax(error: &super::block_pairs::BlockPairError) -> ShellSyntax {
+    use super::block_pairs::BlockPairError as E;
+    let syntax = ShellSyntax::of(ShellSyntaxRule::BlockPairs);
+    match error {
+        E::UnmatchedEnd { .. } => syntax.with("pairing", "unopened").with("closer", "::end-block"),
+        E::UnmatchedCollectionEnd { closer, .. } => syntax.with("pairing", "unopened").with("closer", *closer),
+        E::CrossedClose { closer, open_text, .. } => {
+            syntax.with("pairing", "crossed_close").with("closer", closer.clone()).with("opening", open_text.clone())
+        }
+        E::UnterminatedBlock { opening_text, .. } => syntax.with("pairing", "unclosed").with("opening", opening_text.clone()),
+        E::TrailingContent { content, .. } => {
+            syntax.with("pairing", "trailing_text").with("closer", "::end-block").with("found", content.clone())
+        }
+        E::TrailingCollectionContent { closer, content, .. } => {
+            syntax.with("pairing", "trailing_text").with("closer", *closer).with("found", content.clone())
+        }
+        E::CollectionInShellBody { directive, .. } => syntax.with("pairing", "misplaced").with("found", directive.clone()),
+    }
+}
+
 pub(crate) fn reject_data_shaped_commands(
     commands: &[types::ShellBlockCommand],
     masked_body: &str,
@@ -451,7 +476,7 @@ pub(crate) fn reject_data_shaped_commands(
     line_offset: usize,
     source_file: Option<PathBuf>,
 ) -> Result<(), ShellBlockError> {
-    let error = |line: usize, change: String| ShellBlockError::Parse {
+    let error = |line: usize, change: String, syntax: ShellSyntax| ShellBlockError::Parse {
         line: line + line_offset,
         message: format!(
             "inserted data {change}; interpolation may supply a command's arguments, never its \
@@ -461,6 +486,7 @@ pub(crate) fn reject_data_shaped_commands(
         source_file: source_file.clone(),
         note: None,
         authored: None,
+        syntax,
     };
     let (masked_groups, _) = body::group_logical_commands(masked_body, body_start_line);
     let spans_match = masked_groups.len() == commands.len()
@@ -470,7 +496,11 @@ pub(crate) fn reject_data_shaped_commands(
             .all(|(masked, real)| masked.physical_span == real.physical_span);
     if !spans_match {
         let line = commands.first().map_or(body_start_line, |command| command.start_line);
-        return Err(error(line, "splits or joins the block's commands".to_string()));
+        return Err(error(
+            line,
+            "splits or joins the block's commands".to_string(),
+            ShellSyntax::of(ShellSyntaxRule::InterpolationChangedShape).with("change", "commands"),
+        ));
     }
     let ctx = biscuit_terminal::errors::SourceContext::new(
         PathBuf::from("<shell-block>"),
@@ -478,13 +508,13 @@ pub(crate) fn reject_data_shaped_commands(
         masked_body.to_string(),
     );
     for (masked, real) in masked_groups.iter().zip(commands) {
-        if let Some(change) = super::shell_expansion::parser::data_changed_shape(
+        if let Some((change, syntax)) = super::shell_expansion::parser::data_changed_shape(
             &real.pipeline,
             &masked.raw_command,
             false,
             &ctx,
         ) {
-            return Err(error(real.start_line, change));
+            return Err(error(real.start_line, change, syntax));
         }
     }
     Ok(())

@@ -5,10 +5,11 @@ expression: report
 real entries:
 ■ Error: Malformed Expression (expression/malformed)             [TIME]
 ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
-┃ evaluated. Check for an unbalanced bracket or quote, a missing operand, or a
-┃ stray pair of double braces inside the expression.
+┃ evaluated.
 ┃
-┃ The expression parser reported: `Expected ')', found '<EOF>' at position 10`
+┃ The expression ends early, where the parser expected ')'. Complete it: an
+┃ operator needs a value after it, and every opening bracket needs its closing
+┃ one.
 ┃
 ┃ doc.md:5:7
 ┃ ▶ Hello {{ upper(name }}.
@@ -20,10 +21,11 @@ Dry run of doc.md (no commands run)
 doc.md
   ■ Error: Malformed Expression (expression/malformed)           [TIME]
   ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
-  ┃ evaluated. Check for an unbalanced bracket or quote, a missing operand, or
-  ┃ a stray pair of double braces inside the expression.
+  ┃ evaluated.
   ┃
-  ┃ The expression parser reported: `Expected ')', found '<EOF>' at position 10`
+  ┃ The expression ends early, where the parser expected ')'. Complete it: an
+  ┃ operator needs a value after it, and every opening bracket needs its
+  ┃ closing one.
   ┃
   ┃ doc.md:5:7
   ┃ ▶ Hello {{ upper(name }}.
@@ -60,13 +62,14 @@ dry JSON:
       "related": [],
       "detail": {
         "reason": "parse",
-        "parser_message": "Expected ')', found '<EOF>' at position 10",
+        "syntax": "unexpected_end",
+        "expected": "')'",
         "expression": "upper(name",
         "via": "body",
         "certain": true
       },
       "title": "Malformed Expression",
-      "message": "The expression \\`upper(name\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: `Expected ')', found '<EOF>' at position 10`"
+      "message": "The expression \\`upper(name\\` is not valid expression syntax, so it cannot be evaluated.\n\nThe expression ends early, where the parser expected ')'. Complete it: an operator needs a value after it, and every opening bracket needs its closing one."
     }
   ],
   "summary": {

@@ -12,8 +12,11 @@ task review (sequence[0])
   ┃ not a task target.
   ┃
   ┃ seq.yaml:4:13
+  ┃   sequence:
+  ┃     - name: review
   ┃ ▶     prompt: ./ask.md -> rows
   ┃               ^
+  ┃       with: { agent: claude }
 
   ℹ not checked: provider, inputs (the task could not be read)
 

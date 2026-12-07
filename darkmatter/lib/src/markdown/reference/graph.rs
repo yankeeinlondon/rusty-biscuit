@@ -462,7 +462,7 @@ fn section_at_line(
 /// rather than a prepared one.
 pub(crate) struct AuthoredLocator<'a> {
     prepared: &'a str,
-    loaded: &'a str,
+    loaded: &'a std::sync::Arc<str>,
     origin: &'a BodyOrigin,
     /// Byte offset of each line of `loaded`.
     line_starts: Vec<usize>,
@@ -478,7 +478,7 @@ impl<'a> AuthoredLocator<'a> {
         if !matches!(source, ComposeSource::File(_)) {
             return None;
         }
-        let loaded = md.loaded_source()?.text.as_ref();
+        let loaded = &md.loaded_source()?.text;
         let origin = origin.filter(|origin| origin.describes(prepared));
         debug_assert!(
             origin.is_some(),
@@ -505,7 +505,7 @@ impl<'a> AuthoredLocator<'a> {
         AuthoredReferenceLocation {
             line,
             column: counted.chars().count() + 1,
-            line_text: AuthoredLine::new(text, counted.len()),
+            line_text: AuthoredLine::new(text, counted.len()).retaining(self.loaded),
             span: range,
             inserted,
         }
@@ -537,7 +537,7 @@ impl<'a> AuthoredLocator<'a> {
     /// or a supplier, not the document, wrote it.
     fn frontmatter_location(&self, document: &Markdown, key: &str, index: usize, expected: &str) -> Option<AuthoredReferenceLocation> {
         use crate::markdown::compose::transclusion::{SectionOrigin, section_origin};
-        match section_origin(document, Some(self.loaded), key, index, expected) {
+        match section_origin(document, Some(&**self.loaded), key, index, expected) {
             SectionOrigin::Document(range) => Some(self.location(range?, false)),
             SectionOrigin::Supplied(_) => None,
         }
@@ -1198,7 +1198,13 @@ fn build_node(
         None => InclusionSite::of_section_value(&prepared_document, key, idx, expected)
             .filter(|site| site.supplier().is_none() && matches!(source, ComposeSource::File(file) if file == site.file()))
             .and_then(|site| {
-                let line_text = site.excerpt().and_then(|excerpt| Some(AuthoredLine::new(excerpt.text(), excerpt.caret()?)));
+                let line_text = site.excerpt().and_then(|excerpt| {
+                    let line = AuthoredLine::new(excerpt.text(), excerpt.caret()?);
+                    Some(match excerpt.site() {
+                        Some(site) => line.retaining(site.source()),
+                        None => line,
+                    })
+                });
                 site.authored().map(|span| AuthoredReferenceLocation {
                     line: span.line(),
                     column: span.column(),
@@ -1235,7 +1241,7 @@ fn build_node(
         if extract_references {
             let mut attrs = serde_json::Map::new();
             if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
-                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), supplied_by(supplier));
             }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
@@ -1335,7 +1341,7 @@ fn build_node(
         if extract_references {
             let mut attrs = serde_json::Map::new();
             if let Some(supplier) = inclusion().as_ref().and_then(InclusionSite::supplier) {
-                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), serde_json::Value::String(supplier.noun().to_string()));
+                attrs.insert(SUPPLIED_BY_ATTRIBUTE.to_string(), supplied_by(supplier));
             }
             if is_literal {
                 attrs.insert("fm_literal".to_string(), serde_json::Value::Bool(true));
@@ -1601,10 +1607,15 @@ fn prepare_content(
     })
 }
 
-/// The attribute that names who supplied a `prologue:`/`epilogue:` value the
-/// document did not write; validation names it in the issue's message, since
-/// the issue has no position in the document.
+/// The attribute holding who supplied a `prologue:`/`epilogue:` value the
+/// document did not write, as serialized
+/// [`SupplyFacts`](crate::markdown::compose::SupplyFacts); validation reads
+/// it back for the issue, which has no position in the document.
 pub(crate) const SUPPLIED_BY_ATTRIBUTE: &str = "darkmatter-supplied-by";
+
+fn supplied_by(supplier: &crate::markdown::compose::Supplier) -> serde_json::Value {
+    serde_json::to_value(supplier.facts()).expect("supply facts are plain data")
+}
 
 /// The attribute that marks a reference found in data (text an expression
 /// or shell command inserted) rather than in authored text.

@@ -64,7 +64,7 @@ doc.md
   ┃ ▶ [two](./missing-two.md)
   ┃   ^
 
-  ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)
+  ℹ not checked: empty body (the document did not compose: Invalid Argument Value: division (expression/arguments/invalid-value))
 
 Checked doc.md: 2 errors, 0 warnings, 1 check not run
 ```
@@ -111,7 +111,7 @@ notes.md
   ┃
   ┃ Every block was left out because its condition was false:
   ┃
-  ┃ - `draft` at line 5
+  ┃ - `draft`
   ┃
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
@@ -471,8 +471,8 @@ What each family reports:
 | An undeclared property | the file and the line of its first read (for a read in frontmatter, its key's line; the file alone for a read in a [supplied](#a-value-the-document-did-not-write) value); the column is `null` |
 | Another warning | the document that reported it |
 | Any other failure that holds no file, such as a caller's `--set` value that could not bind | the document named on the command line |
-| A schema problem, or near-miss key advice, on a value a `key.path=value` setter supplied | the file, with a `null` line and column; the message names the setter, because the value was never at the on-disk scalar |
-| A schema problem, or near-miss key advice, on a value [another supplier](#a-value-the-document-did-not-write) wrote | the file, with a `null` line and column; the message ends `(the value came from …)` |
+| A schema problem, or near-miss key advice, on a value a `key.path=value` setter supplied | the file, with a `null` line and column; the message names the setter, because the value was never at the on-disk scalar; the event sends `via: setter` and `setter_argument` |
+| A schema problem, or near-miss key advice, on a value [another supplier](#a-value-the-document-did-not-write) wrote | the file, with a `null` line and column; the message ends `(the value came from …)`; the event names the supplier as the `via` token, and its `validator_message` never carries that clause |
 | A `command/malformed`, `parameters/ambiguous`, `parameters/invalid-type`, `parameters/invalid-value` setter that cannot be applied | `null`, whatever the document; the message names the argument, its path, and the document a path could not reach |
 
 A value on the command line was never in a file, so neither form points into one.

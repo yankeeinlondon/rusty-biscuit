@@ -15,7 +15,14 @@ $schema:
         event: string -> the lifecycle event whose stack raised the authored `error`, as the host names it
         iteration: number -> the 1-based loop pass the gate followed
         authored_message: string -> the text the document's own `error` action gave, quoted
-        description: string -> the runtime's own account of an action failure that has no classified cause, quoted
+        action_failure: enum(not_side_effect, command_not_approved, command_unresolved, interrupted, cancelled_before_edit, cancelled_during_edit, no_local_target, recursive_unmatched, blank_path, path_type, missing_argument, unknown_effect, no_recovery, output_write, output_open) -> why the action failed, when no classified cause says so
+        command: string -> the command the action would have run, as authored
+        reference: string -> the file reference the action could not use, as authored
+        actual_type: string -> the type of the value given where a path was needed
+        name: string -> the side effect the action named
+        os_error: string -> the operating system's words, quoted
+        description: string -> Claudine's account of a failed action, `prep`, `initialize`, or requeue that has no classified cause yet, quoted
+        stage: enum(bootstrap_read, stabilized_reread) -> for a `proxy` target that could not be prepared, the read that produced no lifecycle events
         certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: lifecycle/failed
@@ -38,8 +45,60 @@ The document's {{ err.detail.event ? err.detail.event + " event" : "lifecycle" }
 The document's {{ err.detail.event ? err.detail.event + " event" : "lifecycle" }} raised an `error`, which fails the run.
 ::end-block
 
-::block when="err.detail.reason == 'action_failed'"
+::block when="err.detail.reason == 'action_failed' && !err.detail.action_failure"
 The `{{ err.detail.action }}` lifecycle action could not complete. Check what the action needs, then run the document again.
+::end-block
+
+::block when="err.detail.action_failure == 'command_not_approved'"
+The `{{ err.detail.action }}` action runs `{{ err.detail.command }}`, which the pre-flight check approved neither as written nor by its shape, so it did not run. Approve the command, or add a rule that covers it.
+::end-block
+
+::block when="err.detail.action_failure == 'command_unresolved'"
+The `{{ err.detail.action }}` action runs a command that the pre-flight check never resolved or approved, so it did not run. Write the command so that it can be resolved before the run starts.
+::end-block
+
+::block when="err.detail.action_failure == 'interrupted'"
+The run was interrupted{{ err.detail.action == "interrupt" ? "" : " while the `" + err.detail.action + "` action ran" }}.
+::end-block
+
+::block when="err.detail.action_failure == 'cancelled_before_edit' || err.detail.action_failure == 'cancelled_during_edit'"
+The run was cancelled{{ err.detail.action_failure == "cancelled_before_edit" ? ", so `edit` did not open an editor" : " while an `edit` was open" }}.
+::end-block
+
+::block when="err.detail.action_failure == 'no_local_target'"
+The `{{ err.detail.action }}` action cannot change `{{ err.detail.reference }}`: the reference names no local file. Name a local file.
+::end-block
+
+::block when="err.detail.action_failure == 'recursive_unmatched'"
+The `{{ err.detail.action }}` action cannot change `{{ err.detail.reference }}`: the recursive reference matched no file, and a search folder is never a new filename. Name the file's own path.
+::end-block
+
+::block when="err.detail.action_failure == 'blank_path' || err.detail.action_failure == 'path_type'"
+The `{{ err.detail.action }}` action needs the path of a file{{ err.detail.action_failure == "path_type" ? ", and was given a value of type `" + err.detail.actual_type + "`" : ", and the path it was given is blank" }}. Give it a file path as text.
+::end-block
+
+::block when="err.detail.action_failure == 'missing_argument'"
+The `{{ err.detail.action }}` action is missing a required argument. Give every argument the action needs.
+::end-block
+
+::block when="err.detail.action_failure == 'unknown_effect'"
+`{{ err.detail.name }}` is not a side effect this program runs. Check the name.
+::end-block
+
+::block when="err.detail.action_failure == 'not_side_effect'"
+The `{{ err.detail.action }}` step was given an action that is not a side effect. This is a defect in the program, not in the document; please report it.
+::end-block
+
+::block when="err.detail.action_failure == 'no_recovery'"
+This program runs no recovery action, so the failure stands.
+::end-block
+
+::block when="err.detail.action_failure == 'output_write'"
+The composed document could not be written to standard output. The operating system reported: `{{ err.detail.os_error }}`.
+::end-block
+
+::block when="err.detail.action_failure == 'output_open'"
+The composed document could not be opened for viewing. Check that a viewer is available, or run without `--show`.
 ::end-block
 
 ::block when="err.detail.reason == 'prep_failed'"
@@ -86,8 +145,16 @@ The `edit` action could not open `{{ err.detail.target }}`: `{{ err.detail.edito
 The `edit` action could not open `{{ err.detail.target }}`: `{{ err.detail.editor }}` cannot start while another editor is using the terminal. Wait for that editor to close, or set `gui: true`.
 ::end-block
 
-::block when="err.detail.reason == 'proxy_bootstrap_failed'"
+::block when="err.detail.reason == 'proxy_bootstrap_failed' && !err.detail.stage"
 `proxy` handed the run to `{{ err.detail.target }}`, but that document could not be prepared to take it over. Correct the target document, or hand the run to another one.
+::end-block
+
+::block when="err.detail.stage == 'bootstrap_read'"
+`proxy` handed the run to `{{ err.detail.target }}`, but the first read of that document produced no lifecycle events to run. This is a defect in the tool rather than in either document; report it with both documents.
+::end-block
+
+::block when="err.detail.stage == 'stabilized_reread'"
+`proxy` handed the run to `{{ err.detail.target }}`, but the reread of that document after its `initialize` event produced no lifecycle events to run. This is a defect in the tool rather than in either document; report it with both documents.
 ::end-block
 
 ::block when="err.detail.reason == 'initialize_failed'"
@@ -104,10 +171,6 @@ The loop's gate raised an `error` after pass {{ err.detail.iteration }}, which e
 
 ::block when="err.detail.reason == 'requeue_failed'"
 `defer` could not queue the document to run again later. Run it again yourself, or use `retry` to recover within this run.
-::end-block
-
-::block when="err.detail.description"
-The reported failure: {{ err.detail.description }}
 ::end-block
 
 ::block when="err.cause.code == 'system/file/not-allowed'"
@@ -132,6 +195,10 @@ The run was interrupted while the editor was open, so the editor was closed.
 
 ::block when="err.cause.code && err.cause.code != 'system/file/not-allowed' && err.cause.code != 'system/program/launch-failed' && err.cause.code != 'system/file/not-readable' && err.cause.code != 'system/file/not-writable' && err.cause.code != 'session/interrupted'"
 The cause, `{{ err.cause.code }}`, says what went wrong underneath.
+::end-block
+
+::block when="err.detail.description"
+The reported failure: {{ err.detail.description }}
 ::end-block
 
 ::code {{ err.location }}

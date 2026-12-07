@@ -73,6 +73,9 @@ pub enum ConfigCause {
     Path(#[from] simplified_schema::PropertyPathError),
 }
 
+mod refusal;
+pub use refusal::{Check, McpUnsupported, Refusal, RefusalFacts, UnsupportedPolicyChange};
+
 /// All errors that can occur within the Claudine library.
 #[derive(Debug, thiserror::Error)]
 pub enum ClaudineError {
@@ -98,7 +101,7 @@ pub enum ClaudineError {
 
     /// Configuration file failed semantic validation.
     #[error("config validation error: {0}")]
-    ConfigValidation(String),
+    ConfigValidation(Refusal),
 
     /// Configuration file failed semantic validation, with a typed cause.
     ///
@@ -190,7 +193,7 @@ pub enum ClaudineError {
 
     /// Error during skill/command linking.
     #[error("linking error: {0}")]
-    LinkingError(String),
+    LinkingError(Refusal),
 
     /// HTTP request failed (e.g., log server POST).
     #[error("HTTP error: {0}")]
@@ -347,7 +350,7 @@ pub enum ClaudineError {
         /// Provider name.
         provider: Provider,
         /// Why the operation is not supported.
-        reason: String,
+        reason: McpUnsupported,
     },
 
     // --- PolicyEngine errors ---
@@ -357,7 +360,7 @@ pub enum ClaudineError {
 
     /// Policy engine source discovery failed.
     #[error("policy engine source discovery: {0}")]
-    PolicySourceDiscovery(String),
+    PolicySourceDiscovery(Refusal),
 
     /// Policy engine native config parse failure.
     #[error("policy engine native parse for source `{source_id}`: {message}")]
@@ -406,6 +409,8 @@ pub enum ClaudineError {
         provider: crate::provider::Provider,
         /// Operation description.
         op: String,
+        /// Which kind of change the backend cannot make.
+        kind: UnsupportedPolicyChange,
     },
 
     /// Policy engine mutation apply failed.
@@ -424,7 +429,7 @@ pub enum ClaudineError {
 
     /// Policy engine context is ambiguous.
     #[error("policy engine ambiguous context: {0}")]
-    PolicyAmbiguousContext(String),
+    PolicyAmbiguousContext(Refusal),
 
     // --- System prompt errors ---
     /// Launch context detection failed (git or repo detection error).
@@ -618,12 +623,14 @@ impl Diagnostic for ClaudineError {
                 base["message"] = json!(self.to_string());
             }
             // `config.invalid` declares `field`, `message`.
-            ClaudineError::ConfigValidation(message)
-            | ClaudineError::ConfigValidationWithCause { message, .. }
+            ClaudineError::ConfigValidation(refusal)
+            | ClaudineError::PolicySourceDiscovery(refusal)
+            | ClaudineError::PolicyAmbiguousContext(refusal) => {
+                base["message"] = json!(refusal.text);
+            }
+            ClaudineError::ConfigValidationWithCause { message, .. }
             | ClaudineError::ProtectInvalidPolicy(message)
-            | ClaudineError::ProtectEnforcementMapping(message)
-            | ClaudineError::PolicySourceDiscovery(message)
-            | ClaudineError::PolicyAmbiguousContext(message) => {
+            | ClaudineError::ProtectEnforcementMapping(message) => {
                 base["message"] = json!(message);
             }
             ClaudineError::ConfigInvalid { problems }
@@ -687,7 +694,7 @@ impl Diagnostic for ClaudineError {
             }
             // `usage.unsupported` declares `operation`, `provider`.
             ClaudineError::McpProviderNotSupported { provider, reason } => {
-                base["operation"] = json!(reason);
+                base["operation"] = json!(reason.to_string());
                 base["provider"] = json!(provider.to_string());
             }
             ClaudineError::ConfigCreationNotSupported { provider } => {
@@ -698,7 +705,7 @@ impl Diagnostic for ClaudineError {
                 base["operation"] = json!(query);
                 base["provider"] = json!(provider.to_string());
             }
-            ClaudineError::PolicyUnsupportedMutation { provider, op } => {
+            ClaudineError::PolicyUnsupportedMutation { provider, op, .. } => {
                 base["operation"] = json!(op);
                 base["provider"] = json!(provider.to_string());
             }
@@ -864,7 +871,7 @@ mod source_chain_tests {
     /// projection must agree for the same message.
     #[test]
     fn config_validation_twins_agree() {
-        let plain = ClaudineError::ConfigValidation("bad field".to_owned());
+        let plain = ClaudineError::ConfigValidation(Refusal::of(Check::SessionNotFound).text("bad field"));
         let sourced = ClaudineError::ConfigValidationWithCause {
             message: "bad field".to_owned(),
             source: ConfigCause::Read(std::io::Error::other("x")),
@@ -992,7 +999,7 @@ mod diagnostic_tests {
 
     #[test]
     fn config_validation_classifies_as_config_invalid() {
-        let err = ClaudineError::ConfigValidation("bad field".to_string());
+        let err = ClaudineError::ConfigValidation(Refusal::of(Check::SessionNotFound).text("bad field"));
         assert_eq!(err.code(), "config.invalid");
         assert_eq!(err.detail()["message"], json!("bad field"));
     }
@@ -1001,7 +1008,7 @@ mod diagnostic_tests {
     fn unsupported_operation_classifies_as_usage_unsupported() {
         let err = ClaudineError::McpProviderNotSupported {
             provider: Provider::Goose,
-            reason: "no MCP".to_string(),
+            reason: McpUnsupported::NoMcp,
         };
         assert_eq!(err.code(), "usage.unsupported");
         assert_eq!(err.detail()["operation"], json!("no MCP"));
@@ -1012,10 +1019,10 @@ mod diagnostic_tests {
         // Spot-check across families that each `code()` is a real catalog row.
         for err in [
             ClaudineError::ProviderNotAvailable("x".into()),
-            ClaudineError::ConfigValidation("x".into()),
+            ClaudineError::ConfigValidation(Refusal::of(Check::SessionNotFound).text("x")),
             ClaudineError::McpCatalogNotFound,
             ClaudineError::TemplateError("x".into()),
-            ClaudineError::LinkingError("x".into()),
+            ClaudineError::LinkingError(Refusal::of(Check::LinkSourceWithoutParent).text("x")),
         ] {
             assert!(
                 code_spec(err.code()).is_some(),

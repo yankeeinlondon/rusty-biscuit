@@ -948,10 +948,9 @@ in a prompt produces:
 ```text
 ■ Error: Malformed Expression (expression/malformed)
 ┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
-┃ Check for an unbalanced bracket or quote, a missing operand, or a stray pair of
-┃ double braces inside the expression.
 ┃
-┃ The expression parser reported: ``expected an expression after `+` at position 7``
+┃ The expression ends early, where the parser expected expression. Complete it: an
+┃ operator needs a value after it, and every opening bracket needs its closing one.
 ┃
 ┃ doc.md:3
 ```

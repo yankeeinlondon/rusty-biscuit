@@ -65,7 +65,11 @@ fn render_human_link_title_warnings_keep_both_locations() {
     assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({LEGACY})"))).count(), 1, "{stderr}");
     assert_eq!(stderr.lines().filter(|line| line.starts_with("■ Warning: ") && line.ends_with(&format!("({MALFORMED})"))).count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:5:1\n┃ ▶ [Docs]").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("┃ doc.md:7:6\n┃ ▶ Then [Bad]").count(), 1, "{stderr}");
+    assert_eq!(
+        stderr.matches("┃ doc.md:7:6\n┃   [Docs](https://example.com/a \"class='x'\")\n┃\n┃ ▶ Then [Bad]").count(),
+        1,
+        "{stderr}"
+    );
     assert_eq!(stderr.matches("Run `md clean`").count(), 1, "{stderr}");
 }
 

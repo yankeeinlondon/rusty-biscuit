@@ -575,6 +575,7 @@ pub fn validate_expression_in_scope(
                 diagnostics.push((callback.pattern_span.clone(), ExpressionError::InvalidCallback {
                     span: callback.pattern_span.clone(),
                     message: error.to_string(),
+                    rule: super::CallbackRule::ProtectedName(error),
                 }));
             }
         }

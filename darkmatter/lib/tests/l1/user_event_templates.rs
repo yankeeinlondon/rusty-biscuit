@@ -650,6 +650,110 @@ fn coordinates_are_never_read_or_printed() {
     assert!(message.contains("doc.md") && message.contains("direct here 0") && message.contains("placed"), "{message}");
 }
 
+/// A template for `data/malformed` whose detail declares source coordinates
+/// (its own `line`, those of `data_location`, and, when `blocks` is set, of
+/// each excluded block, mark, and span) beside a CSV column ordinal, a byte
+/// offset, a line count, and a line of text.
+fn positioned(blocks: bool, title: &str, body: &str) -> String {
+    let mut detail = json!({
+        "$constraints": {"closed": true},
+        "reason": "string(required)",
+        "file": "string(required)",
+        "line": "number",
+        "line_count": "number",
+        "native_line": "string",
+        "columns": "{ column: number(required), name: string(required) }[]",
+        "data_location": {
+            "$constraints": {"closed": true},
+            "file": "string(required)", "pointer": "string", "line": "number", "column": "number", "byte_offset": "number",
+        },
+    });
+    let mut example = json!({
+        "reason": "syntax", "file": "rows.csv", "line": 7, "line_count": 12, "native_line": "a,b", "columns": [{"column": 3, "name": "age"}],
+        "data_location": {"file": "rows.csv", "pointer": "/1", "line": 7, "column": 9, "byte_offset": 42},
+    });
+    if blocks {
+        detail["blocks"] = json!("{ line: number(required), authored_column: number, condition: string(required) }[]");
+        example["blocks"] = json!([{"line": 7, "authored_column": 1, "condition": "draft"}]);
+        detail["marks"] = json!("{ line: number(required), note: string }[]");
+        example["marks"] = json!([{"line": 7, "note": "here"}]);
+        detail["spans"] = json!("{ start_line: number, end_line: number, line_number: number }[]");
+        example["spans"] = json!([{"start_line": 7, "end_line": 7, "line_number": 7}]);
+    }
+    let frontmatter = json!({
+        "title": title,
+        "severity": "error",
+        "detail-usage": {"line": "report", "data_location.line": "report", "data_location.column": "report"},
+        "$schema": {"detail": detail},
+        "example": {
+            "code": "data/malformed", "origin": "author", "disposition": "correctable", "at": "2026-11-30T09:34:00Z",
+            "location": {"file": "doc.md", "line": 2}, "detail": example,
+        },
+    });
+    format!("---\n{}---\n{body}", serde_yaml_ng::to_string(&frontmatter).unwrap())
+}
+
+const POSITION_FACTS: &str = "{{ err.detail.reason }} in `{{ err.detail.file }}`, `{{ err.detail.data_location.file }}` at {{ err.detail.data_location.pointer }}, offset {{ err.detail.data_location.byte_offset }}, {{ err.detail.line_count }} lines, first `{{ err.detail.native_line }}`.\n\n::map err.detail.columns\n- column {{ i.column }} (`{{ i.name }}`)\n::end-map\n";
+
+#[test]
+fn detail_source_positions_are_never_read_or_printed() {
+    for (body, subject) in [
+        ("{{ err.detail.line }}", "err.detail.line"),
+        ("{{ err.detail.data_location.line }}", "err.detail.data_location.line"),
+        ("{{ err.detail.data_location.column }}", "err.detail.data_location.column"),
+        ("{{ err.detail['data_location']['line'] }}", "err.detail.data_location.line"),
+        ("{{ err.detail.blocks[0].line }}", "err.detail.blocks[].line"),
+        ("::map err.detail.blocks\n- `{{ i.condition }}` at line {{ i.line }}\n::end-map", "err.detail.blocks[].line"),
+        ("{{ first(map(err.detail.blocks, block => block.line)) }}", "err.detail.blocks[].line"),
+        ("{{ err.detail.blocks[0].authored_column }}", "err.detail.blocks[].authored_column"),
+        ("::map err.detail.marks\n- {{ i.note }} at {{ i.line }}\n::end-map", "err.detail.marks[].line"),
+        ("{{ err.detail.spans[0].start_line }}", "err.detail.spans[].start_line"),
+        ("{{ err.detail.spans[0].end_line }}", "err.detail.spans[].end_line"),
+        ("::map err.detail.spans\n{{ i.line_number }}\n::end-map", "err.detail.spans[].line_number"),
+        ("{{ err.detail.marks }}", "err.detail.marks"),
+        ("{{ first(map(err.detail.blocks, { line } => line)) }}", "err.detail.blocks[].line"),
+        ("{{ err.detail.data_location }}", "err.detail.data_location"),
+        ("{{ 'at ' + err.detail.blocks[0] }}", "err.detail.blocks[]"),
+        ("::map err.detail.blocks\n{{ i }}\n::end-map", "err.detail.blocks[]"),
+        ("{{ err.detail }}", "err.detail"),
+        ("::block when=\"false\"\n{{ err.detail.data_location.line }}\n::end-block", "err.detail.data_location.line"),
+        ("::block when=\"false\"\n::map err.detail.blocks\n{{ i.line }}\n::end-map\n::end-block", "err.detail.blocks[].line"),
+        ("{{ false ? err.detail.line : '' }}", "err.detail.line"),
+        ("::block when=\"is_number(err.detail.data_location.line)\"\nlocated\n::end-block", "err.detail.data_location.line"),
+    ] {
+        let text = positioned(true, "Malformed", &format!("{POSITION_FACTS}\n{body}\n"));
+        let error = PreparedTemplate::parse("data/malformed", &text).unwrap_err();
+        assert_eq!((error.classification.as_str(), reason_of(&error)), ("expression/not-allowed", "coordinate_read"), "{body}: {error}");
+        assert_eq!(error.problem.as_ref().unwrap().subject.as_deref(), Some(subject), "{body}");
+        assert!(error.path == "body" && error.offset > text.rfind(POSITION_FACTS).unwrap() + POSITION_FACTS.len(), "{body}: {error}");
+    }
+    let title = positioned(true, "Malformed at {{ err.detail.data_location.line }}", POSITION_FACTS);
+    let error = PreparedTemplate::parse("data/malformed", &title).unwrap_err();
+    assert_eq!((error.path.as_str(), reason_of(&error)), ("title", "coordinate_read"), "{error}");
+}
+
+/// A CSV column ordinal, a byte offset, and a count of output lines are
+/// quantities, not places to jump to, whatever their field names.
+#[test]
+fn quantities_named_like_coordinates_stay_readable() {
+    let template = PreparedTemplate::parse("data/malformed", &positioned(false, "Malformed", POSITION_FACTS)).unwrap();
+    let message = template.render_value(template.example()).unwrap().message;
+    assert!(message.contains("column 3 (`age`)") && message.contains("offset 42") && message.contains("at /1"), "{message}");
+    assert!(message.contains("12 lines, first `a,b`"), "a line count and a line of text are facts: {message}");
+    assert!(!message.contains('7') && !message.contains('9'), "the declared position's line and column are not printed: {message}");
+    let members = template.completion_members("", 0, "err.detail.data_location");
+    assert!(members.contains(&"byte_offset".to_string()) && !members.iter().any(|name| name == "line" || name == "column"), "{members:?}");
+    assert!(!template.completion_members("", 0, "err.detail").contains(&"line".to_string()));
+    assert!(template.completion_members("", 0, "err.detail.columns[0]").contains(&"column".to_string()));
+
+    let runaway = PreparedTemplate::parse("session/runaway", include_str!("../../../user-events/session/runaway/event.md")).unwrap();
+    let mut facts = runaway.example().clone();
+    facts["code"] = json!("session/runaway/too-much-output");
+    facts["kind"] = json!("too-much-output");
+    facts["detail"] = json!({"reason": facts["detail"]["reason"], "provider": "codex", "lines": 4217, "bytes": 90000});
+    assert!(runaway.render_value(&facts).unwrap().message.contains("4217"), "a line count is printed");
+}
+
 #[test]
 fn cause_detail_reads_need_an_exact_code_guard() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
@@ -671,6 +775,31 @@ fn cause_detail_reads_need_an_exact_code_guard() {
     ] {
         let error = with(body).unwrap_err();
         assert_eq!((error.classification.as_str(), reason_of(&error)), ("expression/unknown", "undeclared_member"), "{body}: {error}");
+    }
+}
+
+/// A proven cause's detail is judged by the cause template's declaration.
+#[test]
+fn a_proven_cause_detail_coordinate_is_never_read() {
+    let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
+    let cause: Value = serde_yaml_ng::from_str(include_str!("../../../user-events/data/invalid-type/event.md").split("---").nth(1).unwrap()).unwrap();
+    let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
+    let mut example = cause["example"].clone();
+    example["detail"]["data_location"] = json!({"file": "rows.yaml", "pointer": "/1", "line": 7});
+    for key in ["location", "related", "trail"] { example.as_object_mut().unwrap().remove(key); }
+    data["example"]["cause"] = example;
+    let with = |body: &str| PreparedTemplate::parse("interpolate/undefined-untyped", &format!("---\n{}---\n{body}", serde_yaml_ng::to_string(&data).unwrap()));
+    let guarded = with("::block when=\"err.cause.code == 'data/invalid-type'\"\nIn `{{ err.cause.detail.data_location.file }}` at {{ err.cause.detail.data_location.pointer }}.\n::end-block").unwrap();
+    let message = guarded.render_value(guarded.example()).unwrap().message;
+    assert!(message.contains("In `rows.yaml` at /1.") && !message.contains('7'), "{message}");
+    for (body, subject) in [
+        ("{{ err.cause.code == 'data/invalid-type' ? err.cause.detail.data_location.line : '' }}", "err.cause.detail.data_location.line"),
+        ("::block when=\"err.cause.code == 'data/invalid-type'\"\n{{ err.cause.detail.data_location.column }}\n::end-block", "err.cause.detail.data_location.column"),
+        ("{{ err.cause.code == 'data/invalid-type' ? err.cause.detail.data_location : '' }}", "err.cause.detail.data_location"),
+    ] {
+        let error = with(body).unwrap_err();
+        assert_eq!((error.classification.as_str(), reason_of(&error)), ("expression/not-allowed", "coordinate_read"), "{body}: {error}");
+        assert_eq!(error.problem.as_ref().unwrap().subject.as_deref(), Some(subject), "{body}");
     }
 }
 

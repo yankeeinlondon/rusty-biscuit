@@ -184,7 +184,10 @@ impl SetterPlan {
             children.iter().find_map(|child| self.covering(&[parent, std::slice::from_ref(*child)].concat()))
         };
         if let Some(setter) = covering {
-            problem.message = format!("{} (from the setter `{}` at `{}`)", problem.message, setter.argument, setter.path);
+            problem.attribute_to(
+                &format!(" (from the setter `{}` at `{}`)", setter.argument, setter.path),
+                crate::markdown::compose::Supplier::setter(&setter.argument).facts().problem_supplier(),
+            );
             problem.line = None;
             problem.column = None;
         }

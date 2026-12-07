@@ -761,7 +761,7 @@ fn assert_setter_refused(args: &[&str]) {
     let output = workspace.command().args(&args).assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("is not accepted here"), "{args:?}: {flat}");
+    assert!(flat.contains("a sequence declaration"), "{args:?}: {flat}");
     assert!(flat.contains("a setter supplies values, not declarations"), "{args:?}: {flat}");
     assert!(!flat.contains("Handle blue"), "{args:?}: no step composed: {flat}");
 }
@@ -1527,14 +1527,14 @@ mod declaration_routes {
     route!(a_markdown_sequences_declarations_compose_its_step, "flow.md", MARKDOWN, composes);
     route!(a_markdown_state_of_the_wrong_shape_is_refused_with_its_file, "flow.md",
         MARKDOWN.replace("$state:\n  rank: number(required)\n", "$state: 42\n"),
-        refuses: ["The sequence declaration `$state` has a shape its key does not accept", "flow.md", "must be a schema mapping"]);
+        refuses: ["The sequence declaration `$state` is", "flow.md", "Write it as a schema mapping, a schema file reference, or a root union."]);
     route!(a_markdown_state_written_as_null_is_refused_not_ignored, "flow.md",
         MARKDOWN.replace("$state:\n  rank: number(required)\n", "$state:\n"),
-        refuses: ["The sequence declaration `$state` has a shape its key does not accept", "flow.md", "must not be null"]);
+        refuses: ["The sequence declaration `$state` is `null`.", "flow.md", "remove the key to declare nothing"]);
     route!(a_yaml_sequences_declarations_compose_its_step, "flow.yaml", YAML, composes);
     route!(a_yaml_template_of_the_wrong_shape_is_refused_with_its_file, "flow.yaml",
         YAML.replace("template:\n  desc: \"{{ name }}-{{ rank }}\"\n", "template: [desc]\n"),
-        refuses: ["The sequence declaration `template` has a shape its key does not accept", "flow.yaml", "must be an object, got array"]);
+        refuses: ["The sequence declaration `template` is array.", "flow.yaml", "Write it as a mapping."]);
     route!(a_yaml_duplicate_declaration_key_is_refused_with_its_file, "flow.yaml",
         YAML.replace("sequence:\n", "$state:\n  rank: string\nsequence:\n"),
         refuses: ["flow.yaml", "duplicate entry with key \"$state\""]);

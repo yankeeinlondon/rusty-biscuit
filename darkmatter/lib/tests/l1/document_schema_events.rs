@@ -187,6 +187,7 @@ macro_rules! definition_case {
 
 definition_case!(schema_grammar, simplified_schema::SchemaError::Grammar {
     property: "count".into(), message: "number(min(".into(), span: 0..11, related: vec![],
+    fault: simplified_schema::GrammarRule::Unclosed.at(simplified_schema::GrammarConstruct::ConstraintList).expects(&[")"]),
 }, "schema/malformed");
 definition_case!(schema_missing_file, simplified_schema::SchemaError::NoMatch {
     reference: "./missing.yaml".into(), bare_name: false, site: None,
@@ -213,7 +214,7 @@ definition_case!(schema_relative_spelling_required, simplified_schema::SchemaErr
 #[test]
 fn schema_definition_aggregates_keep_each_typed_verdict_in_order() {
     let error = simplified_schema::SchemaError::Aggregate { errors: vec![
-        simplified_schema::SchemaError::Grammar { property: "count".into(), message: "number(min(".into(), span: 0..11, related: vec![] },
+        simplified_schema::SchemaError::Grammar { property: "count".into(), message: "number(min(".into(), span: 0..11, related: vec![], fault: simplified_schema::GrammarRule::Unclosed.at(simplified_schema::GrammarConstruct::ConstraintList).expects(&[")"]) },
         simplified_schema::SchemaError::NoMatch { reference: "./missing.yaml".into(), bare_name: false, site: None },
     ] };
     let records = error_diagnostics(&error);
@@ -308,6 +309,7 @@ fn list_schema_cause_and_referenced_declaration_remain_observable() {
             .with_reference(&list, "/$state")
             .with_cause(simplified_schema::SchemaError::Grammar {
                 property: "count".into(), message: "number(min(".into(), span: 0..11, related: vec![],
+    fault: simplified_schema::GrammarRule::Unclosed.at(simplified_schema::GrammarConstruct::ConstraintList).expects(&[")"]),
             }),
         text: Some("kind: list\n$state: ./state.yaml\nlist: [Ada]\n".into()),
     }));

@@ -249,7 +249,7 @@ fn a_failed_pass_ends_the_loop_before_its_gate_and_action() {
             Ok(LoopIterationOutput::failure(
                 "failed",
                 9,
-                CompositionError::LoopInvalid {
+                CompositionError::LoopInvalid { fault: crate::composition::Fault::of(crate::composition::LoopRule::ConditionMissing),
                         source_path: "loop.md".into(),
                         property: "loop".into(),
                         message: "iteration failed".into(),

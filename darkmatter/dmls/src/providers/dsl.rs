@@ -1040,16 +1040,14 @@ fn block_pairing_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
 /// Structurally malformed `::disclosure` triples.
 fn disclosure_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
     use darkmatter::markdown::MarkdownError;
-    if let Err(MarkdownError::MalformedDisclosure { reason, range }) = directives::disclosures(ctx.text)
+    if let Err(MarkdownError::MalformedDisclosure { reason, range, failure }) = directives::disclosures(ctx.text)
         && let Some(lsp_range) = ctx.source_map.byte_range_to_lsp(range)
     {
         let found = diagnostic(lsp_range, DiagnosticSeverity::ERROR, code::DIRECTIVE_MALFORMED_DISCLOSURE, source::COMPOSE,
             format!("malformed disclosure: {reason}"));
-        // The disclosure scanner's sentence is the only account of which
-        // rule the region broke, so it is quoted as the parser's words.
-        out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/malformed", serde_json::json!({
-            "reason": "malformed_disclosure", "directive": "disclosure", "parser_message": reason,
-        })));
+        out.push(crate::diagnostics::document_events::attach(ctx, found, "directive/malformed", failure.with_facts(serde_json::json!({
+            "reason": "malformed_disclosure", "directive": "disclosure",
+        }))));
     }
 }
 
@@ -1261,9 +1259,10 @@ fn expression_diagnostics(
                         error.diagnostic_code().unwrap_or(code::EXPRESSION_MALFORMED), source::COMPOSE,
                         format!("malformed expression: {}", error.message),
                     );
-                    out.push(crate::diagnostics::document_events::attach(ctx, found, "expression/malformed", serde_json::json!({
-                        "reason": "parse", "parser_message": error.message, "expression": interpolation.text,
-                    })));
+                    out.push(crate::diagnostics::document_events::attach(ctx, found, "expression/malformed",
+                        darkmatter::markdown::compose::directive_failure::with_syntax_facts(&error.failure, serde_json::json!({
+                            "reason": "parse", "expression": interpolation.text,
+                        }))));
                 }
             }
             Ok(expr) => {
@@ -1478,8 +1477,11 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             && let Some(range) = ctx.source_map.byte_range_to_lsp(error.span)
         {
             let found = diagnostic(range, DiagnosticSeverity::ERROR, code::SHELL_INVALID_SUFFIX, source::COMPOSE, error.message.clone());
-            out.push(crate::diagnostics::document_events::attach(ctx, found, "shell/malformed",
-                serde_json::json!({"reason": "invalid_suffix", "parser_message": error.message})));
+            let mut detail = serde_json::json!({"reason": "invalid_suffix", "suffix_failure": error.rule.token()});
+            for (name, fact) in [("suffix", error.suffix), ("other_suffix", error.other)] {
+                if let Some(fact) = fact { detail[name] = fact.into(); }
+            }
+            out.push(crate::diagnostics::document_events::attach(ctx, found, "shell/malformed", detail));
         }
         let command = &ctx.text[shift_span(&parsed.inner_span, value_span.start)];
         if let Some(parsed_command) = shell::parse_command(command)

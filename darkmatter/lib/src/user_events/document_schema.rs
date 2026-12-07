@@ -28,6 +28,11 @@ pub struct ValidationProblemSite {
     pub supply: Option<SupplySite>,
     /// Who supplied it, independently of the operation.
     pub origin: Option<super::EventOrigin>,
+    /// The `key=value` setter as written, when one supplied the value.
+    pub setter: Option<String>,
+    /// The names the supplier proves beyond [`Self::supply`]: the action,
+    /// `with` key, or lifecycle event.
+    pub names: Option<Box<crate::markdown::compose::SupplyFacts>>,
 }
 
 impl ValidationProblemSite {
@@ -35,7 +40,28 @@ impl ValidationProblemSite {
         let written = supplier.and_then(Supplier::at).map(|(file, span)| {
             DiagnosticSource::at(Some(file.to_path_buf()), span.line(), span.column())
         });
-        Self { source: written.or(source), supply: supplier.map(Supplier::site), origin: supplier.map(Supplier::origin) }
+        Self {
+            source: written.or(source), supply: supplier.map(Supplier::site), origin: supplier.map(Supplier::origin),
+            setter: supplier.and_then(Supplier::setter_argument).map(str::to_string),
+            names: supplier.map(|supplier| Box::new(supplier.facts())),
+        }
+    }
+
+    /// The operands a `parameters/*` event sends beside `via`: this site's,
+    /// else the ones composition attributed `problem` with.
+    fn write_operands(&self, problem: &ValidationProblem, detail: &mut Value) {
+        let detail = detail.as_object_mut().expect("validation facts are an object");
+        if let Some(names) = &self.names { names.write_operands(detail); }
+        if let Some(setter) = &self.setter { detail.insert("setter_argument".into(), setter.clone().into()); }
+        if self.supply.is_some() { return; }
+        let Some(supplier) = &problem.supplier else { return };
+        let operands = [
+            ("supplier_action", &supplier.action), ("supplier_key", &supplier.key),
+            ("supplier_event", &supplier.event), ("setter_argument", &supplier.setter_argument),
+        ];
+        for (field, value) in operands {
+            if let Some(value) = value { detail.insert(field.to_string(), value.clone().into()); }
+        }
     }
 }
 
@@ -63,6 +89,7 @@ pub fn validation_problems<'a>(
     record.source.clone_from(&site.source);
     record.schema_default = first.default.as_ref().map(Into::into);
     let (code, mut detail) = validation_detail(first, site.supply);
+    site.write_operands(first, &mut detail);
     detail.as_object_mut().expect("typed validation object").extend(aggregate);
     super::document::attach_with_origin(record, code, detail, certain, site.origin);
 }
@@ -137,7 +164,8 @@ pub fn validation_problem_with_supplier(
     certain: bool,
 ) {
     let site = ValidationProblemSite::from_supplier(record.source.clone(), supplier);
-    let (code, detail) = validation_detail(problem, site.supply);
+    let (code, mut detail) = validation_detail(problem, site.supply);
+    site.write_operands(problem, &mut detail);
     if let Some(description) = &problem.description
         && !description.trim().is_empty() && !record.display.descriptions.contains(description)
     {
@@ -188,6 +216,7 @@ fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) ->
     let mut detail = json!({ "reason": reason, "property": property_pointer(problem) });
     if default_failure { detail["via"] = "schema-default".into(); }
     else if let Some(supplier) = supply { detail["via"] = supplier.as_str().into(); }
+    else if let Some(supplier) = &problem.supplier { detail["via"] = supplier.operation.into(); }
     else if problem.default.is_some() { detail["via"] = "schema-default".into(); }
     else if problem.caller_file.is_some() { detail["via"] = "caller".into(); }
     else if problem.line.is_some() || problem.code == ValidationProblemCode::MissingRequired { detail["via"] = "frontmatter".into(); }
@@ -208,13 +237,14 @@ fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) ->
         // The schema author's `removed(…)` text: the replacement they named.
         ValidationProblemCode::RemovedKey => if let Some(replacement) = &problem.hint { detail["replacement"] = replacement.clone().into(); },
         // The `jsonschema` validator's own wording where no typed operand
-        // states the rule, never a message a schema default's attribution
-        // has extended.
+        // states the rule: never a message a schema default's attribution
+        // has extended, and never the clause naming a supplier, which `via`,
+        // `origin`, `property`, and `setter_argument` state.
         ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation
             if problem.default.is_none() && !problem.message.is_empty()
                 && !matches!(problem.evidence, Some(ValidationEvidence::MinimumItems(_) | ValidationEvidence::MinimumNumber(_)
                     | ValidationEvidence::Pattern(_) | ValidationEvidence::UnionMissingRequired(_))) => {
-            detail["validator_message"] = problem.message.clone().into();
+            detail["validator_message"] = problem.validator_words().into();
         }
         _ => {}
     }
@@ -563,6 +593,40 @@ pub fn schema_facts(error: &SchemaError) -> Value {
     detail
 }
 
+/// A SimplifiedSchema grammar verdict as the facts the templates read:
+/// `grammar` is the rule token, `construct` and `inner` name the part of the
+/// language, and each operand the rule uses is its own field. An operand the
+/// rule does not use is not sent.
+pub fn grammar_facts(fault: &simplified_schema::GrammarFault) -> Vec<(&'static str, Value)> {
+    let mut facts: Vec<(&'static str, Value)> = vec![("grammar", fault.rule.token().into())];
+    let mut put = |name: &'static str, value: Option<Value>| if let Some(value) = value { facts.push((name, value)); };
+    put("construct", fault.construct.map(|construct| construct.token().into()));
+    put("inner", fault.inner.map(|inner| inner.token().into()));
+    put("type_name", fault.type_name.clone().map(Value::from));
+    put("option", fault.option.clone().map(Value::from));
+    put("other", fault.other.clone().map(Value::from));
+    put("name", fault.name.clone().map(Value::from));
+    put("expected", (!fault.expected.is_empty()).then(|| fault.expected.clone().into()));
+    put("found", fault.found.clone().map(Value::from));
+    put("count", fault.count.map(Value::from));
+    put("limit", fault.limit.map(Value::from));
+    put("actual_type", fault.actual_type.clone().map(Value::from));
+    put("position", fault.position.map(Value::from));
+    facts
+}
+
+/// A callable-catalog verdict as the facts the templates read: `catalog` is
+/// the rule token, `callable` the `types` entry (or category) it is about,
+/// `callable_other` the second name the rule involves, and the type
+/// grammar's facts when a type string is what failed.
+pub fn catalog_facts(fault: &simplified_schema::CatalogFault) -> Vec<(&'static str, Value)> {
+    let mut facts: Vec<(&'static str, Value)> = vec![("catalog", fault.rule.token().into())];
+    if let Some(name) = &fault.name { facts.push(("callable", name.clone().into())); }
+    if let Some(other) = &fault.other { facts.push(("callable_other", other.clone().into())); }
+    if let Some(grammar) = &fault.grammar { facts.extend(grammar_facts(grammar)); }
+    facts
+}
+
 fn schema_detail(error: &SchemaError, detail: &mut Value) {
     use SchemaError::*;
     use simplified_schema::{KindSelectionCause, SlotResultKind};
@@ -577,10 +641,10 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
         Baseline { source: Some(source), .. } if matches!(source.as_ref(), UnresolvedSlots(_)) => reason("baseline_slots"),
         CompositionReference { source, .. } | ComposedMember { source, .. } | EmbeddedTriggerLoad { source, .. }
         | SchemaDocument { source: Some(source), .. } | Baseline { source: Some(source), .. } => schema_detail(source, detail),
-        Grammar { property, message, .. } => {
+        Grammar { property, fault, .. } => {
             reason("grammar");
             detail["property"] = property.clone().into();
-            detail["parser_message"] = message.clone().into();
+            for (name, value) in grammar_facts(fault) { detail[name] = value; }
         }
         Convert { property, cause, .. } => {
             reason("convert");
@@ -645,17 +709,23 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             detail["file"] = path(file);
             detail["value"] = declared.clone().into();
         }
-        InvalidJsonSchema { path: file, message } => {
+        InvalidJsonSchema { path: file, pointer, .. } => {
             reason("invalid_json_schema");
             detail["file"] = path(file);
-            detail["validator_message"] = message.clone().into();
+            // The pointer is a fact; only the validator's words are quoted.
+            if !pointer.is_empty() { detail["schema_path"] = pointer.clone().into(); }
+            detail["validator_message"] = error.json_schema_validator_words().unwrap_or_default().into();
         }
         SchemaDocument { path: file, source: None, parser_message, .. } => {
             reason("schema_document");
             detail["file"] = path(file);
             if let Some(quoted) = parser_message { detail["parser_message"] = quoted.clone().into(); }
         }
-        CallableCatalog { path: file, .. } => { reason("callable_catalog"); detail["file"] = path(file); }
+        CallableCatalog { path: file, fault, .. } => {
+            reason("callable_catalog");
+            detail["file"] = path(file);
+            for (name, value) in catalog_facts(fault) { detail[name] = value; }
+        }
         RemoteUnsupported { reference, .. } => { reason("remote_unsupported"); detail["reference"] = reference.clone().into(); }
         BundleBoundary { reference, .. } => { reason("bundle_boundary"); detail["reference"] = reference.clone().into(); }
         Baseline { source: None, .. } => reason("baseline"),
@@ -698,9 +768,43 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             detail["chain"] = chain.clone().into();
         }
         InvalidExample { reference, .. } => { reason("invalid_example"); detail["reference"] = reference.clone().into(); }
-        TriggerMatch { .. } => {
+        TriggerMatch { rule, .. } => {
+            use simplified_schema::{PathPatternFailure, TriggerMatchRule as Rule};
             reason("trigger_match");
             if let Some(field) = error.trigger_match_field() { detail["field"] = field.into(); }
+            detail["rule"] = rule.token().into();
+            match rule {
+                Rule::UnknownKeys { keys, allowed } => {
+                    detail["keys"] = keys.clone().into();
+                    detail["allowed"] = allowed.to_vec().into();
+                }
+                Rule::MissingKey { key } => detail["missing_key"] = (*key).into(),
+                Rule::WrongShape { expected, actual } => {
+                    detail["expected_type"] = (*expected).into();
+                    detail["actual_type"] = (*actual).into();
+                }
+                Rule::InvalidName { value } => detail["value"] = value.clone().into(),
+                Rule::CountOutOfRange { count, children } => {
+                    detail["count"] = (*count).into();
+                    detail["children"] = (*children).into();
+                }
+                Rule::PathPattern { value, failure } => {
+                    if let Some(value) = value { detail["value"] = value.clone().into(); }
+                    detail["failure"] = failure.token().into();
+                    if let PathPatternFailure::Glob { glob_error } = failure { detail["glob_error"] = glob_error.clone().into(); }
+                }
+                Rule::TypeExpression { fault: Some(fault) } => {
+                    for (name, value) in grammar_facts(fault) { detail[name] = value; }
+                }
+                Rule::TypeExpression { fault: None } => {}
+                Rule::DuplicateName { value, others } => {
+                    detail["value"] = value.clone().into();
+                    detail["others"] = others.clone().into();
+                }
+                // The token is the whole fact; `_` covers rules a later
+                // version adds, which arrive with their token alone.
+                _ => {}
+            }
         }
         KindSelection { kind, cause } => {
             reason(match cause {

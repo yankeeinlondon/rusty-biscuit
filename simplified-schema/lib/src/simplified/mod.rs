@@ -13,6 +13,7 @@ pub mod alphanumeric;
 pub mod convert;
 pub mod cursor;
 pub mod definitions;
+pub mod fault;
 pub mod grammar;
 pub mod lint;
 pub mod narrowing;
@@ -25,6 +26,8 @@ pub mod subtype;
 pub mod types;
 pub mod yaml_scalar;
 
+pub use fault::{GrammarConstruct, GrammarFault, GrammarRule};
+use fault::{GrammarConstruct as C, GrammarRule as R};
 pub use alphanumeric::{AlphanumericOption, AlphanumericOptions, AsciiCharSet};
 pub use subtype::{
     is_definition_subtype, is_definition_subtype_with_definitions, is_string_like, is_subtype, is_subtype_with_definitions,
@@ -255,6 +258,7 @@ fn parse_yaml_schema_located_as(
                     }
                     other => {
                         return Err(DefinitionFailure::at(&arm_path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::RootUnion).expects(&["mapping", "string"]).actual(fault::yaml_kind(other)),
                             property: label,
                             message: format!(
                                 "root union arms must be a mapping or a file-reference string, got {}",
@@ -269,6 +273,7 @@ fn parse_yaml_schema_located_as(
             }
             if arms.is_empty() {
                 return Err(DefinitionFailure::at(&root)(SchemaError::Grammar {
+            fault: R::Missing.at(C::RootUnion).expects(&["arm"]),
                     property: "<root>".into(),
                     message: "root union must have at least one arm".into(),
                     span: 0..0,
@@ -278,6 +283,7 @@ fn parse_yaml_schema_located_as(
             Ok(SchemaRoot::Union(arms))
         }
         other => Err(DefinitionFailure::at(&root)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::Root).expects(&["mapping", "sequence"]).actual(fault::yaml_kind(other)),
             property: "<root>".into(),
             message: format!(
                 "$schema must be a mapping or a sequence, got {}",
@@ -308,6 +314,7 @@ fn refuse_root_slot(
         return Ok(());
     }
     Err(DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: position.fault(),
         property: label.to_string(),
         message: position.refusal().expect("a root position refuses a template type"),
         span: (text.len() - text.trim_start().len())..end,
@@ -333,6 +340,7 @@ fn refuse_key_slot(key: &str, context: &str, path: &SchemaSourcePath) -> Result<
         return Ok(());
     }
     Err(DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: position.fault(),
         property: context.to_string(),
         message: position.refusal().expect("a key refuses a template type"),
         span: 0..0,
@@ -420,6 +428,7 @@ fn parse_schema_shape(
 ) -> Result<(SchemaShape, Option<String>), DefinitionFailure> {
     let map = value.as_mapping().ok_or_else(|| {
         DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::PropertyMap).expects(&["mapping"]).actual(fault::yaml_kind(value)),
             property: context.to_string(),
             message: "expected a mapping of property names to type expressions".into(),
             span: 0..0,
@@ -438,6 +447,7 @@ fn parse_schema_shape(
     for (key, val) in map {
         let key_str = key.as_str().ok_or_else(|| {
             DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::PropertyName).expects(&["string"]).actual(fault::yaml_kind(key)),
                 property: context.to_string(),
                 message: NON_STRING_PROPERTY_NAME.into(),
                 span: 0..0,
@@ -462,6 +472,7 @@ fn parse_schema_shape(
             };
             if let Some(construct) = construct {
                 return Err(DefinitionFailure::at(&path.property(key_str))(SchemaError::Grammar {
+            fault: R::NotAllowed.at(C::TypesTable).inner(if key_str == "$constraints" { C::ConstraintsBlock } else { C::PatternKey }).name(key_str),
                     property: key_str.to_string(),
                     message: format!(
                         "a `types` table holds named declarations; {construct} belongs inside a declaration's object"
@@ -508,6 +519,7 @@ fn parse_schema_shape(
             // A malformed key is attributed to the object holding it.
             let pattern = types::PatternKey::parse(key_str).map_err(|message| {
                 DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::InvalidValue.at(C::PatternKey).found(key_str),
                     property: context.to_string(),
                     message,
                     span: 0..0,
@@ -551,6 +563,7 @@ fn parse_description(value: &YamlValue, path: &SchemaSourcePath) -> Result<Strin
     match value.as_str().map(str::trim) {
         Some(text) if !text.is_empty() => Ok(text.to_string()),
         _ => Err(DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::ObjectDescription).expects(&["text"]).actual(if value.is_string() { "empty_text" } else { fault::yaml_kind(value) }),
             property: DESCRIPTION_KEY.into(),
             message: format!(
                 "`{DESCRIPTION_KEY}` must be nonempty text describing the object, got {}",
@@ -588,8 +601,9 @@ fn removed_declaration(
     let Some(replacement) = value.as_str().and_then(removed_replacement) else {
         return Ok(None);
     };
-    let refuse = |message: String| {
+    let refuse = |fault: Box<GrammarFault>, message: String| {
         Err(DefinitionFailure::at(&path.property(key))(SchemaError::Grammar {
+            fault,
             property: key.to_string(),
             message,
             span: 0..0,
@@ -597,18 +611,18 @@ fn removed_declaration(
         }))
     };
     if mode == MappingMode::Table {
-        return refuse(format!(
+        return refuse(R::NotAllowed.at(C::TypesTable).inner(C::RemovedDeclaration).name(key), format!(
             "`{REMOVED_KEYWORD}(…)` declares a removed object property; a `types` table entry is a type, so declare it inside an object"
         ));
     }
     if types::PatternKey::is_pattern_key(key) || key.starts_with('$') {
-        return refuse(format!(
+        return refuse(R::NotAllowed.at(C::RemovedDeclaration).inner(C::PropertyName).name(key), format!(
             "`{REMOVED_KEYWORD}(…)` applies only to a named property, not to `{key}`"
         ));
     }
     let replacement = replacement.trim();
     if replacement.is_empty() {
-        return refuse(format!(
+        return refuse(R::MissingArguments.option(REMOVED_KEYWORD), format!(
             "`{REMOVED_KEYWORD}()` needs replacement advice, such as `{REMOVED_KEYWORD}(use `other_key`)`"
         ));
     }
@@ -629,8 +643,9 @@ pub(crate) fn removed_replacement(text: &str) -> Option<&str> {
 /// names never advised on. A `null`, a non-list, or a non-string or empty
 /// item is refused at its own path.
 fn parse_advise_unknown_keys(value: &YamlValue, path: &SchemaSourcePath) -> Result<Vec<String>, DefinitionFailure> {
-    let refuse_at = |at: &SchemaSourcePath, message: String| {
+    let refuse_at = |at: &SchemaSourcePath, fault: Box<GrammarFault>, message: String| {
         DefinitionFailure::at(at)(SchemaError::Grammar {
+            fault,
             property: ADVISE_UNKNOWN_KEYS.into(),
             message,
             span: 0..0,
@@ -640,6 +655,7 @@ fn parse_advise_unknown_keys(value: &YamlValue, path: &SchemaSourcePath) -> Resu
     let YamlValue::Sequence(items) = value else {
         return Err(refuse_at(
             path,
+            R::WrongShape.at(C::AdviseUnknownKeys).expects(&["sequence"]).actual(fault::yaml_kind(value)),
             format!(
                 "`{ADVISE_UNKNOWN_KEYS}` must be a list of the key names never advised on (`[]` for none), got {}",
                 describe_yaml(value)
@@ -653,6 +669,7 @@ fn parse_advise_unknown_keys(value: &YamlValue, path: &SchemaSourcePath) -> Resu
             _ => {
                 return Err(refuse_at(
                     &path.union_arm(index),
+                    R::WrongShape.at(C::AdviseUnknownKeys).inner(C::Name).expects(&["string"]).actual(if item.is_string() { "empty_text" } else { fault::yaml_kind(item) }),
                     format!(
                         "`{ADVISE_UNKNOWN_KEYS}` item [{index}] must be a nonempty key name, got {}",
                         describe_yaml(item)
@@ -674,6 +691,7 @@ fn parse_key_advice_scope(
 
     let invalid = |at: &SchemaSourcePath, message: &str| {
         DefinitionFailure::at(at)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::KeyAdviceScope),
             property: KEY_ADVICE_SCOPE.into(),
             message: message.into(),
             span: 0..0,
@@ -745,8 +763,9 @@ const EXTENDS: &str = "$extends";
 /// operand string, or a nonempty sequence of them. A rejected carrier is
 /// attributed to `path`, a rejected item to its index under it.
 fn parse_extends(value: &YamlValue, path: &SchemaSourcePath) -> Result<types::Extends, DefinitionFailure> {
-    let carrier = |message: String| {
+    let carrier = |fault: Box<GrammarFault>, message: String| {
         DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault,
             property: EXTENDS.into(),
             message,
             span: 0..0,
@@ -758,7 +777,7 @@ fn parse_extends(value: &YamlValue, path: &SchemaSourcePath) -> Result<types::Ex
             .map(types::Extends::Scalar)
             .map_err(DefinitionFailure::at(path)),
         YamlValue::Sequence(items) if items.is_empty() => {
-            Err(carrier("`$extends` needs at least one named object type; remove it or list a type".into()))
+            Err(carrier(R::Missing.at(C::Extends).expects(&["type_name"]), "`$extends` needs at least one named object type; remove it or list a type".into()))
         }
         YamlValue::Sequence(items) => items
             .iter()
@@ -770,6 +789,7 @@ fn parse_extends(value: &YamlValue, path: &SchemaSourcePath) -> Result<types::Ex
                         grammar::parse_extends_operand(EXTENDS, text).map_err(DefinitionFailure::at(&item_path))
                     }
                     other => Err(DefinitionFailure::at(&item_path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::Extends).expects(&["string"]).actual(fault::yaml_kind(other)),
                         property: EXTENDS.into(),
                         message: format!(
                             "`$extends` item [{index}] must be a named object type string, got {}",
@@ -782,7 +802,7 @@ fn parse_extends(value: &YamlValue, path: &SchemaSourcePath) -> Result<types::Ex
             })
             .collect::<Result<Vec<_>, _>>()
             .map(types::Extends::Sequence),
-        other => Err(carrier(format!(
+        other => Err(carrier(R::WrongShape.at(C::Extends).expects(&["string", "sequence"]).actual(fault::yaml_kind(other)), format!(
             "`$extends` must be a named object type or a nonempty list of them, got {}",
             describe_yaml(other)
         ))),
@@ -803,6 +823,7 @@ fn parse_dollar_constraints(
 ) -> Result<Vec<Constraint>, DefinitionFailure> {
     let map = value.as_mapping().ok_or_else(|| {
         DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::ConstraintsBlock).expects(&["mapping"]).actual(fault::yaml_kind(value)),
             property: context.to_string(),
             message: "`$constraints` must be a mapping of constraint keywords to values".into(),
             span: 0..0,
@@ -813,6 +834,7 @@ fn parse_dollar_constraints(
     for (k, v) in map {
         let key = k.as_str().ok_or_else(|| {
             DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::ConstraintsBlock).inner(C::PropertyName).expects(&["string"]),
                 property: context.to_string(),
                 message: "`$constraints` keys must be strings".into(),
                 span: 0..0,
@@ -860,6 +882,7 @@ fn parse_dollar_constraint(context: &str, key: &str, v: &YamlValue) -> Result<Co
         }
         "non-null" => {
             return Err(SchemaError::Grammar {
+            fault: R::Removed.option("non-null").expects(&["not-empty", "required"]),
                 property: context.to_string(),
                 message: grammar::NON_NULL_REMOVED.to_string(),
                 span: 0..0,
@@ -872,6 +895,7 @@ fn parse_dollar_constraint(context: &str, key: &str, v: &YamlValue) -> Result<Co
         }
         other => {
             return Err(SchemaError::Grammar {
+            fault: R::UnknownOption.option(other).at(C::ConstraintsBlock),
                 property: context.to_string(),
                 message: format!("unknown `$constraints` key `{other}`"),
                 span: 0..0,
@@ -887,6 +911,7 @@ fn constraints_usize(context: &str, key: &str, value: &YamlValue) -> Result<usiz
         .as_u64()
         .and_then(|n| usize::try_from(n).ok())
         .ok_or_else(|| SchemaError::Grammar {
+            fault: R::InvalidArgument.option(key).at(C::ConstraintsBlock).expects(&["non_negative_integer"]),
             property: context.to_string(),
             message: format!("`$constraints.{key}` requires a non-negative integer"),
             span: 0..0,
@@ -895,7 +920,8 @@ fn constraints_usize(context: &str, key: &str, value: &YamlValue) -> Result<usiz
 }
 
 fn constraints_keys(context: &str, key: &str, value: &YamlValue) -> Result<Vec<String>, SchemaError> {
-    let grammar = |message: String| SchemaError::Grammar {
+    let grammar = |fault: Box<GrammarFault>, message: String| SchemaError::Grammar {
+            fault,
         property: context.to_string(),
         message,
         span: 0..0,
@@ -903,15 +929,15 @@ fn constraints_keys(context: &str, key: &str, value: &YamlValue) -> Result<Vec<S
     };
     let keys = value
         .as_sequence()
-        .ok_or_else(|| grammar(format!("`$constraints.{key}` requires a list of key names")))?
+        .ok_or_else(|| grammar(R::InvalidArgument.option(key).at(C::ConstraintsBlock).expects(&["sequence"]), format!("`$constraints.{key}` requires a list of key names")))?
         .iter()
         .map(|item| {
             item.as_str()
                 .map(str::to_string)
-                .ok_or_else(|| grammar(format!("`$constraints.{key}` lists key names, which are strings")))
+                .ok_or_else(|| grammar(R::InvalidArgument.option(key).at(C::ConstraintsBlock).expects(&["key_name"]), format!("`$constraints.{key}` lists key names, which are strings")))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    types::check_uncounted_keys(&keys).map_err(grammar)?;
+    types::check_uncounted_keys(&keys).map_err(|(fault, message)| grammar(fault.at(C::ConstraintsBlock), message))?;
     Ok(keys)
 }
 
@@ -920,6 +946,7 @@ fn constraints_flag(context: &str, key: &str, value: &YamlValue) -> Result<(), S
         Ok(())
     } else {
         Err(SchemaError::Grammar {
+            fault: R::InvalidArgument.option(key).at(C::ConstraintsBlock).expects(&["true"]),
             property: context.to_string(),
             message: format!("`$constraints.{key}` is a flag constraint and must be `true`"),
             span: 0..0,
@@ -971,6 +998,7 @@ fn parse_property_definition_at_depth(
                         PropertyDef::Single(atom) => arms.push(atom),
                         PropertyDef::Union(_) => {
                             return Err(DefinitionFailure::at(&arm_path)(SchemaError::Grammar {
+            fault: R::UnionNotAllowed.at(C::PropertyUnion),
                                 property: name.to_string(),
                                 message: format!(
                                     "property-level union arm[{idx}] is itself a `|` union; list each option separately"
@@ -995,6 +1023,7 @@ fn parse_property_definition_at_depth(
                     }
                     other => {
                         return Err(DefinitionFailure::at(&arm_path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::PropertyUnion).expects(&["string", "mapping", "null"]).actual(fault::yaml_kind(other)),
                             property: name.to_string(),
                             message: format!(
                                 "property-level union arm[{idx}] must be a string type expression, a nested mapping object, or null, got {}",
@@ -1010,6 +1039,7 @@ fn parse_property_definition_at_depth(
             // YAML index of the arm that introduced a cross-arm violation.
             if arms.is_empty() {
                 return Err(DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::Missing.at(C::PropertyUnion).expects(&["arm"]),
                     property: name.to_string(),
                     message: "property-level union must have at least one arm".into(),
                     span: 0..0,
@@ -1022,6 +1052,7 @@ fn parse_property_definition_at_depth(
             Ok(PropertyDef::Union(arms))
         }
         other => Err(DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::WrongShape.at(C::PropertyValue).expects(&["string", "mapping", "null", "sequence"]).actual(fault::yaml_kind(other)),
             property: name.to_string(),
             message: format!(
                 "property value must be a string type expression, a nested mapping object, null, or a sequence of expressions, got {}",
@@ -1047,9 +1078,10 @@ fn list_union_failure(
         Some(YamlValue::String(text)) => Some(0..text.len()),
         _ => None,
     };
-    let (arm, message, span, related) = match problem {
+    let (arm, fault, message, span, related) = match problem {
         grammar::UnionInvariant::SecondSuggestion(duplicate) => (
             duplicate.arm,
+            R::Duplicate.at(C::Suggest),
             "a property definition may contain at most one `suggest` constraint".to_string(),
             duplicate.span,
             vec![GrammarRelated {
@@ -1060,6 +1092,7 @@ fn list_union_failure(
         ),
         grammar::UnionInvariant::DuplicateOverload { first, arm, message } => (
             arm,
+            R::Duplicate.at(C::Overload),
             message,
             whole(arm).unwrap_or(0..0),
             whole(first)
@@ -1076,10 +1109,10 @@ fn list_union_failure(
                 })
                 .into_iter()
                 .collect();
-            (problem.located, problem.message, problem.span, related)
+            (problem.located, problem.fault, problem.message, problem.span, related)
         }
     };
-    DefinitionFailure::at(&path.union_arm(arm))(SchemaError::Grammar { property: name.to_string(), message, span, related })
+    DefinitionFailure::at(&path.union_arm(arm))(SchemaError::Grammar { property: name.to_string(), message, span, related, fault })
 }
 
 /// Parses a mapping at a property or union-arm position, whose structural
@@ -1095,6 +1128,7 @@ fn parse_mapping_atom(
 ) -> Result<PropertyAtom, DefinitionFailure> {
     if nested_object_depth >= grammar::MAX_INLINE_OBJECT_DEPTH {
         return Err(DefinitionFailure::at(path)(SchemaError::Grammar {
+            fault: R::NestingLimit.at(C::SchemaObject).limit(grammar::MAX_INLINE_OBJECT_DEPTH),
             property: context.to_string(),
             message: format!(
                 "schema objects may not nest more than {} levels deep",

@@ -15,8 +15,11 @@ real entries:
 ┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:5:8
+┃   $schema:
+┃     count: number
 ┃ ▶ count: abc
 ┃          ^
+┃   ---
 ┃
 ┃ dropped optional schema property `count` (from frontmatter, at pre-
 ┃ validation): "abc" is not of type "number"
@@ -37,8 +40,11 @@ doc.md
   ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:5:8
+  ┃   $schema:
+  ┃     count: number
   ┃ ▶ count: abc
   ┃          ^
+  ┃   ---
   ┃
   ┃ dropped optional schema property `count` (from frontmatter, at pre-
   ┃ validation): "abc" is not of type "number"

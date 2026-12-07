@@ -1,9 +1,10 @@
 ■ Error: Malformed Expression (expression/malformed)
 ┃ The expression `upper(name` is not valid expression syntax, so it cannot be
-┃ evaluated. Check for an unbalanced bracket or quote, a missing operand, or a
-┃ stray pair of double braces inside the expression.
+┃ evaluated.
 ┃
-┃ The expression parser reported: `Expected ')', found '<EOF>' at position 10`
+┃ The expression ends early, where the parser expected ')'. Complete it: an
+┃ operator needs a value after it, and every opening bracket needs its closing
+┃ one.
 ┃
 ┃ doc.md:5:7
 ┃ ▶ Hello {{ upper(name }}.

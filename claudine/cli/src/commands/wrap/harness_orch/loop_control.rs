@@ -1022,7 +1022,7 @@ fn run_initialize_stages(
             return Err(target_bootstrap_failed(
                 prompt,
                 control.coordinator,
-                "canonical preparation returned no lifecycle surface for the bootstrap read",
+                claudine::composition::ProxyBootstrapStage::BootstrapRead,
             ));
         }
     };
@@ -1237,7 +1237,7 @@ fn bootstrap_adopted_document_phase(
             return Err(target_bootstrap_failed(
                 prompt,
                 control.coordinator,
-                "canonical preparation returned no lifecycle surface for the stabilized reread",
+                claudine::composition::ProxyBootstrapStage::StabilizedReread,
             ));
         }
     };
@@ -1989,6 +1989,8 @@ fn prepare_harness_plan_phase(
         .in_scope(|| {
             claudine::harness::audit_shell_commands(&auditable, harness_context.shell_options())
         });
+        // One shared copy of the prompt for every site the audit captures.
+        let retained = std::cell::LazyCell::new(|| std::sync::Arc::<str>::from(source_text.as_str()));
         for outcome in &mut audit_report.outcomes {
             let Some(failure) = outcome.failure.as_mut().and_then(std::sync::Arc::get_mut) else { continue };
             let CompositionError::Captured { records, .. } = failure else { continue };
@@ -1997,8 +1999,8 @@ fn prepare_harness_plan_phase(
                 let mut source = darkmatter::findings::DiagnosticSource::file_only(Some(prompt_state.source_path.clone()));
                 source.line = Some(line);
                 record.source = Some(source);
-                record.display.excerpt = source_text.lines().nth(line.saturating_sub(1)).map(|text|
-                    darkmatter::findings::DiagnosticExcerpt::of_line(Some(prompt_state.source_path.clone()), text, line, None, None));
+                record.display.excerpt =
+                    darkmatter::findings::DiagnosticExcerpt::anchored_line(Some(prompt_state.source_path.clone()), &retained, line, None, None);
                 darkmatter::user_events::document::refresh(record);
             }
         }

@@ -182,7 +182,7 @@ fn emit_blocked_finalize_pre_launch_runs_blocked_then_finalize_with_err() {
         "finalize": [
             {
                 "when": "err",
-                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.detail.reason + ':' + err.detail.description }}"]}]
+                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.detail.reason + ':' + err.detail.action }}"]}]
             }
         ]
     }));
@@ -220,10 +220,10 @@ fn emit_blocked_finalize_pre_launch_runs_blocked_then_finalize_with_err() {
         vec![
             "blocked-kind=lifecycle",
             "blocked-variant=lifecycle/failed",
-            "finalize-msg=action_failed:boom",
+            "finalize-msg=action_failed:materialize",
         ],
         "blocked stack observes err.type/err.code; finalize `when: err` is \
-         truthy and observes err.detail.reason and description"
+         truthy and observes err.detail.reason and err.detail.action"
     );
 }
 
@@ -339,7 +339,7 @@ fn emit_failure_finalize_forces_failure_when_not_launched() {
         "finalize": [
             {
                 "when": "err",
-                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.detail.reason + ':' + err.detail.description }}"]}]
+                "then": [{"append_line": ["events.log", "{{ 'finalize-msg=' + err.detail.reason + ':' + err.detail.action }}"]}]
             }
         ]
     }));
@@ -387,10 +387,10 @@ fn emit_failure_finalize_forces_failure_when_not_launched() {
         vec![
             "failure-kind=lifecycle",
             "failure-variant=lifecycle/failed",
-            "finalize-msg=action_failed:boom",
+            "finalize-msg=action_failed:harness_launch",
         ],
         "failure stack observes err.type/err.code; finalize `when: err` is \
-         truthy and observes err.detail.reason and description"
+         truthy and observes err.detail.reason and err.detail.action"
     );
 }
 

@@ -11,8 +11,11 @@ task both (sequence[0])
   ┃ one, and move each of the others into a task of its own.
   ┃
   ┃ seq.yaml:2:5
+  ┃   sequence:
   ┃ ▶   - name: both
   ┃       ^
+  ┃       shell: "echo hi"
+  ┃       prompt: ./ask.md
 
   ℹ not checked: task (more than one executable)
 

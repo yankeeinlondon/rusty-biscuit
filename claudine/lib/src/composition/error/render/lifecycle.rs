@@ -18,6 +18,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             source_file,
             unknown_field,
             expected_fields,
+            ..
         } => {
             let file_link = render_file_link(source_file);
 
@@ -212,6 +213,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             source_path,
             property,
             message,
+            ..
         }
         | CompositionError::LifecycleWhenExpressionInvalid {
             source_path,
@@ -266,6 +268,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             action,
             message,
             source: _,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(
@@ -637,6 +640,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             source_path,
             property,
             reason,
+            ..
         } => {
             let source_link = render_file_link(source_path);
             let target_link = render_file_link(target_path);
@@ -661,6 +665,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             property,
             verb,
             message,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(
@@ -783,6 +788,7 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
             property,
             action,
             message,
+            ..
         } => {
             let file_link = render_file_link(source_path);
             let body = format!(

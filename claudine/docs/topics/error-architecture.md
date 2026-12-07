@@ -75,6 +75,41 @@ failure:
  See the
 [user-event catalog](darkmatter/docs/errors/user-events.md) for more examples.
 
+A refused setting in a Claudine configuration file is `config/invalid-value`
+with `reason: invalid_setting` whatever is wrong with it, so the record also
+names the rule that was broken in `err.detail.rule`, with the operands of
+that rule as facts of their own:
+
+| `err.detail.rule` | Facts that describe it |
+| --- | --- |
+| `type_mismatch`, `kind_check`, `invalid_file_reference` | `actual_type`, and `value` as the file wrote it (masked, at most 80 characters); `validator_message` quotes the validator |
+| `no_form_matches` | `actual_type` and `value`: the value fits none of the forms the setting accepts |
+| `constraint_violation` | `value`, and the limit that was broken: `minimum`, `minimum_items`, or `pattern`; `validator_message` when the limit is none of those |
+| `missing_required` | `missing_key` |
+| `removed_key`, `unknown_key`, `near_miss_key` | `replacement`, when the schema names one |
+| `exclusive_settings` | `name` and `other`, the two settings that cannot both be set |
+| `requires_one_of` | `name` and `other`, of which one is required |
+| `flat_entry` | `entry_kind` |
+| `unreadable` | `os_error` |
+| `conversion_interrupted`, `backup_conflict`, `not_convertible`, `write_failed`, `readback_mismatch`, `cleanup_failed` | `path`, when the failure is about another file |
+| `schema_unprepared` | none; Claudine's own schema failed to load |
+
+```yaml
+failure:
+  - when: "err.code == 'config/invalid-value' && err.detail.rule == 'constraint_violation' && err.detail.minimum"
+    then:
+      - warn: "{{ err.detail.property }} is {{ err.detail.value }}; it must be at least {{ err.detail.minimum }}"
+  - when: "err.code == 'config/invalid-value' && err.detail.rule == 'exclusive_settings'"
+    then:
+      - warn: "set {{ err.detail.name }} or {{ err.detail.other }}, not both"
+```
+
+A hook payload Claudine could not translate is `agent/malformed` with
+`reason: adapter`; `err.detail.failure` says why (`missing_field`,
+`invalid_field_type`, `unknown_event`, `response_not_supported`,
+`unclassified`) and `field`, `expected_type`, or `event` names what it was
+about.
+
 ### Where the facts of a runtime event come from
 
 Claudine learns of a runtime failure in five ways. Each one has a producer
@@ -271,6 +306,66 @@ on their existing routes. A template that cannot be prepared for an
 occurrence uses a literal fallback ("The message for this event could not be
 prepared.", under the code as its title) with the original facts, severity,
 time, cause, and verdict; it never dispatches another failure.
+
+## A producer sends facts, never sentences
+
+This section covers what a Claudine error may put in an event's `detail`,
+and how to add a refusal that follows the rule.
+
+The code that detects a problem knows *what* is wrong: which rule was broken
+and by which value. It does not write the explanation. It sends a token for
+the rule and the values the rule is about, and the event's template (a
+Markdown file under `darkmatter/user-events/`) writes the sentence and the
+remedy. A document author can then tell two causes apart with
+`when: "err.detail.rule == '…'"` instead of matching message text.
+
+```mermaid
+flowchart LR
+    A[check fails] --> B["error variant<br/>rule token + operands<br/>(native text for Display only)"]
+    B --> C["event detail<br/>reason, rule, operands"]
+    C --> D["template<br/>one sentence and remedy per rule"]
+```
+
+For example, a group with an empty task list is refused like this:
+
+```rust
+CompositionError::SequenceGroupInvalid {
+    fault: Fault::of(SequenceRule::GroupTasksEmpty),
+    problem: "`tasks` must declare at least one task".into(), // Display only
+    // …
+}
+```
+
+The event carries `{"reason": "group_invalid", "rule": "group_tasks_empty",
+"group": "checks"}`, and the `sequence/invalid-type` template prints "The
+group declares no tasks. Give its `tasks:` at least one task."
+
+| Kind of refusal | Carrier | Rule enum |
+| --- | --- | --- |
+| lifecycle shape and action arguments | `ShapeFault` (from Darkmatter) | `ShapeRule` |
+| `loop:` settings and loop actions | `Fault<LoopRule>`, `Fault<LoopActionRule>` | `composition/error/fault.rs` |
+| sequence, group, and task grammar | `Fault<SequenceRule>` | `composition/error/fault.rs` |
+| removed spellings | `RemovedSpelling` | `composition/error/fault.rs` |
+| configuration, policy, and linking checks | `error::Refusal` | `error::Check` |
+
+Rules for a new refusal:
+
+1. Add a token to the rule enum that fits, and set the operands the sentence
+   needs (`subject`, `value`, `actual_type`, `item`, …). Never send a
+   sentence, a hint, or a label you composed.
+2. Declare the token in the template's `rule: enum(...)`, and add one
+   `::block when="err.detail.rule == '…'"` that states the problem and what
+   to do about it.
+3. Text may travel as a string only when someone else wrote it: a provider
+   (`provider_message`), the operating system (`os_error`), a third-party
+   parser (`parser_message`), or the document author (`authored_message`).
+   When that source gave no words, send a token (a tainted session with no
+   provider message sends `taint`), never a placeholder sentence.
+4. Run `just user-event-catalog --write` in `darkmatter/`; it rejects a
+   declared fact no template reads.
+
+A failed lifecycle action that has no classified cause sends only its
+`action`. The text Claudine assembled for it is not in `detail`.
 
 ## Migrate a consumer
 

@@ -892,8 +892,8 @@ fn an_unrelated_key_keeps_the_ordinary_expression_refusal() {
     let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
-    assert!(rows[0]["message"].as_str().unwrap().contains("Division by zero"), "{report:#?}");
-    assert_live_refusal(&fixture, "seq.yaml", &[], "Division by zero");
+    assert!(rows[0]["message"].as_str().unwrap().contains("divides by zero"), "{report:#?}");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "divides by zero");
 }
 
 #[test]

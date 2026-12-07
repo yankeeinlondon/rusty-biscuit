@@ -695,17 +695,18 @@ pub fn reject_non_sequence_kind(source: &ResolvedCompositionSource) -> Result<()
     let Some(Value::String(kind)) = source.markdown.frontmatter().as_map().get("kind") else {
         return Ok(());
     };
-    let detail = match kind.as_str() {
+    let (rule, detail) = match kind.as_str() {
         "group" | "group-catalog" => {
-            "a group executes only as a sequence task; reference it from a step's `group:`"
+            (crate::composition::error::SequenceRule::DirectGroup, "a group executes only as a sequence task; reference it from a step's `group:`")
         }
         "list" => return Err(source_resolution::list_not_runnable(&source.resolved_path, Some(&source.original_text), None)),
-        "task" => "a task executes only inside a sequence or a group; reference it with `task:`",
+        "task" => (crate::composition::error::SequenceRule::DirectTask, "a task executes only inside a sequence or a group; reference it with `task:`"),
         _ => return Ok(()),
     };
     Err(CompositionError::SequenceUnsupportedConstruct {
         construct: format!("running a `kind: {kind}` document directly"),
         detail: detail.to_string(),
+        fault: crate::composition::error::Fault::of(rule).subject(kind.clone()),
         site: Box::new(SequenceSite::at(&source.resolved_path, "kind")),
     })
 }
@@ -1105,7 +1106,7 @@ fn parse_nested_source(path: &Path, text: String) -> Result<NestedSource, Compos
             projection = Map::from_iter([("sequence".into(), loaded.value.clone())]);
             &projection
         } else {
-            return Err(CompositionError::sequence_invalid("container source must be a mapping or array", SequenceSite::file(path)));
+            return Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ContainerSourceType), "container source must be a mapping or array", SequenceSite::file(path)));
         };
         let mut frontmatter = darkmatter::markdown::Frontmatter::new();
         for (key, value) in root {
@@ -1166,21 +1167,22 @@ pub(crate) fn prepare_nested_sequence(
     let authored_document = selection.as_ref().map_or(&nested.document, |data| &data.value);
     let (spec, raw_task) = if whole_document {
         let name = task.origin_path.file_name().map(|name| name.to_string_lossy().into_owned()).ok_or_else(|| {
-            CompositionError::sequence_invalid("a whole sequence document has no file name", task.error_site())
+            CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DocumentWithoutFileName), "a whole sequence document has no file name", task.error_site())
         })?;
         let reference = super::grammar::SequenceReference { reference: format!("./{name}"), offset: None, operator: None };
         (super::grammar::SequenceSourceSpec::Reference(reference), std::borrow::Cow::Borrowed(&empty))
     } else {
         let raw_task = task.authored.object(authored_document)?
-            .ok_or_else(|| CompositionError::sequence_invalid("nested sequence disappeared before preparation", task.error_site()))?;
+            .ok_or_else(|| CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ChangedBeforePreparation).subject("sequence"), "nested sequence disappeared before preparation", task.error_site()))?;
         let key = if raw_task.contains_key("prompt") { "prompt" } else { "sequence" };
         let value = raw_task.get(key).ok_or_else(|| CompositionError::sequence_invalid(
+            crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ChangedBeforePreparation).subject(key),
             "nested sequence executable changed before preparation",
             task.executable_error_site(task.diagnostic.action_property.rsplit('.').next().unwrap_or(key)),
         ))?;
         let spec = if value.as_str().is_some_and(|value| value.contains("{{")) {
             frozen.resolved_reference.clone().map(super::SequenceSourceSpec::Reference)
-                .ok_or_else(|| CompositionError::sequence_invalid("the nested sequence has no resolved reference", task.error_site()))?
+                .ok_or_else(|| CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NestedReferenceUnresolved), "the nested sequence has no resolved reference", task.error_site()))?
         } else {
             super::grammar::classify_source(value)?
         };
@@ -1237,7 +1239,7 @@ pub(super) fn prepare_deferred_target(
         &task.authored, state, target.group_defaults.as_ref(), Placement { position: task.position, in_group },
     )?;
     if matches!(resolved.action, PreflightAction::Deferred(_)) {
-        return Err(CompositionError::sequence_invalid("task target is still unresolved", task.error_site()));
+        return Err(CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TargetUnresolved), "task target is still unresolved", task.error_site()));
     }
     Loader::assign_task_identity(&mut resolved, task.identity.clone(), &loader.runtime_written_keys());
     loader.graph.caller_layers = graph.caller_layers.clone();
@@ -1257,8 +1259,9 @@ pub(crate) fn prepare_nested_group(
     let selection = sources.reread_selection(task)?;
     let authored_document = selection.as_ref().map_or(&nested.document, |data| &data.value);
     let raw_task = task.authored.object(authored_document)?
-        .ok_or_else(|| CompositionError::sequence_invalid("group disappeared before preparation", task.error_site()))?;
+        .ok_or_else(|| CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ChangedBeforePreparation).subject("group"), "group disappeared before preparation", task.error_site()))?;
     let value = raw_task.get("group").ok_or_else(|| CompositionError::sequence_invalid(
+        crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ChangedBeforePreparation).subject("group"),
         "group executable changed before preparation", task.executable_error_site("group")))?;
     let mut loader = Loader::new(&nested.source, context, resolution.clone());
     loader.restore_task_owner(task);
@@ -1910,6 +1913,7 @@ impl<'a> Loader<'a> {
                 Some(_) => return Err(CompositionError::SequenceReferenceInvalid {
                     context: field.key().into(), path: origin.to_path_buf(),
                     problem: "a task target expression must produce a file reference string".into(),
+                    fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TargetNotString),
                     site: Box::new(SequenceSite::at(origin, &property_child(property, field.key()))),
                 }),
                 None => {
@@ -2368,6 +2372,7 @@ impl<'a> Loader<'a> {
                 (plan, path, AuthoredTask::from(child_authored), events, true, frontmatter, None, child_isolation)
             }
             _ => return Err(CompositionError::sequence_invalid(
+                crate::composition::error::Fault::of(crate::composition::error::SequenceRule::NestedSourceType),
                 "a nested `sequence:` must be a list or file reference",
                 SequenceSite::at(origin, &property_child(property, "sequence")).in_task(label),
             )),
@@ -2840,6 +2845,7 @@ impl<'a> Loader<'a> {
                     "`group:` must be an inline group object or a file reference, got {}",
                     json_type_name(other)
                 ),
+                fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupSourceType).actual_type(json_type_name(other)),
                 site: Box::new(SequenceSite::at(origin, property).in_task(label)),
             }),
         }
@@ -2865,12 +2871,13 @@ impl<'a> Loader<'a> {
             Some(Value::String(s)) => s.clone(),
             _ => "<inline>".to_string(),
         };
-        let invalid = |field: &str, problem: String| {
+        let invalid = |field: &str, fault: crate::composition::error::Fault<crate::composition::error::SequenceRule>, problem: String| {
             let property = if field.is_empty() { property.to_string() } else { property_child(property, field) };
             CompositionError::SequenceGroupInvalid {
                 group: name.clone(),
                 origin: origin.to_path_buf(),
                 problem,
+                fault,
                 site: Box::new(SequenceSite::at(origin, &property).in_task(label)),
             }
         };
@@ -2885,7 +2892,7 @@ impl<'a> Loader<'a> {
         let fail_fast = match map.get("fail_fast") {
             None => true,
             Some(Value::Bool(value)) => *value,
-            Some(_) => return Err(invalid("fail_fast", "`fail_fast` must be a boolean".into())),
+            Some(_) => return Err(invalid("fail_fast", crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupFailFastType).actual_type(json_type_name(&map["fail_fast"])), "`fail_fast` must be a boolean".into())),
         };
         let execution = GroupExecution::Parallel;
         let mut event_root = Map::new();
@@ -2937,7 +2944,7 @@ impl<'a> Loader<'a> {
             None | Some(Value::Null) => None,
             Some(value) => {
                 let cap = value.as_u64().filter(|n| *n >= 1).ok_or_else(|| {
-                    invalid("max_parallel", format!(
+                    invalid("max_parallel", crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupMaxParallel).value(render_scalar(value)), format!(
                         "`max_parallel` must be an integer >= 1, got {}",
                         render_scalar(value)
                     ))
@@ -2949,10 +2956,10 @@ impl<'a> Loader<'a> {
         let variables = match map.get("variables") {
             None => Map::new(),
             Some(Value::Object(map)) => map.clone(),
-            Some(_) => return Err(invalid("variables", "`variables` must be an object".into())),
+            Some(_) => return Err(invalid("variables", crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupVariablesType).actual_type(json_type_name(&map["variables"])), "`variables` must be an object".into())),
         };
         for key in ["legs", "succeeded", "failed", "cancelled"] {
-            if variables.contains_key(key) { return Err(invalid(&format!("variables.{key}"), format!("`variables.{key}` is reserved for group outcomes; choose another variable name"))); }
+            if variables.contains_key(key) { return Err(invalid(&format!("variables.{key}"), crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupVariableReserved).subject(key), format!("`variables.{key}` is reserved for group outcomes; choose another variable name"))); }
         }
         let defaults = GroupDefaults {
             operation: option_string(map, "operation"),
@@ -2962,13 +2969,13 @@ impl<'a> Loader<'a> {
         let raw_tasks = match map.get("tasks") {
             Some(Value::Array(items)) if !items.is_empty() => items.clone(),
             Some(Value::Array(_)) => {
-                return Err(invalid("tasks", "`tasks` must declare at least one task".to_string()));
+                return Err(invalid("tasks", crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupTasksEmpty), "`tasks` must declare at least one task".to_string()));
             }
             None => {
-                return Err(invalid("", "`tasks` must declare at least one task".to_string()));
+                return Err(invalid("", crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupTasksEmpty), "`tasks` must declare at least one task".to_string()));
             }
             Some(other) => {
-                return Err(invalid("tasks", format!(
+                return Err(invalid("tasks", crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupTasksType).actual_type(json_type_name(other)), format!(
                     "`tasks` must be a list, got {}",
                     json_type_name(other)
                 )));
@@ -2988,12 +2995,12 @@ impl<'a> Loader<'a> {
             // A check records a bad leg at the leg and reads its siblings.
             let leg = self.check_task(seed, |loader| {
                 let task_map = raw.as_object().ok_or_else(|| {
-                    invalid(&format!("tasks[{index}]"), format!("task {} must be an object, got {}", index + 1, json_type_name(raw)))
+                    invalid(&format!("tasks[{index}]"), crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupLegType).item(index + 1).actual_type(json_type_name(raw)), format!("task {} must be an object, got {}", index + 1, json_type_name(raw)))
                 })?;
                 let leg_name = task_map.get("name").and_then(Value::as_str)
                     .filter(|name| !name.trim().is_empty())
-                    .ok_or_else(|| invalid(&format!("tasks[{index}].name"), format!("tasks[{index}].name must be a non-empty string; every leg needs a name")))?;
-                if !leg_names.insert(leg_name.to_string()) { return Err(invalid(&format!("tasks[{index}].name"), format!("duplicate leg name `{leg_name}` at tasks[{index}]; use unique names"))); }
+                    .ok_or_else(|| invalid(&format!("tasks[{index}].name"), crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupLegNameMissing).item(index + 1), format!("tasks[{index}].name must be a non-empty string; every leg needs a name")))?;
+                if !leg_names.insert(leg_name.to_string()) { return Err(invalid(&format!("tasks[{index}].name"), crate::composition::error::Fault::of(crate::composition::error::SequenceRule::GroupLegNameDuplicate).item(index + 1).value(leg_name), format!("duplicate leg name `{leg_name}` at tasks[{index}]; use unique names"))); }
                 // The strict plan judged an inline group's legs with the
                 // enclosing task. Recovery judges each leg at its boundary.
                 if inline && loader.recovering_write_back {
@@ -3235,6 +3242,7 @@ impl<'a> Loader<'a> {
                             "every `shell` entry must be a string, got {}",
                             json_type_name(other)
                         ),
+                        fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ShellEntryType).actual_type(json_type_name(other)),
                         site: Box::new(scope.error_site()),
                     }),
                 })
@@ -3247,6 +3255,7 @@ impl<'a> Loader<'a> {
                         "`shell` must be a string or a list of strings, got {}",
                         json_type_name(other)
                     ),
+                    fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::ShellType).actual_type(json_type_name(other)),
                     site: Box::new(scope.error_site()),
                 });
             }
@@ -4707,6 +4716,7 @@ fn select_catalog_group<'a>(
                     "a `kind: group-catalog` document must declare a `groups:` list, got {}",
                     other.map_or("nothing", json_type_name)
                 ),
+                fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::CatalogGroupsType).actual_type(other.map_or("nothing", json_type_name)),
                 site: Box::new(SequenceSite::at(path, "groups")),
             });
         }
@@ -4762,10 +4772,11 @@ fn parse_task_object(
     property: &str,
     recover: bool,
 ) -> Result<(ExecutableField, Value, Map<String, Value>), CompositionError> {
-    let invalid = |problem: String| CompositionError::SequenceReferenceInvalid {
+    let invalid = |fault: crate::composition::error::Fault<crate::composition::error::SequenceRule>, problem: String| CompositionError::SequenceReferenceInvalid {
         context: "task".to_string(),
         path: origin.to_path_buf(),
         problem,
+        fault,
         site: Box::new(SequenceSite::at(origin, property)),
     };
 
@@ -4782,13 +4793,13 @@ fn parse_task_object(
     let field = match executables.as_slice() {
         [only] => ExecutableField::from_key(only).expect("filtered to executable keys"),
         [] => {
-            return Err(invalid(format!(
+            return Err(invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TaskWithoutExecutable).allowed(reserved::EXECUTABLE_KEYS.iter().copied()), format!(
                 "a task must declare exactly one of {}",
                 reserved::EXECUTABLE_KEYS.join(", ")
             )));
         }
         many => {
-            return Err(invalid(format!(
+            return Err(invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TaskManyExecutables).allowed(many.iter().map(|key| key.to_string())), format!(
                 "a task declares exactly one executable; found {}",
                 many.join(", ")
             )));
@@ -4837,6 +4848,11 @@ fn expect_kind(
             context: format!("`kind: {expected}` document"),
             path: path.to_path_buf(),
             site: Box::new(SequenceSite::at(path, "kind")),
+            fault: match other {
+                Some(Value::String(kind)) => crate::composition::error::Fault::of(crate::composition::error::SequenceRule::KindMismatch).value(kind.clone()).other(expected),
+                Some(other) => crate::composition::error::Fault::of(crate::composition::error::SequenceRule::KindType).actual_type(json_type_name(other)).other(expected),
+                None => crate::composition::error::Fault::of(crate::composition::error::SequenceRule::KindMissing).other(expected),
+            },
             problem: match other {
                 Some(Value::String(kind)) => format!("declares `kind: {kind}`"),
                 Some(other) => format!("`kind` must be a string, got {}", json_type_name(other)),
@@ -4857,6 +4873,7 @@ fn expect_object<'a>(
             context: context.to_string(),
             path: path.to_path_buf(),
             problem: format!("root must be an object, got {}", json_type_name(document)),
+            fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::RootType).actual_type(json_type_name(document)),
             site: Box::new(SequenceSite::file(path)),
         })
 }
@@ -4888,6 +4905,7 @@ fn expect_reference(
                 "must be a non-empty file reference, got {}",
                 json_type_name(other)
             ),
+            fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TargetType).actual_type(json_type_name(other)),
             site: Box::new(SequenceSite::at(origin, property).in_task(label)),
         }),
     }
@@ -4901,6 +4919,7 @@ fn reject_prompt_sequence_options(
             return Err(CompositionError::SequenceTaskOptionInvalid {
                 option: option.into(), executable: Some(ExecutableField::Prompt), inline: false,
                 hint: "this option applies to a prompt that calls a single document".into(),
+                fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::OptionOnSequenceCall),
                 site: Box::new(SequenceSite::at(origin, &property_child(property, option))),
             });
         }

@@ -663,7 +663,11 @@ impl PreparedList {
         let deferrals = self.context.passive.as_ref().map(crate::markdown::compose::passive::PassiveSession::recording_scope);
         let value = evaluate_prepared(prepared, &session).map_err(|error| match error {
             MarkdownError::Interpolation { cause, .. } => *cause,
-            other => ExpressionError::Other { function: "template".to_string(), message: other.to_string() },
+            other => ExpressionError::failed(
+                "template",
+                other.to_string(),
+                crate::markdown::compose::expression::FunctionFault::new(crate::markdown::compose::expression::FunctionRule::TemplateFailed),
+            ),
         })?;
         // A dry run leaves an expression it cannot evaluate as written, which
         // would put the template's text in the row: the whole read defers.

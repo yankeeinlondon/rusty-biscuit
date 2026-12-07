@@ -41,7 +41,7 @@ use biscuit_terminal::components::prose::Prose;
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::terminal::Terminal;
 use color_eyre::eyre::{Context, Report, Result, eyre};
-use darkmatter::findings::{Diagnostic, DiagnosticExcerpt};
+use darkmatter::findings::Diagnostic;
 use darkmatter::markdown::Markdown;
 use darkmatter::markdown::cleanup::diagnostic::{CleanDiagnostic, CleanStage};
 use darkmatter::markdown::cleanup::frontmatter::FrontmatterRepairError;
@@ -282,12 +282,10 @@ fn in_opened_file(error: Report, path: Option<&Path>) -> Report {
 /// `record` located in `path` when its source names no file, keeping its
 /// position and the authored line it was captured with.
 fn in_file(mut record: Diagnostic, path: &Path) -> Diagnostic {
-    let Some(source) = record.source.as_ref().filter(|source| source.file.is_none()) else {
+    if record.source.as_ref().is_none_or(|source| source.file.is_some()) {
         return record;
-    };
-    let excerpt = record
-        .excerpt()
-        .map(|excerpt| DiagnosticExcerpt::of_line(Some(path.to_path_buf()), excerpt.text(), excerpt.line(), source.column, excerpt.caret()));
+    }
+    let excerpt = record.excerpt().cloned().map(|excerpt| excerpt.in_file(path.to_path_buf()));
     if let Some(source) = record.source.as_mut() {
         source.file = Some(path.to_path_buf());
     }

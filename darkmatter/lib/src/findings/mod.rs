@@ -110,6 +110,11 @@ pub struct ExcludedBlock {
     pub authored_column: Option<usize>,
     /// The condition as written.
     pub condition: String,
+    /// The directive's authored line with its loaded file retained around
+    /// it, when the body's map proved [`Self::authored_column`]. Never
+    /// serialized.
+    #[serde(skip)]
+    pub excerpt: Option<DiagnosticExcerpt>,
 }
 
 impl EmptyBodyCause {
@@ -156,6 +161,15 @@ impl EmptyBodyCause {
         } else {
             Self::EmptyRendered
         })
+    }
+
+    /// The authored line at [`Self::authored_position`], captured from the
+    /// text that proved it.
+    pub fn authored_excerpt(&self) -> Option<&DiagnosticExcerpt> {
+        let Self::ExcludedBlocks { blocks } = self else {
+            return None;
+        };
+        blocks.first().filter(|first| first.authored_column.is_some())?.excerpt.as_ref()
     }
 
     /// The first excluded block's file coordinates when they are proven.

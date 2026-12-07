@@ -227,11 +227,26 @@ impl IcmpAuthority {
             Some(probe) => icmp::ping_with(&mut *lock(probe), target, budget),
             None => icmp::ping(target, budget),
         }
-        .map_err(|error| ExpressionError::ContractViolation {
-            function: function.to_string(),
-            message: error.to_string(),
-        })?;
+        .map_err(|error| ExpressionError::violated(function, error.to_string(), probe_fault(&error)))?;
         Ok(Some(report.verdict()))
+    }
+}
+
+/// Why a probe could not run, as the `probe` token and the names it proves.
+/// Only the operating system's words are quoted.
+pub(crate) fn probe_fault(error: &icmp::IcmpError) -> super::expression::FunctionFault {
+    use icmp::IcmpError;
+    let fault = super::expression::FunctionFault::new(super::expression::FunctionRule::ProbeFailed);
+    match error {
+        IcmpError::InvalidBudget(_) => fault.with("probe", "budget"),
+        IcmpError::NotPermitted { .. } => fault.with("probe", "not_permitted"),
+        IcmpError::UnknownScope { target, scope } => {
+            fault.with("probe", "unknown_scope").with("target", target.clone()).with("scope", scope.clone())
+        }
+        IcmpError::Send { target, source } => {
+            fault.with("probe", "send").with("target", target.clone()).with("os_error", source.to_string())
+        }
+        IcmpError::Unsupported => fault.with("probe", "unsupported"),
     }
 }
 

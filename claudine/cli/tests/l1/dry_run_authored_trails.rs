@@ -234,8 +234,8 @@ fn a_template_overlay_grammar_failure_points_to_the_written_field() {
 }
 
 #[rstest::rstest]
-#[case("loop: {while: 'true', max: 0}", "lifecycle/invalid-value", 81, "[0].incoming.loop.max", "must be greater than zero")]
-#[case("start: 3", "lifecycle/invalid-type", 61, "[0].incoming.start", "lifecycle stack must be a list")]
+#[case("loop: {while: 'true', max: 0}", "lifecycle/invalid-value", 81, "[0].incoming.loop.max", "a loop runs at least one pass")]
+#[case("start: 3", "lifecycle/invalid-type", 61, "[0].incoming.start", "takes a list of actions or a dictionary of verbs")]
 fn a_selected_container_grammar_message_matches_its_authored_source(
     #[case] control: &str, #[case] code: &str, #[case] column: u64,
     #[case] property: &str, #[case] cause: &str,
@@ -260,7 +260,7 @@ fn a_mapped_declaration_failure_uses_the_authored_operand() {
     located(row, "rows", 3, 13);
     assert_eq!(properties(row), ["[0].incoming"], "{row:#}");
     let message = message(row);
-    assert!(message.contains("declaration template has a shape") && message.contains("must be an object"), "{message}");
+    assert!(message.contains("declaration template") && message.contains("Write it as a mapping"), "{message}");
     assert!(!message.contains("[0].template"), "{message}");
 }
 

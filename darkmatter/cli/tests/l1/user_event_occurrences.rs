@@ -66,7 +66,9 @@ fn handler_record(envelope: &Value, stage: &str) -> Value {
 }
 
 fn assert_header_time(stderr: &str, code: &str) {
-    let (at_text, handler_code) = stderr.lines().find_map(|line| line.split_once("clock=").and_then(|(_, marker)| marker.trim().split_once('|')))
+    // An entry's excerpt may quote the handler's own frontmatter line.
+    let printed = stderr.lines().filter(|line| !line.trim_start().starts_with('┃'));
+    let (at_text, handler_code) = printed.into_iter().find_map(|line| line.split_once("clock=").and_then(|(_, marker)| marker.trim().split_once('|')))
         .unwrap_or_else(|| panic!("the lifecycle handler did not print its observation time: {stderr}"));
     assert_eq!(handler_code, code, "{stderr}");
     let at = chrono::DateTime::parse_from_rfc3339(at_text).unwrap();
@@ -565,6 +567,8 @@ fn schema_error_entries_keep_document_and_property_descriptions_at_their_sites()
     ] {
         let entry = entries.iter().find(|entry| entry.contains(own)).unwrap_or_else(|| panic!("{own}: {stderr}"));
         assert_eq!(entry.lines().filter(|line| line.trim() == evidence).count(), 1, "{entry}");
-        assert!(!entry.contains(other), "{entry}");
+        // The excerpt's context may quote the other declaration as authored;
+        // only its description must not appear as this entry's evidence.
+        assert!(!entry.lines().any(|line| line.trim() == format!("┃ {other}")), "{entry}");
     }
 }

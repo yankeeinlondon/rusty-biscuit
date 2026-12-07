@@ -164,6 +164,7 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
         let mut info = Self::from_error_or_action_with(&ClaudineDiagnostics, verb, error);
         if let Some(occurrence) = crate::diagnostics::user_events::selected(error) { info.event = occurrence.into(); }
         if info.event.occurrence().is_none() { info.event = action_occurrence(&info.variant, &info.msg).into(); }
+        attribute_error(&mut info);
         info
     }
 
@@ -207,8 +208,8 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
     }
 }
 
-/// An action failure with no classified cause quotes the action's own
-/// account of it.
+/// An action failure with no classified cause still quotes the action's own
+/// account of it as `description`; typing each cause removes it.
 fn action_occurrence(verb: &str, message: &str) -> darkmatter::user_events::catalog::EventOccurrence {
     failure_occurrence(serde_json::json!({"reason": "action_failed", "action": verb, "description": message}))
 }
@@ -224,9 +225,23 @@ fn failure_occurrence(detail: serde_json::Value) -> darkmatter::user_events::cat
     darkmatter::user_events::catalog::EventOccurrence::new(facts).expect("action failure has remediation facts")
 }
 
+/// Give an action failure with no classified cause its native account as
+/// `description`. Darkmatter's executor names such a failure's action alone,
+/// which would drop the only statement of what went wrong.
+pub(crate) fn describe_unclassified(info: &mut LifecycleErrorInfo) {
+    let Some(occurrence) = info.event.occurrence() else { return };
+    let detail = occurrence.facts().detail();
+    if detail["reason"] == "action_failed" && detail.get("action_failure").is_none() && detail.get("description").is_none() {
+        let mut fields = serde_json::Map::new();
+        fields.insert("description".into(), info.msg.clone().into());
+        info.event = occurrence.with_detail_fields(fields).into();
+    }
+}
+
 /// Attribute the `err` a Claudine handler reads to Claudine, whichever library
 /// classified it; the delivery claim is shared with the original.
 pub(crate) fn attribute_error(info: &mut LifecycleErrorInfo) {
+    describe_unclassified(info);
     if let Some(occurrence) = info.event.occurrence()
         && occurrence.facts().app != darkmatter::user_events::EventApp::Claudine
     {

@@ -336,9 +336,12 @@ impl Collector {
                 // references are fixed; it still leaves the body unjudged,
                 // and that verdict is reported.
                 None => {
+                    // The cause is named by its event's title and code,
+                    // never by the error's native message.
                     let reason = error_diagnostics(&failure.error)
                         .first()
-                        .and_then(|record| record.message.lines().next().map(str::to_string))
+                        .and_then(|record| record.event.occurrence().map(|occurrence| occurrence.finished()))
+                        .map(|event| format!("{} ({})", event.title(), event.facts().classification.as_str()))
                         .map_or_else(
                             || "the document did not compose".to_string(),
                             |cause| format!("the document did not compose: {cause}"),
@@ -471,7 +474,8 @@ pub(crate) fn empty_body_finding(cause: &EmptyBodyCause, document: Option<std::p
         None => DiagnosticSource::file_only(document),
     };
     let mut record = Diagnostic::actionable(EMPTY_BODY_CODE, Severity::Warning, format!("{lead}: the document {}", cause.phrase()), cause.hint(darkmatter::findings::AuthoredConstruct::Body))
-        .with_source(source);
+        .with_source(source)
+        .with_excerpt(cause.authored_excerpt().cloned());
     darkmatter::user_events::document::attach(&mut record, "body/empty", cause.event_detail(), !prospective);
     record
 }
@@ -497,7 +501,7 @@ mod tests {
     fn empty_body_event_preserves_the_observed_cause_and_passive_certainty() {
         use darkmatter::findings::ExcludedBlock;
         for cause in [EmptyBodyCause::AuthoredEmpty, EmptyBodyCause::Whitespace, EmptyBodyCause::EmptyRendered,
-            EmptyBodyCause::ExcludedBlocks { blocks: vec![ExcludedBlock { line: 3, authored_column: Some(1), condition: "false".into() }] }]
+            EmptyBodyCause::ExcludedBlocks { blocks: vec![ExcludedBlock { line: 3, authored_column: Some(1), condition: "false".into(), excerpt: None }] }]
         {
             for prospective in [false, true] {
                 let record = empty_body_finding(&cause, None, prospective);

@@ -209,6 +209,58 @@ fn classified_hover_keeps_the_snapshot_capture_after_the_file_changes() {
     assert_eq!(removed, before);
 }
 
+/// A passive finding's hover shows the lines the snapshot holds around the
+/// offending one, body text only. Replacing the buffer captures the new
+/// snapshot's occurrence: no hover mixes text from two versions.
+#[test]
+fn classified_hover_shows_the_snapshot_neighbors_of_a_substitution_and_a_condition() {
+    let workspace = LspWorkspace::new();
+    let document = |before: &str, after: &str| {
+        format!("---\nname: Ada\n---\n{before} one.\n{before} two.\nHello {{{{ nmae }}}}\n{after} one.\n{after} two.\n\nGate {before}.\n::block when=\"nmae\"\nGated {after}.\n::end-block\n")
+    };
+    let text = document("Before", "After");
+    let path = workspace.path().join("doc.md");
+    std::fs::write(&path, "---\nname: Ada\n---\nSaved {{ name }}\n").unwrap();
+    let uri = url::Url::from_file_path(&path).unwrap().to_string();
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize(json!({"processId":null,"capabilities":{
+        "textDocument":{"hover":{"contentFormat":["plaintext"]}}
+    },"workspaceFolders":[{"uri":url::Url::from_directory_path(workspace.path()).unwrap().as_str(),"name":"hover"}]}));
+    fixture.notify("textDocument/didOpen", json!({"textDocument":{
+        "uri":uri,"languageId":"markdown","version":1,"text":text
+    }}));
+    fixture.wait_for_diagnostics(&uri);
+    let hover = |fixture: &mut LspFixture<'_>, line: u32, character: u32| fixture
+        .request("textDocument/hover", json!({"textDocument":{"uri":uri},"position":{"line":line,"character":character}}))
+        .result.unwrap()["contents"]["value"].as_str().unwrap().to_string();
+
+    let substitution = hover(&mut fixture, 5, 10);
+    assert!(substitution.contains("Undefined Variable: nmae"), "{substitution}");
+    let shown: Vec<usize> = ["Before one.", "Before two.", "Hello {{ nmae }}", "After one.", "After two."]
+        .iter().map(|line| substitution.find(line).unwrap_or_else(|| panic!("{line:?} missing from:\n{substitution}"))).collect();
+    assert!(shown.is_sorted(), "{substitution}");
+    assert!(!substitution.contains("name: Ada") && !substitution.contains("Saved"), "{substitution}");
+
+    let condition = hover(&mut fixture, 10, 15);
+    assert!(condition.contains("Undefined Condition Variable: nmae"), "{condition}");
+    let shown: Vec<usize> = ["Gate Before.", "::block when=\"nmae\"", "Gated After.", "::end-block"]
+        .iter().map(|line| condition.find(line).unwrap_or_else(|| panic!("{line:?} missing from:\n{condition}"))).collect();
+    assert!(shown.is_sorted(), "{condition}");
+    assert!(!condition.contains("name: Ada"), "{condition}");
+
+    fixture.notify("textDocument/didChange", json!({
+        "textDocument": {"uri": uri, "version": 2},
+        "contentChanges": [{"text": document("Fresh", "Later")}]
+    }));
+    fixture.flush_server();
+    let replaced = hover(&mut fixture, 5, 10);
+    fixture.shutdown();
+    for line in ["Fresh one.", "Fresh two.", "Hello {{ nmae }}", "Later one.", "Later two."] {
+        assert!(replaced.contains(line), "{line:?} missing from:\n{replaced}");
+    }
+    assert!(!replaced.contains("Before") && !replaced.contains("After"), "the replaced buffer shows only its own text:\n{replaced}");
+}
+
 /// A key-reference quick fix still matches the published classified
 /// diagnostic exactly: severity, range, and `data` (the `dmls` event included)
 /// come back unchanged on the action.

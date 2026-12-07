@@ -62,6 +62,100 @@ pub struct GrammarRelated {
     pub arm: Option<usize>,
 }
 
+/// The rule of the trigger grammar a [`SchemaError::TriggerMatch`] broke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum TriggerMatchRule {
+    /// Keys the mapping does not declare; `allowed` are the ones it does.
+    UnknownKeys { keys: Vec<String>, allowed: &'static [&'static str] },
+    /// A required key is absent.
+    MissingKey { key: &'static str },
+    /// A value of the wrong YAML kind.
+    WrongShape { expected: &'static str, actual: &'static str },
+    /// A field that may be omitted is written `null`.
+    NullValue,
+    /// A list or mapping that must hold something is empty.
+    Empty,
+    /// A mapping key that is not a string.
+    NonStringKey,
+    /// A `name` that is not kebab-case.
+    InvalidName { value: String },
+    /// A `min-match` count below 1 or above its number of children.
+    CountOutOfRange { count: usize, children: usize },
+    /// A `$path` pattern a trigger may not use; `value` is the pattern,
+    /// absent when the list as a whole is refused.
+    PathPattern { value: Option<String>, failure: PathPatternFailure },
+    /// A type expression or type table that does not parse. `fault` is the
+    /// type grammar's verdict, `None` when the refusal was not a grammar
+    /// failure.
+    TypeExpression { fault: Option<Box<GrammarFault>> },
+    /// A union where a match condition needs one shape.
+    UnionNotAllowed,
+    /// A `name` other trigger files of the same source declare too.
+    DuplicateName { value: String, others: Vec<String> },
+}
+
+impl TriggerMatchRule {
+    /// The snake_case token naming the rule.
+    #[must_use]
+    pub const fn token(&self) -> &'static str {
+        match self {
+            Self::UnknownKeys { .. } => "unknown_keys",
+            Self::MissingKey { .. } => "missing_key",
+            Self::WrongShape { .. } => "wrong_shape",
+            Self::NullValue => "null_value",
+            Self::Empty => "empty",
+            Self::NonStringKey => "non_string_key",
+            Self::InvalidName { .. } => "invalid_name",
+            Self::CountOutOfRange { .. } => "count_out_of_range",
+            Self::PathPattern { .. } => "path_pattern",
+            Self::TypeExpression { .. } => "type_expression",
+            Self::UnionNotAllowed => "union_not_allowed",
+            Self::DuplicateName { .. } => "duplicate_name",
+        }
+    }
+}
+
+/// Why a trigger may not use a `$path` pattern.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum PathPatternFailure {
+    /// Every pattern of the list is a `!` exclusion.
+    NoPositivePattern,
+    /// The pattern reads a `{{VAR}}` environment variable.
+    EnvironmentVariable,
+    /// The pattern starts from `@`.
+    MagicRoot,
+    /// The pattern starts from `vault:`.
+    VaultRoot,
+    /// The pattern's prefix is one a glob reference refuses.
+    Prefix,
+    /// The glob compiler refused the pattern; its message is quoted.
+    Glob { glob_error: String },
+}
+
+impl PathPatternFailure {
+    /// The snake_case token naming the failure.
+    #[must_use]
+    pub const fn token(&self) -> &'static str {
+        match self {
+            Self::NoPositivePattern => "no_positive_pattern",
+            Self::EnvironmentVariable => "environment_variable",
+            Self::MagicRoot => "magic_root",
+            Self::VaultRoot => "vault_root",
+            Self::Prefix => "prefix",
+            Self::Glob { .. } => "glob",
+        }
+    }
+
+    pub(crate) fn of_glob(error: &biscuit_file::GlobReferenceError) -> Self {
+        match error {
+            biscuit_file::GlobReferenceError::InvalidGlob { message, .. } => Self::Glob { glob_error: message.clone() },
+            _ => Self::Prefix,
+        }
+    }
+}
+
 /// Another location a [`SchemaError::CallableCatalog`] failure involves,
 /// such as the first of two declarations with the same binding contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -93,6 +187,7 @@ pub struct CycleReference {
 }
 
 use super::simplified::{
+    GrammarFault,
     SchemaConstraintConflictKind, SchemaConstraintParticipant, SchemaReferenceSite,
     SchemaSourceId, SchemaUnionRejection, Slot,
 };
@@ -574,6 +669,173 @@ fn not_schema_message(path: &Path, reason: NotSchemaReason) -> String {
     with_hint_line(format!("`{}` {refusal}: {reason}", path.display()), reason.hint(path))
 }
 
+/// Which rule of a callable catalog (`kind: expression-schema` or
+/// `kind: mutation-schema`) a [`SchemaError::CallableCatalog`] broke. Two
+/// failures share a rule only when the same kind of edit repairs them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum CatalogRule {
+    /// The file is not a catalog of the expected `kind` (`other`).
+    NotACatalog,
+    /// The `categories:` list is absent.
+    MissingCategories,
+    /// `categories` is not a list.
+    CategoriesShape,
+    /// A category entry is not a string.
+    CategoryEntryShape,
+    /// A category entry's `->` is followed by no description.
+    CategoryDescription,
+    /// A category entry has a blank name.
+    CategoryBlank,
+    /// The category `name` is listed twice.
+    DuplicateCategory,
+    /// `types` is not a mapping of named types.
+    TypesShape,
+    /// `types` declares no callable.
+    NoCallable,
+    /// `name` mixes `function(...)` options with other types.
+    MixedTypes,
+    /// `name` cannot be an expression call name.
+    InvalidCallName,
+    /// `name` reuses the built-in function `other`, or one of its aliases.
+    BuiltInName,
+    /// `name` and `other` fold to the same callable name.
+    FoldedName,
+    /// No overload of `name` names a `category(...)`.
+    MissingCategory,
+    /// `name` names the category `other`, which `categories:` does not list.
+    UndeclaredCategory,
+    /// The overloads of `name` name different categories.
+    DifferingCategories,
+    /// `name` holds a `{{ … }}` template slot.
+    TemplateSlot,
+    /// `name` references `other`, a type of another file.
+    ForeignReference,
+    /// `name` uses the callable `other` as a type.
+    CallableAsType,
+    /// `name` references `other`, which the catalog does not declare.
+    UndeclaredReference,
+    /// The mutation `name` declares `narrows(...)`.
+    MutationNarrows,
+    /// Two overloads of `name` have the same binding contract.
+    DuplicateOverload,
+    /// An overload of `name` takes or returns a function value.
+    FunctionValued,
+    /// An overload of `name` cannot become a binding contract.
+    Untranslatable,
+    /// The `narrows` facts of `name`'s overloads do not form one fact.
+    InvalidFact,
+    /// An example of `name` cannot be read or does not fit its signature.
+    Example,
+    /// A type string of the catalog breaks the type grammar
+    /// ([`CatalogFault::grammar`]).
+    Grammar,
+    /// Another registration rule of `name`.
+    Registration,
+}
+
+impl CatalogRule {
+    /// The snake_case token hosts publish.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::NotACatalog => "not_a_catalog",
+            Self::MissingCategories => "missing_categories",
+            Self::CategoriesShape => "categories_shape",
+            Self::CategoryEntryShape => "category_entry_shape",
+            Self::CategoryDescription => "category_description",
+            Self::CategoryBlank => "category_blank",
+            Self::DuplicateCategory => "duplicate_category",
+            Self::TypesShape => "types_shape",
+            Self::NoCallable => "no_callable",
+            Self::MixedTypes => "mixed_types",
+            Self::InvalidCallName => "invalid_call_name",
+            Self::BuiltInName => "built_in_name",
+            Self::FoldedName => "folded_name",
+            Self::MissingCategory => "missing_category",
+            Self::UndeclaredCategory => "undeclared_category",
+            Self::DifferingCategories => "differing_categories",
+            Self::TemplateSlot => "template_slot",
+            Self::ForeignReference => "foreign_reference",
+            Self::CallableAsType => "callable_as_type",
+            Self::UndeclaredReference => "undeclared_reference",
+            Self::MutationNarrows => "mutation_narrows",
+            Self::DuplicateOverload => "duplicate_overload",
+            Self::FunctionValued => "function_valued",
+            Self::Untranslatable => "untranslatable",
+            Self::InvalidFact => "invalid_fact",
+            Self::Example => "example",
+            Self::Grammar => "grammar",
+            Self::Registration => "registration",
+        }
+    }
+
+    /// A fault of this rule with no operands.
+    pub fn fault(self) -> Box<CatalogFault> {
+        Box::new(CatalogFault { rule: self, name: None, other: None, grammar: None })
+    }
+
+    /// A fault of this rule about the entry or category `name`.
+    pub fn named(self, name: impl Into<String>) -> Box<CatalogFault> {
+        Box::new(CatalogFault { rule: self, name: Some(name.into()), other: None, grammar: None })
+    }
+}
+
+/// A callable-catalog failure as facts: the rule and the names involved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CatalogFault {
+    pub rule: CatalogRule,
+    /// The `types` entry (or category) the rule is about.
+    pub name: Option<String>,
+    /// The second name of the rule: a category, a referenced type, the
+    /// built-in or callable a name collides with, the expected `kind`.
+    pub other: Option<String>,
+    /// The type grammar's verdict, for [`CatalogRule::Grammar`].
+    pub grammar: Option<Box<GrammarFault>>,
+}
+
+impl CatalogFault {
+    #[allow(missing_docs)]
+    pub fn other(mut self: Box<Self>, other: impl Into<String>) -> Box<Self> {
+        self.other = Some(other.into());
+        self
+    }
+}
+
+impl SchemaError {
+    /// An [`InvalidJsonSchema`](Self::InvalidJsonSchema) whose message
+    /// states `pointer` before the meta-schema validator's `words`.
+    pub fn invalid_json_schema(path: &Path, pointer: String, words: &str) -> Self {
+        Self::InvalidJsonSchema { path: path.to_path_buf(), message: format!("at `{pointer}`: {words}"), pointer }
+    }
+
+    /// The meta-schema validator's own words of an
+    /// [`InvalidJsonSchema`](Self::InvalidJsonSchema), without the pointer
+    /// this crate writes before them.
+    pub fn json_schema_validator_words(&self) -> Option<&str> {
+        match self {
+            Self::InvalidJsonSchema { pointer, message, .. } => {
+                Some(message.strip_prefix(&format!("at `{pointer}`: ")).unwrap_or(message))
+            }
+            _ => None,
+        }
+    }
+
+    /// The grammar verdict this error carries, beneath any wrapper that
+    /// only adds a file or a path; the first of an aggregate.
+    pub fn grammar_fault(&self) -> Option<&GrammarFault> {
+        match self {
+            SchemaError::Grammar { fault, .. } => Some(fault),
+            SchemaError::Aggregate { errors } => errors.first().and_then(SchemaError::grammar_fault),
+            SchemaError::ReferencedSchema { source, .. } => source.grammar_fault(),
+            SchemaError::SchemaDocument { source: Some(source), .. } => source.grammar_fault(),
+            SchemaError::TriggerMatch { rule: TriggerMatchRule::TypeExpression { fault }, .. } => fault.as_deref(),
+            SchemaError::CallableCatalog { fault, .. } => fault.grammar.as_deref(),
+            _ => None,
+        }
+    }
+}
+
 /// Errors produced by the schemas subsystem.
 #[derive(Debug, Error)]
 pub enum SchemaError {
@@ -604,13 +866,16 @@ pub enum SchemaError {
     /// `message` is a short description; `span` is the byte range within the
     /// originating type-and-constraint string. `related` holds the earlier
     /// declarations a duplicate or disagreeing overload conflicts with;
-    /// empty for a failure with one location.
+    /// empty for a failure with one location. `message` is this crate's own
+    /// wording, for `Display`; `fault` is the same verdict as a rule token
+    /// and operands, for a host that writes the sentence itself.
     #[error("invalid SimplifiedSchema for property `{property}`: {message}")]
     Grammar {
         property: String,
         message: String,
         span: Range<usize>,
         related: Vec<GrammarRelated>,
+        fault: Box<GrammarFault>,
     },
 
     /// A parsed SimplifiedSchema failed to convert to JSON Schema.
@@ -732,7 +997,16 @@ pub enum SchemaError {
     /// A defect of the file's own content, so it records no declaration:
     /// a host reports it at the file.
     #[error("`{path}` is not a valid Draft 2020-12 JSON Schema: {message}")]
-    InvalidJsonSchema { path: PathBuf, message: String },
+    InvalidJsonSchema {
+        #[allow(missing_docs)]
+        path: PathBuf,
+        /// Where in the file the meta-schema refused it, as a JSON pointer.
+        pointer: String,
+        /// `pointer` and the validator's own words, for `Display`. The
+        /// words alone follow the prefix [`Self::invalid_json_schema`]
+        /// writes.
+        message: String,
+    },
 
     /// A recognized standalone SimplifiedSchema envelope is malformed, or a
     /// schema document's text cannot be read as a schema.
@@ -767,13 +1041,15 @@ pub enum SchemaError {
     /// when only the file is known; `related` holds the other locations a
     /// conflict involves (the earlier declaration), empty otherwise. Every
     /// consumer (registration, `md schema validate`, the editor) reports
-    /// this one judgment.
+    /// this one judgment. `message` is the native wording, for `Display`;
+    /// `fault` is the same verdict as a rule token and the names involved.
     #[error("invalid callable catalog `{}`: {message}", path.display())]
     CallableCatalog {
         path: PathBuf,
         message: String,
         span: Option<Range<usize>>,
         related: Vec<CatalogRelated>,
+        fault: Box<CatalogFault>,
     },
 
     /// A `$schema` value is a remote URL; v1 only supports local references.
@@ -1036,9 +1312,12 @@ pub enum SchemaError {
     /// `darkmatter/docs/topics/schemas/definition.md`. A `$path` pattern that
     /// is not an allowed glob reference is reported here too. `span` is the
     /// byte range, in the trigger file's text, of the node the message is
-    /// about; `None` until a caller holding that text locates it.
+    /// about; `None` until a caller holding that text locates it. `rule` is
+    /// the broken rule with its operands, which a consumer reads instead of
+    /// the message. `field` is the trigger field the refusal is about,
+    /// written from the envelope down (`match[1].group`), when it names one.
     #[error("invalid schema-trigger: {message}")]
-    TriggerMatch { message: String, span: Option<Range<usize>> },
+    TriggerMatch { message: String, span: Option<Range<usize>>, rule: TriggerMatchRule, field: Option<String> },
 
     /// A YAML document's `kind` names a document kind whose definition
     /// cannot be selected: two definitions claim it, its definition failed,
@@ -1323,9 +1602,8 @@ impl SchemaError {
     /// or a refusal naming no field (an unknown top-level key).
     #[must_use]
     pub fn trigger_match_field(&self) -> Option<&str> {
-        let SchemaError::TriggerMatch { message, .. } = self else { return None };
-        // Every field-specific refusal is built as `` `field`: message ``.
-        message.strip_prefix('`').and_then(|rest| rest.split_once("`:")).map(|(field, _)| field)
+        let SchemaError::TriggerMatch { field, .. } = self else { return None };
+        field.as_deref()
     }
 
     /// The hint a wrapping error (a compose-time schema preparation failure)
@@ -2422,6 +2700,7 @@ mod tests {
             message: "unexpected `(`".into(),
             span: 6..7,
             related: Vec::new(),
+            fault: crate::GrammarRule::Unexpected.into(),
         };
         let rendered = err.to_string();
         assert!(rendered.contains("title"));
@@ -2472,6 +2751,7 @@ mod tests {
         assert!(dialect.to_string().contains("draft-07"), "{dialect}");
         let invalid = SchemaError::InvalidJsonSchema {
             path: PathBuf::from("s.json"),
+            pointer: String::new(),
             message: "\"type\" is not valid".into(),
         };
         assert!(invalid.to_string().contains("s.json"), "{invalid}");
@@ -2484,6 +2764,7 @@ mod tests {
             message: "unexpected `(`".into(),
             span: 6..7,
             related: Vec::new(),
+            fault: crate::GrammarRule::Unexpected.into(),
         };
         let out = render(&err);
         assert!(out.contains("SchemaError"), "missing header type: {out}");
@@ -2766,6 +3047,7 @@ mod tests {
         assert!(dialect.contains("s.json"), "{dialect}");
         let invalid = render(&SchemaError::InvalidJsonSchema {
             path: PathBuf::from("s.json"),
+            pointer: String::new(),
             message: "bad".into(),
         });
         assert!(invalid.contains("invalid JSON Schema"), "{invalid}");

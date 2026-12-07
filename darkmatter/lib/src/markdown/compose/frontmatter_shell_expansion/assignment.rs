@@ -14,6 +14,7 @@
 //! is read when the value executes, from the state the caller supplies then,
 //! and fills exactly one argument; its resolved bytes never run.
 
+use crate::markdown::compose::shell_expansion::syntax::{ShellSyntax, ShellSyntaxRule};
 use std::path::PathBuf;
 
 use biscuit_terminal::errors::SourceContext;
@@ -170,7 +171,7 @@ impl ResolvedShellValue {
     /// the original resolution error.
     pub fn template_only(key: &str, authored: &str, reason: &str, context: &ComposeContext) -> Option<Self> {
         let ctx = value_context(key, authored);
-        let directive = super::unparsed_template(authored, key, reason.to_string(), &ctx)?;
+        let directive = super::unparsed_template(authored, key, reason.to_string(), ShellSyntax::of(ShellSyntaxRule::InterpolatedTextUnparsed), &ctx)?;
         Some(Self {
             key: key.to_string(),
             authored: authored.trim().to_string(),
@@ -348,6 +349,7 @@ pub fn execute_shell_values_with(
                         line: None,
                     },
                     message: "the value's interpolated text does not parse as a command".to_string(),
+                    syntax: ShellSyntax::of(ShellSyntaxRule::InterpolatedTextUnparsed),
                 });
             }
             FrontmatterShellAst::Ternary {
@@ -443,6 +445,7 @@ fn prepare_template_value(
         ctx: Box::new(ctx.clone()),
         origin: origin.clone(),
         message: "the value runs as its template, whose command has no placeholder".to_string(),
+        syntax: ShellSyntax::of(ShellSyntaxRule::TemplateWithoutPlaceholder),
     };
     let site = TemplateSite::new(candidate, holes, ctx.clone(), frame)
         .ok_or_else(unread)?
@@ -486,5 +489,6 @@ fn not_a_shell_value(key: &str, ctx: &SourceContext) -> ShellExpansionError {
         key,
         ctx,
         "Value is not a whole-value `$( … )` shell expression",
+        ShellSyntax::of(ShellSyntaxRule::NotWholeValue),
     )
 }

@@ -507,15 +507,17 @@ impl EventOccurrence {
     /// missing site never falls through to another target's source.
     /// A site is returned only while it proves the occurrence's current
     /// location for that target, so a moved finding never shows the old text.
-    /// A producer that captured only the authored line supplies the primary
-    /// site as that line alone, with no context around it.
+    /// A one-line excerpt supplies the primary site last: the authored site
+    /// it retained, or, from a producer that held only the line, that line
+    /// alone with no context around it.
     pub fn source_for(&self, target: ExcerptTarget) -> Option<Arc<CapturedSite>> {
         match target {
             ExcerptTarget::Primary => [&self.inner.evidence.captured, &self.inner.sources.primary].into_iter().flatten()
                 .find(|site| self.proves_primary(site)).cloned()
                 .or_else(|| {
-                    let line = CapturedSite::from_excerpt(self.inner.evidence.excerpt.as_ref()?);
-                    self.proves_primary(&line).then(|| Arc::new(line))
+                    let excerpt = self.inner.evidence.excerpt.as_ref()?;
+                    let site = excerpt.site().cloned().unwrap_or_else(|| Arc::new(CapturedSite::from_excerpt(excerpt)));
+                    self.proves_primary(&site).then_some(site)
                 }),
             ExcerptTarget::Related(index) => {
                 let location = &self.inner.facts.related.get(index)?.location;

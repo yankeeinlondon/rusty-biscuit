@@ -185,14 +185,20 @@ fn load_diagnostic(ctx: &DocumentContext, error: &SchemaError) -> Diagnostic {
             message: "the key is first written here".to_string(),
         }]);
     }
-    // The loader's message is the YAML parser's own words.
-    let parser_message = match error {
-        SchemaError::SchemaDocument { message, .. } => message.clone(),
-        other => other.to_string(),
-    };
-    super::document_events::attach(ctx, out, "frontmatter/malformed", serde_json::json!({
-        "reason": "yaml_syntax", "parser_message": parser_message,
-    }))
+    // The quotation is the YAML parser's words alone, without the loader's
+    // lead-in or its note on a repeated key; the loader's own refusal is a
+    // rule token.
+    let mut detail = serde_json::json!({"reason": "yaml_syntax"});
+    match error {
+        SchemaError::SchemaDocument { parser_message: Some(quoted), .. } => detail["parser_message"] = quoted.clone().into(),
+        _ => {
+            let fault = simplified_schema::yaml_documents::yaml_load_fault(ctx.text);
+            for (field, value) in fault.map(|fault| fault.facts()).unwrap_or_else(|| vec![("rule", "unreadable".to_string())]) {
+                detail[field] = value.into();
+            }
+        }
+    }
+    super::document_events::attach(ctx, out, "frontmatter/malformed", detail)
 }
 
 /// A callable catalog's failed callable check, ranged where the library

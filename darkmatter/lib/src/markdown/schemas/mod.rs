@@ -2010,6 +2010,8 @@ impl DarkmatterSchemas {
                     .map(|segment| format!("/{}", segment.replace('~', "~0").replace('/', "~1"))).collect()
             };
             report.problems.push(ValidationProblem {
+                validator_words_end: None,
+                supplier: None,
                 instance_path: JsonPointer::parse(&pointer), path: pointer,
                 message: error.to_string(), kind: ValidationProblemKind::Invalid,
                 property: None, line: Some(position.line as u32), column: Some(position.column as u32),
@@ -3334,6 +3336,8 @@ fn default_problem(error: &SchemaError) -> ValidationProblem {
         })
         .unwrap_or_default();
     ValidationProblem {
+        validator_words_end: None,
+        supplier: None,
         hint: None,
         instance_path: JsonPointer::parse(&pointer),
         path: pointer,

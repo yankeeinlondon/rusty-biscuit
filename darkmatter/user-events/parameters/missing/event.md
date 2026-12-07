@@ -5,6 +5,7 @@ detail-usage:
     certain: lifecycle
     schema_path: report
     schema_default.path: report
+    data_location.line: report
     data_location.column: report
     data_location.byte_offset: report
     validation_problems[].code: lifecycle
@@ -28,6 +29,11 @@ $schema:
         reason: enum(missing_required, missing_input, prompt_missing, shell_value_missing, missing_argument, missing_option_value; required) -> what was wrong, as a token a lifecycle handler can match
         property: string -> the missing property, as a JSON pointer or a frontmatter name
         via: string -> where the value was expected from
+        setter_argument: string -> the `key=value` setter as written, when one supplied the value
+        supplier_action: string -> the lifecycle action whose `with:` supplied the value
+        supplier_key: string -> the `with:` key that supplied the value
+        supplier_event: string -> the lifecycle event whose stack set the value
+        edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
         expected_type: string -> the declared type of the missing input
         description: string -> the declaration's own description of the input
@@ -115,7 +121,7 @@ The run discarded this optional value and goes on without it.
 ::end-block
 
 ::block when="err.detail.via"
-The value was expected from {{ err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? "a task's with: values" : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via }}.
+The value was expected from {{ err.detail.via == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.via == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.via == "directive_set" ? "the including directive's `set` option" : err.detail.via == "data" ? "data the caller supplied" : err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's with: values") : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via }}.
 ::end-block
 
 ::block when="err.detail.schema_default"
@@ -123,7 +129,7 @@ The value is the schema default declared at `{{ err.detail.schema_default.schema
 ::end-block
 
 ::block when="err.detail.data_location"
-The failing value is in the data file `{{ err.detail.data_location.file }}`{{ err.detail.data_location.pointer ? " at " + err.detail.data_location.pointer : "" }}{{ is_number(err.detail.data_location.line) ? ", line " : "" }}{{ err.detail.data_location.line }}.
+The failing value is in the data file `{{ err.detail.data_location.file }}`{{ err.detail.data_location.pointer ? " at " + err.detail.data_location.pointer : "" }}.
 ::end-block
 
 ::block when="err.detail.validation_problems"
@@ -135,3 +141,11 @@ The schema check found these problems, in order:
 ::end-block
 
 ::code {{ err.location }}
+
+::block when="err.detail.edit_path"
+`{{ err.detail.edit_path }}` was not set, and the file is unchanged.
+::end-block
+
+::block when="err.detail.setter_argument"
+The setter was written as `{{ err.detail.setter_argument }}`.
+::end-block

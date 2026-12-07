@@ -737,7 +737,7 @@ fn an_invalid_path_glob_is_a_finding_positioned_on_the_glob() {
     let registry = repo.scan();
 
     let finding = the_finding(registry.findings());
-    let SchemaError::TriggerMatch { message, span } = finding.cause() else {
+    let SchemaError::TriggerMatch { message, span, .. } = finding.cause() else {
         panic!("a grammar failure: {finding:?}");
     };
     assert!(message.contains("`match.all[0].$path`") && message.contains("cannot use `@`"), "{message}");

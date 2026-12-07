@@ -785,7 +785,7 @@ fn an_empty_body_names_the_blocks_that_were_left_out() {
     // A passive check predicts the emptiness; it does not claim to have seen it.
     assert!(report.contains("The body would be empty"), "{report}");
     assert!(
-        report.contains("Every block was left out because its condition was false: - `review` at line 5"),
+        report.contains("Every block was left out because its condition was false: - `review` Supply"),
         "{report}"
     );
     assert!(report.contains("Supply values that make a condition true"), "{report}");

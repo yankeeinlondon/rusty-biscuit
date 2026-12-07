@@ -18,6 +18,7 @@
 //! See `darkmatter/features/2026-05-11-schemas/spec.md` for the authoring
 //! reference.
 
+use super::fault::{GrammarConstruct, GrammarFault, GrammarRule};
 use indexmap::IndexMap;
 
 use crate::span::SourceSpan;
@@ -795,12 +796,13 @@ pub(crate) fn returns_exact_boolean(returns: &PropertyDef) -> bool {
 /// self-contained. A fact is applied against the document's definitions, not
 /// the declaring catalog's, so a name inside the target could never be
 /// honored as written.
-pub(crate) fn narrows_target_problem(target: &PropertyAtom) -> Option<String> {
+pub(crate) fn narrows_target_problem(target: &PropertyAtom) -> Option<(Box<GrammarFault>, String)> {
     let name = named_reference_in(target)?;
-    Some(format!(
+    let message = format!(
         "a narrowing target cannot use the named type `{name}`, at its top or nested inside it; \
          write a self-contained type"
-    ))
+    );
+    Some((GrammarRule::NotAllowed.at(GrammarConstruct::Narrows).inner(GrammarConstruct::TypeName).name(name), message))
 }
 
 /// The first named or definition-table reference in `atom`, depth first.
@@ -1712,21 +1714,28 @@ pub const MAX_UNCOUNTED_KEYS: usize = 8;
 /// Checks the key list of a [`Constraint::UncountedKeys`]: one to
 /// [`MAX_UNCOUNTED_KEYS`] distinct, nonempty names. The error is the message
 /// both authoring surfaces report.
-pub(crate) fn check_uncounted_keys(keys: &[String]) -> Result<(), String> {
+pub(crate) fn check_uncounted_keys(keys: &[String]) -> Result<(), (Box<GrammarFault>, String)> {
+    const OPTION: &str = "uncounted-keys";
     if keys.is_empty() {
-        return Err("`uncounted-keys` requires at least one key".to_string());
+        return Err((GrammarRule::MissingArguments.option(OPTION), "`uncounted-keys` requires at least one key".to_string()));
     }
     if keys.len() > MAX_UNCOUNTED_KEYS {
-        return Err(format!(
-            "`uncounted-keys` names at most {MAX_UNCOUNTED_KEYS} keys, got {}",
-            keys.len()
+        return Err((
+            GrammarRule::ArgumentCount.option(OPTION).limit(MAX_UNCOUNTED_KEYS).count(keys.len()),
+            format!("`uncounted-keys` names at most {MAX_UNCOUNTED_KEYS} keys, got {}", keys.len()),
         ));
     }
     if keys.iter().any(|key| key.is_empty()) {
-        return Err("`uncounted-keys` cannot name an empty key".to_string());
+        return Err((
+            GrammarRule::InvalidArgument.option(OPTION).expects(&["key_name"]).found(""),
+            "`uncounted-keys` cannot name an empty key".to_string(),
+        ));
     }
     if let Some(repeated) = keys.iter().enumerate().find_map(|(index, key)| keys[..index].contains(key).then_some(key)) {
-        return Err(format!("`uncounted-keys` names `{repeated}` twice"));
+        return Err((
+            GrammarRule::Duplicate.at(GrammarConstruct::ArgumentList).opt(OPTION).name(repeated.as_str()),
+            format!("`uncounted-keys` names `{repeated}` twice"),
+        ));
     }
     Ok(())
 }

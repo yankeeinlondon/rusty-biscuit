@@ -26,6 +26,114 @@ fn embedded_examples_and_active_classifications_are_verified() {
     assert!(std::ptr::eq(catalog, embedded_catalog().unwrap()));
 }
 
+/// A line survives only in the location link: with every declared source
+/// position set to line 7, no shipped message prints it.
+#[test]
+fn shipped_messages_print_no_source_line() {
+    const LOADED_DATA: [&str; 9] = [
+        "parameters/missing", "parameters/invalid-type", "parameters/invalid-value", "parameters/unknown", "parameters/removed",
+        "parameters/malformed-path", "parameters/missing-file", "data/invalid-type", "data/malformed",
+    ];
+    let catalog = embedded_catalog().unwrap();
+    let mut checked = Vec::new();
+    for template in catalog.templates() {
+        let mut variants = Vec::new();
+        let mut facts = template.example().clone();
+        if template.facts_schema().query("detail.data_location").unwrap().is_some() {
+            facts["detail"]["data_location"] = json!({"file": "rows.yaml", "pointer": "/1", "line": 7});
+            variants.push(facts.clone());
+        }
+        if template.prefix() == "data/malformed" {
+            let detail = facts["detail"].as_object_mut().unwrap();
+            detail.remove("parser_error");
+            detail.extend(json!({"reason": "header_width", "format": "csv", "names": 2, "fields": 3, "line": 7}).as_object().unwrap().clone());
+            variants.push(facts.clone());
+        }
+        if template.prefix() == "body/empty" {
+            facts["detail"]["blocks"][0]["line"] = json!(7);
+            variants.push(facts);
+        }
+        for facts in &variants {
+            let prepared = template.render_value(facts).unwrap_or_else(|error| panic!("{}: {error}", template.prefix()));
+            for text in [&prepared.title, &prepared.message] {
+                assert!(!text.contains("line 7"), "{}: {text}", template.prefix());
+                if LOADED_DATA.contains(&template.prefix()) || template.prefix() == "body/empty" {
+                    assert!(!text.contains('7'), "{}: {text}", template.prefix());
+                }
+            }
+        }
+        if !variants.is_empty() { checked.push(template.prefix()); }
+    }
+    for prefix in LOADED_DATA.into_iter().chain(["body/empty"]) {
+        assert!(checked.contains(&prefix), "{prefix} was not checked: {checked:?}");
+    }
+}
+
+/// Every `line` a shipped detail declares, and every `column` beside one,
+/// as a read path below `err.detail`.
+fn declared_coordinates(shape: &simplified_schema::SchemaShape, path: &str, out: &mut Vec<String>) {
+    use simplified_schema::{PropertyAtom, PropertyDef, TypeExpr};
+    fn objects<'d>(atom: &'d PropertyAtom, out: &mut Vec<(&'d simplified_schema::SchemaShape, bool)>) {
+        match &atom.ty {
+            TypeExpr::InlineObject(shape) => out.push((shape, atom.is_array)),
+            TypeExpr::Union(arms) => for arm in arms { objects(arm, out); },
+            _ => {}
+        }
+    }
+    for (name, definition) in &shape.properties {
+        if name == "line" || (name == "column" && shape.properties.contains_key("line")) { out.push(format!("{path}.{name}")); }
+        let mut nested = Vec::new();
+        match definition {
+            PropertyDef::Single(atom) => objects(atom, &mut nested),
+            PropertyDef::Union(arms) => for arm in arms { objects(arm, &mut nested); },
+        }
+        for (shape, list) in nested {
+            declared_coordinates(shape, &format!("{path}.{name}{}", if list { "[0]" } else { "" }), out);
+        }
+    }
+}
+
+/// The catalog check refuses a shipped template that reads any source
+/// coordinate its detail declares, so the corpus cannot regain one.
+#[test]
+fn the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate() {
+    use darkmatter::user_events::template::PreparedTemplate;
+    let catalog = embedded_catalog().unwrap();
+    let mut refused = Vec::new();
+    for (prefix, source) in embedded_sources() {
+        let template = catalog.templates().iter().find(|template| template.prefix() == *prefix).unwrap();
+        let mut paths = Vec::new();
+        declared_coordinates(template.facts_shape(), "err", &mut paths);
+        paths.retain(|path| path.starts_with("err.detail."));
+        paths.sort();
+        paths.dedup();
+        for path in paths {
+            let error = PreparedTemplate::parse(prefix, &format!("{source}\n{{{{ {path} }}}}\n")).err()
+                .unwrap_or_else(|| panic!("{prefix} may read {path}"));
+            assert_eq!(error.classification.as_str(), "expression/not-allowed", "{prefix} {path}: {error}");
+            assert_eq!(error.problem.as_ref().and_then(|problem| problem.subject.clone()), Some(path.replace("[0]", "[]")), "{prefix}: {error}");
+            refused.push((*prefix, path));
+        }
+    }
+    for (prefix, path) in [
+        ("parameters/missing", "err.detail.data_location.line"), ("parameters/invalid-type", "err.detail.data_location.line"),
+        ("parameters/invalid-value", "err.detail.data_location.line"), ("parameters/unknown", "err.detail.data_location.line"),
+        ("parameters/removed", "err.detail.data_location.line"), ("parameters/malformed-path", "err.detail.data_location.line"),
+        ("parameters/missing-file", "err.detail.data_location.line"), ("data/invalid-type", "err.detail.data_location.line"),
+        ("data/malformed", "err.detail.data_location.line"), ("data/malformed", "err.detail.line"),
+        ("body/empty", "err.detail.blocks[0].line"), ("list/missing", "err.detail.data_location.column"),
+        ("parameters/missing", "err.detail.validation_problems[0].location.line"),
+    ] {
+        assert!(refused.contains(&(prefix, path.to_string())), "{prefix} {path} was not checked: {refused:?}");
+    }
+
+    let changed: Vec<(&str, String)> = embedded_sources().iter()
+        .map(|(prefix, source)| (*prefix, if *prefix == "parameters/missing" { format!("{source}\n{{{{ err.detail.data_location.line }}}}\n") } else { source.to_string() }))
+        .collect();
+    let error = PreparedCatalog::parse(changed.iter().map(|(prefix, source)| (*prefix, source.as_str()))).err().unwrap();
+    assert!(error.to_string().contains("parameters/missing") && error.to_string().contains("source line or column"), "{error}");
+}
+
 #[test]
 fn event_templates_reject_undeclared_tool_context() {
     let catalog = embedded_catalog().unwrap();

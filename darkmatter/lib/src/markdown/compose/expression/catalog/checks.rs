@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
 use simplified_schema::errors::CatalogRelated;
+use simplified_schema::{CatalogFault, CatalogRule};
 use simplified_schema::simplified::{
     Extends, FunctionParameters, FunctionType, LOCAL_REFERENCE, ObjectComposition, PatternKey, PropertyAtom, PropertyDef,
     SchemaShape, SchemaSourceMap, SchemaSourcePath, SchemaSpanKind, TypeExpr,
@@ -31,8 +32,14 @@ impl<'a> Locator<'a> {
         Self { map: Some(map), ..self }
     }
 
-    fn error(&self, message: String, span: Option<Range<usize>>, related: Vec<CatalogRelated>) -> CatalogError {
-        CatalogError::Invalid { path: self.path.to_path_buf(), message, span, related }
+    fn error(
+        &self,
+        fault: Box<CatalogFault>,
+        message: String,
+        span: Option<Range<usize>>,
+        related: Vec<CatalogRelated>,
+    ) -> CatalogError {
+        CatalogError::Invalid { path: self.path.to_path_buf(), message, span, related, fault }
     }
 
     fn related(&self, message: String, span: Option<Range<usize>>) -> CatalogRelated {
@@ -44,13 +51,13 @@ impl<'a> Locator<'a> {
     }
 
     /// A failure only the file locates.
-    pub(super) fn file(&self, message: String) -> CatalogError {
-        self.error(message, None, Vec::new())
+    pub(super) fn file(&self, fault: Box<CatalogFault>, message: String) -> CatalogError {
+        self.error(fault, message, None, Vec::new())
     }
 
     /// A failure of the whole `types` table.
-    pub(super) fn declaration(&self, message: String) -> CatalogError {
-        self.error(message, self.span(&SchemaSourcePath::root(), SchemaSpanKind::Declaration), Vec::new())
+    pub(super) fn declaration(&self, fault: Box<CatalogFault>, message: String) -> CatalogError {
+        self.error(fault, message, self.span(&SchemaSourcePath::root(), SchemaSpanKind::Declaration), Vec::new())
     }
 
     fn key_span(&self, name: &str) -> Option<Range<usize>> {
@@ -59,8 +66,8 @@ impl<'a> Locator<'a> {
     }
 
     /// A failure of the entry `name`, at its key.
-    pub(super) fn key(&self, name: &str, message: String) -> CatalogError {
-        self.error(message, self.key_span(name), Vec::new())
+    pub(super) fn key(&self, name: &str, fault: Box<CatalogFault>, message: String) -> CatalogError {
+        self.error(fault, message, self.key_span(name), Vec::new())
     }
 
     /// The authored range of overload `index` of the entry `name`, which has
@@ -73,29 +80,37 @@ impl<'a> Locator<'a> {
     }
 
     /// A failure of overload `index` of `name`.
-    pub(super) fn arm(&self, name: &str, index: usize, count: usize, message: String) -> CatalogError {
-        self.error(message, self.arm_span(name, index, count), Vec::new())
+    pub(super) fn arm(&self, name: &str, index: usize, count: usize, fault: Box<CatalogFault>, message: String) -> CatalogError {
+        self.error(fault, message, self.arm_span(name, index, count), Vec::new())
     }
 
     /// A failure of overload `index` of `name` that conflicts with the
-    /// earlier overload `earlier`.
+    /// earlier overload `earlier`, given as `(index, earlier)`.
     pub(super) fn arm_related(
         &self,
         name: &str,
-        index: usize,
-        earlier: usize,
+        (index, earlier): (usize, usize),
         count: usize,
+        fault: Box<CatalogFault>,
         message: String,
         related: String,
     ) -> CatalogError {
         let related = self.related(related, self.arm_span(name, earlier, count));
-        self.error(message, self.arm_span(name, index, count), vec![related])
+        self.error(fault, message, self.arm_span(name, index, count), vec![related])
     }
 
     /// A registration failure of the callable `name`: an overload's when the
     /// error names one, with the earlier overload of a pair as related.
     pub(super) fn registration(&self, name: &str, count: usize, error: &RegistrationError) -> CatalogError {
         let message = format!("`types.{name}`: {error}");
+        let fault = match error {
+            RegistrationError::FunctionValued { .. } => CatalogRule::FunctionValued,
+            RegistrationError::Translate { .. } => CatalogRule::Untranslatable,
+            RegistrationError::DuplicateOverload { .. } => CatalogRule::DuplicateOverload,
+            RegistrationError::InvalidFact { .. } => CatalogRule::InvalidFact,
+            _ => CatalogRule::Registration,
+        }
+        .named(name);
         let (primary, earlier) = match error {
             RegistrationError::FunctionValued { overload, .. } | RegistrationError::Translate { overload, .. } => {
                 (Some(*overload), None)
@@ -110,10 +125,10 @@ impl<'a> Locator<'a> {
         };
         match (primary, earlier) {
             (Some(index), Some(earlier)) => {
-                self.arm_related(name, index, earlier, count, message, format!("overload {} is declared here", earlier + 1))
+                self.arm_related(name, (index, earlier), count, fault, message, format!("overload {} is declared here", earlier + 1))
             }
-            (Some(index), None) => self.arm(name, index, count, message),
-            _ => self.key(name, message),
+            (Some(index), None) => self.arm(name, index, count, fault, message),
+            _ => self.key(name, fault, message),
         }
     }
 }
@@ -133,6 +148,7 @@ pub(super) fn local_references(
     if let Some(slot) = simplified_schema::slots::definition_slots(def).first() {
         return Err(at.key(
             name,
+            CatalogRule::TemplateSlot.named(name),
             format!(
                 "`types.{name}` holds the template slot `{{{{ {} }}}}`; a callable catalog is read passively and \
                  resolves no slot",
@@ -150,6 +166,7 @@ pub(super) fn local_references(
     for (target, reference, span) in references {
         if reference != LOCAL_REFERENCE {
             return Err(at.error(
+                CatalogRule::ForeignReference.named(name).other(format!("{target}@{reference}")),
                 format!(
                     "`types.{name}` references `{target}@{reference}`; a callable catalog resolves only its own \
                      helper types"
@@ -161,15 +178,20 @@ pub(super) fn local_references(
         if helpers.contains_key(target) {
             continue;
         }
-        let (message, related) = if callables.contains(&target) {
+        let (rule, message, related) = if callables.contains(&target) {
             (
+                CatalogRule::CallableAsType,
                 format!("`types.{name}` uses the callable `{target}` as a type; only helper types can be referenced"),
                 vec![at.related(format!("`{target}` is declared here"), at.key_span(target))],
             )
         } else {
-            (format!("`types.{name}` references `{target}`, which this catalog does not declare"), Vec::new())
+            (
+                CatalogRule::UndeclaredReference,
+                format!("`types.{name}` references `{target}`, which this catalog does not declare"),
+                Vec::new(),
+            )
         };
-        return Err(at.error(message, span, related));
+        return Err(at.error(rule.named(name).other(target), message, span, related));
     }
     Ok(())
 }
@@ -182,6 +204,7 @@ pub(super) fn folded_names(at: &Locator<'_>, callables: &[&str]) -> Result<(), C
         let folded = name.to_ascii_lowercase();
         if let Some((_, first)) = seen.iter().find(|(spelling, _)| *spelling == folded) {
             return Err(at.error(
+                CatalogRule::FoldedName.named(*name).other(*first),
                 format!(
                     "`types.{name}` and `types.{first}` name the same callable; names are matched without regard \
                      to ASCII case"
@@ -208,7 +231,7 @@ pub(super) fn reserved_name(at: &Locator<'_>, name: &str) -> Result<(), CatalogE
     } else {
         format!("`types.{name}` reuses `{folded}`, an alias of the built-in function `{canonical}`")
     };
-    Err(at.error(message, at.key_span(name), vec![builtin_name_related(canonical)]))
+    Err(at.error(CatalogRule::BuiltInName.named(name).other(canonical), message, at.key_span(name), vec![builtin_name_related(canonical)]))
 }
 
 /// The declaration claiming a built-in function's canonical name and aliases.

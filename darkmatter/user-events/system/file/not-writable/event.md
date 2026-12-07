@@ -9,6 +9,8 @@ $schema:
         reason: enum(effect_write, edit_io, policy_io, approval_not_saved, remote_cache_io, config_write, atomic_write, inline_rollback, inline_baseline, linking_failed, permission_denied_write, io_write_failed, io_permission_denied, system_prompt_file) -> which write failed, as a token a lifecycle handler can match
         operation: string -> the file operation that failed, such as `write` or `create`
         path: string -> the file that could not be written
+        rule: enum(link_command_not_on_path, link_source_outside_root, link_source_is_root, link_destination_without_parent, link_source_without_parent, link_no_entrypoint, link_frontmatter_not_mapping, link_frontmatter_unclosed, link_frontmatter_layout) -> why a shared resource could not be linked
+        root: string -> the folder of shared resources the linked path must sit under
         stream: enum(stdin, stderr) -> the terminal stream an approval prompt could not use
         save_failure: enum(invalid_policy, excluded, no_home, not_portable, not_a_file, block_moved, invalid_edit, write) -> why an "always allow" approval could not be saved
         write_failure: enum(path_resolution, lock_timeout, io, changed, unsupported_edit, validation_failed, replacement_failed, layout, conflicting_changes) -> why the configuration writer saved nothing
@@ -51,8 +53,40 @@ The configuration{{ err.detail.path ? " `" + err.detail.path + "`" : "" }} was n
 {{ err.detail.path ? "`" + err.detail.path + "`" : "The document" }} could not be restored to what it held before the run, so it may hold a partial result. Check its contents before running again.
 ::end-block
 
-::block when="err.detail.reason == 'linking_failed'"
-A shared skill, command, or agent could not be linked into a provider's folder{{ err.detail.path ? " at `" + err.detail.path + "`" : "" }}. Check that the folder exists and can be written, then run again.
+::block when="err.detail.rule == 'link_command_not_on_path'"
+The command `{{ err.detail.path }}` is not on `PATH`, so it cannot be run. Install it, or write its full path.
+::end-block
+
+::block when="err.detail.rule == 'link_source_outside_root'"
+`{{ err.detail.path }}` is not inside the shared folder `{{ err.detail.root }}`, so it cannot be linked. Move it into that folder.
+::end-block
+
+::block when="err.detail.rule == 'link_source_is_root'"
+`{{ err.detail.path }}` is the shared folder `{{ err.detail.root }}` itself, not a resource inside it. Link a skill, command, or agent beneath it.
+::end-block
+
+::block when="err.detail.rule == 'link_destination_without_parent'"
+The place a shared resource would be linked has no parent folder. Check the provider's configuration folder.
+::end-block
+
+::block when="err.detail.rule == 'link_source_without_parent'"
+`{{ err.detail.path }}` has no parent folder, so it cannot be linked. Keep the shared resource inside a folder.
+::end-block
+
+::block when="err.detail.rule == 'link_no_entrypoint'"
+The shared resource at `{{ err.detail.path }}` has no Markdown entry file. Add its entry file, such as `SKILL.md` for a skill.
+::end-block
+
+::block when="err.detail.rule == 'link_frontmatter_not_mapping'"
+The frontmatter of a shared resource is not a YAML mapping. Write it as `key: value` pairs.
+::end-block
+
+::block when="err.detail.rule == 'link_frontmatter_unclosed'"
+The frontmatter of a shared resource has no closing `---` line. Add it.
+::end-block
+
+::block when="err.detail.rule == 'link_frontmatter_layout'"
+The frontmatter of `{{ err.detail.path }}` could not be written back as YAML. Simplify its values, then run again.
 ::end-block
 
 ::block when="!err.detail.stream && err.detail.reason != 'approval_not_saved' && err.detail.reason != 'remote_cache_io' && err.detail.reason != 'config_write' && err.detail.reason != 'inline_rollback' && err.detail.reason != 'linking_failed'"

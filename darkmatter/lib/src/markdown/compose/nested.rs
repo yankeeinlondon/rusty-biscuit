@@ -92,6 +92,7 @@ impl NestedComposeSlot {
         match self {
             Self::Unavailable => Err(violation(
                 "is only available while a document is being composed".to_string(),
+                None,
             )),
             Self::Discover(sink) => {
                 lock(sink).push(content.to_string());
@@ -260,7 +261,7 @@ impl NestedCompose {
             content,
         );
         let (frontmatter, body) = crate::markdown::frontmatter::parse_frontmatter(content, source_context)
-            .map_err(|error| violation(format!("content has invalid frontmatter: {error}")))?;
+            .map_err(|error| violation(format!("content has invalid frontmatter: {error}"), Some("frontmatter")))?;
         let authored_keys: Option<HashSet<String>> = (frontmatter.raw_source().is_some()
             || !frontmatter.is_empty())
         .then(|| frontmatter.as_map().keys().cloned().collect());
@@ -291,7 +292,7 @@ impl NestedCompose {
             if let Err(error) = gate {
                 let message = format!("the pre-approved command gate failed: {error}");
                 outcome.restored.get_or_insert(error);
-                return Err(violation(message));
+                return Err(violation(message, Some("command_gate")));
             }
             drop(outcome);
             runtime.preflight_validated().store(true, Ordering::Release);
@@ -353,7 +354,7 @@ impl NestedCompose {
                 if structural && outcome.restored.is_none() {
                     outcome.restored = Some(error);
                 }
-                return Err(violation(message));
+                return Err(violation(message, Some("composition")));
             }
         };
         for warning in &mut report.warnings {
@@ -419,11 +420,15 @@ fn data_failure(error: &MarkdownError) -> Option<Arc<super::expression::data::Da
     None
 }
 
-fn violation(message: String) -> ExpressionError {
-    ExpressionError::ContractViolation {
-        function: FUNCTION.to_string(),
-        message,
-    }
+/// `stage` is where the nested composition stopped, or `None` on a surface
+/// that composes nothing.
+fn violation(message: String, stage: Option<&'static str>) -> ExpressionError {
+    use super::expression::{FunctionFault, FunctionRule};
+    let fault = match stage {
+        Some(stage) => FunctionFault::new(FunctionRule::NestedFailed).with("stage", stage),
+        None => FunctionFault::new(FunctionRule::ComposeOnly),
+    };
+    ExpressionError::violated(FUNCTION, message, fault)
 }
 
 /// The guarded data is plain accumulation, so a panic elsewhere cannot leave

@@ -314,6 +314,18 @@ impl DocumentArgumentError {
                 "reason": "document_argument", "reference": self.argument,
                 "failure": resolution_failure_name(self.failure), "via": "caller",
             });
+            // The resolver's refusal as its variant token and the name it
+            // proves, with the operating system's own words quoted.
+            match &self.source {
+                Some(FileReferenceError::MissingEnvironmentVariable { name }) if code != "system/file/not-readable" => {
+                    detail["resolver"] = "missing_environment_variable".into();
+                    detail["variable"] = name.clone().into();
+                }
+                Some(FileReferenceError::Io { source, .. } | FileReferenceError::CurrentDirectory(source)) if code == "system/file/not-readable" => {
+                    detail["os_error"] = source.to_string().into();
+                }
+                _ => {}
+            }
             // An unreadable file's template words no spelling advice.
             if code == "system/file/not-readable" {
             } else if let Some(setter) = &self.setter_hint {
@@ -328,16 +340,13 @@ impl DocumentArgumentError {
         diagnostic
     }
 
-    /// [`Self::diagnostic`] as a terminal entry shows it: the resolver's
-    /// reason and the failure class, in that order, as display notes. Only a
-    /// terminal sees it; a data output reports [`Self::diagnostic`].
+    /// [`Self::diagnostic`] as a terminal entry shows it: the failure class
+    /// as a display note. Only a terminal sees it; a data output reports
+    /// [`Self::diagnostic`].
     pub fn entry(&self) -> Diagnostic {
         let mut entry = self.diagnostic();
         // The class is a note here, so it is not also a resolver row.
         entry.reference_details = None;
-        if let Some(source) = &self.source {
-            entry = entry.with_display_note(source.to_string());
-        }
         entry = entry.with_display_note(format!("failure: {}", resolution_failure_name(self.failure)));
         darkmatter::user_events::document::refresh(&mut entry);
         entry

@@ -377,7 +377,10 @@ fn assert_refused_before_any_effect(name: &str, stack: &str, expected: &str) {
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(common::unwrapped(&ran.stderr).contains(expected), "{}", ran.stderr);
-    assert!(events(&ran.stderr).is_empty(), "{}", ran.stderr);
+    // The refusal's entry may quote an authored `info` line as source; only
+    // a line outside the entry is an event that ran.
+    let outside_entry: String = ran.stderr.lines().filter(|line| !line.starts_with(['┃', '■'])).map(|line| format!("{line}\n")).collect();
+    assert!(events(&outside_entry).is_empty(), "{}", ran.stderr);
     assert!(!marker.exists(), "no effect ran");
     assert!(!ran.stdout.contains("body"));
 }
@@ -387,7 +390,7 @@ fn a_malformed_provided_action_fails_before_any_effect() {
     assert_refused_before_any_effect(
         "lifecycle-malformed",
         "composed:\n  - info: { bogus: x }\n",
-        "`info` requires a `text` parameter",
+        "The `info` action is missing a required parameter.",
     );
 }
 
@@ -406,7 +409,7 @@ fn malformed_lifecycle_yaml_shape_fails_before_any_effect() {
     assert_refused_before_any_effect(
         "lifecycle-malformed-when",
         "composed:\n  - then: [{ info: x }]\n",
-        "`then` requires `when`",
+        "`then` is written on an item that has no `when`.",
     );
 }
 
@@ -499,7 +502,10 @@ fn a_closed_stdout_runs_finalize_and_exits_nonzero_without_failed() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(output.status.code(), Some(1), "{stderr}");
     assert_eq!(events(&stderr), ["initialize", "composed", "finalize"], "{stderr}");
-    assert!(stderr.contains("failed to write the composed document"), "{stderr}");
+    let shown = crate::common::unwrapped(&stderr);
+    assert!(shown.contains("(lifecycle/failed)"), "{shown}");
+    assert!(shown.contains("The composed document could not be written to standard output. The operating system reported:"), "{shown}");
+    assert!(!shown.contains("failed to write the composed document"), "the native message is not shown: {shown}");
 }
 
 /// The one real-signal test: Ctrl-C reaches `md`'s handler while `composed`
@@ -582,12 +588,10 @@ fn a_provably_wrong_lifecycle_call_rejects_before_any_event() {
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert!(events(&ran.stderr).is_empty(), "no event runs: {}", ran.stderr);
     assert!(ran.stdout.is_empty(), "no document is written: {}", ran.stdout);
-    assert!(ran.stderr.contains("composed[0].when"), "{}", ran.stderr);
-    assert!(
-        ran.stderr.contains("min: argument 1 (`a`) is boolean, expected number (category 5: no value of that type can bind)"),
-        "{}",
-        ran.stderr
-    );
+    assert!(ran.stderr.contains("■ Error: Wrong Argument Type: min (expression/arguments/invalid-type)"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("- argument 1 (`a`) expects number but is boolean"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("┃ doc.md:8:15"), "the `composed[0].when` call site: {}", ran.stderr);
+    assert!(!ran.stderr.contains("can never bind") && !ran.stderr.contains("category 5"), "{}", ran.stderr);
 }
 
 // ── Flags follow conversion; a declared but unwritten key is not written ────

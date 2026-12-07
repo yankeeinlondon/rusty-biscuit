@@ -1073,6 +1073,23 @@ mod set_validation {
         assert!(stderr.contains("count"), "{stderr}");
     }
 
+    /// The refused edit is a typed fact of the event, worded by its
+    /// template, in the terminal entry and the data output alike.
+    #[test]
+    fn a_refused_edit_names_its_path_as_a_fact() {
+        let fixture = with_document("validation-rejected-fact", REQUIRED);
+        let stderr = assert_refused(&fixture, &["set", "doc.md", "count", "abc", "--save"], 1);
+        let shown = crate::common::unwrapped(&stderr);
+        assert!(shown.contains("(parameters/invalid-type)") && shown.contains("`count` was not set, and the file is unchanged."), "{shown}");
+        let (code, stdout, stderr) = run_md(&fixture, &["set", "doc.md", "count", "abc", "--save", "--output", "json"]);
+        assert_eq!(code, Some(1), "{stdout}{stderr}");
+        let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+        let record = report["diagnostics"].as_array().and_then(|records| records.iter().find(|record| record["code"] == "parameters/invalid-type"))
+            .unwrap_or_else(|| panic!("{report:#}"));
+        assert_eq!(record["detail"]["edit_path"], "count", "{record:#}");
+        assert_eq!(record["detail"]["property"], "/count", "{record:#}");
+    }
+
     #[test]
     fn setting_the_missing_key_repairs_the_document() {
         let fixture = with_document("validation-repair", REQUIRED);

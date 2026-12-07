@@ -522,7 +522,7 @@ fn resolve_catalog_related(
     sources: &SourceBuffers,
     observed: &mut observed::Observed,
 ) -> Option<(SchemaError, HashMap<PathBuf, Arc<str>>)> {
-    let SchemaError::CallableCatalog { path: catalog, message, span, related } = error else {
+    let SchemaError::CallableCatalog { path: catalog, message, span, related, fault } = error else {
         return None;
     };
     let mut texts = HashMap::new();
@@ -556,7 +556,7 @@ fn resolve_catalog_related(
             entry
         })
         .collect();
-    let resolved = SchemaError::CallableCatalog { path: catalog.clone(), message: message.clone(), span: span.clone(), related };
+    let resolved = SchemaError::CallableCatalog { path: catalog.clone(), message: message.clone(), span: span.clone(), related, fault: fault.clone() };
     Some((resolved, texts))
 }
 

@@ -79,7 +79,14 @@ impl SourceLocations {
     /// caret at that byte.
     fn located(&self, file: &Path, offset: usize) -> Option<Located> {
         let (line, column) = self.coordinates(offset)?;
-        let excerpt = DiagnosticExcerpt::at_offset(Some(file.to_path_buf()), &self.text, offset, line, column);
+        let excerpt = DiagnosticExcerpt::at_offset(Some(file.to_path_buf()), &self.text, offset, line, column).map(|excerpt| {
+            if self.markdown {
+                excerpt.retaining(&self.text, offset..offset)
+            } else {
+                let site = darkmatter::user_events::source::CapturedSite::data_text(Some(file.to_path_buf()), Arc::clone(&self.text), offset..offset);
+                excerpt.with_site(site)
+            }
+        });
         Some(Located { line, column, excerpt })
     }
 

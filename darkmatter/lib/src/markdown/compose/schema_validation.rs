@@ -1561,7 +1561,7 @@ fn attributed_to_supplier(
         markdown.value_supplier_at(&path)
     });
     if let Some(supplier) = supplier {
-        problem.message = format!("{} (the value came from {})", problem.message, supplier.noun());
+        problem.attribute_to(&format!(" (the value came from {})", supplier.noun()), supplier.facts().problem_supplier());
         problem.line = None;
         problem.column = None;
     }
@@ -2685,6 +2685,8 @@ fn caller_projection_failure(
     let pointer = format!("/{}", key.replace('~', "~0").replace('/', "~1"));
     CallerProjectionFailure {
         problem: Box::new(ValidationProblem {
+            validator_words_end: None,
+            supplier: None,
             hint: None,
             path: pointer.clone(),
             message,
@@ -3558,6 +3560,8 @@ mod tests {
 
         let defers = |path: &str, code: ValidationProblemCode| {
             let problem = ValidationProblem {
+                validator_words_end: None,
+                supplier: None,
                 hint: None,
                 path: path.to_string(),
                 message: String::new(),

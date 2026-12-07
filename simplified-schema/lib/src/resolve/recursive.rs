@@ -1015,6 +1015,7 @@ fn apply_reference_postfix(
                 ),
                 span,
                 related: Vec::new(),
+                fault: crate::GrammarRule::OptionNotValid.option("suggest").ty(format!("{name}@{authored}")),
             });
         }
         let use_site: Vec<Tagged> = constraints

@@ -69,7 +69,8 @@ fn compose_fails_on_a_mixed_frontmatter_failure() {
     assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ doc.md:3:"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ ▶ note: \"x {{ min(1) }} y\""), "{}", failure.stderr);
-    assert!(!failure.stderr.contains("title:"), "only the failing key is excerpted: {}", failure.stderr);
+    assert!(failure.stderr.contains("┃   title: Hello"), "the neighboring key is context, not the marked line: {}", failure.stderr);
+    assert!(!failure.stderr.contains("body {{ note }}"), "a frontmatter excerpt stops at its fence: {}", failure.stderr);
 }
 
 /// A failure inside a literal block scalar names the expression's own line

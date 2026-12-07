@@ -436,7 +436,7 @@ fn member_candidates(locator: &Locator<'_>, members: Vec<MemberAdvisory>) -> Mem
             let text = &locator.loaded.as_ref()?.content;
             let source_line = text.lines().nth(line - 1)?;
             let caret = source_line.char_indices().nth(column - 1).map(|(byte, _)| byte);
-            Some(super::expression::DiagnosticExcerpt::of_line(locator.document.clone(), source_line, line, Some(column), caret))
+            super::expression::DiagnosticExcerpt::anchored_line(locator.document.clone(), text, line, Some(column), caret)
         });
         let diagnostic = member.finding.diagnostic().at(locator.document.clone(), located.position).with_excerpt(excerpt.clone());
         let warning = ComposeWarning {

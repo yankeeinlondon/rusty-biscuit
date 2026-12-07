@@ -11,6 +11,8 @@ task find (sequence[0])
   ┃ document before a real run, or correct the reference.
   ┃
   ┃ seq.yaml:5:13
+  ┃   sequence:
+  ┃     - name: find
   ┃ ▶     prompt: ./missing.md
   ┃               ^
   ┃

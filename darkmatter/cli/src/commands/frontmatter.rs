@@ -262,17 +262,25 @@ fn set_checked(
     let error: Report = MarkdownError::SchemaValidationFailed {
         path: document_label(&md),
         problems,
-        summary: summary.clone(),
+        summary,
         description: description_of(&md),
         source: None,
         expression_origins: Default::default(),
     }
     .into();
     // The records name no property for a value that is not in the file yet;
-    // a terminal entry says which one was refused.
+    // `edit_path` says which edit was refused, and the template words it.
     let records = crate::output::report::failure_diagnostics(&error)
         .into_iter()
-        .map(|record| record.with_display_note(summary.clone()))
+        .map(|mut record| {
+            if let Some(occurrence) = record.event.occurrence()
+                && darkmatter::user_events::document::declares_detail(occurrence.facts().classification.as_str(), "edit_path")
+            {
+                let fields = serde_json::Map::from_iter([("edit_path".to_string(), Value::from(path.as_written()))]);
+                record.event = occurrence.with_detail_fields(fields).into();
+            }
+            record
+        })
         .collect();
     Err(crate::output::report::ClassifiedFailure::about_document(crate::output::report::ClassifiedFailure::report(error, records)))
 }

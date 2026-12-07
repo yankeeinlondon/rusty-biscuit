@@ -146,6 +146,115 @@ fn a_schema_problem_with_a_supplied_value_has_no_position_and_names_its_supplier
     assert_eq!(one(&losing, "dm.schema.type_mismatch", "state loses").source.as_ref().unwrap().line, Some(5));
 }
 
+/// Who supplied a refused value is a typed fact of the event (`via`), and the
+/// template writes the sentence: the validator's quoted words never carry the
+/// clause the native message appends.
+#[test]
+fn a_supplied_values_event_names_its_supplier_as_a_token() {
+    let repo = repository();
+    let occurrence = |record: &Diagnostic| record.event.occurrence().cloned().unwrap_or_else(|| panic!("{record:#?}"));
+    let mut seen = std::collections::BTreeMap::new();
+    for (winner, via) in [
+        (Winner::Authored, "frontmatter"), (Winner::Setter, "setter"), (Winner::DataOverride, "caller"), (Winner::State, "state"),
+    ] {
+        let shape = format!("{winner:?}");
+        let (md, request) = case(repo.path(), winner, "number", "count", "3", "abc");
+        let found = records(&md, &request);
+        let record = one(&found, "dm.schema.type_mismatch", &shape);
+        let occurrence = occurrence(record);
+        let detail = occurrence.facts().detail();
+        assert_eq!((detail["via"].as_str(), detail["property"].as_str()), (Some(via), Some("/count")), "{shape}: {detail:#}");
+        assert_eq!(detail.get("setter_argument").and_then(Value::as_str), matches!(winner, Winner::Setter).then_some("count=abc"), "{shape}");
+        let quoted = detail["validator_message"].as_str().unwrap_or_else(|| panic!("{shape}: {detail:#}"));
+        assert!(!quoted.contains("came from") && !quoted.contains("from the setter"), "{shape}: {quoted}");
+        assert!(!occurrence.evidence().notes.iter().any(|note| note.contains("came from")), "{shape}: {:?}", occurrence.evidence().notes);
+        seen.insert(via, (quoted.to_string(), occurrence.finished().message().to_string()));
+    }
+    let words: std::collections::BTreeSet<_> = seen.values().map(|(quoted, _)| quoted).collect();
+    assert_eq!(words.len(), 1, "the validator said the same of every supplier: {seen:#?}");
+    let messages: std::collections::BTreeSet<_> = seen.values().map(|(_, message)| message).collect();
+    assert_eq!(messages.len(), seen.len(), "each supplier has its own sentence: {seen:#?}");
+    assert!(seen["setter"].1.contains("The value comes from a setter"), "{}", seen["setter"].1);
+
+    // A child takes the value from the document that includes it.
+    std::fs::write(repo.path().join("child.md"), "---\n$schema:\n  count: number\n---\n\nChild.\n").unwrap();
+    std::fs::write(repo.path().join("doc.md"), "---\ncount: abc\n---\n\n::file ./child.md\n").unwrap();
+    let md = Markdown::try_from(repo.path().join("doc.md").as_path()).unwrap();
+    let request = base_request(repo.path()).map_options(|options| options.with_fail_fast(true));
+    let found = error_diagnostics(&md.compose_with(&request).expect_err("the child is refused"));
+    let parent = occurrence(one(&found, "dm.schema.type_mismatch", "parent"));
+    let detail = parent.facts().detail();
+    assert_eq!(detail["via"], "parent", "{detail:#}");
+    assert_eq!(detail["validator_message"].as_str(), Some(seen["setter"].0.as_str()), "{detail:#}");
+    assert!(parent.finished().message().contains("The value comes from the parent document"), "{}", parent.finished().message());
+    assert!(!messages.contains(&parent.finished().message().to_string()));
+}
+
+/// A lifecycle supplier is told apart by its operation and the names it
+/// proves, in the schema event (`via`), the expression event, and the
+/// reference event (`supplier`); no event carries the native noun.
+#[test]
+fn a_lifecycle_supplier_is_named_by_its_action_key_and_event() {
+    let repo = repository();
+    let occurrence = |record: &Diagnostic| record.event.occurrence().cloned().unwrap_or_else(|| panic!("{record:#?}"));
+    let suppliers = [
+        (Supplier::lifecycle_action("retry", "count"), json!({"via": "lifecycle_action", "supplier_action": "retry", "supplier_key": "count"}),
+            "The value comes from the `retry` action's `with.count`."),
+        (Supplier::lifecycle_set(None), json!({"via": "lifecycle_set"}), "The value comes from a lifecycle `set` earlier in the run."),
+        (Supplier::lifecycle_set(Some("initialize")), json!({"via": "lifecycle_set", "supplier_event": "initialize"}),
+            "The value comes from a `set` action in the `initialize` event."),
+        (Supplier::task_with("count"), json!({"via": "with", "supplier_key": "count"}), "The value comes from the task's `with.count`."),
+    ];
+    let mut messages = std::collections::BTreeSet::new();
+    for (supplier, facts, sentence) in suppliers {
+        let noun = supplier.noun().to_string();
+        let (md, request) = case(repo.path(), Winner::DataOverride, "number", "count", "3", "abc");
+        let request = request.map_options(|options| options.with_value_suppliers([("count".to_string(), supplier.clone())]));
+        let found = records(&md, &request);
+        let schema = occurrence(one(&found, "dm.schema.type_mismatch", &noun));
+        let detail = schema.facts().detail();
+        for (field, value) in facts.as_object().unwrap() {
+            assert_eq!(&detail[field], value, "{noun}: {detail:#}");
+        }
+        for field in ["supplier_action", "supplier_key", "supplier_event", "setter_argument"] {
+            assert_eq!(detail.get(field).is_some(), facts.get(field).is_some(), "{noun}: `{field}` is sent only when known: {detail:#}");
+        }
+        let message = schema.finished().message().replace('\\', "");
+        assert!(message.contains(sentence), "{noun}: {message}");
+        crate::user_event_sentences::assert_no_generated_sentence(&schema, &[noun.as_str()]);
+        assert!(messages.insert(message), "{noun}: each supplier has its own message");
+
+        // The same supplier of a failing expression and of a missing section file.
+        let (md, request) = case(repo.path(), Winner::SetOverride, "string", "title", "plain", "{{ 1 + }}");
+        let request = request.map_options(|options| options.with_value_suppliers([("title".to_string(), supplier.clone())]));
+        let found = error_diagnostics(&md.compose_with(&request).expect_err("refused"));
+        let [record] = found.as_slice() else { panic!("{noun}: {found:#?}") };
+        let expression = occurrence(record);
+        let detail = expression.facts().detail();
+        assert_eq!((expression.facts().classification.as_str(), &detail["supplier"]), ("expression/malformed", &facts["via"]), "{noun}: {detail:#}");
+        assert_eq!(detail.get("supplier_key"), facts.get("supplier_key"), "{noun}: {detail:#}");
+        assert!(record.display.notes.is_empty(), "{noun}: {:?}", record.display.notes);
+        let said = expression.finished().message().replace('\\', "");
+        let came_from = sentence.trim_start_matches("The value comes from ").trim_end_matches('.');
+        assert!(said.contains(&format!("The value of `title` came from {came_from}, not from the document.")), "{noun}: {said}");
+        crate::user_event_sentences::assert_no_generated_sentence(&expression, &[noun.as_str()]);
+
+        std::fs::write(repo.path().join("doc.md"), "---\nprologue: ./old.md\n---\n\nBody.\n").unwrap();
+        let md = Markdown::try_from(repo.path().join("doc.md").as_path()).unwrap();
+        let request = base_request(repo.path()).map_options(|options| {
+            options.with_data_overrides(json!({ "prologue": "./absent.md" })).with_value_suppliers([("prologue".to_string(), supplier.clone())])
+        });
+        let found = error_diagnostics(&md.compose_with(&request).expect_err("the section file is absent"));
+        let section = occurrence(one(&found, "dm.reference.missing_transclusion", &noun));
+        let detail = section.facts().detail();
+        assert_eq!((section.facts().classification.as_str(), &detail["supplier"]), ("transclude/missing-file", &facts["via"]), "{noun}: {detail:#}");
+        assert_eq!(detail.get("supplier_action"), facts.get("supplier_action"), "{noun}: {detail:#}");
+        let said = section.finished().message().replace('\\', "");
+        assert!(said.contains(&format!("The reference came from {came_from}, not from the document.")), "{noun}: {said}");
+        crate::user_event_sentences::assert_no_generated_sentence(&section, &[noun.as_str()]);
+    }
+}
+
 #[test]
 fn a_frontmatter_command_a_supplier_wrote_has_no_line_in_compose_or_preflight() {
     let repo = repository();

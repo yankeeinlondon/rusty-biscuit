@@ -33,31 +33,111 @@ pub enum OverrideOrigin {
 }
 
 /// The operation that supplied a document value, independent of its display wording.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum SupplySite {
-    #[allow(missing_docs)]
+    /// A task's `with:` value; [`SupplyFacts::key`] names it when known.
     With,
-    #[allow(missing_docs)]
+    /// A command-line `key=value` setter or `--set` override.
     Setter,
+    /// The `set` option of the directive that includes the document.
+    DirectiveSet,
+    /// A lifecycle `set` action; [`SupplyFacts::event`] names the event
+    /// whose stack ran it when that is known.
+    LifecycleSet,
+    /// A lifecycle action's `with:` value, named by [`SupplyFacts::action`]
+    /// and [`SupplyFacts::key`].
+    LifecycleAction,
     #[allow(missing_docs)]
     Parent,
     #[allow(missing_docs)]
     State,
     #[allow(missing_docs)]
     Default,
+    /// A value the caller passed as data.
+    Data,
     #[default]
     #[allow(missing_docs)]
     Caller,
 }
 
 impl SupplySite {
-    #[allow(missing_docs)]
+    /// The token an event sends for this operation.
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::With => "with", Self::Setter => "setter", Self::Parent => "parent",
-            Self::State => "state", Self::Default => "default", Self::Caller => "caller",
+            Self::With => "with", Self::Setter => "setter", Self::DirectiveSet => "directive_set",
+            Self::LifecycleSet => "lifecycle_set", Self::LifecycleAction => "lifecycle_action", Self::Parent => "parent",
+            Self::State => "state", Self::Default => "default", Self::Data => "data", Self::Caller => "caller",
         }
     }
+}
+
+/// A supplier's typed identity: the operation and the names it proves. An
+/// event sends these and its template writes the sentence; [`Self::noun`] is
+/// for native `Display` only.
+///
+/// Persisted in a reference record's attributes, so its serialized form is
+/// what the reference graph round-trips.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SupplyFacts {
+    #[allow(missing_docs)]
+    pub site: SupplySite,
+    /// The lifecycle action whose `with:` supplied the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub action: Option<String>,
+    /// The `with:` key that supplied the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// The lifecycle event whose stack set the value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    /// The `key=value` setter as written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setter_argument: Option<String>,
+    /// The phrase naming the supplier in a native message.
+    pub noun: String,
+}
+
+impl SupplyFacts {
+    /// A caller supplier known only by its native `noun`.
+    #[must_use]
+    pub fn caller(noun: impl Into<String>) -> Self {
+        Self { noun: noun.into(), ..Self::default() }
+    }
+
+    /// These facts as a schema problem's attribution.
+    pub(crate) fn problem_supplier(&self) -> simplified_schema::ProblemSupplier {
+        simplified_schema::ProblemSupplier {
+            operation: self.site.as_str(), action: self.action.clone(), key: self.key.clone(),
+            event: self.event.clone(), setter_argument: self.setter_argument.clone(),
+        }
+    }
+
+    /// Writes the names this supplier proves into an event's `detail`:
+    /// `supplier_action`, `supplier_key`, `supplier_event`, and
+    /// `setter_argument`, each only when known. The operation's token goes
+    /// under the field the template declares for it (`via` or `supplier`).
+    pub fn write_operands(&self, detail: &mut serde_json::Map<String, Value>) {
+        let operands = [
+            ("supplier_action", &self.action), ("supplier_key", &self.key),
+            ("supplier_event", &self.event), ("setter_argument", &self.setter_argument),
+        ];
+        for (field, value) in operands {
+            if let Some(value) = value { detail.insert(field.to_string(), value.clone().into()); }
+        }
+    }
+}
+
+/// The noun of a command-line setter, as the text before and after its
+/// argument.
+const SETTER_NOUN: (&str, &str) = ("the command-line setter `", "`");
+
+/// The names a [`Supplier`] proves beyond its operation.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct SupplyNames {
+    action: Option<String>,
+    key: Option<String>,
+    event: Option<String>,
 }
 
 /// Who supplied a top-level frontmatter value the document did not author:
@@ -71,8 +151,16 @@ impl SupplySite {
 /// otherwise names only the document's file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Supplier {
-    noun: String,
+    // A boxed slice: the type sits inside error variants that must stay
+    // small.
+    noun: Box<str>,
+    /// Whether `noun` is [`SETTER_NOUN`] around a `key=value` argument. A
+    /// flag, not a second string: the type sits inside error variants that
+    /// must stay small.
+    names_argument: bool,
     site: SupplySite,
+    /// Boxed for the same size reason as `names_argument`.
+    names: Option<Box<SupplyNames>>,
     origin: crate::user_events::EventOrigin,
     at: Option<(std::path::PathBuf, crate::markdown::types::AuthoredSpan)>,
     captured: Option<Arc<crate::user_events::source::CapturedSite>>,
@@ -80,11 +168,45 @@ pub struct Supplier {
 
 impl Supplier {
     /// A caller supplier named by `noun`, a phrase that completes "the value came
-    /// from …" (``a command-line override (`--set`)``). Hosts use
-    /// [`Self::with_origin`] for values supplied by an authored action.
+    /// from …" (``a command-line override (`--set`)``) in native messages
+    /// only: an event names the supplier from [`Self::facts`]. Prefer the
+    /// typed constructors ([`Self::task_with`], [`Self::lifecycle_action`],
+    /// [`Self::lifecycle_set`]); hosts use [`Self::with_origin`] for values
+    /// supplied by an authored action.
     #[must_use]
     pub fn new(noun: impl Into<String>) -> Self {
-        Self { noun: noun.into(), site: SupplySite::Caller, origin: crate::user_events::EventOrigin::Caller, at: None, captured: None }
+        Self { noun: noun.into().into_boxed_str(), names_argument: false, site: SupplySite::Caller, names: None, origin: crate::user_events::EventOrigin::Caller, at: None, captured: None }
+    }
+
+    /// The supplier of a value a task's `with.<key>` wrote.
+    #[must_use]
+    pub fn task_with(key: &str) -> Self {
+        let mut supplier = Self::new(format!("the task's `with.{key}`")).with_site(SupplySite::With).with_origin(crate::user_events::EventOrigin::Author);
+        supplier.names = Some(Box::new(SupplyNames { key: Some(key.to_string()), ..SupplyNames::default() }));
+        supplier
+    }
+
+    /// The supplier of a value the lifecycle `action`'s `with.<key>` wrote
+    /// (a `retry` or `proxy` passing values to the next attempt).
+    #[must_use]
+    pub fn lifecycle_action(action: &str, key: &str) -> Self {
+        let mut supplier = Self::new(format!("the `{action}` action's `with.{key}`"))
+            .with_site(SupplySite::LifecycleAction).with_origin(crate::user_events::EventOrigin::Author);
+        supplier.names = Some(Box::new(SupplyNames { action: Some(action.to_string()), key: Some(key.to_string()), event: None }));
+        supplier
+    }
+
+    /// The supplier of a value a lifecycle `set` action wrote: in the stack
+    /// of `event` when the host knows it, else earlier in the run.
+    #[must_use]
+    pub fn lifecycle_set(event: Option<&str>) -> Self {
+        let noun = match event {
+            Some(event) => format!("the `{event}` stack's `set` action"),
+            None => "a lifecycle `set` earlier in the run".to_string(),
+        };
+        let mut supplier = Self::new(noun).with_site(SupplySite::LifecycleSet).with_origin(crate::user_events::EventOrigin::Author);
+        supplier.names = event.map(|event| Box::new(SupplyNames { event: Some(event.to_string()), ..SupplyNames::default() }));
+        supplier
     }
 
     /// Retain the typed operation where a host chooses a value's supplier.
@@ -96,6 +218,20 @@ impl Supplier {
 
     #[allow(missing_docs)]
     pub fn site(&self) -> SupplySite { self.site }
+
+    /// The operation and names this supplier proves, without its authored
+    /// site.
+    pub fn facts(&self) -> SupplyFacts {
+        let names = self.names.as_deref();
+        SupplyFacts {
+            site: self.site,
+            action: names.and_then(|names| names.action.clone()),
+            key: names.and_then(|names| names.key.clone()),
+            event: names.and_then(|names| names.event.clone()),
+            setter_argument: self.setter_argument().map(str::to_string),
+            noun: self.noun.to_string(),
+        }
+    }
 
     /// This supplier, proven to have written the value at `span` of `file`.
     #[must_use]
@@ -119,7 +255,7 @@ impl Supplier {
         self.captured.as_ref()
     }
 
-    /// The phrase naming the supplier.
+    /// The phrase naming the supplier in a native message.
     pub fn noun(&self) -> &str {
         &self.noun
     }
@@ -146,7 +282,7 @@ impl Supplier {
 
     /// The default supplier of a data override key.
     pub(crate) fn data_override() -> Self {
-        Self::new("a value the caller supplied as data")
+        Self::new("a value the caller supplied as data").with_site(SupplySite::Data)
     }
 
     /// The supplier of a key `--state` filled because the document left it
@@ -170,12 +306,23 @@ impl Supplier {
 
     /// The supplier of a key the including directive's `set` wrote.
     pub(crate) fn directive_set() -> Self {
-        Self::new("the including directive's `set` option").with_site(SupplySite::Setter).with_origin(crate::user_events::EventOrigin::Author)
+        Self::new("the including directive's `set` option").with_site(SupplySite::DirectiveSet).with_origin(crate::user_events::EventOrigin::Author)
     }
 
-    /// The supplier of a key a `key=value` setter wrote.
-    pub(crate) fn setter(argument: &str) -> Self {
-        Self::new(format!("the command-line setter `{argument}`")).with_site(SupplySite::Setter)
+    /// The supplier of a key the `key=value` setter `argument` wrote.
+    #[must_use]
+    pub fn setter(argument: &str) -> Self {
+        let (before, after) = SETTER_NOUN;
+        let mut supplier = Self::new(format!("{before}{argument}{after}")).with_site(SupplySite::Setter);
+        supplier.names_argument = true;
+        supplier
+    }
+
+    /// The `key=value` argument as written, when a command-line setter
+    /// supplied the value.
+    pub fn setter_argument(&self) -> Option<&str> {
+        let (before, after) = SETTER_NOUN;
+        self.names_argument.then(|| &self.noun[before.len()..self.noun.len() - after.len()])
     }
 }
 

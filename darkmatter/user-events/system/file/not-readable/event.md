@@ -49,6 +49,7 @@ $schema:
         failure: string -> the resolver's class of failure
         consequence: enum(dropped) -> what the run did with the optional property that named the file
         via: string -> where the reference came from
+        setter_argument: string -> the `key=value` setter as written, when one supplied the value
         property: string -> the property, configuration pointer, or manifest member that names the file
         name: string -> the label of the host registration the manifest belongs to
         revision: enum(user, repository_head, repository_worktree) -> which observation of the configuration could not be read
@@ -160,3 +161,7 @@ The same check found these problems:
 ::end-block
 
 ::code {{ err.location }}
+
+::block when="err.detail.setter_argument"
+The setter was written as `{{ err.detail.setter_argument }}`.
+::end-block

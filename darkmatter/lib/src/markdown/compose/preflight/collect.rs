@@ -1427,8 +1427,10 @@ fn fetch_remote_child_body(
         return Ok(None);
     }
     remote_fetch.register_nested(url.clone());
-    remote_fetch.get_content(url).map_err(|reason| {
-        transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason }.at_inclusion(site).into()
+    remote_fetch.get_content_typed(url).map_err(|failure| {
+        transclusion::TransclusionError::RemoteFetchFailed { url: url.to_string(), reason: failure.message, cause: failure.cause, config: failure.config }
+            .at_inclusion(site)
+            .into()
     })
 }
 

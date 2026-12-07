@@ -452,7 +452,14 @@ finalize:
   to compare (`when: "err.code == 'frontmatter/malformed' &&
   err.detail.reason == 'yaml_syntax'"`), and no code has `err.detail.hint`
   or `err.detail.notes`. Text quoted from outside has its own name, such as
-  `err.detail.parser_message` or `err.detail.os_error`. Exact equality never
+  `err.detail.parser_message` or `err.detail.os_error`; what Darkmatter's
+  own parsers refuse arrives as a token to compare, such as
+  `err.detail.syntax == 'unexpected_end'` on `expression/malformed`,
+  `err.detail.failure == 'missing_target'` on `directive/malformed`,
+  `err.detail.syntax == 'pipe'` on `shell/malformed`,
+  `err.detail.fault == 'division_by_zero'` on
+  `expression/arguments/invalid-value`, or
+  `err.detail.rule == 'stack_type'` on `lifecycle/invalid-type`. Exact equality never
   matches a child code: a refused action
   is `lifecycle/not-allowed` (with a `detail.reason` token such as
   `before_preflight`) or its child `lifecycle/not-allowed/shell` (a shell in

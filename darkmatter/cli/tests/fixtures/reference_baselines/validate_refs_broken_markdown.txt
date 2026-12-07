@@ -12,8 +12,12 @@ exit: 1
 > No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
 >
 > [docs/root.md:3:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 3, column: 1 } }')\
+> &#32; # Root\
+> \
 > ▶ \[gone\](./gone.md)\
-> &#32; ^
+> &#32; ^\
+> \
+> &#32; ::file child.md
 
 ■ Error: Missing File for Image: ./image.png (image/missing-file)
 
@@ -23,8 +27,11 @@ exit: 1
 > No file exists at the image source `./image.png`. Add the image file, or correct the source.
 >
 > [docs/root.md:7:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 7, column: 1 } }')\
+> &#32; ::file child.md\
+> \
 > ▶ !\[image\](./image.png)\
-> &#32; ^
+> &#32; ^\
+> &#32; \[mail\](mailto:a@example.com)
 
 ■ Info: Malformed URL for Link: mailto:a@example.com (link/malformed-url)
 
@@ -36,6 +43,7 @@ exit: 1
 > Use an `http` or `https` URL, or a local path, if the link should be checked.
 >
 > [docs/root.md:8:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 8, column: 1 } }')\
+> &#32; !\[image\](./image.png)\
 > ▶ \[mail\](mailto:a@example.com)\
 > &#32; ^
 
@@ -49,6 +57,8 @@ exit: 1
 > No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
 >
 > [docs/child.md:3:1](<WS>/cwd/docs/child.md#child '{ qp: { line: 3, column: 1 } }')\
+> &#32; # Child\
+> \
 > ▶ \[gone\](./child-gone.md)\
 > &#32; ^
 

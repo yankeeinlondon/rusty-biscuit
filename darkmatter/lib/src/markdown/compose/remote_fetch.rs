@@ -22,7 +22,7 @@ use super::cache::FileStore;
 use super::cache::remote_cache::{
     CacheOnlyMiss, FreshCachedBody, RemoteCacheConfig, RemoteOutcomeEvent, fetch_with_cache, lookup_fresh_bounded,
 };
-use super::expression::{ExpressionError, RemoteReadKind};
+use super::expression::{ExpressionError, RemoteCause, RemoteReadKind};
 use super::remote::{RemoteReadConfig, RemoteReadError};
 use crate::config::network::NetworkPermission;
 
@@ -213,10 +213,12 @@ type ProviderQueryCache =
 /// A provider-query cache infrastructure failure (poisoned lock, concurrency
 /// gate). Not a provider failure, so it stays the generic catch-all.
 fn provider_cache_infrastructure_error(message: &str) -> ExpressionError {
-    ExpressionError::Other {
-        function: "provider_query".to_string(),
-        message: message.to_string(),
-    }
+    use super::expression::{FunctionFault, FunctionRule};
+    ExpressionError::failed(
+        "provider_query",
+        message,
+        FunctionFault::new(FunctionRule::InternalDefect).with("defect", "provider_cache"),
+    )
 }
 
 impl RemoteFetchInner {
@@ -752,6 +754,7 @@ impl RemoteFetchRuntime {
             Some(error) => RemoteReadError::InvalidConfiguration {
                 host: host.to_string(),
                 message: error.to_string(),
+                config: Box::new(error.clone()),
             },
             None if self.inner.policy.is_allowed(host) => return Ok(()),
             None if self.inner.network.requires_approval() => RemoteReadError::ApprovalRequired { host: host.to_string() },
@@ -804,6 +807,7 @@ impl RemoteFetchRuntime {
                     }
                     *slot.state.lock().unwrap() = FetchSlot::Failed(RemoteFetchFailure::new(
                         RemoteReadKind::Infrastructure,
+                        RemoteCause::RuntimeUnavailable,
                         "failed to initialize remote fetch runtime",
                     ));
                     slot.notify.notify_all();
@@ -833,6 +837,7 @@ impl RemoteFetchRuntime {
                         }
                         None => Err(RemoteFetchFailure::new(
                             RemoteReadKind::Infrastructure,
+                            RemoteCause::RuntimeUnavailable,
                             "failed to initialize remote fetch client",
                         )),
                     };
@@ -890,6 +895,7 @@ impl RemoteFetchRuntime {
     ///
     /// Returns the failure's message if the fetch failed or was denied by
     /// policy. Returns `None` if the URL was never registered.
+    #[cfg(test)]
     pub fn get_content(&self, url: &Url) -> Result<Option<String>, String> {
         self.get_content_typed(url).map_err(|failure| failure.message)
     }

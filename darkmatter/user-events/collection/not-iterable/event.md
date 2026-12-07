@@ -10,7 +10,8 @@ $schema:
         reason: enum(invalid_source; required) -> what is wrong with the collection, as a token a lifecycle handler can match
         directive: enum(map, filter; required) -> the collection directive
         reference: string(required) -> the collection source as authored
-        description: string -> the collection engine's own wording, quoted
+        actual_type: string -> the source's declared type, or the kind of value it held when reached
+        declared: boolean -> whether the schema declaration proves it, rather than the value reached at run time
         certain: boolean -> whether the problem is proven rather than predicted by the editor
 example:
     code: collection/not-iterable
@@ -24,14 +25,19 @@ example:
         reason: invalid_source
         directive: map
         reference: fm.title
-        description: '`fm.title` is a string, not a list or object'
+        actual_type: string
+        declared: false
         certain: true
 ---
 
-The `::{{ err.detail.directive }}` source `{{ err.detail.reference }}` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.
+The `::{{ err.detail.directive }}` source `{{ err.detail.reference }}` is not a list or an object, so there is nothing to iterate.
 
-::block when="err.detail.description"
-The collection check reported: {{ err.detail.description }}
+::block when="err.detail.declared"
+Its schema declares it as `{{ err.detail.actual_type }}`, which can never be iterated. Point the directive at a list or object property, or change the declaration.
+::end-block
+
+::block when="!err.detail.declared"
+When the directive ran, the value was {{ err.detail.actual_type ? "a " + err.detail.actual_type : "a scalar" }}. Point the directive at a list or object value, or supply one for `{{ err.detail.reference }}`.
 ::end-block
 
 ::code {{ err.location }}

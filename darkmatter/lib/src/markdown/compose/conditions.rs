@@ -38,6 +38,9 @@ pub enum ConditionError {
         expr: String,
         line: usize,
         message: String,
+        /// The syntax rule the condition broke, which an event sends in
+        /// place of `message`.
+        failure: simplified_schema::expression::SyntaxFailure,
         /// Byte range in `expr` that the parser identified as problematic.
         ///
         /// When the parser reports only a single byte position, darkmatter
@@ -88,11 +91,12 @@ impl ConditionSite<'_> {
     }
 
     pub(crate) fn excluded_block(&self, condition: &str) -> crate::findings::ExcludedBlock {
-        let authored = (self.opener)(self.span).map(|(_, span)| span);
+        let (context, authored) = (self.opener)(self.span).unzip();
         crate::findings::ExcludedBlock {
             line: authored.as_ref().map_or(self.body_line, AuthoredSpan::line),
-            authored_column: authored.map(|span| span.column()),
+            authored_column: authored.as_ref().map(AuthoredSpan::column),
             condition: condition.to_owned(),
+            excerpt: authored.zip(context).and_then(|(span, context)| span.excerpt(Some(context.display))),
         }
     }
 
@@ -251,6 +255,7 @@ fn evaluate_at<L: EvaluationLookup, O: MissingRootObserver>(
                 expr: expr.to_string(),
                 line,
                 message: error.message.clone(),
+                failure: error.failure.clone(),
                 span: parse_error_span(expr, error.position),
                 authored,
             });
@@ -416,6 +421,7 @@ pub fn evaluate_condition_in(
         expr: expr.to_string(),
         line: 1,
         message: e.message.clone(),
+        failure: e.failure.clone(),
         span: parse_error_span(expr, e.position),
         authored: None,
     })?;
@@ -1427,7 +1433,7 @@ mod tests {
             use biscuit_terminal::errors::BlockError;
             use biscuit_terminal::terminal::Terminal;
 
-            let err = ConditionError::Parse {
+            let err = ConditionError::Parse { failure: crate::markdown::compose::expression::SyntaxFailure::of(crate::markdown::compose::expression::SyntaxRule::UnexpectedToken),
                 ctx: Box::new(dummy_ctx()),
                 expr: "&& invalid".to_string(),
                 line: 1,

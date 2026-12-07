@@ -114,13 +114,13 @@ macro_rules! matrix {
 }
 
 /// The replacement a removed `loop.fail_fast` names.
-const FAIL_FAST: &str = "a loop has no `fail_fast`";
+const FAIL_FAST: &str = "A loop has no `fail_fast`";
 /// Why a container loop refuses `on_rate_limit`.
 const RATE_LIMIT: &str = "Only a document loop has a provider that reports rate limits";
 /// A whole `loop:` of the wrong type.
-const LOOP_NOT_OBJECT: &str = "must be an object with `until` or `while`";
+const LOOP_NOT_OBJECT: &str = "`loop` takes a mapping of loop settings";
 /// An empty `loop: {}`.
-const LOOP_EMPTY: &str = "must define either `while` or `until`";
+const LOOP_EMPTY: &str = "This `loop` has no condition";
 /// A guard that is not a string.
 const WHEN_NOT_STRING: &str = "not an expression string";
 /// An empty guard.
@@ -133,13 +133,13 @@ const MISPLACED_WHEN: &str = "A `when:` condition is written where it does not g
 /// `when:` on a JSON Lines group record, refused by the row grammar.
 const GROUP_WHEN: &str = "`when` is a task key; put it beside `group:`";
 /// The hints a misplaced task `loop` names.
-const LOOP_ON_LEAF: &str = "shell and side-effect tasks repeat only inside a looping container";
-const LOOP_BESIDE_GROUP: &str = "a group's loop goes on its group object";
-const LOOP_ON_GROUP_REF: &str = "put `loop:` in that group file's object";
-const LOOP_ON_SEQUENCE_REF: &str = "put `loop:` at that document's root";
-const LOOP_ON_PROMPT: &str = "a prompt task repeats through its document's own frontmatter `loop:`";
+const LOOP_ON_LEAF: &str = "Shell and side-effect tasks repeat only inside a looping container";
+const LOOP_BESIDE_GROUP: &str = "A group's loop belongs to the group";
+const LOOP_ON_GROUP_REF: &str = "Put `loop:` in that group file's object";
+const LOOP_ON_SEQUENCE_REF: &str = "Put `loop:` at that document's root";
+const LOOP_ON_PROMPT: &str = "A prompt task repeats through its document's own lifecycle";
 /// A group leg that is not an object.
-const LEG_NOT_OBJECT: &str = "task 1 must be an object";
+const LEG_NOT_OBJECT: &str = "Task 1 of the group is";
 /// A group's `start: [break]` with no loop around it, an error when it fires.
 const BREAK_OUTSIDE_LOOP: &str = "`break` stops a `loop`, but this document is not running inside one";
 /// The inline nested sequence a JSON-family nested-loop cell writes.
@@ -174,7 +174,7 @@ mod yaml_inline_containers {
         root_loop_null_is_rejected: edit(ROOT, "kind: sequence\nloop: null\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
         root_loop_scalar_is_rejected: edit(ROOT, "kind: sequence\nloop: 5\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
         root_loop_empty_is_rejected: edit(ROOT, "kind: sequence\nloop: {}\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
-        root_loop_unknown_key_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  untill: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `loop.untill` key (did you mean `until`?)" };
+        root_loop_unknown_key_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  untill: \"true\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: "`untill` is not a key a `loop` takes. Did you mean `until`?" };
         root_loop_fail_fast_is_removed: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  fail_fast: false\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
         root_loop_on_rate_limit_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  on_rate_limit: pause\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
         root_loop_duplicate_key_is_rejected: edit(ROOT, "kind: sequence\nloop:\n  until: \"true\"\n  until: \"false\"\nsequence:\n") => Expect::Rejects { file: "seq.yaml", says: "duplicate" };
@@ -186,7 +186,7 @@ mod yaml_inline_containers {
         group_loop_list_is_rejected: edit(GROUP, "      name: g\n      loop: [until]\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
         group_loop_empty_is_rejected: edit(GROUP, "      name: g\n      loop: {}\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
         group_loop_every_member_wrong_is_rejected: edit(GROUP, "      name: g\n      loop: { until: 5, action: 7, max: true }\n") => Expect::Rejects { file: "seq.yaml", says: "sequence[1].group.loop" };
-        group_loop_unknown_key_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", colour: red }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `loop.colour` key" };
+        group_loop_unknown_key_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", colour: red }\n") => Expect::Rejects { file: "seq.yaml", says: "`colour` is not a key a `loop` takes" };
         group_loop_fail_fast_is_removed: edit(GROUP, "      name: g\n      loop: { until: \"true\", fail_fast: true }\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
         group_loop_on_rate_limit_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", on_rate_limit: pause }\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
         group_when_is_rejected: edit(GROUP, "      name: g\n      when: \"true\"\n") => Expect::Rejects { file: "seq.yaml", says: MISPLACED_WHEN };
@@ -223,7 +223,7 @@ mod yaml_inline_containers {
         nested_loop_runs: edit(NESTED, "  - name: nested\n    loop:\n      until: \"true\"\n") => Expect::Runs(3);
         nested_loop_null_is_rejected: edit(NESTED, "  - name: nested\n    loop: null\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
         nested_loop_empty_is_rejected: edit(NESTED, "  - name: nested\n    loop: {}\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
-        nested_loop_unknown_key_is_rejected: edit(NESTED, "  - name: nested\n    loop: { untill: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `loop.untill` key (did you mean `until`?)" };
+        nested_loop_unknown_key_is_rejected: edit(NESTED, "  - name: nested\n    loop: { untill: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: "`untill` is not a key a `loop` takes. Did you mean `until`?" };
         nested_loop_fail_fast_is_removed: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", fail_fast: null }\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
         nested_loop_on_rate_limit_is_rejected: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", on_rate_limit: abort }\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
 
@@ -267,7 +267,7 @@ mod standalone_yaml {
         group_file_loop_runs: group(NAME, "name: g\nloop:\n  until: \"true\"\n") => Expect::Runs(3);
         group_file_loop_null_is_rejected: group(NAME, "name: g\nloop: null\n") => Expect::Rejects { file: "g.yaml", says: LOOP_NOT_OBJECT };
         group_file_loop_empty_is_rejected: group(NAME, "name: g\nloop: {}\n") => Expect::Rejects { file: "g.yaml", says: LOOP_EMPTY };
-        group_file_loop_unknown_key_is_rejected: group(NAME, "name: g\nloop: { untill: \"true\" }\n") => Expect::Rejects { file: "g.yaml", says: "unknown `loop.untill` key (did you mean `until`?)" };
+        group_file_loop_unknown_key_is_rejected: group(NAME, "name: g\nloop: { untill: \"true\" }\n") => Expect::Rejects { file: "g.yaml", says: "`untill` is not a key a `loop` takes. Did you mean `until`?" };
         group_file_loop_fail_fast_is_removed: group(NAME, "name: g\nloop: { until: \"true\", fail_fast: false }\n") => Expect::Rejects { file: "g.yaml", says: FAIL_FAST };
         group_file_loop_on_rate_limit_is_rejected: group(NAME, "name: g\nloop: { until: \"true\", on_rate_limit: pause }\n") => Expect::Rejects { file: "g.yaml", says: RATE_LIMIT };
         group_file_loop_duplicate_key_is_rejected: group(NAME, "name: g\nloop:\n  until: \"true\"\n  until: \"false\"\n") => Expect::Rejects { file: "g.yaml", says: "duplicate" };
@@ -336,7 +336,7 @@ macro_rules! json_family {
                 root_loop_null_is_rejected: tasks($root, &after($root, "\"loop\": null")) => Expect::Rejects { file: $tasks_name, says: LOOP_NOT_OBJECT };
                 root_loop_scalar_is_rejected: tasks($root, &after($root, "\"loop\": 5")) => Expect::Rejects { file: $tasks_name, says: LOOP_NOT_OBJECT };
                 root_loop_empty_is_rejected: tasks($root, &after($root, "\"loop\": {}")) => Expect::Rejects { file: $tasks_name, says: LOOP_EMPTY };
-                root_loop_unknown_key_is_rejected: tasks($root, &after($root, "\"loop\": {\"untill\": \"true\"}")) => Expect::Rejects { file: $tasks_name, says: "unknown `loop.untill` key (did you mean `until`?)" };
+                root_loop_unknown_key_is_rejected: tasks($root, &after($root, "\"loop\": {\"untill\": \"true\"}")) => Expect::Rejects { file: $tasks_name, says: "`untill` is not a key a `loop` takes. Did you mean `until`?" };
                 root_loop_fail_fast_is_removed: tasks($root, &after($root, "\"loop\": {\"until\": \"true\", \"fail_fast\": true}")) => Expect::Rejects { file: $tasks_name, says: FAIL_FAST };
                 root_loop_on_rate_limit_is_rejected: tasks($root, &after($root, "\"loop\": {\"until\": \"true\", \"on_rate_limit\": \"pause\"}")) => Expect::Rejects { file: $tasks_name, says: RATE_LIMIT };
                 root_loop_duplicate_key_is_rejected: tasks($root, &after($root, "\"loop\": {\"until\": \"true\", \"until\": \"false\"}")) => Expect::Rejects { file: $tasks_name, says: "duplicate key `until` at `loop`" };
@@ -362,7 +362,7 @@ macro_rules! json_family {
                 group_file_loop_runs: group($gname, &after($gname, "\"loop\": {\"until\": \"true\"}")) => Expect::Runs(2);
                 group_file_loop_null_is_rejected: group($gname, &after($gname, "\"loop\": null")) => Expect::Rejects { file: $group_name, says: LOOP_NOT_OBJECT };
                 group_file_loop_empty_is_rejected: group($gname, &after($gname, "\"loop\": {}")) => Expect::Rejects { file: $group_name, says: LOOP_EMPTY };
-                group_file_loop_unknown_key_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"colour\": \"red\"}")) => Expect::Rejects { file: $group_name, says: "unknown `loop.colour` key" };
+                group_file_loop_unknown_key_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"colour\": \"red\"}")) => Expect::Rejects { file: $group_name, says: "`colour` is not a key a `loop` takes" };
                 group_file_loop_fail_fast_is_removed: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"fail_fast\": null}")) => Expect::Rejects { file: $group_name, says: FAIL_FAST };
                 group_file_loop_on_rate_limit_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"on_rate_limit\": \"abort\"}")) => Expect::Rejects { file: $group_name, says: RATE_LIMIT };
                 group_file_loop_duplicate_key_is_rejected: group($gname, &after($gname, "\"loop\": {\"until\": \"true\", \"max\": 2, \"max\": 3}")) => Expect::Rejects { file: $group_name, says: "The key `max` appears twice in the object at loop" };
@@ -446,7 +446,7 @@ macro_rules! line_delimited {
                 group_loop_null_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": null,") => Expect::Rejects { file: $file, says: LOOP_NOT_OBJECT };
                 group_loop_list_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": [],") => Expect::Rejects { file: $file, says: LOOP_NOT_OBJECT };
                 group_loop_empty_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {},") => Expect::Rejects { file: $file, says: LOOP_EMPTY };
-                group_loop_unknown_key_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"untill\": \"true\"},") => Expect::Rejects { file: $file, says: "unknown `[0].group.loop.untill` key (did you mean `until`?)" };
+                group_loop_unknown_key_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"untill\": \"true\"},") => Expect::Rejects { file: $file, says: "`untill` is not a key a `loop` takes. Did you mean `until`?" };
                 group_loop_fail_fast_is_removed: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"until\": \"true\", \"fail_fast\": false},") => Expect::Rejects { file: $file, says: FAIL_FAST };
                 group_loop_on_rate_limit_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"until\": \"true\", \"on_rate_limit\": \"pause\"},") => Expect::Rejects { file: $file, says: RATE_LIMIT };
                 group_loop_duplicate_key_is_rejected: record_1(GROUP, "{\"name\": \"g\", \"loop\": {\"while\": \"true\", \"while\": \"false\"},") => Expect::Rejects { file: $file, says: "line 1: duplicate key `while` at `group.loop`" };

@@ -13,8 +13,11 @@ task review (sequence[0])
   ┃ from the document's class.
   ┃
   ┃ seq.yaml:4:14
+  ┃   sequence:
+  ┃     - name: review
   ┃ ▶     compose: ./notes.md
   ┃                ^
+  ┃       with: { agent: claude }
 
   ℹ not checked: provider, inputs (the task could not be read)
 

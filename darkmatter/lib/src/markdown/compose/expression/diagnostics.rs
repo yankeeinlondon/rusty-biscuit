@@ -121,6 +121,7 @@ impl ExpressionDiagnostic {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             schema_default: None,
             detail: None,
             related: Vec::new(),
@@ -135,12 +136,13 @@ impl ExpressionDiagnostic {
 
     /// This finding located where its span starts when the analyzed text
     /// begins at byte `offset` of `text`, the authored file's content, with
-    /// that line of `text` as its excerpt.
-    pub fn locate(&self, file: Option<PathBuf>, text: &str, offset: usize) -> Diagnostic {
+    /// that line of `text` as its excerpt and `text` retained around it.
+    pub fn locate(&self, file: Option<PathBuf>, text: &std::sync::Arc<str>, offset: usize) -> Diagnostic {
         let start = offset + self.span.start;
+        let end = (offset + self.span.end).max(start);
         let position = one_based_position(text, start);
         let excerpt =
-            position.and_then(|(line, column)| DiagnosticExcerpt::at_offset(file.clone(), text, start, line, column));
+            position.and_then(|(line, column)| DiagnosticExcerpt::anchored(file.clone(), text, start..end, line, column));
         self.at(file, position).with_excerpt(excerpt)
     }
 }
@@ -150,6 +152,41 @@ impl ExpressionDiagnostic {
 /// With an attached occurrence, serialization is the finished user event.
 /// Adapter fields retain typed checker identity and source evidence; routine
 /// records keep their existing `iteration_path` and `included_via` projection.
+/// Which rule of a data contract one value broke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContractViolation {
+    /// The rule's class, as the snake_case token an event sends as
+    /// `detail.violation`.
+    pub kind: &'static str,
+    /// The broken constraint as a contract writes it, such as `min(0)`.
+    pub constraint: Option<String>,
+}
+
+impl ContractViolation {
+    pub(crate) fn of(reason: &simplified_schema::coercion::FailureReason) -> Self {
+        use simplified_schema::coercion::FailureReason as Reason;
+        let kind = match reason {
+            Reason::NoConversion | Reason::ConversionNotAllowed => "wrong_type",
+            Reason::MalformedText { .. } => "malformed_text",
+            Reason::NumberNotAdmitted(_) => "number_not_admitted",
+            Reason::ConstraintNotMet(_) => "constraint",
+            Reason::MissingRequired => "missing_required",
+            Reason::UnexpectedElement => "unexpected_element",
+            Reason::UnexpectedProperty => "unexpected_property",
+            Reason::AmbiguousUnion { .. } => "ambiguous_union",
+            Reason::ConflictingDeclarations { .. } => "conflicting_declarations",
+            Reason::NoOptionAccepts { .. } => "no_option_accepts",
+            Reason::AssertionFailed { .. } => "assertion_failed",
+            Reason::ResourceLimit { .. } => "resource_limit",
+        };
+        let constraint = match reason {
+            Reason::ConstraintNotMet(constraint) => Some(constraint.to_string()),
+            _ => None,
+        };
+        Self { kind, constraint }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub code: String,
@@ -174,6 +211,10 @@ pub struct Diagnostic {
     /// approval prompt offers them; `None` (and not serialized) for every
     /// other record.
     pub grants_needed: Option<Vec<GrantNeeded>>,
+    /// The contract rule a `load_data` value broke, for a
+    /// `dm.data.contract_mismatch` record about one violation; `None` (and
+    /// never serialized: the classified event carries it) otherwise.
+    pub contract_violation: Option<ContractViolation>,
     /// The schema default that supplied the value a schema problem is
     /// about: no authored text holds that value, so `source` names the
     /// document without a line or column. `None` (and not serialized) for
@@ -251,6 +292,7 @@ impl Diagnostic {
             reference_details: None,
             data_location: None,
             grants_needed: None,
+            contract_violation: None,
             schema_default: None,
             detail: None,
             related: Vec::new(),
@@ -475,6 +517,11 @@ impl Eq for DiagnosticDisplay {}
 
 /// One authored source line, copied from text the producer already held when
 /// it proved the record's location; never read again from disk.
+///
+/// A producer that holds the whole authored source builds it with
+/// [`Self::anchored`] or [`Self::anchored_line`], which also retain that
+/// source as a [`CapturedSite`](crate::user_events::source::CapturedSite), so
+/// a placed excerpt can show the lines around this one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticExcerpt {
     file: Option<PathBuf>,
@@ -482,6 +529,7 @@ pub struct DiagnosticExcerpt {
     column: Option<usize>,
     text: String,
     caret: Option<usize>,
+    site: Option<std::sync::Arc<crate::user_events::source::CapturedSite>>,
 }
 
 impl DiagnosticExcerpt {
@@ -496,7 +544,7 @@ impl DiagnosticExcerpt {
         let text = &content[start..end];
         let text = text.strip_suffix('\r').unwrap_or(text);
         let caret = offset - start;
-        Some(Self { file, line, column: Some(column), text: text.to_string(), caret: (caret <= text.len()).then_some(caret) })
+        Some(Self { file, line, column: Some(column), text: text.to_string(), caret: (caret <= text.len()).then_some(caret), site: None })
     }
 
     /// The authored `text` of one-based `line` in `file`, without its line
@@ -507,7 +555,61 @@ impl DiagnosticExcerpt {
         let text = text.strip_suffix('\n').unwrap_or(text);
         let text = text.strip_suffix('\r').unwrap_or(text);
         let caret = caret.filter(|byte| *byte <= text.len() && text.is_char_boundary(*byte));
-        Self { file, line, column, text: text.to_string(), caret }
+        Self { file, line, column, text: text.to_string(), caret, site: None }
+    }
+
+    /// [`Self::at_offset`] for the construct at `span` of `source`, the whole
+    /// authored document, which is shared with the retained site rather than
+    /// copied. The site is kept only when `line` is the line of `span` in
+    /// `source`.
+    pub fn anchored(file: Option<PathBuf>, source: &std::sync::Arc<str>, span: std::ops::Range<usize>, line: usize, column: usize) -> Option<Self> {
+        Some(Self::at_offset(file, source, span.start, line, column)?.retaining(source, span))
+    }
+
+    /// This line retaining `source`, the whole authored document it was
+    /// copied from, with the construct at `span` as the site's anchor. The
+    /// site is kept only when this line is the line of `span` in `source`.
+    #[must_use]
+    pub fn retaining(self, source: &std::sync::Arc<str>, span: std::ops::Range<usize>) -> Self {
+        use crate::user_events::source::CapturedSite;
+        let site = CapturedSite::authored_text(self.file.clone(), std::sync::Arc::clone(source), span);
+        self.with_site(site)
+    }
+
+    /// This line with `site`, the authored site around it that its producer
+    /// cut from the whole source it held (for a source that is not a
+    /// Markdown document, [`CapturedSite::data_text`](crate::user_events::source::CapturedSite::data_text)).
+    /// A site whose marked text starts on another line is dropped.
+    #[must_use]
+    pub fn with_site(mut self, site: Option<crate::user_events::source::CapturedSite>) -> Self {
+        self.site = site.filter(|site| site.line() == self.line).map(std::sync::Arc::new);
+        self
+    }
+
+    /// [`Self::of_line`] for one-based `line` of `source`, the whole authored
+    /// document, retained as a site that marks the line. `None` when the
+    /// document has no such line.
+    pub fn anchored_line(file: Option<PathBuf>, source: &std::sync::Arc<str>, line: usize, column: Option<usize>, caret: Option<usize>) -> Option<Self> {
+        use crate::user_events::source::CapturedSite;
+        let text = biscuit_file::SourcePositions::new(&**source).line(line)?.to_string();
+        let mut excerpt = Self::of_line(file.clone(), &text, line, column, caret);
+        excerpt.site = CapturedSite::authored_line(file, std::sync::Arc::clone(source), line, excerpt.caret).map(std::sync::Arc::new);
+        Some(excerpt)
+    }
+
+    /// This line naming `file` as its authoring file, for a holder that
+    /// learned the file after the line was captured. A named file is kept.
+    #[must_use]
+    pub fn in_file(mut self, file: PathBuf) -> Self {
+        self.site = self.site.map(|site| std::sync::Arc::new(std::sync::Arc::unwrap_or_clone(site).in_file(file.clone())));
+        self.file.get_or_insert(file);
+        self
+    }
+
+    /// The retained authored site around this line, when the producer held
+    /// the whole source.
+    pub fn site(&self) -> Option<&std::sync::Arc<crate::user_events::source::CapturedSite>> {
+        self.site.as_ref()
     }
 
     /// The line as authored.

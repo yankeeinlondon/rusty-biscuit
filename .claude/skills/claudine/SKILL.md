@@ -99,7 +99,22 @@ JSON pointer; each `ConfigProblem` carries a `ConfigProblemKind`
 (`UnknownKey`, whose pointer names the key and whose position is the key
 token; `Syntax`; `InvalidSetting`), which `claudine doctor`
 (`lib/src/doctor/`) reports without the message, since messages can quote
-authored values. A legacy `config.json` beside a canonical
+authored values. An `InvalidSetting` problem also carries `ConfigProblem::rule`
+(`load.rs::ConfigRule`: the schema refusal with its type, value, and limit, a
+pair rule, a flat entry, an unreadable file, or a conversion failure), which
+`diagnostics/user_events.rs::config_rule_facts` sends as `detail.rule` and
+typed operands, the value masked and bounded. A semantic refusal carries
+`ConfigRule::Refused(Refusal)`, a typed-read failure `TypedRead` (serde's
+words in `parser_message`), and an unlocated save refusal `EditRefused`; only
+a problem built with `rule: None` reaches the template's general sentence.
+**A producer sends facts, never its own sentence**: `error::Refusal`
+(`Check` token, `name`, `value`, `provider`; `text` is `Display` only) backs
+`ConfigValidation`, `LinkingError`, `PolicySourceDiscovery`, and
+`PolicyAmbiguousContext`; `composition::error::Fault<R>` (`LoopRule`,
+`LoopActionRule`, `SequenceRule`) and Darkmatter's `ShapeFault` back the
+lifecycle, loop, and sequence grammar variants, and `RemovedSpelling` backs
+`RemovedGrammar`. Every new producer site names a rule; the template words
+it (`docs/topics/error-architecture.md`, "A producer sends facts"). A legacy `config.json` beside a canonical
 `<base>/.claudine/config.yaml` is converted by the temporary
 `json_conversion` module through Darkmatter's `ConfigTransaction` and
 migration receipt. Event and provider maps list their keys explicitly; the

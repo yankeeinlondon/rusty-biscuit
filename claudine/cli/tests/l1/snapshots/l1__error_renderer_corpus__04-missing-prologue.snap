@@ -9,8 +9,11 @@ real entries:
 ┃ correct the reference.
 ┃
 ┃ doc.md:3:11
+┃   ---
+┃   agent: goose
 ┃ ▶ prologue: ./intro.md
 ┃             ^
+┃   ---
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -22,8 +25,11 @@ doc.md
   ┃ or correct the reference.
   ┃
   ┃ doc.md:3:11
+  ┃   ---
+  ┃   agent: goose
   ┃ ▶ prologue: ./intro.md
   ┃             ^
+  ┃   ---
 
 doc.md uses Goose model default (provider default)
 

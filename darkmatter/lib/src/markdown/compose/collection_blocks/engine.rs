@@ -475,6 +475,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 failed(CollectionError::InvalidCallback {
                     site: self.site(quoted.span.clone(), &IterationPath::empty()),
                     message: error.to_string(),
+                    rule: crate::markdown::compose::expression::CallbackRule::Syntax(error.failure),
                 })
             })?;
             Ok(Located {
@@ -595,6 +596,8 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                     kind: region.kind,
                     reference: reference.to_string(),
                     message: format!("`{reference}`: {error}"),
+                    actual_type: error.kind().to_string(),
+                    declared: false,
                 }));
             }
         };
@@ -620,6 +623,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                 return Err(failed(CollectionError::InvalidCallback {
                     site: self.site(located.span.clone(), path),
                     message: protected.to_string(),
+                    rule: crate::markdown::compose::expression::CallbackRule::ProtectedName(protected),
                 }));
             }
         }
@@ -662,7 +666,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                     entry
                         .field(name)
                         .map(|value| (name.clone(), value.into_owned(), OverrideOrigin::Data))
-                        .ok_or_else(|| self.missing_field(name, span, path))
+                        .ok_or_else(|| self.missing_field("item", name, span, path))
                 })
                 .collect::<Result<_, _>>()?,
         };
@@ -689,6 +693,10 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                             describe(&value),
                             fields.join(", ")
                         ),
+                        mismatch: super::error::PatternFailure {
+                            rule: super::error::PatternRule::NotAnObject, role: "body", field: None,
+                            entry_type: Some(kind(&value).to_string()),
+                        },
                     }));
                 };
                 fields
@@ -697,7 +705,7 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
                         object
                             .get(name)
                             .map(|found| (name.clone(), found.clone(), OverrideOrigin::Data))
-                            .ok_or_else(|| self.missing_field(name, span, path))
+                            .ok_or_else(|| self.missing_field("body", name, span, path))
                     })
                     .collect::<Result<_, _>>()?
             }
@@ -705,10 +713,13 @@ impl<'a, L: EvaluationLookup> Execution<'a, L> {
         Ok(frame(parent, bindings))
     }
 
-    fn missing_field(&self, name: &str, span: &Range<usize>, path: &IterationPath) -> Halt {
+    fn missing_field(&self, role: &'static str, name: &str, span: &Range<usize>, path: &IterationPath) -> Halt {
         failed(CollectionError::PatternMismatch {
             site: self.site(span.clone(), path),
             message: format!("the item has no field `{name}`"),
+            mismatch: super::error::PatternFailure {
+                rule: super::error::PatternRule::MissingField, role, field: Some(name.to_string()), entry_type: None,
+            },
         })
     }
 
@@ -918,6 +929,18 @@ fn frame(parent: Option<&Arc<LexicalScope>>, bindings: Vec<(String, Value, Overr
     match parent {
         Some(parent) => parent.child_with_origins(bindings),
         None => LexicalScope::with_origins(bindings),
+    }
+}
+
+/// The value's JSON kind as a type name, for an event's `entry_type`.
+fn kind(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
     }
 }
 

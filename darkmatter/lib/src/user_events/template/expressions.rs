@@ -2,14 +2,15 @@
 //!
 //! Every expression is checked before anything is evaluated, in branches that
 //! would not run included: its roots and members against the declared facts,
-//! its calls against the pure built-in registry, and its reads of location
-//! coordinates. The detail reads it makes are recorded for usage accounting.
+//! its calls against the pure built-in registry, and its reads of source
+//! coordinates, in the record's locations and in declared detail members.
+//! The detail reads it makes are recorded for usage accounting.
 
 use std::collections::HashSet;
 
 use renderable::tree::{NodeKind, RenderNode};
 use serde_json::Value;
-use simplified_schema::SimplifiedSchema;
+use simplified_schema::{PropertyAtom, PropertyDef, SchemaShape, SimplifiedSchema, SimplifiedType, TypeExpr};
 
 use super::{Slot, TemplateError, TemplateReason};
 use crate::markdown::compose::expression::call_binding::{CallBindingError, SignatureProblem};
@@ -245,8 +246,8 @@ pub(super) fn exact_index(number: f64) -> Option<usize> {
     (number.fract() == 0.0 && (0.0..9_007_199_254_740_992.0).contains(&number)).then_some(number as usize)
 }
 
-/// Record members outside `detail` whose value is a coordinate, and the
-/// objects that format one when printed whole.
+/// The record objects outside `detail` that print a line and column when
+/// printed whole. Inside `detail`, the declaration decides ([`holds_position`]).
 const WHOLE_COORDINATE_OBJECTS: &[&str] = &[
     "err", "err.location", "err.related", "err.related[]", "err.trail", "err.trail[]",
     "err.cause", "err.cause.location", "err.cause.related", "err.cause.related[]", "err.cause.trail", "err.cause.trail[]",
@@ -287,17 +288,35 @@ fn admit_read(root: &str, steps: &[Step<'_>], scope: &Scope<'_>, formats: bool, 
     let in_detail = |prefix: &str| normalized == prefix || normalized.starts_with(&format!("{prefix}.")) || normalized.starts_with(&format!("{prefix}["));
     let detail_read = in_detail("err.detail");
     let cause_detail = in_detail("err.cause.detail");
-    if !detail_read && !cause_detail && matches!(full.last(), Some(Seg::Key(key)) if key == "line" || key == "column") {
-        return Err(refuse("expression/not-allowed", TemplateReason::CoordinateRead, normalized.clone(),
-            "a template never reads a line or column; place the site with `::code` instead"));
+    let cause_schema = if cause_detail && full.len() > 2 { scope.cause.as_deref().and_then(cause_detail_schema) } else { None };
+    if let Some(Seg::Key(key)) = full.last() {
+        let parent = &full[..full.len() - 1];
+        let coordinate = if detail_read {
+            is_coordinate(scope.shape, &render(parent, false), key)
+        } else if cause_detail {
+            cause_schema.as_ref().is_some_and(|schema| is_coordinate(schema, &render(&parent[2..], false), key))
+        } else {
+            key == "line" || key == "column"
+        };
+        if coordinate {
+            return Err(refuse("expression/not-allowed", TemplateReason::CoordinateRead, normalized.clone(),
+                "a template never reads a source line or column; name the file, and place an authored site with `::code`"));
+        }
     }
-    if formats && WHOLE_COORDINATE_OBJECTS.contains(&normalized.as_str()) {
+    let whole_position = formats && if detail_read {
+        query(scope.shape, &full).is_some_and(|definition| holds_position(definition.def()))
+    } else if let Some(schema) = &cause_schema {
+        schema.query(&render(&full[2..], false)).ok().flatten().is_some_and(|definition| holds_position(definition.def()))
+    } else {
+        WHOLE_COORDINATE_OBJECTS.contains(&normalized.as_str())
+    };
+    if whole_position {
         return Err(refuse("expression/not-allowed", TemplateReason::CoordinateRead, normalized.clone(),
             "printing this whole object would print its line and column; read a member such as `file` instead"));
     }
     if cause_detail && full.len() > 2 {
         let rest = render(&full[2..], false);
-        let declared = scope.cause.as_deref().and_then(cause_detail_schema)
+        let declared = cause_schema.as_ref()
             .is_some_and(|schema| schema.query(&rest).ok().flatten().is_some());
         if !declared {
             return Err(refuse("expression/unknown", TemplateReason::UndeclaredMember, normalized,
@@ -318,6 +337,67 @@ fn admit_read(root: &str, steps: &[Step<'_>], scope: &Scope<'_>, formats: bool, 
         reads.push(normalized.trim_start_matches("err.detail").trim_start_matches('.').to_string());
     }
     Ok(())
+}
+
+fn is_number(definition: &PropertyDef) -> bool {
+    let number = |value: &PropertyAtom| !value.is_array && matches!(value.ty, TypeExpr::Primitive(SimplifiedType::Number | SimplifiedType::NumberLike));
+    match definition {
+        PropertyDef::Single(value) => number(value),
+        PropertyDef::Union(arms) => arms.iter().any(number),
+    }
+}
+
+/// Whether `name`, among the `members` one object declares, is a source
+/// coordinate: a number named `line`, `line_number`, or `*_line`, or a number
+/// named `column` or `*_column` declared beside one. The declaration decides,
+/// never the name alone: a `column` on an object with no line (a CSV column
+/// ordinal), a count such as `lines`, a byte offset, and a text `native_line`
+/// are ordinary facts.
+fn coordinate_among<'d>(members: impl Iterator<Item = (&'d str, &'d PropertyDef)> + Clone, name: &str) -> bool {
+    let line = |member: &str| member == "line" || member == "line_number" || member.ends_with("_line");
+    let numeric = |wanted: &dyn Fn(&str) -> bool| members.clone().any(|(member, definition)| wanted(member) && is_number(definition));
+    if line(name) { return numeric(&|member| member == name); }
+    (name == "column" || name.ends_with("_column")) && numeric(&|member| member == name) && numeric(&line)
+}
+
+fn shape_members(shape: &SchemaShape) -> impl Iterator<Item = (&str, &PropertyDef)> + Clone {
+    shape.properties.iter().map(|(name, definition)| (name.as_str(), definition))
+}
+
+fn inline_objects(definition: &PropertyDef) -> Vec<&SchemaShape> {
+    fn atom<'d>(value: &'d PropertyAtom, out: &mut Vec<&'d SchemaShape>) {
+        match &value.ty {
+            TypeExpr::InlineObject(shape) => out.push(shape),
+            TypeExpr::Union(arms) => for arm in arms { atom(arm, out); },
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    match definition {
+        PropertyDef::Single(value) => atom(value, &mut out),
+        PropertyDef::Union(arms) => for arm in arms { atom(arm, &mut out); },
+    }
+    out
+}
+
+/// Whether the member `name` of the object (or list item) declared at
+/// `parent` is a source coordinate ([`coordinate_among`]); an empty `parent`
+/// is the root of `schema`.
+pub(super) fn is_coordinate(schema: &SimplifiedSchema, parent: &str, name: &str) -> bool {
+    if parent.is_empty() {
+        let root = schema.properties();
+        return coordinate_among(root.iter().map(|(member, definition)| (*member, definition.def())), name);
+    }
+    schema.query(parent).ok().flatten()
+        .is_some_and(|definition| inline_objects(definition.def()).into_iter().any(|shape| coordinate_among(shape_members(shape), name)))
+}
+
+/// Whether printing a value of this declaration prints a source coordinate
+/// it declares or contains.
+fn holds_position(definition: &PropertyDef) -> bool {
+    inline_objects(definition).into_iter().any(|shape| {
+        shape.properties.keys().any(|name| coordinate_among(shape_members(shape), name)) || shape.properties.values().any(holds_position)
+    })
 }
 
 fn undeclared(path: &[Seg]) -> TemplateError {

@@ -4,6 +4,7 @@
 //! for detecting code regions that should be skipped during scanning.
 
 use super::body_origin::DataRanges;
+use super::directive_failure::{DirectiveFailure, DirectiveRule};
 use std::borrow::Cow;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
@@ -61,9 +62,19 @@ pub(crate) struct CursorError {
     pub line: usize,
     pub column: usize,
     pub message: String,
+    pub failure: DirectiveFailure,
 }
 
 impl CursorError {
+    /// The same error for a read of the directive's target: a line that ends
+    /// where the target belongs is missing its target, not an option value.
+    pub fn for_target(mut self) -> Self {
+        if self.failure.rule == DirectiveRule::MissingValue {
+            self.failure = DirectiveFailure::of(DirectiveRule::MissingTarget);
+        }
+        self
+    }
+
     /// Converts this error into a [`TransclusionError`](crate::markdown::compose::transclusion::TransclusionError).
     pub fn into_transclusion_error(
         self,
@@ -73,6 +84,7 @@ impl CursorError {
             ctx: Box::new(ctx),
             line: self.line,
             message: self.message,
+            failure: self.failure,
             caret_col: Some(self.column),
             authored: None,
         }
@@ -136,6 +148,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: format!("Expected '{}'", literal),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected(literal),
             })
         }
     }
@@ -150,11 +163,13 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: format!("Expected '{}', found '{}'", expected, ch),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected(expected).found(ch),
             }),
             None => Err(CursorError {
                 line,
                 column: self.current_column(),
                 message: format!("Expected '{}' at end of directive", expected),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected(expected),
             }),
         }
     }
@@ -197,6 +212,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: "nested dotted keys are not supported in v1".to_string(),
+                failure: DirectiveFailure::of(DirectiveRule::Unsupported).found("."),
             });
         }
 
@@ -210,6 +226,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: "Unexpected end of directive".to_string(),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected("option name"),
             });
         };
 
@@ -218,6 +235,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: format!("Expected identifier, found '{}'", ch),
+                failure: DirectiveFailure::of(DirectiveRule::Expected).expected("option name").found(ch),
             });
         }
 
@@ -239,6 +257,7 @@ impl<'a> Cursor<'a> {
                 line,
                 column: self.current_column(),
                 message: "Expected value, found end of directive".to_string(),
+                failure: DirectiveFailure::of(DirectiveRule::MissingValue),
             });
         };
 
@@ -276,6 +295,7 @@ impl<'a> Cursor<'a> {
                     line,
                     column: self.current_column(),
                     message: "Expected quote".to_string(),
+                    failure: DirectiveFailure::of(DirectiveRule::Expected).expected("quote"),
                 });
             }
         };
@@ -291,6 +311,7 @@ impl<'a> Cursor<'a> {
                         line,
                         column: self.current_column(),
                         message: "Unterminated quoted value".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::Unterminated).expected("closing quote"),
                     });
                 }
                 Some(ch) if ch == quote => {
@@ -315,6 +336,7 @@ impl<'a> Cursor<'a> {
                             line,
                             column: self.current_column(),
                             message: "Unterminated escape sequence".to_string(),
+                            failure: DirectiveFailure::of(DirectiveRule::Unterminated).expected("escaped character"),
                         });
                     };
                     let decoded = match escaped {
@@ -376,6 +398,7 @@ impl<'a> Cursor<'a> {
             line,
             column: self.current_column(),
             message: "Unterminated JSON option value".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::Unterminated).expected("closing bracket"),
         })
     }
 

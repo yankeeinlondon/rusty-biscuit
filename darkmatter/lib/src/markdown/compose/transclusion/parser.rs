@@ -7,6 +7,7 @@ use super::types::{
 use crate::markdown::FrontmatterMap;
 use crate::markdown::compose::ComposeSource;
 use crate::markdown::compose::body_origin::DataRanges;
+use crate::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
 use crate::markdown::compose::passive::{Deferral, DeferredConstruct, PassiveSession};
 use crate::markdown::compose::parse_utils::{
     Cursor, authored_directive, find_code_regions, is_in_code_region, structural_view,
@@ -263,6 +264,7 @@ fn parse_directive_line(
                     "Unknown directive kind '{}': expected file/code/url",
                     kind_str
                 ),
+                    failure: DirectiveFailure::of(DirectiveRule::Expected).expected("file, code, or url").found(kind_str.clone()),
                 caret_col: None,
                 authored: None,
             });
@@ -272,12 +274,13 @@ fn parse_directive_line(
     cursor.skip_ws();
     let raw_target = cursor
         .read_value(line)
-        .map_err(|e| e.into_transclusion_error(ctx.clone()))?;
+        .map_err(|e| e.for_target().into_transclusion_error(ctx.clone()))?;
     if raw_target.is_empty() {
         return Err(TransclusionError::ParseDirective {
             ctx: Box::new(ctx.clone()),
             line,
             message: "Directive target cannot be empty".to_string(),
+            failure: DirectiveFailure::of(DirectiveRule::MissingTarget),
             caret_col: None,
             authored: None,
         });
@@ -359,6 +362,7 @@ fn parse_interpolate_option(
             ctx: Box::new(ctx.clone()),
             line,
             message,
+            failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option("interpolate").expected("true or false").found(decoded.clone()),
             caret_col: Some(column),
             authored: None,
         }),
@@ -398,6 +402,8 @@ fn parse_set_option(
                 Some(name) => format!("'set.{}=' requires a JSON5 value", name),
                 None => "'set=' requires a JSON5 value".to_string(),
             },
+            failure: DirectiveFailure::of(DirectiveRule::MissingValue)
+                .option(dotted.as_ref().map_or_else(|| "set".to_string(), |name| format!("set.{name}"))).expected("JSON5 value"),
             caret_col: None,
             authored: None,
         });
@@ -429,6 +435,7 @@ fn apply_set_property(
             ctx: Box::new(ctx.clone()),
             line,
             message: format!("'set.{}=' requires a JSON5 value: {}", name, e),
+            failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option(format!("set.{name}")).expected("JSON5 value").found(raw),
             caret_col: None,
             authored: None,
         })?
@@ -529,6 +536,7 @@ fn apply_option(
                         ctx: Box::new(ctx.clone()),
                         line,
                         message: "replace option must be true/false or a JSON object".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option("replace").expected("true, false, or a JSON object").found(value),
                         caret_col: None,
                         authored: None,
                     })?;
@@ -537,6 +545,7 @@ fn apply_option(
                         ctx: Box::new(ctx.clone()),
                         line,
                         message: "replace option must be true/false or a JSON object".to_string(),
+                        failure: DirectiveFailure::of(DirectiveRule::InvalidValue).option("replace").expected("true, false, or a JSON object").found(value),
                         caret_col: None,
                         authored: None,
                     });

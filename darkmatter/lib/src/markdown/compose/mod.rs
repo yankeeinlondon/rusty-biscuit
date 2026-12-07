@@ -135,6 +135,7 @@ mod type_tests;
 
 pub mod block_pairs;
 pub mod collection_blocks;
+pub mod directive_failure;
 pub mod directives_api;
 pub mod directive_targets;
 pub mod expression;
@@ -174,7 +175,7 @@ pub use frontmatter_shell_expansion::{
     FRONTMATTER_SHELL_SUFFIXES, FrontmatterShellAction, FrontmatterShellBody,
     FrontmatterShellPipeline, FrontmatterShellSuffix, FrontmatterShellTernary,
     FrontmatterShellValue, ResolvedShellValue, ShellResultKind, ShellSuffixDescriptor,
-    ShellSuffixError, AuthoredShellCommand, authored_shell_command, authored_shell_template, check_frontmatter_shell_value, describe_suffix,
+    ShellSuffixError, SuffixRule, AuthoredShellCommand, authored_shell_command, authored_shell_template, check_frontmatter_shell_value, describe_suffix,
     execute_resolved_shell_values, execute_shell_values_with, expected_suffixes,
     parse_frontmatter_shell_suffixes, parse_frontmatter_shell_value_spanned,
 };
@@ -203,7 +204,7 @@ pub use context::repository_scope_catalog;
 pub(crate) use context::options::ReferenceGraphOptionsIdentity;
 pub use context::report::{ComposeFailure, ComposeReport, ComposeWarning, SourceRange};
 pub use context::runtime::ComposeContext;
-pub use value_origin::{OverrideLayer, OverrideOrigin, Supplier, SupplySite};
+pub use value_origin::{OverrideLayer, OverrideOrigin, Supplier, SupplyFacts, SupplySite};
 pub use perf::{
     ComposePerfMetric, ComposePerfReport, ComposeStage, ShellCommandSpan, redact_shell_command,
 };

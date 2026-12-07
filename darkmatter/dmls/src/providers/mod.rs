@@ -98,6 +98,28 @@ impl DocumentContext<'_> {
         else { capture().with_app(darkmatter::user_events::EventApp::Dmls) }
     }
 
+    /// The shared text of the open snapshot this context borrows, for a
+    /// finding that retains its authored site. `None` for a context built
+    /// without a snapshot store, whose findings keep one line.
+    pub(crate) fn snapshot_source(&self) -> Option<&Arc<str>> {
+        self.events?.source().filter(|source| std::ptr::eq(source.as_ptr(), self.text.as_ptr()) && source.len() == self.text.len())
+    }
+
+    /// The authored line at `range`'s start, located at one-based character
+    /// `column`, with the snapshot retained around it when this context
+    /// borrows one.
+    pub(crate) fn excerpt_at(&self, range: lsp_types::Range, column: usize) -> Option<darkmatter::findings::DiagnosticExcerpt> {
+        use darkmatter::findings::DiagnosticExcerpt;
+        let file = Some(self.path.to_path_buf());
+        let line = range.start.line as usize + 1;
+        let start = self.source_map.lsp_to_byte(range.start)?;
+        let end = self.source_map.lsp_to_byte(range.end).filter(|end| *end >= start).unwrap_or(start);
+        match self.snapshot_source() {
+            Some(source) => DiagnosticExcerpt::anchored(file, source, start..end, line, column),
+            None => DiagnosticExcerpt::at_offset(file, self.text, start, line, column),
+        }
+    }
+
     pub(crate) fn occurrence_for(&self, event: &serde_json::Value) -> Option<darkmatter::user_events::catalog::EventOccurrence> {
         self.overlay.and_then(|overlay| overlay.analysis.occurrence_for(event))
             .or_else(|| self.events.and_then(|events| events.occurrence_for(event)))

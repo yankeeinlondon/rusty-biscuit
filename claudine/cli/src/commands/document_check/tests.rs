@@ -125,7 +125,7 @@ fn a_display_wrapper_keeps_the_class_and_site_of_the_error_it_presents() {
         };
         let reference = CompositionError::InvalidReference { reference: "../outside.md".into(), source };
         check.push_error(subject, &wrap(reference), Trail::default());
-        let parse = CompositionError::SequenceReferenceInvalid {
+        let parse = CompositionError::SequenceReferenceInvalid { fault: claudine::composition::Fault::of(claudine::composition::SequenceRule::RootType),
             context: "`prompt:` in step 1".into(),
             path: PathBuf::from("seq.yaml"),
             problem: "must be a non-empty file reference, got number".into(),

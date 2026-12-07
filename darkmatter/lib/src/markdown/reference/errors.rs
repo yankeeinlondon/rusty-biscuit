@@ -177,7 +177,12 @@ pub enum ReferenceError {
         ctx: Box<SourceContext>,
         line: usize,
         message: String,
-        directive_text: String,
+        /// The grammar rule the line broke, which an event sends in place
+        /// of `message`.
+        failure: crate::markdown::compose::directive_failure::DirectiveFailure,
+        // A boxed slice keeps this variant within the size clippy admits
+        // for an `Err`.
+        directive_text: Box<str>,
         caret_col: Option<usize>,
         /// A body directive's opener when `ctx` is its loaded file, which
         /// makes `line` an authored line; `None` when `line` counts the body
@@ -309,7 +314,9 @@ impl biscuit_terminal::errors::BlockError for ReferenceError {
                 let legacy = ReferenceError::ParseDirective {
                     ctx: ctx.clone(), line: *line,
                     message: section_shape_message(key, supplier.as_ref()),
-                    directive_text: super::directive_text_at_line(&ctx.content, *line),
+                    failure: crate::markdown::compose::directive_failure::DirectiveFailure::of(
+                        crate::markdown::compose::directive_failure::DirectiveRule::InvalidShape),
+                    directive_text: super::directive_text_at_line(&ctx.content, *line).into(),
                     caret_col: None, authored: None,
                 };
                 return biscuit_terminal::errors::BlockError::status_block(&legacy, term);

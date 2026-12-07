@@ -39,9 +39,11 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                 use crate::markdown::compose::shell_blocks::ShellBlockError;
                 match shell {
                     ShellBlockError::Command { source, .. } => shell_error(record, source),
-                    // The shell-block parser's own words are the quotation.
-                    ShellBlockError::Parse { message, .. } => attach(record, "shell/malformed",
-                        json!({"reason": "shell_block_parse", "parser_message": message})),
+                    ShellBlockError::Parse { syntax, .. } => {
+                        let mut detail = json!({"reason": "shell_block_parse"});
+                        syntax.write_facts(detail.as_object_mut().expect("shell facts are an object"));
+                        attach(record, "shell/malformed", detail);
+                    }
                     ShellBlockError::Unterminated { opening_text, .. } => attach(record, "directive/unclosed",
                         json!({"reason": "unterminated_block", "directive": "shell-block", "opening": opening_text})),
                 }
@@ -76,10 +78,16 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
             }
             if let Some(expression) = error.downcast_ref::<crate::lifecycle::error::LifecycleExprError>() {
                 match expression {
-                    // The expression layer words this failure itself; the template
-                    // quotes it.
-                    crate::lifecycle::error::LifecycleExprError::Prose(message) => {
-                        attach(record, "lifecycle/invalid-value", json!({"reason": "lifecycle_expression", "description": message}));
+                    // A caller's free-form account names no rule, so the
+                    // event sends none.
+                    crate::lifecycle::error::LifecycleExprError::Prose(_) => {
+                        attach(record, "lifecycle/invalid-value", json!({"reason": "lifecycle_expression"}));
+                        break;
+                    }
+                    crate::lifecycle::error::LifecycleExprError::Rule { rule, .. } => {
+                        let mut detail = json!({"reason": "lifecycle_expression"});
+                        rule.write_facts(detail.as_object_mut().expect("lifecycle facts are an object"));
+                        attach(record, "lifecycle/invalid-value", detail);
                         break;
                     }
                     crate::lifecycle::error::LifecycleExprError::Context(_) => {
@@ -133,10 +141,10 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                         attach(record, "parameters/invalid-type", json!({"reason": "invalid_user_ctx", "property": "ctx", "actual_type": kind, "expected_type": "object"}));
                         break;
                     }
-                    // The stored-hash reader's own wording is the quotation:
-                    // it names the component that failed to parse.
-                    MarkdownError::MalformedStoredHash { property, reason } => {
-                        attach(record, "parameters/invalid-value", json!({"reason": "malformed_stored_hash", "property": property, "validator_message": reason}));
+                    MarkdownError::MalformedStoredHash { property, fault, .. } => {
+                        let mut detail = json!({"reason": "malformed_stored_hash", "property": property});
+                        fault.write_facts(&mut detail);
+                        attach(record, "parameters/invalid-value", detail);
                         break;
                     }
                     MarkdownError::DeferredKeyRead { property, dependency } => {
@@ -534,8 +542,7 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
             if let Some(path) = target.file() { detail["path"] = biscuit_file::to_forward_slash_string(path).into(); }
             if let Some(stream) = target.stream() { detail["stream"] = stream.into(); }
         }
-        // The shell directive parser's own words are the quotation.
-        ShellExpansionError::ParseDirective { message, .. } => detail["parser_message"] = message.clone().into(),
+        ShellExpansionError::ParseDirective { syntax, .. } => syntax.write_facts(detail.as_object_mut().expect("shell facts are an object")),
         ShellExpansionError::TemplateGrammar { reason, .. } => detail["grammar"] = reason.token().into(),
         ShellExpansionError::TemplateTarget { reason, .. } => template_target_facts(reason, &mut detail),
         ShellExpansionError::DynamicCommandShape { key, .. } => detail["name"] = key.clone().into(),
@@ -651,12 +658,10 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
             detail["name"] = field.clone().into();
             if !expected_fields.is_empty() { detail["expected"] = json!(expected_fields); }
         }
-        // The lifecycle grammar words these shape rules as untyped text,
-        // which the template quotes.
-        LifecycleInvalid { message, .. } | LifecycleStackInvalidShape { message, .. } => detail["description"] = message.clone().into(),
-        LifecycleActionInvalidLongForm { action, message, source: None | Some(crate::lifecycle::error::ActionExprError::Invalid(_)), .. } => {
+        LifecycleInvalid { fault, .. } | LifecycleStackInvalidShape { fault, .. } => shape_facts(fault, &mut detail),
+        LifecycleActionInvalidLongForm { action, fault, source: None | Some(crate::lifecycle::error::ActionExprError::Invalid(_)), .. } => {
             detail["action"] = action.clone().into();
-            detail["description"] = message.clone().into();
+            shape_facts(fault, &mut detail);
         }
         LifecycleObjectDataThroughInterpolationPositional { verb, .. } => detail["action"] = verb.clone().into(),
         LifecycleObjectDataThroughInterpolationParameter { verb, param, .. } => {
@@ -676,35 +681,45 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         }
         LifecycleSetNotMapping { actual, .. } | LifecycleWithNotMapping { actual, .. } => detail["actual_type"] = actual.clone().into(),
         LifecycleActionPlacement { action, event, .. } => { detail["action"] = action.clone().into(); detail["event"] = event.clone().into(); }
-        // The replacement is the grammar's own words on what to write instead.
-        RemovedGrammar { removed, replacement, .. } => { detail["name"] = removed.clone().into(); detail["replacement"] = replacement.clone().into(); }
+        RemovedGrammar { removed, rule, action, .. } => {
+            detail["name"] = removed.clone().into();
+            detail["rule"] = rule.token().into();
+            if let Some(action) = action { detail["action"] = action.clone().into(); }
+        }
         LifecycleNestedSpanInLiteral { literal, nested, suggestion, .. } => {
             detail["literal"] = literal.clone().into();
             detail["expression"] = nested.clone().into();
             if let Some(suggestion) = suggestion { detail["suggestion"] = suggestion.clone().into(); }
         }
-        // The expression parser's own wording is the quotation.
-        LifecycleWhenExpressionInvalid { source, .. } => detail["parser_message"] = source.message.clone().into(),
+        LifecycleWhenExpressionInvalid { source, .. } => syntax_facts(&source.failure, &mut detail),
         LifecycleActionInvalidLongForm { action, source: Some(source), .. } => {
             detail["action"] = action.clone().into();
             match source {
-                crate::lifecycle::error::ActionExprError::Parse(parse) => detail["parser_message"] = parse.message.clone().into(),
+                crate::lifecycle::error::ActionExprError::Parse(parse) => syntax_facts(&parse.failure, &mut detail),
                 crate::lifecycle::error::ActionExprError::SpanParse(span) => {
-                    detail["parser_message"] = span.source.message.clone().into();
+                    syntax_facts(&span.source.failure, &mut detail);
                     detail["expression"] = span.expression.clone().into();
                 }
                 crate::lifecycle::error::ActionExprError::Invalid(_) => {}
             }
         }
-        // The action grammar words its arity and argument rules as untyped
-        // text, which the template quotes.
-        LifecycleWrongArity { verb: action, message, .. } | LifecycleInvalidArgs { action, message, .. } => {
+        LifecycleWrongArity { verb: action, fault, .. } | LifecycleInvalidArgs { action, fault, .. } => {
             detail["action"] = action.clone().into();
-            detail["description"] = message.clone().into();
+            shape_facts(fault, &mut detail);
         }
         _ => {}
     }
     attach(record, code, detail);
+}
+
+fn shape_facts(fault: &crate::lifecycle::error::ShapeFault, detail: &mut serde_json::Value) {
+    if let Some(detail) = detail.as_object_mut() { fault.write_facts(detail); }
+}
+
+fn syntax_facts(failure: &crate::markdown::compose::expression::SyntaxFailure, detail: &mut serde_json::Value) {
+    if let Some(detail) = detail.as_object_mut() {
+        crate::markdown::compose::directive_failure::write_syntax_facts(failure, detail);
+    }
 }
 
 fn record(message: String, file: Option<&Path>) -> Diagnostic {
@@ -753,26 +768,26 @@ pub fn attach_run_failure(failure: &LifecycleRunFailure, info: &mut LifecycleErr
                 let attachment = error_attachment(cause);
                 if attachment.occurrence().is_some() { info.event = attachment; return; }
             }
-            // No typed cause was classified, so the runtime's own wording of
-            // the failure is quoted.
+            // No typed cause was classified, so the event names the step
+            // that failed and no rule.
             match failure {
-                EvaluationFailed { property, event, message, .. } => ("lifecycle/invalid-value", Some(source_path.as_path()), property.clone(),
-                    json!({"reason": "evaluation_failed", "event": event, "description": message})),
-                WithEvaluationFailed { property, path, target, message, .. } => ("lifecycle/invalid-value", Some(source_path.as_path()),
+                EvaluationFailed { property, event, .. } => ("lifecycle/invalid-value", Some(source_path.as_path()), property.clone(),
+                    json!({"reason": "evaluation_failed", "event": event})),
+                WithEvaluationFailed { property, path, target, .. } => ("lifecycle/invalid-value", Some(source_path.as_path()),
                     Some(crate::lifecycle::error::with_property_path(property, path)),
-                    json!({"reason": "with_evaluation_failed", "target": target, "description": message})),
+                    json!({"reason": "with_evaluation_failed", "target": target})),
                 _ => unreachable!(),
             }
         }
         UnknownEffect { event, name } => ("lifecycle/unknown", None, None, json!({"reason": "unknown_effect", "event": event, "name": name})),
         BreakWithoutLoop { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.clone()), json!({"reason": "break_outside_loop"})),
         PrepUnavailable { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.clone()), json!({"reason": "prep_unavailable"})),
-        PrepFailed { source_path, property, target, message, event, .. } => {
+        PrepFailed { source_path, property, target, event, .. } => {
             if event.occurrence().is_some() { info.event = event.clone(); return; }
-            // The target reported no classified occurrence, so its own
-            // wording is quoted.
+            // The target reported no classified occurrence, so the event
+            // names the target and no cause.
             ("lifecycle/failed", Some(source_path.as_path()), Some(property.clone()),
-                json!({"reason": "prep_failed", "action": "prep", "target": target, "description": message}))
+                json!({"reason": "prep_failed", "action": "prep", "target": target}))
         },
         EditFailed { source_path, property, target, error } => {
             use crate::editor::EditError;

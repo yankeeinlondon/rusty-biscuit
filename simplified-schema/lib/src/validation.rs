@@ -99,6 +99,55 @@ pub struct ValidationProblem {
     /// [`message`](Self::message), so a surface may render it as its own
     /// line.
     pub hint: Option<String>,
+    /// Byte length of the validator's own words at the start of
+    /// [`message`](Self::message), set once a host has appended who supplied
+    /// the value ([`Self::attribute`]). `None` while the whole message is the
+    /// validator's.
+    pub validator_words_end: Option<usize>,
+    /// Who supplied the value, when a host attributed the problem with
+    /// [`Self::attribute_to`]. The typed form of the clause that call
+    /// appended to [`message`](Self::message).
+    pub supplier: Option<Box<ProblemSupplier>>,
+}
+
+/// Who supplied the value a problem is about, as the host that composed the
+/// value states it. The host owns the vocabulary of
+/// [`operation`](Self::operation).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProblemSupplier {
+    /// The host's token for the supplying operation, such as `setter`.
+    pub operation: &'static str,
+    /// The action whose input supplied the value.
+    pub action: Option<String>,
+    /// The key of that input.
+    pub key: Option<String>,
+    /// The event whose handlers set the value.
+    pub event: Option<String>,
+    /// The `key=value` setter as written.
+    pub setter_argument: Option<String>,
+}
+
+impl ValidationProblem {
+    /// Appends a host's `clause` naming who supplied the value to
+    /// [`message`](Self::message), keeping the validator's own words
+    /// recoverable through [`Self::validator_words`].
+    pub fn attribute(&mut self, clause: &str) {
+        self.validator_words_end.get_or_insert(self.message.len());
+        self.message.push_str(clause);
+    }
+
+    /// [`Self::attribute`], keeping `supplier` as the typed form of
+    /// `clause` for a consumer that words the attribution itself.
+    pub fn attribute_to(&mut self, clause: &str, supplier: ProblemSupplier) {
+        self.attribute(clause);
+        self.supplier = Some(Box::new(supplier));
+    }
+
+    /// [`message`](Self::message) without anything a host appended to it.
+    #[must_use]
+    pub fn validator_words(&self) -> &str {
+        self.validator_words_end.and_then(|end| self.message.get(..end)).unwrap_or(&self.message)
+    }
 }
 
 /// Structured evidence for validation constraints whose keyword alone

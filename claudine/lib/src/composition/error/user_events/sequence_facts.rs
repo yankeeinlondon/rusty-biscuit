@@ -1,7 +1,7 @@
 //! The typed facts of a wrapper classified `sequence/*`: a `reason`
 //! token naming the native variant and the operands its template reads.
-//! A rule text Claudine composes without a type of its own travels as
-//! `description`.
+//! A grammar refusal also sends the `rule` it breaks with that rule's
+//! operands; the variant's native text is never sent.
 
 use darkmatter::findings::{Diagnostic as Record, DiagnosticSource};
 use serde_json::{Value, json};
@@ -84,22 +84,20 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
             json!({"reason": "operator_item_not_object", "operator": operator, "item": index + 1, "actual_type": found})
         }
         E::SequenceNullItem { index, .. } => json!({"reason": "null_item", "item": index + 1}),
-        E::SequenceDeclarationShape { source_path, property, message } => {
+        E::SequenceDeclarationShape { source_path, property, fault, .. } => {
             located(source_path);
-            json!({"reason": "declaration_shape", "property": declaration(property), "description": message})
+            ruled(json!({"reason": "declaration_shape", "property": declaration(property)}), fault)
         }
-        E::SequenceGroupInvalid { group, problem, .. } => {
-            let mut facts = json!({"reason": "group_invalid", "description": problem});
+        E::SequenceGroupInvalid { group, fault, .. } => {
+            let mut facts = ruled(json!({"reason": "group_invalid"}), fault);
             if group != "<inline>" { facts["group"] = group.clone().into(); }
             facts
         }
         // `context.task` is a display label that can already quote the name
         // (``step 1 (`t`)``); the location names the task instead.
         E::SequenceTaskTimeoutInvalid { context, .. } => json!({"reason": "task_timeout_invalid", "value": context.raw}),
-        E::SequenceTaskInvalidSideEffect { task, problem, .. } => {
-            json!({"reason": "side_effect_not_effect", "task": task, "description": problem})
-        }
-        E::SequenceInvalid { message, .. } => json!({"reason": "sequence_invalid", "description": message}),
+        E::SequenceTaskInvalidSideEffect { task, fault, .. } => ruled(json!({"reason": "side_effect_not_effect", "task": task}), fault),
+        E::SequenceInvalid { fault, .. } => ruled(json!({"reason": "sequence_invalid"}), fault),
         // sequence/missing
         E::SequenceEmpty { .. } => json!({"reason": "empty"}),
         E::SequenceStepNameMissing { index, .. } => json!({"reason": "step_name_missing", "step": index + 1}),
@@ -157,8 +155,8 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
         // sequence/not-allowed
         E::SequenceDefaultValuesInvalid { key: Some(key), .. } => json!({"reason": "default_values_reserved_key", "key": key}),
         E::SequenceReservedTemplateKey { key, .. } => json!({"reason": "reserved_template_key", "key": key}),
-        E::SequenceTaskOptionInvalid { option, executable, inline, hint, .. } => {
-            let mut facts = json!({"reason": "task_option_invalid", "option": option, "description": hint});
+        E::SequenceTaskOptionInvalid { option, executable, inline, fault, .. } => {
+            let mut facts = ruled(json!({"reason": "task_option_invalid", "option": option}), fault);
             if let Some(field) = executable {
                 facts["executable"] = field.key().into();
                 if *inline { facts["inline"] = true.into(); }
@@ -191,12 +189,12 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
         E::SequenceOffsetUnsupported { path: file, format, .. } => {
             json!({"reason": "offset_unsupported", "target": path(file), "format": format})
         }
-        E::SequenceDeclarationMisplaced { source_path, property, hint } => {
+        E::SequenceDeclarationMisplaced { source_path, property, fault, .. } => {
             located(source_path);
-            json!({"reason": "declaration_misplaced", "property": declaration(property), "description": hint})
+            ruled(json!({"reason": "declaration_misplaced", "property": declaration(property)}), fault)
         }
-        E::SequenceReferenceInvalid { context, path: target, problem, .. } => {
-            json!({"reason": "reference_invalid", "construct": context, "target": path(target), "description": problem})
+        E::SequenceReferenceInvalid { path: target, fault, .. } => {
+            ruled(json!({"reason": "reference_invalid", "target": path(target)}), fault)
         }
         E::SequenceNestedSequence { path: target, referenced_from, .. } => {
             json!({"reason": "nested_sequence", "target": path(target), "document": path(referenced_from)})
@@ -217,13 +215,9 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
             }
             facts
         }
-        E::SequenceUnsupportedConstruct { construct, detail, .. } => {
-            json!({"reason": "unsupported_construct", "construct": construct, "description": detail})
-        }
+        E::SequenceUnsupportedConstruct { fault, .. } => ruled(json!({"reason": "unsupported_construct"}), fault),
         E::SequenceTaskWithReserved { task, key, .. } => json!({"reason": "with_reserved_key", "task": task, "key": key}),
-        E::SequenceTaskUnsupported { task, construct, detail, .. } => {
-            json!({"reason": "task_unsupported", "task": task, "construct": construct, "description": detail})
-        }
+        E::SequenceTaskUnsupported { task, fault, .. } => ruled(json!({"reason": "task_unsupported", "task": task}), fault),
         E::SequenceInteractiveRejected { .. } => json!({"reason": "interactive_rejected"}),
         _ => return None,
     };
@@ -231,6 +225,11 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
         facts["property"] = property.into();
     }
     Some(facts)
+}
+
+fn ruled(mut facts: Value, fault: &crate::composition::error::Fault<crate::composition::error::SequenceRule>) -> Value {
+    fault.write_facts(&mut facts);
+    facts
 }
 
 #[cfg(test)]

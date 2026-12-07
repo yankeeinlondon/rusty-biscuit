@@ -97,7 +97,7 @@ pub use claims::{ClaimCause, ClaimProblem, claimed_values};
 pub use defaults::{AppliedDefault, DefaultPlan, DefaultPreparation};
 pub use discriminant::select_literal_discriminant_arm;
 pub use errors::{
-    CompositionTargetKind, ConvertCause, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NotSchemaReason, SchemaError, SlotRelated, SlotResolutionFailure, SlotResultKind, UnresolvedSlots,
+    CatalogFault, CatalogRule, CompositionTargetKind, ConvertCause, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NotSchemaReason, PathPatternFailure, SchemaError, SlotRelated, SlotResolutionFailure, SlotResultKind, TriggerMatchRule, UnresolvedSlots,
 };
 pub use frontmatter_shape::{
     FrontmatterExpressionValue, expression_atom, frontmatter_expression_values,
@@ -124,6 +124,7 @@ pub use schema::{SchemaSource, repository_scope_catalog};
 #[cfg(feature = "work-counters")]
 pub use simplified::alias_search_work;
 pub use simplified::{
+    GrammarConstruct, GrammarFault, GrammarRule,
     Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DARKMATTER_ISOLATED_KEYWORD, DRAFT_2020_12, DecodedScalar,
     Extends, InlineSpread, KeyDeclarations, ObjectComposition,
     DynamicElement, DynamicKind, DynamicList, Slot, TemplateConstraintKind,
@@ -158,7 +159,7 @@ pub use validation::{
     SCHEMA_INVALID_FILE_REFERENCE_CODE, SCHEMA_KIND_CHECK_CODE, SCHEMA_MISSING_REQUIRED_CODE, SCHEMA_PREPARE_CODE,
     SCHEMA_TYPE_MISMATCH_CODE, SCHEMA_UNKNOWN_KEY_CODE, SCHEMA_REMOVED_KEY_CODE, SCHEMA_NEAR_MISS_KEY_CODE,
     REMOVED_KEYS_ANNOTATION, ADVISE_UNKNOWN_KEYS_ANNOTATION, ValidationProblem, ValidationProblemCode,
-    ValidationEvidence, ValidationProblemKind, authored_node_at,
+    ProblemSupplier, ValidationEvidence, ValidationProblemKind, authored_node_at,
 };
 
 /// Benchmarking seam: empties this crate's process-wide schema caches so the

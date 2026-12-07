@@ -32,7 +32,7 @@ use darkmatter::config::write::{ConfigTransaction, ConfigWriteError, TargetChang
 use serde_json::Value;
 use simplified_schema::yaml_documents::load_yaml_document;
 
-use super::load::{ConfigProblem, ConfigProblemKind, line_column};
+use super::load::{ConfigProblem, ConfigProblemKind, ConfigRule, ConversionFailure, line_column};
 use super::migration;
 use super::schema::ConfigScope;
 use crate::error::{ClaudineError, Result};
@@ -113,6 +113,7 @@ pub(crate) fn prepare_scope(yaml_path: &Path, scope: ConfigScope, notices: &mut 
                     ),
                     kind: ConfigProblemKind::InvalidSetting,
                     parser_message: None,
+                    rule: Some(ConfigRule::Conversion { failure: ConversionFailure::Interrupted, path: Some(error.receipt.clone()) }),
                 }]));
             }
         }
@@ -122,7 +123,7 @@ pub(crate) fn prepare_scope(yaml_path: &Path, scope: ConfigScope, notices: &mut 
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(ScopeState::Ready),
         Err(error) => {
-            return Err(conversion_error(vec![ConfigProblem::whole(Some(&json_path), ConfigProblemKind::InvalidSetting, format!("cannot be read: {error}"))]));
+            return Err(conversion_error(vec![ConfigProblem::whole(Some(&json_path), ConfigProblemKind::InvalidSetting, format!("cannot be read: {error}")).ruled(ConfigRule::Unreadable { os_error: error.to_string() })]));
         }
     };
 
@@ -183,7 +184,7 @@ pub(crate) fn project_legacy(dir: &Path, scope: ConfigScope) -> Result<LegacyPro
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(LegacyProjection::Absent),
         Err(error) => {
-            return Err(conversion_error(vec![ConfigProblem::whole(Some(&json_path), ConfigProblemKind::InvalidSetting, format!("cannot be read: {error}"))]));
+            return Err(conversion_error(vec![ConfigProblem::whole(Some(&json_path), ConfigProblemKind::InvalidSetting, format!("cannot be read: {error}")).ruled(ConfigRule::Unreadable { os_error: error.to_string() })]));
         }
     };
     let mut value = parse_legacy(&bytes, &json_path).map_err(conversion_error)?;
@@ -217,6 +218,7 @@ fn parse_legacy(bytes: &[u8], path: &Path) -> std::result::Result<Value, Vec<Con
             message,
             kind: ConfigProblemKind::Syntax,
             parser_message: None,
+            rule: None,
         }]
     };
     let text = std::str::from_utf8(bytes).map_err(|error| {
@@ -239,6 +241,7 @@ fn parse_legacy(bytes: &[u8], path: &Path) -> std::result::Result<Value, Vec<Con
             message: error.to_string(),
             kind: ConfigProblemKind::Syntax,
             parser_message: None,
+            rule: None,
         }]
     })?;
     Ok(parsed.as_json_value().clone())
@@ -272,11 +275,11 @@ fn convert(
                     backup_path.display(),
                     backup_path.display(),
                 ),
-            )]));
+            ).ruled(ConfigRule::Conversion { failure: ConversionFailure::BackupConflict, path: Some(json_path.to_path_buf()) })]));
         }
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => MigrationSource::backup(json_path, bytes, backup_path),
         Err(error) => {
-            return Err(conversion_error(vec![ConfigProblem::whole(Some(backup_path), ConfigProblemKind::InvalidSetting, format!("cannot be read: {error}"))]));
+            return Err(conversion_error(vec![ConfigProblem::whole(Some(backup_path), ConfigProblemKind::InvalidSetting, format!("cannot be read: {error}")).ruled(ConfigRule::Unreadable { os_error: error.to_string() })]));
         }
     };
     let removed_duplicate = matches!(source.action, darkmatter::config::migration_receipt::MigrationAction::Delete);
@@ -298,12 +301,17 @@ fn convert(
             // finishes the cleanup.
             return Ok(ScopeState::Ready);
         }
-        let message = match error {
-            ConfigWriteError::ValidationFailed { .. } => NOT_CONVERTIBLE.to_string(),
-            ConfigWriteError::Layout { source, .. } => format!("holds a value that cannot be written as YAML: {source}"),
-            other => format!("{} could not be written; nothing was changed: {other}", yaml_path.display()),
+        let (message, failure) = match error {
+            ConfigWriteError::ValidationFailed { .. } => (NOT_CONVERTIBLE.to_string(), ConversionFailure::NotConvertible),
+            ConfigWriteError::Layout { source, .. } => {
+                (format!("holds a value that cannot be written as YAML: {source}"), ConversionFailure::NotConvertible)
+            }
+            other => {
+                (format!("{} could not be written; nothing was changed: {other}", yaml_path.display()), ConversionFailure::WriteFailed)
+            }
         };
-        return Err(conversion_error(vec![ConfigProblem::whole(Some(json_path), ConfigProblemKind::InvalidSetting, message)]));
+        let rule = ConfigRule::Conversion { failure, path: Some(yaml_path.to_path_buf()) };
+        return Err(conversion_error(vec![ConfigProblem::whole(Some(json_path), ConfigProblemKind::InvalidSetting, message).ruled(rule)]));
     }
 
     let written = std::fs::read_to_string(yaml_path).map_err(ClaudineError::Io)?;
@@ -313,7 +321,7 @@ fn convert(
             Some(yaml_path),
             ConfigProblemKind::InvalidSetting,
             format!("does not read back as {}; {} is kept", json_path.display(), json_path.display()),
-        )]));
+        ).ruled(ConfigRule::Conversion { failure: ConversionFailure::ReadbackMismatch, path: Some(json_path.to_path_buf()) })]));
     }
     complete_cleanup(yaml_path, &[json_path.to_path_buf(), backup_path.to_path_buf()]).map_err(|error| {
         conversion_error(vec![ConfigProblem {
@@ -324,6 +332,7 @@ fn convert(
             message: format!("{} was written but {} could not be moved: {error}", yaml_path.display(), json_path.display()),
             kind: ConfigProblemKind::InvalidSetting,
             parser_message: None,
+            rule: Some(ConfigRule::Conversion { failure: ConversionFailure::CleanupFailed, path: Some(yaml_path.to_path_buf()) }),
         }])
     })?;
     notices.push(converted_notice(json_path, yaml_path, backup_path, !removed_duplicate));

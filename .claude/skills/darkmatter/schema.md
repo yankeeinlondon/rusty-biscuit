@@ -177,7 +177,10 @@ root closure removed therefore admits an added key
 (`kind_semantic_checks.rs::an_opened_*`). Strict loads keep their own
 authority: trigger discovery uses `parse_trigger_envelope*`, and imports,
 factories, and the registry's `prepare_candidate` admit against the compiled
-definitions. `TriggerMatch` carries `span`; it is filled by
+definitions. `TriggerMatch` carries `span` and a typed `rule`
+(`simplified_schema::TriggerMatchRule`, with the operands that decide the
+correction; a new `TriggerMatch` site names its rule, and `schema_detail`
+sends it as `detail.rule` plus per-rule facts); `span` is filled by
 `triggers::envelope::locate_trigger_error` from the message's leading field, and
 discovery findings get a `position()` from it. Tests:
 `lib/tests/l1/{yaml_kind_registry,yaml_document_loading,yaml_document_selection,kind_semantic_checks}.rs`

@@ -122,8 +122,15 @@ pub(crate) fn undeclared_warnings(
             }
             CandidateLocus::BodyLine(_) | CandidateLocus::Document => (None, None, None),
         };
+        // The loaded file is retained around the line whenever that line
+        // of it is the text that proved the position; a line proven only in
+        // the reconstructed source stays one line.
         let excerpt = line.zip(text).and_then(|(line, text)| {
-            Some(DiagnosticExcerpt::of_line(document.clone(), text.line(line)?, line, None, None))
+            let proven = text.line(line)?;
+            let authored = markdown.loaded_source()
+                .and_then(|loaded| DiagnosticExcerpt::anchored_line(document.clone(), &loaded.text, line, None, None))
+                .filter(|excerpt| excerpt.text() == proven.trim_end_matches(['\r', '\n']));
+            Some(authored.unwrap_or_else(|| DiagnosticExcerpt::of_line(document.clone(), proven, line, None, None)))
         });
         let message = message(&candidate.root, display.as_deref(), line, key);
         let mut warning = ComposeWarning::undeclared_property(candidate.stage, message, &candidate.root, document.clone(), line)

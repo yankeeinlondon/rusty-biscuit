@@ -227,9 +227,7 @@ before that event's and `finalize`'s output:
 ```text
 $ md compose lc.md      # line 7 is `Hi {{ 1 / 0 }}`; `finalize` writes "finalize ran"
 ■ Error: Invalid Argument Value: division (expression/arguments/invalid-value)
-┃ `division` could not produce a value from the arguments it was given. Check the arguments against the function's description.
-┃
-┃ The reported rule: Division by zero
+┃ The expression divides by zero. Guard the divisor.
 ┃
 ┃ The expression is `1 / 0`.
 ┃
@@ -353,7 +351,7 @@ md compose doc.md --state '{"name":"Alice"}' --set '{"name":"Bob"}' name=Charlie
   ┃
   ┃ Every block was left out because its condition was false:
   ┃
-  ┃ - `draft` at line 5
+  ┃ - `draft`
   ┃
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
@@ -455,7 +453,7 @@ notes.md
   ┃
   ┃ Every block was left out because its condition was false:
   ┃
-  ┃ - `draft` at line 5
+  ┃ - `draft`
   ┃
   ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
@@ -501,7 +499,7 @@ flowchart TD
   body without a verdict, so the report says so:
 
   ```text
-    ℹ not checked: empty body (the document did not compose: interpolation of `3 / 0` failed: division(): Division by zero)
+    ℹ not checked: empty body (the document did not compose: Invalid Argument Value: division (expression/arguments/invalid-value))
   ```
 - A call the check proves wrong, or a schema violation, can stop the
   reference check itself before it lists the document's references. Compose

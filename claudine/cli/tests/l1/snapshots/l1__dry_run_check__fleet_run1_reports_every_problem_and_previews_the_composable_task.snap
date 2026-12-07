@@ -14,8 +14,12 @@ task find (sequence[0])
   ┃ fallback in `default-values:`.
   ┃
   ┃ renderers/_fleet.yaml:5:7
+  ┃       - name: find
+  ┃         description: Find the Mermaid renderers and provide basic research
   ┃ ▶       agent: opencode
   ┃         ^
+  ┃         model: gemini/neon
+  ┃         prompt: ./_find.md
 
   ■ Warning: Invalid Value for Parameter: model (parameters/invalid-value)
     [TIME]
@@ -26,8 +30,12 @@ task find (sequence[0])
   ┃ fallback in `default-values:`.
   ┃
   ┃ renderers/_fleet.yaml:6:7
+  ┃         description: Find the Mermaid renderers and provide basic research
+  ┃         agent: opencode
   ┃ ▶       model: gemini/neon
   ┃         ^
+  ┃         prompt: ./_find.md
+  ┃         with:
 
   ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
   ┃ Nothing selects a provider here.
@@ -56,8 +64,11 @@ task metadata (sequence[1])
   ┃ that names a document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
   ┃ renderers/_fleet.yaml:10:7
+  ┃         with:
+  ┃             output: "./overview.md"
   ┃ ▶     - name: metadata
   ┃         ^
+  ┃         description: extract metadata
 
   ℹ not checked: provider, inputs (no executable)
 

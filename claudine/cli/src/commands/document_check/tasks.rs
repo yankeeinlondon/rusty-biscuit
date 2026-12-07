@@ -1063,6 +1063,7 @@ impl Check {
                     .unwrap_or_else(|| DiagnosticSource::file_only(Some(task.task_path.clone())));
                 return ValidationProblemSite {
                     source: Some(source), supply: Some(supplier.site()), origin: Some(supplier.origin()),
+                    ..Default::default()
                 };
             }
             if self.root.as_ref().is_some_and(|root| root.resolved_path == document)
@@ -1071,11 +1072,13 @@ impl Check {
                 let supplier = claudine::composition::runtime_set_supplier();
                 return ValidationProblemSite {
                     source: Some(file_only()), supply: Some(supplier.site()), origin: Some(supplier.origin()),
+                    ..Default::default()
                 };
             }
             if self.setters.contains_key(key) {
                 return ValidationProblemSite {
                     source: Some(file_only()), supply: Some(SupplySite::Setter), origin: Some(EventOrigin::Caller),
+                    ..Default::default()
                 };
             }
         }

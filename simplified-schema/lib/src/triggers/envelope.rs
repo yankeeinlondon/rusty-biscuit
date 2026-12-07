@@ -33,7 +33,7 @@
 
 use serde_yaml_ng::Value as YamlValue;
 
-use crate::errors::SchemaError;
+use crate::errors::{SchemaError, TriggerMatchRule};
 
 use super::grammar::{MatchConditions, parse_match_conditions};
 use super::lint;
@@ -112,10 +112,11 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
         // A null `kind` is not ordinary data: it reads as a declaration whose
         // value was dropped, and treating it as unclaimed would hide a trigger.
         Some(YamlValue::Null) => {
-            return Err(field_error("kind", "must be a string such as `schema-trigger`, got null".into()));
+            return Err(field_error(TriggerMatchRule::WrongShape { expected: "string", actual: "null" }, "kind", "must be a string such as `schema-trigger`, got null".into()));
         }
         Some(other) => {
             return Err(field_error(
+                TriggerMatchRule::WrongShape { expected: "string", actual: yaml_kind(other) },
                 "kind",
                 format!("must be a string such as `schema-trigger`, got {}", yaml_kind(other)),
             ));
@@ -131,11 +132,13 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
         .collect();
     if !unknown.is_empty() {
         return Err(SchemaError::TriggerMatch {
+            rule: TriggerMatchRule::UnknownKeys { keys: unknown.clone(), allowed: KNOWN_KEYS },
             message: format!(
                 "schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, \
                  and `types`; found unknown keys: {}",
                 unknown.join(", ")
             ),
+            field: None,
             span: None,
         });
     }
@@ -144,7 +147,7 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
     // `match:` is required.
     let match_value = map
         .get(YamlValue::String("match".into()))
-        .ok_or_else(|| field_error("match", "a schema-trigger envelope requires a `match:` key".into()))?;
+        .ok_or_else(|| field_error(TriggerMatchRule::MissingKey { key: "match" }, "match", "a schema-trigger envelope requires a `match:` key".into()))?;
 
     let conditions = match_semantics(match_value)?;
 
@@ -155,6 +158,7 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
         // way to spell "matcher-only".
         Some(payload) if is_empty_carrier(payload) => {
             return Err(field_error(
+                TriggerMatchRule::Empty,
                 "$schema",
                 "must not be empty; omit it, or write `null`, for a matcher-only trigger".into(),
             ));
@@ -164,6 +168,7 @@ pub fn parse_trigger_envelope(value: &YamlValue) -> Result<Option<TriggerEnvelop
         }
         Some(other) => {
             return Err(field_error(
+                TriggerMatchRule::WrongShape { expected: "schema reference or mapping", actual: yaml_kind(other) },
                 "$schema",
                 format!("must be a schema reference or a schema mapping, got {}", yaml_kind(other)),
             ));
@@ -193,7 +198,7 @@ fn labels(map: &serde_yaml_ng::Mapping) -> Result<Labels, SchemaError> {
     let present = |key: &str| -> Result<Option<&YamlValue>, SchemaError> {
         match map.get(YamlValue::String(key.into())) {
             None => Ok(None),
-            Some(YamlValue::Null) => Err(field_error(key, "must not be null; omit it instead".into())),
+            Some(YamlValue::Null) => Err(field_error(TriggerMatchRule::NullValue, key, "must not be null; omit it instead".into())),
             Some(value) => Ok(Some(value)),
         }
     };
@@ -202,6 +207,7 @@ fn labels(map: &serde_yaml_ng::Mapping) -> Result<Labels, SchemaError> {
         Some(YamlValue::String(name)) if is_valid_name(name) => Some(name.clone()),
         Some(YamlValue::String(name)) => {
             return Err(field_error(
+                TriggerMatchRule::InvalidName { value: name.clone() },
                 "name",
                 format!(
                     "`{name}` is not a kebab-case name: lowercase letters, digits, and inner single dashes, \
@@ -209,22 +215,22 @@ fn labels(map: &serde_yaml_ng::Mapping) -> Result<Labels, SchemaError> {
                 ),
             ));
         }
-        Some(other) => return Err(field_error("name", format!("must be a string, got {}", yaml_kind(other)))),
+        Some(other) => return Err(field_error(TriggerMatchRule::WrongShape { expected: "string", actual: yaml_kind(other) }, "name", format!("must be a string, got {}", yaml_kind(other)))),
     };
     let description = match present("description")? {
         None => None,
         Some(YamlValue::String(description)) => Some(description.clone()),
-        Some(other) => return Err(field_error("description", format!("must be a string, got {}", yaml_kind(other)))),
+        Some(other) => return Err(field_error(TriggerMatchRule::WrongShape { expected: "string", actual: yaml_kind(other) }, "description", format!("must be a string, got {}", yaml_kind(other)))),
     };
     let types = match present("types")? {
         None => None,
         Some(types @ YamlValue::Mapping(_)) => {
             crate::simplified::parse_schema_table(types)
-                .map_err(|error| field_error("types", format!("is not a table of named types: {error}")))?;
+                .map_err(|error| field_error(TriggerMatchRule::TypeExpression { fault: error.grammar_fault().cloned().map(Box::new) }, "types", format!("is not a table of named types: {error}")))?;
             Some(types.clone())
         }
         Some(other) => {
-            return Err(field_error("types", format!("must be a mapping of named types, got {}", yaml_kind(other))));
+            return Err(field_error(TriggerMatchRule::WrongShape { expected: "mapping", actual: yaml_kind(other) }, "types", format!("must be a mapping of named types, got {}", yaml_kind(other))));
         }
     };
     Ok(Labels { name, description, types })
@@ -376,7 +382,7 @@ pub(crate) fn locate_trigger_error(error: SchemaError, positions: &TriggerSource
     }
     let span = positions.span(&error);
     match error {
-        SchemaError::TriggerMatch { message, span: None } => SchemaError::TriggerMatch { message, span },
+        SchemaError::TriggerMatch { message, span: None, rule, field } => SchemaError::TriggerMatch { message, span, rule, field },
         other => other,
     }
 }
@@ -391,8 +397,8 @@ fn renamed_kind() -> SchemaError {
 }
 
 /// A [`SchemaError::TriggerMatch`] about envelope field `field`.
-fn field_error(field: &str, message: String) -> SchemaError {
-    SchemaError::TriggerMatch { message: format!("`{field}`: {message}"), span: None }
+fn field_error(rule: TriggerMatchRule, field: &str, message: String) -> SchemaError {
+    SchemaError::TriggerMatch { message: format!("`{field}`: {message}"), span: None, rule, field: Some(field.to_string()) }
 }
 
 fn yaml_kind(value: &YamlValue) -> &'static str {

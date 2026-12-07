@@ -425,17 +425,15 @@ Step {{{{ seq.name }}}}: {{{{ loaded_title }}}}
     // The prose renderer hard-wraps the error inside a box at the terminal
     // width, so the message can be split across rows. Drop the box borders and
     // collapse whitespace runs before matching — the assertion is that the
-    // typed fence error reaches the operator, not that it fits on one line.
+    // typed parse refusal reaches the operator, not that it fits on one line.
     let collapsed = plain
         .replace('┃', " ")
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        collapsed.contains("frontmatter fence must be exactly")
-            || collapsed.contains("FrontmatterFenceMismatch")
-            || collapsed.contains("exactly three dashes"),
-        "expected typed malformed-fence error from the step document; stderr:\n{plain}"
+        collapsed.contains("(expression/arguments/invalid-value)") && collapsed.contains("as Markdown. Correct that file."),
+        "expected the typed Markdown-parse refusal of the step document; stderr:\n{plain}"
     );
     assert!(
         collapsed.contains("bad.md"),

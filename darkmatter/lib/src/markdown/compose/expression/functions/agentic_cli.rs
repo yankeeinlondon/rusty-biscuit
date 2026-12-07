@@ -8,6 +8,7 @@ use super::agentic_cli_generated::AGENTIC_CLI_NAMES;
 use super::{BoundCall, FunctionBinding, SlotClass, ResolutionContext};
 use crate::markdown::compose::context::ContextGroup;
 use crate::markdown::compose::expression::ExpressionError;
+use crate::markdown::compose::expression::fault::{FunctionFault, FunctionRule};
 
 const FUNCTION: &str = "has_agentic_cli";
 
@@ -35,16 +36,18 @@ fn has_agentic_cli_fn(call: &BoundCall<'_>, context: &ResolutionContext) -> Resu
 /// parity defect, reported as a contract violation.
 fn agentic_cli(name: &str) -> Result<AiCli, ExpressionError> {
     let Some((_, variant)) = AGENTIC_CLI_NAMES.iter().find(|(accepted, _)| *accepted == name) else {
-        return Err(ExpressionError::ContractViolation {
-            function: FUNCTION.to_string(),
-            message: format!("agentic CLI {name:?} has no generated roster binding"),
-        });
+        return Err(ExpressionError::violated(
+            FUNCTION,
+            format!("agentic CLI {name:?} has no generated roster binding"),
+            FunctionFault::new(FunctionRule::InternalDefect).with("defect", "roster_binding"),
+        ));
     };
     serde_json::from_value(Value::String((*variant).to_string())).map_err(|error| {
-        ExpressionError::ContractViolation {
-            function: FUNCTION.to_string(),
-            message: format!("generated binding `{variant}` for {name:?} is not a sniff AiCli variant: {error}"),
-        }
+        ExpressionError::violated(
+            FUNCTION,
+            format!("generated binding `{variant}` for {name:?} is not a sniff AiCli variant: {error}"),
+            FunctionFault::new(FunctionRule::InternalDefect).with("defect", "roster_binding"),
+        )
     })
 }
 

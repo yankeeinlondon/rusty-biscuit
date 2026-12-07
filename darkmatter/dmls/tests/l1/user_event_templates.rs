@@ -319,6 +319,16 @@ fn template_refusals_publish_their_typed_reason_at_the_token() {
     assert_eq!(found["data"]["subject"], "err.location.line", "{found:#?}");
     assert_eq!(found["range"]["start"]["line"], text.lines().count() - 1, "{found:#?}");
 
+    let declared = "{ property: string(required), before: string, after: string }[]";
+    assert!(RESUME.contains(declared), "the shipped declaration this case extends");
+    let positioned = RESUME.replace(declared, "{ property: string(required), before: string, after: string, file: string, line: number }[]");
+    let text = format!("{positioned}\nAt {{{{ err.detail.changed[0].line }}}}.\n");
+    let found = refusal(&text);
+    assert_eq!(found["code"], "expression/not-allowed", "{found:#?}");
+    assert_eq!(found["data"]["reason"], "coordinate_read", "{found:#?}");
+    assert_eq!(found["data"]["subject"], "err.detail.changed[].line", "{found:#?}");
+    assert_eq!(found["range"]["start"]["line"], text.lines().count() - 1, "{found:#?}");
+
     let text = format!("{RESUME}\n{{{{ my_host_function(err.code) }}}}\n");
     let found = refusal(&text);
     assert_eq!(found["code"], "expression/not-allowed", "{found:#?}");

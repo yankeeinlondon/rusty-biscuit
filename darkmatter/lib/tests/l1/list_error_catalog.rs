@@ -129,7 +129,7 @@ fn a_failure_without_a_list_error_stays_an_action_failure() {
     assert_eq!(err["code"], "lifecycle/failed", "{err:#}");
     assert_eq!(err["detail"]["action"], "write");
     assert_eq!(err["detail"]["reason"], "action_failed");
-    assert_eq!(err["detail"]["description"], "disk full");
+    assert!(err["detail"].get("description").is_none(), "the native message is not a fact: {err:#}");
     assert!(err.get("variant").is_none());
 }
 

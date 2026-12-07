@@ -881,7 +881,7 @@ impl Loader<'_> {
         let Some(check) = self.check.as_mut() else { return };
         let Some(slot) = check.open.last().copied() else { return };
         check.tasks[slot].failures.push(CheckFailure {
-            error: CompositionError::sequence_invalid("task target is resolved at its turn", crate::composition::SequenceSite::at(origin, property)),
+            error: CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TargetResolvedAtTurn), "task target is resolved at its turn", crate::composition::SequenceSite::at(origin, property)),
             finding: None,
             pending: Some(DeferralReason::DependsOn { name: raw.into() }),
         });
@@ -1512,7 +1512,7 @@ pub(super) fn malformed_referenced_root(
 /// The error a check records in place of an inventory it did not discover;
 /// the root's `sequence` list is what could not be read.
 fn no_discovery(root: &Path) -> CompositionError {
-    CompositionError::sequence_invalid("the task list could not be read", crate::composition::SequenceSite::at(root, "sequence"))
+    CompositionError::sequence_invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TaskListUnreadable), "the task list could not be read", crate::composition::SequenceSite::at(root, "sequence"))
 }
 
 fn finish(

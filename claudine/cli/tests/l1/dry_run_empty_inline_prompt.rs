@@ -168,10 +168,12 @@ fn an_excluded_inline_block_has_a_prompt_relative_line() {
     let report = dry(&fixture, "inline-compose", &[], 2);
     let row = empty_row(&report);
     prompt_finding(row, "excluded_blocks");
-    assert!(row["message"].as_str().unwrap().contains("`review` at line 1 of the inline prompt"), "{row}");
+    let message = row["message"].as_str().unwrap();
+    assert!(message.contains("- `review` in the inline prompt") && !message.contains("line 1"), "{row}");
+    assert_eq!(row["detail"]["blocks"][0]["line"], 1, "{row}");
     location(row, ROOT, 4);
     let live = refusal(&fixture, &["inline-compose", ROOT]);
-    assert!(live.contains("line 1 of the inline prompt") && live.contains("`review`"), "{live}");
+    assert!(live.contains("in the inline prompt") && live.contains("`review`") && !live.contains("line 1"), "{live}");
 }
 
 #[test]
@@ -184,6 +186,21 @@ fn a_chained_block_keeps_its_file_line_and_body_hint() {
     assert!(row["message"].as_str().unwrap().contains("add text outside the conditional blocks"), "{row}");
     location(row, ROOT, 5);
     assert_eq!(row["location"]["column"], 3, "{row}");
+}
+
+/// The placed excerpt of a chained prompt's excluded block is cut from the
+/// prompt file, in the preview and in the live refusal.
+#[test]
+fn a_chained_block_shows_the_lines_around_its_opener() {
+    let fixture = stage(&[(ROOT, document("review: false\n", BLOCK))]);
+    let expected = "root.md:5:1 ▶ ::block when=\"review\" ^ Review it. ::end-block";
+    for args in [&["compose", ROOT, "--dry-run"][..], &["compose", ROOT]] {
+        let output = run(&fixture, args);
+        let text = format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        let words = crate::common::report_words(&text);
+        assert!(words.contains("(body/empty)") && words.contains(expected), "{args:?}: {words}");
+        assert!(!words.contains("▶ review: false"), "{args:?}: {words}");
+    }
 }
 
 fn mixed_inline(through_sequence: bool) -> (CliProcessFixture, &'static str, &'static str) {

@@ -661,7 +661,7 @@ mod tests {
         #[test]
         fn unwrap_or_original_error() {
             let result = EvalResult::Error {
-                error: ExpressionError::Parse("test error".to_string()),
+                error: ExpressionError::Parse("test error".into()),
                 original: "foo || bar".to_string(),
             };
             assert_eq!(result.unwrap_or_original(), "{{ foo || bar }}");
@@ -671,7 +671,7 @@ mod tests {
         fn is_value() {
             let value = EvalResult::Value("x".to_string());
             let error = EvalResult::Error {
-                error: ExpressionError::Parse("e".to_string()),
+                error: ExpressionError::Parse("e".into()),
                 original: "o".to_string(),
             };
 

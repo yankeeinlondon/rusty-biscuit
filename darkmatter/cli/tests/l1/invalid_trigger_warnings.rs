@@ -77,9 +77,9 @@ fn compact(text: &str) -> String {
     text.chars().filter(|c| !c.is_whitespace() && *c != '-').collect()
 }
 
-/// The `schema/malformed` template's account of a malformed trigger
-/// envelope.
-const ENVELOPE_KEYS: &str = "The file may hold only `kind`, `name`, `description`, `match`, `$schema`, and `types`";
+/// The `schema/malformed` template's account of a trigger envelope with
+/// keys it does not declare.
+const ENVELOPE_KEYS: &str = "holds keys the trigger grammar does not declare";
 
 /// The stderr warning names the trigger, says it was ignored, and gives the
 /// envelope's reason, never blaming a document's `$schema`.
@@ -433,7 +433,9 @@ fn compose_lifecycle_call_rejection_keeps_the_warning() {
     assert_eq!(output.status.code(), Some(1), "{output:?}");
     let stderr = stderr_of(&output);
     assert_incident_warning(&stderr);
-    assert!(stderr.contains(&compact("can never bind")), "{stderr}");
+    assert!(stderr.contains(&compact("Error: Wrong Argument Type: min")), "{stderr}");
+    assert!(stderr.contains(&compact("so the call can never succeed")), "{stderr}");
+    assert!(!stderr.contains(&compact("can never bind")), "{stderr}");
 
     let output = run(&process, &["compose", "--output", "json", document.to_str().unwrap()]);
     let (report, rows) = report_trigger_rows(&output);
@@ -666,7 +668,10 @@ fn compose_show_failure_keeps_the_warning() {
         assert_eq!(output.status.code(), Some(1), "{lifecycle:?}: {output:?}");
         let stderr = stderr_of(&output);
         assert_incident_warning(&stderr);
-        assert!(stderr.contains(&compact("Failed to open markdown output")), "{lifecycle:?}: {stderr}");
+        // A lifecycle run reports the failed `write` as a classified event,
+        // which words the cause itself.
+        let expected = if lifecycle.is_empty() { "Failed to open markdown output" } else { "The composed document could not be opened for viewing." };
+        assert!(stderr.contains(&compact(expected)), "{lifecycle:?}: {stderr}");
     }
 }
 

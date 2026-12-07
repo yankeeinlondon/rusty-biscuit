@@ -35,14 +35,10 @@ pub fn classification(issue: &ReferenceIssue) -> Option<&'static str> {
     })
 }
 
-/// Capture after candidate evidence, supplier attribution, and source placement.
+/// Capture after candidate evidence and source placement.
 pub fn attach(issue: &ReferenceIssue, record: &mut Diagnostic) {
     let code = classification(issue);
     if issue.event.occurrence().is_none() && code.is_none() { return; }
-    if let Some(supplier) = &issue.supplier {
-        let note = format!("the value came from {supplier}");
-        if !record.display.notes.contains(&note) { record.display.notes.push(note); }
-    }
     if issue.event.occurrence().is_some() { record.event = issue.event.clone(); return; }
     let code = code.expect("classified reference verdict or retained occurrence");
     let detail = match issue.event.pending_facts() {
@@ -67,14 +63,24 @@ pub fn attach(issue: &ReferenceIssue, record: &mut Diagnostic) {
                     detail["failure"] = crate::markdown::errors::resolution_failure_name(failure).into();
                 }
             }
-            if let Some(supplier) = &issue.supplier { detail["via"] = supplier.clone().into(); }
+            if let Some(supplier) = &issue.supplier {
+                detail["via"] = supplier.site.as_str().into();
+                if super::document::declares_detail(code, "supplier_key") {
+                    supplier.write_operands(detail.as_object_mut().expect("reference facts are an object"));
+                }
+            }
             detail
         }
     };
     let mut captured = record.clone();
     captured.event = Default::default();
     if let Some(facts) = issue.event.pending_facts() { captured.event.defer(facts.clone()); }
-    captured.display.notes.retain(|note| Some(note) != issue.detail.as_ref());
+    // The template words the reason, the detail, and the supplier from the
+    // facts, so the rows a reference table printed for them are not evidence.
+    let supplied = issue.supplier.as_ref().map(|supplier| format!("the value came from {}", supplier.noun));
+    captured.display.notes.retain(|note| {
+        Some(note) != issue.detail.as_ref() && Some(note) != supplied.as_ref() && note != issue.code.reason_phrase()
+    });
     super::document::attach(&mut captured, code, detail, true);
     if let Some(error) = &issue.target_error {
         let cause = crate::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref())
@@ -109,7 +115,10 @@ fn facts(issue: &ReferenceIssue, record: &Diagnostic) -> serde_json::Value {
         },
         _ => {}
     }
-    if let Some(supplier) = &issue.supplier { detail["supplier"] = supplier.clone().into(); }
+    if let Some(supplier) = &issue.supplier {
+        detail["supplier"] = supplier.site.as_str().into();
+        supplier.write_operands(detail.as_object_mut().expect("reference facts are an object"));
+    }
     if let Some(details) = &record.reference_details {
         if let Some(base) = &details.base { detail["base"] = base.clone().into(); }
         if let Some(resolved) = &details.resolved { detail["resolved"] = resolved.clone().into(); }

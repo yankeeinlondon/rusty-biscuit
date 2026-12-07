@@ -8,6 +8,9 @@ $schema:
         $constraints: {closed: true}
         reason: enum(yaml_syntax, source_yaml_syntax, json5_syntax, json_line_syntax, fence_mismatch, duplicate_key, merge_conflict, unsafe_text_edit, frontmatter_parse, frontmatter_assembly, sequence_state_schema, read_failed, unresolved_source; required) -> the failure, as a token a lifecycle handler can match
         parser_message: string -> the parser's own words, quoted
+        rule: enum(number_inexact, number_not_finite, number_underflow, non_string_key, nesting_depth, anchor_count, alias_expansion, circular_alias, undefined_alias, unresolved_scalar, unexpected_end, unreadable) -> which rule the YAML broke, when the reader refused it and the YAML parser reported nothing
+        number: string -> the number as written
+        alias: string -> the alias as written
         value: string -> the fence line as written
         key: string -> the repeated key, or the key a refused text edit could not place
         property: string -> the object holding the repeated key
@@ -29,13 +32,19 @@ example:
         certain: true
 ---
 
-::block when="err.detail.reason == 'yaml_syntax'"
+::block when="err.detail.reason == 'yaml_syntax' && !err.detail.rule"
 The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `{{ err.detail.parser_message }}`
 
 A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.
 ::end-block
 
-::block when="err.detail.reason == 'source_yaml_syntax'"
+::block when="err.detail.rule"
+{{ err.detail.reason == "yaml_syntax" ? "The frontmatter" : "The file" }} cannot be read as YAML, so none of its values could be read.
+
+{{ err.detail.rule == "number_inexact" ? "The number `" + err.detail.number + "` cannot be held exactly. Quote it to keep it as text, or write a number that can be." : err.detail.rule == "number_not_finite" ? "The number `" + err.detail.number + "` is not finite. Quote it to keep it as text, or write a finite number." : err.detail.rule == "number_underflow" ? "The number `" + err.detail.number + "` is too small to hold and would become 0. Quote it to keep it as text, or write `0`." : err.detail.rule == "non_string_key" ? "A mapping key is not a string. Quote the key to keep it as text." : err.detail.rule == "nesting_depth" ? "It nests deeper than the reader allows. Flatten the structure." : err.detail.rule == "anchor_count" ? "It defines more anchors than the reader allows. Write some of the anchored values out in full." : err.detail.rule == "alias_expansion" ? "Its aliases expand to more data than the reader allows. Write the repeated values out in full." : err.detail.rule == "circular_alias" ? "The alias `" + err.detail.alias + "` refers to itself. Remove the alias from the value its anchor marks." : err.detail.rule == "undefined_alias" ? "The alias `" + err.detail.alias + "` names no anchor. Define the anchor before the alias, or correct the name." : err.detail.rule == "unresolved_scalar" ? "A tagged value does not have the form its tag requires. Correct the value or remove the tag." : err.detail.rule == "unexpected_end" ? "It ends before a value is complete. Finish the last value." : "Rewrite it as one YAML mapping." }}
+::end-block
+
+::block when="err.detail.reason == 'source_yaml_syntax' && !err.detail.rule"
 The file is not valid YAML, so none of its values could be read. The YAML parser reported: `{{ err.detail.parser_message }}`
 
 A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.

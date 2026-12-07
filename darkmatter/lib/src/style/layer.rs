@@ -387,8 +387,11 @@ pub enum StyleProblemKind {
         expected_type: Option<String>,
         /// The type it was given.
         actual_type: Option<String>,
-        /// The validator's statement of what it accepts, quoted.
-        validator_message: Option<String>,
+        /// Which rule of the field's value the validator found broken, as a
+        /// token, when the verdict has more than one.
+        rule: Option<&'static str>,
+        /// The names or values the field accepts, when it takes a closed set.
+        allowed: Vec<String>,
     },
     /// The merged style failed to decode; the decoder's words are quoted.
     Undecodable {
@@ -413,12 +416,13 @@ impl StyleProblemKind {
     /// The kind of a runtime validator's refusal.
     fn of_parse(error: &super::error::StyleParseError) -> Self {
         use super::error::StyleParseError as E;
-        let invalid = |reason, value: Option<&str>, validator_message: Option<&str>| Self::InvalidValue {
+        let invalid = |reason, value: Option<&str>, rule: Option<&'static str>, allowed: &[String]| Self::InvalidValue {
             reason,
             value: value.map(str::to_string),
             expected_type: None,
             actual_type: None,
-            validator_message: validator_message.map(str::to_string),
+            rule,
+            allowed: allowed.to_vec(),
         };
         match error {
             E::Structure { expected, actual, .. } => Self::InvalidValue {
@@ -426,15 +430,16 @@ impl StyleProblemKind {
                 value: None,
                 expected_type: Some((*expected).to_string()),
                 actual_type: Some(actual.clone()),
-                validator_message: None,
+                rule: None,
+                allowed: Vec::new(),
             },
-            E::InvalidLength { raw, reason, .. } => invalid("invalid_length", Some(raw), Some(reason)),
-            E::InvalidPercent { value, .. } => invalid("invalid_percent", Some(&value.to_string()), None),
-            E::InvalidColor { raw, reason, .. } => invalid("invalid_color", Some(raw), Some(reason)),
-            E::InvalidValue { raw, reason, .. } => invalid("invalid_name", Some(raw), Some(reason)),
+            E::InvalidLength { raw, rule, .. } => invalid("invalid_length", Some(raw), Some(rule), &[]),
+            E::InvalidPercent { value, .. } => invalid("invalid_percent", Some(&value.to_string()), None, &[]),
+            E::InvalidColor { raw, rule, .. } => invalid("invalid_color", Some(raw), Some(rule), &[]),
+            E::InvalidValue { raw, allowed, .. } => invalid("invalid_name", Some(raw), None, allowed),
             E::Conflict { first, second, .. } => Self::SpellingConflict { first: first.clone(), second: second.clone() },
-            E::InvalidRule { reason, .. } => invalid("invalid_rule", None, Some(reason)),
-            E::Strict { .. } => invalid("strict", None, None),
+            E::InvalidRule { rule, allowed, .. } => invalid("invalid_rule", None, Some(rule), allowed),
+            E::Strict { .. } => invalid("strict", None, None, &[]),
             E::Serde(error) => Self::Undecodable { parser_message: error.to_string() },
         }
     }

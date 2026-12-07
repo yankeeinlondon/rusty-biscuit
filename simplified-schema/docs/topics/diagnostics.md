@@ -82,7 +82,11 @@ from the frontmatter's first line). Whenever a schema document's JSON or
 YAML does not parse, `parser_message` holds the parser's own words alone
 (the `message` repeats them after its own opening), so a host can quote
 them without stripping the library's wording; it is `None` for every other
-rejection. An envelope its definition rejects is
+rejection. A YAML document the parser accepts and the loader still refuses
+(a number the value model cannot hold, a mapping key that is not a string)
+has no `parser_message`; `yaml_documents::yaml_load_fault(text)` returns
+that refusal as a `YamlLoadFault` whose `facts()` are a `rule` token and
+the `number` as written. An envelope its definition rejects is
 located too ([below](#an-envelope-its-definition-rejects)). Other document
 failures, such as a malformed `categories` entry or a suggestion list that
 cannot be linted, have no `span`; a lint failure keeps its typed cause in
@@ -176,8 +180,14 @@ structurally:
 
 - **`Grammar`** carries the `property` (or a synthetic `"<root>"` /
   `"<arm[N]>"` for a structural failure), a byte `span` inside that
-  property's type string, and `related` earlier declarations a duplicate
-  conflicts with.
+  property's type string, `related` earlier declarations a duplicate
+  conflicts with, and a `fault`: the rule the text breaks as a
+  `GrammarRule` token with its operands (`GrammarFault`: the construct,
+  option, type name, expected tokens, what was found, a limit). A host
+  words its own message from the fault and never has to quote `message`;
+  `SchemaError::grammar_fault()` finds it through the wrapping variants.
+  A callable catalog's refusal carries a `CatalogFault` (`CatalogRule`
+  token, the callable's name) the same way.
 - **`UnknownNamedType`, `UnionReference`, and `ConstraintConflict`** carry a
   `SchemaReferenceSite`: the `SchemaSourceId` that wrote the reference and the
   `SchemaSourcePath` of the property or named type holding it.

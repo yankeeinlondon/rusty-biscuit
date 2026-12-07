@@ -32,6 +32,7 @@ use crate::provider::Provider;
 use thiserror::Error;
 
 mod empty_prompt;
+mod fault;
 mod lifecycle_authoring;
 mod lifecycle_preflight;
 mod site;
@@ -40,6 +41,8 @@ mod user_events;
 #[path = "user_events/tests.rs"]
 mod execution_user_events;
 pub use empty_prompt::{InlinePromptInput, prompt_body};
+pub use fault::{Fault, FaultFacts, LoopActionRule, LoopRule, ProxyBootstrapStage, RemovedSpelling, Rule, SequenceRule};
+pub use darkmatter::lifecycle::error::{RemovedRule, ShapeFault, ShapeRule};
 pub use site::{SequenceSite, SequenceStateFinding, SettingOrigin};
 #[allow(missing_docs)]
 mod render;
@@ -788,6 +791,9 @@ pub enum CompositionError {
         unknown_field: Option<String>,
         /// The valid field names, when the error is an unknown field.
         expected_fields: Vec<String>,
+        /// The grammar rule the value breaks; an event sends it in place of
+        /// `message`.
+        fault: ShapeFault,
     },
 
     /// One lifecycle dictionary holds both `say` and its alias `speak`.
@@ -901,6 +907,9 @@ pub enum CompositionError {
         replacement: String,
         /// A retired read's authored position or property, when available.
         site: Option<Box<SequenceSite>>,
+        /// Which removed spelling this is; an event sends it in place of
+        /// `replacement`.
+        spelling: RemovedSpelling,
     },
 
     /// A lifecycle stack, item, or body has an invalid shape (wrong type, an
@@ -920,6 +929,9 @@ pub enum CompositionError {
         property: String,
         /// Human-readable description of the shape problem.
         message: String,
+        /// The grammar rule the shape breaks; an event sends it in place of
+        /// `message`.
+        fault: ShapeFault,
     },
 
     /// A lifecycle `when:` condition failed to parse.
@@ -997,6 +1009,9 @@ pub enum CompositionError {
         /// `clippy::result_large_err`.
         #[source]
         source: Option<ActionExprError>,
+        /// The grammar rule the action breaks when `source` is `None`; an
+        /// event sends it in place of `message`.
+        fault: ShapeFault,
     },
 
     /// A lifecycle action verb is not recognized at parse time.
@@ -1240,6 +1255,9 @@ pub enum CompositionError {
         verb: String,
         /// Human-readable arity description.
         message: String,
+        /// The arity rule with its counts; an event sends it in place of
+        /// `message`.
+        fault: ShapeFault,
     },
 
     /// The short-form lifecycle action grammar `verb(args)` has been removed.
@@ -1372,6 +1390,9 @@ pub enum CompositionError {
         action: String,
         /// Human-readable description of the argument problem.
         message: String,
+        /// The argument rule the action breaks; an event sends it in place
+        /// of `message`.
+        fault: ShapeFault,
     },
 
     /// A reference to the lifecycle-stack-only `err` global appeared in a
@@ -1778,6 +1799,9 @@ pub enum CompositionError {
         property: String,
         /// What the staged boot could not produce.
         reason: String,
+        /// Which read of the target produced no lifecycle surface; an event
+        /// sends it in place of `reason`.
+        stage: ProxyBootstrapStage,
     },
 
     /// A lifecycle `initialize` stack raised an explicit `error(...)` (or an
@@ -1882,6 +1906,9 @@ pub enum CompositionError {
         message: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A `sequence:` source has a type the reading route does not accept.
@@ -2062,6 +2089,9 @@ pub enum CompositionError {
         hint: String,
         /// Where it was authored: the option's own property.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// An explicit `compose:` or `inline-compose:` task names a document of
@@ -2299,6 +2329,9 @@ pub enum CompositionError {
         property: String,
         /// Where the declaration belongs instead.
         hint: String,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A sequence declaration has a shape its key never accepts (a `null`
@@ -2314,6 +2347,9 @@ pub enum CompositionError {
         property: String,
         /// What is wrong with it.
         message: String,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A well-shaped schema declaration failed to parse or resolve (an
@@ -2374,6 +2410,9 @@ pub enum CompositionError {
         problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A `prompt:` task referenced a document that itself declares `sequence:`.
@@ -2451,6 +2490,9 @@ pub enum CompositionError {
         detail: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A `prompt:` task's document could not be launched at all.
@@ -2536,6 +2578,9 @@ pub enum CompositionError {
         problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// Two tasks in the same parallel group write back to the same document.
@@ -2832,6 +2877,9 @@ pub enum CompositionError {
         problem: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// A task `with:` key targets a reserved key: a generated step field or
@@ -2882,6 +2930,9 @@ pub enum CompositionError {
         detail: String,
         /// Where it was authored.
         site: Box<SequenceSite>,
+        /// The sequence rule this breaks; an event sends it in place of the
+        /// variant's native text.
+        fault: Fault<SequenceRule>,
     },
 
     /// One or more sequence steps or sequence documents have missing
@@ -2937,6 +2988,9 @@ pub enum CompositionError {
         property: String,
         /// What is wrong, naming the key.
         message: String,
+        /// The loop rule the block breaks; an event sends it in place of
+        /// `message`.
+        fault: Fault<LoopRule>,
     },
 
     /// A templated `loop.max` failed to parse or evaluate during its one
@@ -3137,6 +3191,9 @@ pub enum CompositionError {
         total_actions: usize,
         /// Human-readable failure reason.
         message: String,
+        /// The rule the action breaks; an event sends it in place of
+        /// `message`.
+        fault: Fault<LoopActionRule>,
     },
 
     /// A loop action's `{{ … }}` template failed to parse or evaluate.
@@ -4309,6 +4366,7 @@ impl CompositionError {
     /// Phase scope is display evidence; native error text and public facts stay intact.
     pub fn from_lifecycle_error(signal: super::LifecycleSignal, info: &super::lifecycle_context::LifecycleErrorInfo) -> Self {
         let mut info = info.clone();
+        super::lifecycle_context::describe_unclassified(&mut info);
         let scope = format!("lifecycle {} failed", signal.property_name());
         let notes = if let Some(occurrence) = info.event.occurrence() {
             let mut evidence = occurrence.evidence().clone();
@@ -4577,9 +4635,10 @@ impl CompositionError {
         Self::SequenceUndefined { path: path.to_path_buf(), site: Box::new(SequenceSite::at(path, "sequence")) }
     }
 
-    /// A [`Self::SequenceInvalid`] saying `message` at `site`.
-    pub fn sequence_invalid(message: impl Into<String>, site: SequenceSite) -> Self {
-        Self::SequenceInvalid { message: message.into(), site: Box::new(site) }
+    /// A [`Self::SequenceInvalid`] breaking `fault`'s rule at `site`;
+    /// `message` is its native `Display`.
+    pub fn sequence_invalid(fault: Fault<SequenceRule>, message: impl Into<String>, site: SequenceSite) -> Self {
+        Self::SequenceInvalid { message: message.into(), site: Box::new(site), fault }
     }
 
     /// Locate a `Sequence…` error raised by a layer that did not know where:

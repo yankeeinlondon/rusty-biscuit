@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use super::executor::ShellOutcome;
+use super::syntax::{ShellSyntax, ShellSyntaxRule};
 use thiserror::Error;
 
 use crate::markdown::Markdown;
@@ -743,7 +744,11 @@ pub enum ShellExpansionError {
     ParseDirective {
         ctx: Box<SourceContext>,
         origin: ShellCommandOrigin,
+        /// The parser's native message, for `Display`.
         message: String,
+        /// The grammar rule broken, which an event sends in place of
+        /// `message`.
+        syntax: ShellSyntax,
     },
 
     /// A frontmatter `$()` ternary's condition or branch expression failed to
@@ -1027,6 +1032,16 @@ impl ShellExpansionError {
         }
     }
 
+    /// The grammar rule a parse failure broke; another failure that reached
+    /// a parse boundary reads as [`ShellSyntaxRule::Unparsed`].
+    #[must_use]
+    pub fn parse_syntax(&self) -> ShellSyntax {
+        match self {
+            Self::ParseDirective { syntax, .. } => syntax.clone(),
+            _ => ShellSyntax::of(ShellSyntaxRule::Unparsed),
+        }
+    }
+
     /// The document context this error was raised against, when it has one.
     pub fn context(&self) -> Option<&SourceContext> {
         match self {
@@ -1188,6 +1203,7 @@ impl ShellExpansionError {
                 ctx,
                 origin,
                 message,
+                ..
             } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(
                     "ShellExpansionError",

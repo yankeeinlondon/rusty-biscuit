@@ -3,12 +3,10 @@
 
 use super::*;
 
-/// Constructs an [`ExpressionError::Other`] for `function` with `message`.
-pub(crate) fn expression_other(function: &'static str, message: String) -> ExpressionError {
-    ExpressionError::Other {
-        function: function.to_string(),
-        message,
-    }
+/// Constructs an [`ExpressionError::Other`] for `function` with `message`
+/// and its typed cause.
+pub(crate) fn expression_other(function: &'static str, message: String, fault: FunctionFault) -> ExpressionError {
+    ExpressionError::failed(function, message, fault)
 }
 
 /// The bound text of a required (non-null) `string` or `file` parameter.
@@ -20,9 +18,8 @@ pub(super) fn required_text<'a>(
     call: &'a BoundCall<'_>,
     index: usize,
 ) -> Result<&'a str, ExpressionError> {
-    call.args().text(index).ok_or_else(|| ExpressionError::ContractViolation {
-        function: function.to_string(),
-        message: format!("argument {index} did not bind to text"),
+    call.args().text(index).ok_or_else(|| {
+        ExpressionError::violated(function, format!("argument {index} did not bind to text"), FunctionFault::unbound(index + 1))
     })
 }
 
@@ -100,6 +97,8 @@ pub(crate) fn remote_text_error(
             reference: authored_reference(raw, ctx).0,
             kind: failure.kind,
             message: failure.message,
+            cause: failure.cause,
+            config: failure.config,
         },
         RemoteTextError::Pending(pending) => *pending.0,
     }
@@ -140,6 +139,7 @@ pub(super) fn reject_remote_url(function: &'static str, raw: &str) -> Result<(),
         return Err(expression_other(
             function,
             format!("{function}() does not accept HTTP(S) URLs"),
+            FunctionFault::new(FunctionRule::RemoteUrl),
         ));
     }
     Ok(())
@@ -659,6 +659,7 @@ pub(super) fn find_index_endpoint(
             return Err(expression_other(
                 name,
                 format!("failed to scan {}: {error}", parent.display()),
+                scan_fault(parent, &error),
             ));
         }
     };
@@ -666,7 +667,7 @@ pub(super) fn find_index_endpoint(
     let mut names = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|error| {
-            expression_other(name, format!("failed to read {}: {error}", parent.display()))
+            expression_other(name, format!("failed to read {}: {error}", parent.display()), scan_fault(parent, &error))
         })?;
         let actual_name = entry.file_name().to_string_lossy().into_owned();
         names.push(actual_name.clone());
@@ -847,6 +848,7 @@ pub fn join_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Value, E
         return Err(expression_other(
             "join",
             "join() does not accept HTTP(S) URLs".to_string(),
+            FunctionFault::new(FunctionRule::RemoteUrl),
         ));
     }
     let left = resolve_path_shape("join", left_raw, ctx)?;
@@ -948,8 +950,14 @@ pub(super) fn portable_destination(function: &'static str, path: &Path) -> Resul
                 "{function}() cannot render {} as a Markdown destination: no faithful portable spelling exists, and CommonMark would consume the backslash escapes in its native form.",
                 path.display()
             ),
+            FunctionFault::new(FunctionRule::NotPortable).with("path", path.display().to_string()),
         )
     })
+}
+
+/// A directory listing the operating system refused, with its words quoted.
+fn scan_fault(directory: &Path, error: &std::io::Error) -> FunctionFault {
+    FunctionFault::new(FunctionRule::ScanFailed).with("path", directory.display().to_string()).with("os_error", error.to_string())
 }
 
 /// The raw label and destination shared by `link()` and `code_link()`, before
@@ -981,6 +989,7 @@ pub(super) fn resolve_link_parts(
                     format!(
                         "{function}() one-argument form does not accept HTTP(S) URLs; use {function}(target, desc)"
                     ),
+                    FunctionFault::new(FunctionRule::UrlNeedsLabel),
                 ));
             }
             let path = resolve_path_shape(function, raw, ctx)?;
@@ -1002,6 +1011,7 @@ pub(super) fn resolve_link_parts(
                     expression_other(
                         function,
                         format!("{function}() invalid URL {target_raw:?}: {e}"),
+                        FunctionFault::new(FunctionRule::InvalidUrl).with("value", target_raw).with("parser_message", e.to_string()),
                     )
                 })?;
                 target_raw.to_string()
@@ -1072,6 +1082,7 @@ pub fn has_skill_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Result<Val
         return Err(expression_other(
             "has_skill",
             "has_skill() skill name must be a basename without path separators".to_string(),
+            FunctionFault::new(FunctionRule::InvalidSkillName),
         ));
     }
     let agent = ctx.agent();
@@ -1101,6 +1112,7 @@ pub fn has_local_skill_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Resu
             "has_local_skill",
             "has_local_skill() skill name must be a basename without path separators"
                 .to_string(),
+            FunctionFault::new(FunctionRule::InvalidSkillName),
         ));
     }
     let agent = ctx.agent();
@@ -1129,7 +1141,11 @@ pub(super) fn load_markdown(
         observe_url_body(ctx, raw, fetched.as_ref().ok().and_then(Option::as_deref));
         return match fetched.map_err(|error| remote_text_error(fname, raw, ctx, error))? {
             Some(body) => Markdown::try_from_content(body).map_err(|e| {
-                expression_other(fname, format!("{fname}() failed to parse {raw:?}: {e}"))
+                expression_other(
+                    fname,
+                    format!("{fname}() failed to parse {raw:?}: {e}"),
+                    FunctionFault::new(FunctionRule::MarkdownParse).with("reference", raw),
+                )
             }),
             None => Err(file_reference_error(
                 fname,
@@ -1188,7 +1204,13 @@ pub(super) fn load_markdown(
         )
     })?;
     Markdown::try_from_content(content)
-        .map_err(|e| expression_other(fname, format!("{fname}() failed to parse {raw:?}: {e}")))
+        .map_err(|e| {
+            expression_other(
+                fname,
+                format!("{fname}() failed to parse {raw:?}: {e}"),
+                FunctionFault::new(FunctionRule::MarkdownParse).with("reference", raw),
+            )
+        })
 }
 
 /// `frontmatter(file)` → object; `frontmatter(file, prop)` → value | null.
@@ -1454,7 +1476,7 @@ pub fn validate_schema_fn(call: &BoundCall<'_>, ctx: &ResolutionContext) -> Resu
         let message = format!("validate_schema() error for {raw:?}: {e}");
         match unread_schema_file(ctx, e) {
             Some(file) => ExpressionError::SchemaFileRead { message, file: Box::new(file) },
-            None => expression_other("validate_schema", message),
+            None => expression_other("validate_schema", message, FunctionFault::new(FunctionRule::SchemaUnusable).with("reference", raw)),
         }
     })?;
     Ok(Value::Bool(report.valid))

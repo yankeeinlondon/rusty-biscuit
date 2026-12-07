@@ -90,6 +90,7 @@ pub(super) fn visit_root_declarations<'a>(
                      `sequence:` is not a list, so put `{key}` in the referenced whole document, \
                      beside its list"
                 ),
+                fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DeclarationRootNotList),
             })?;
         }
         return Ok(OwnerDeclarations::default());
@@ -132,7 +133,8 @@ pub fn task_declarations<'a>(
         return Err(CompositionError::SequenceDeclarationMisplaced {
             source_path: source_path.to_path_buf(),
             property: child_property(property, key),
-            hint: misplaced_task_hint(task, key),
+            hint: misplaced_task_hint(task, key).1,
+            fault: crate::composition::error::Fault::of(misplaced_task_hint(task, key).0),
         });
     }
     inline_container_declarations(task, source_path, property)
@@ -187,6 +189,7 @@ pub fn reject_group_declarations(
                 "a group object takes no `{key}`; put it beside an inline `sequence:` list on one \
                  of the group's `tasks:` legs"
             ),
+            fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DeclarationOnGroupObject).subject(key),
         }),
         None => Ok(()),
     }
@@ -208,23 +211,25 @@ pub fn reject_declaration_write(key: &str, source_path: &Path, route: &str) -> R
                 "`{declaration}` is a sequence declaration, and {route} supplies values, not \
                  declarations; write `{declaration}` in the document, beside its inline `sequence:` list"
             ),
+            fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DeclarationFromSetter).subject(declaration),
         }),
         None => Ok(()),
     }
 }
 
 /// Where a misplaced task declaration belongs, by the task's executable.
-fn misplaced_task_hint(task: &Map<String, Value>, key: &str) -> String {
+fn misplaced_task_hint(task: &Map<String, Value>, key: &str) -> (crate::composition::error::SequenceRule, String) {
+    use crate::composition::error::SequenceRule as R;
     let owns = format!("`{key}` belongs to an inline sequence container and goes beside its `sequence: [ … ]` list");
     let executable = reserved::EXECUTABLE_KEYS.iter().copied().find(|executable| task.contains_key(*executable));
-    let tail = match executable {
-        Some("sequence") => "this task references a sequence document; put the declaration at that document's root, beside its list",
-        Some("group") => "put it on an inline sequence leg inside the group's `tasks:`",
-        Some("task") => "this task references a task file; put the declaration beside an inline list in that file",
-        Some(_) => "this task runs no list of its own; wrap it in an inline `sequence:` to give it one",
-        None => "a step that runs the document body owns no list",
+    let (rule, tail) = match executable {
+        Some("sequence") => (R::DeclarationOnSequenceReference, "this task references a sequence document; put the declaration at that document's root, beside its list"),
+        Some("group") => (R::DeclarationOnGroup, "put it on an inline sequence leg inside the group's `tasks:`"),
+        Some("task") => (R::DeclarationOnTaskReference, "this task references a task file; put the declaration beside an inline list in that file"),
+        Some(_) => (R::DeclarationOnLeafTask, "this task runs no list of its own; wrap it in an inline `sequence:` to give it one"),
+        None => (R::DeclarationOnBodyStep, "a step that runs the document body owns no list"),
     };
-    format!("{owns}; {tail}")
+    (rule, format!("{owns}; {tail}"))
 }
 
 /// Judge a schema declaration's shape: an inline mapping (`{}` is an open
@@ -232,19 +237,20 @@ fn misplaced_task_hint(task: &Map<String, Value>, key: &str) -> String {
 /// mappings and references. Parsing and resolution are left to their
 /// preparation.
 fn schema_shape(value: &Value, source_path: &Path, property: &str) -> Result<(), CompositionError> {
-    let invalid = |message: String| CompositionError::SequenceDeclarationShape {
+    let invalid = |fault: crate::composition::error::Fault<crate::composition::error::SequenceRule>, message: String| CompositionError::SequenceDeclarationShape {
         source_path: source_path.to_path_buf(),
         property: property.to_string(),
         message,
+        fault,
     };
     match value {
         Value::Object(_) => Ok(()),
         Value::String(text) if text.trim().is_empty() => {
-            Err(invalid("a schema reference must not be empty".into()))
+            Err(invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::SchemaReferenceEmpty), "a schema reference must not be empty".into()))
         }
         Value::String(_) => Ok(()),
         Value::Array(arms) if arms.is_empty() => {
-            Err(invalid("a root union needs at least one schema mapping or reference".into()))
+            Err(invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::SchemaUnionEmpty), "a root union needs at least one schema mapping or reference".into()))
         }
         Value::Array(arms) => {
             for (index, arm) in arms.iter().enumerate() {
@@ -261,13 +267,14 @@ fn schema_shape(value: &Value, source_path: &Path, property: &str) -> Result<(),
                             "a root union arm must be a schema mapping or a non-empty reference, got {}",
                             describe(arm)
                         ),
+                        fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::SchemaUnionArm).item(index + 1).actual_type(json_type_name(arm)),
                     });
                 }
             }
             Ok(())
         }
-        Value::Null => Err(invalid("must not be null; remove the key to declare no schema".into())),
-        other => Err(invalid(format!(
+        Value::Null => Err(invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DeclarationNull), "must not be null; remove the key to declare no schema".into())),
+        other => Err(invalid(crate::composition::error::Fault::of(crate::composition::error::SequenceRule::SchemaType).actual_type(json_type_name(other)), format!(
             "must be a schema mapping, a schema file reference, or a root union, got {}",
             json_type_name(other)
         ))),
@@ -288,6 +295,7 @@ fn template_shape<'a>(
                 source_path: source_path.to_path_buf(),
                 property: property.to_string(),
                 message: "must not be null; remove the key to declare no defaults".into(),
+                fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DeclarationNull),
             });
         }
         other => {
@@ -295,6 +303,7 @@ fn template_shape<'a>(
                 source_path: source_path.to_path_buf(),
                 property: property.to_string(),
                 message: format!("must be an object, got {}", json_type_name(other)),
+                fault: crate::composition::error::Fault::of(crate::composition::error::SequenceRule::TemplateType).actual_type(json_type_name(other)),
             });
         }
     };

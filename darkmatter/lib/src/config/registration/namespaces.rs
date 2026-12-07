@@ -375,7 +375,14 @@ fn prepare_one(
                     simplified_schema::parse_namespace_schema_document(text, location).ok().flatten().map(|document| identity(&document))
                 }
             };
-            return Err((member, vec![(site, RegistrationReason::NamespaceInvalid, error.to_string())]));
+            let (failure, behind) = match &error {
+                NamespaceDocumentError::Invalid(schema) => ("envelope", Some(schema)),
+                NamespaceDocumentError::Unresolved(schema) => ("unresolved_schema", Some(schema)),
+                NamespaceDocumentError::NotOneObject => ("not_one_object", None),
+            };
+            let (cause, parser_message, grammar) = behind.map(super::schema_cause).map_or((None, None, None), |(cause, quoted, grammar)| (Some(cause), quoted, grammar));
+            let reason = RegistrationReason::NamespaceInvalid { failure, cause, parser_message, grammar };
+            return Err((member, vec![(site, reason, error.to_string())]));
         }
     };
     let member = identity(&prepared.document);

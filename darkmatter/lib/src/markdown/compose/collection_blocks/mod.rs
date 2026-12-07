@@ -15,7 +15,7 @@ pub mod parser;
 pub mod scopes;
 pub mod types;
 
-pub use error::{CollectionError, CollectionSite, IterationFailure};
+pub use error::{CollectionError, CollectionSite, IterationFailure, PatternFailure, PatternRule};
 pub use parser::{
     HeaderProblem, LenientCollectionHeader, LenientCollectionScan, parse_collection_regions,
     scan_collection_regions_lenient,

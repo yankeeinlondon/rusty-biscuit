@@ -423,5 +423,5 @@ tasks:
     assert!(run.prompts.is_empty(), "{:?}", run.prompts);
     let prose = run.prose();
     assert!(prose.contains("`prep` of `@group.md` failed"), "{prose}");
-    assert!(prose.contains("a group executes only as a sequence task"), "{prose}");
+    assert!(prose.contains("a group runs only as a sequence task"), "{prose}");
 }

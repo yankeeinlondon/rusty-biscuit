@@ -96,7 +96,7 @@ fn test_hash_diff_malformed_stored_hash_exits_one() {
         .assert()
         .code(1)
         .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(parameters/invalid-value\)$").unwrap())
-        .stderr(predicate::str::contains("expected 2 '-'-joined hash components for kind 'simple', found 7"));
+        .stderr(predicate::str::contains("A hash of kind `simple` has 2 parts joined by `-`, and 7 are stored."));
 }
 
 #[test]
@@ -136,7 +136,7 @@ fn test_hash_diff_detailed_bad_section_level_exits_one() {
         .assert()
         .code(1)
         .stderr(predicate::str::is_match(r"(?m)^■ Error: [^\n]+ \(parameters/invalid-value\)$").unwrap())
-        .stderr(predicate::str::contains("sections[0].level 9 is not a heading level 1-6"));
+        .stderr(predicate::str::contains("`sections[0].level` is 9, and a heading level runs from 1 to 6."));
 }
 
 #[test]

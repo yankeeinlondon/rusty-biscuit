@@ -31,8 +31,32 @@ $schema:
         field: string -> the place in the trigger, written from `match` down
         value: string -> the rejected value as written
         suggestion: string -> the spelling to use instead
+        rule: enum(unknown_keys, missing_key, wrong_shape, null_value, empty, non_string_key, invalid_name, count_out_of_range, path_pattern, type_expression, union_not_allowed, duplicate_name) -> which rule of the trigger grammar a `trigger_match` failure broke
+        keys: string[] -> the keys the trigger does not declare
+        allowed: string[] -> the keys that may be written there
+        missing_key: string -> the required key that is absent
+        expected_type: string -> the YAML kind the trigger grammar expects at the field
+        actual_type: string -> the YAML kind written there
+        count: number -> the `min-match` count as written
+        children: number -> how many conditions the `min-match` lists
+        failure: enum(no_positive_pattern, environment_variable, magic_root, vault_root, prefix, glob) -> why a trigger may not use the `$path` pattern
+        glob_error: string -> the glob compiler's own words, quoted
+        others: string[] -> the other trigger files that declare the same name
         cause: enum(types_only, no_schema_property, not_a_mapping, json_missing_dialect, selected_by_kind, namespace_catalog, callable_catalog, trigger_envelope, root_union_import, reference_import, function_type) -> why the file is not a schema here, or why a declaration cannot become a JSON Schema
-        parser_message: string -> the parser's own words, quoted
+        catalog: enum(not_a_catalog, missing_categories, categories_shape, category_entry_shape, category_description, category_blank, duplicate_category, types_shape, no_callable, mixed_types, invalid_call_name, built_in_name, folded_name, missing_category, undeclared_category, differing_categories, template_slot, foreign_reference, callable_as_type, undeclared_reference, mutation_narrows, duplicate_overload, function_valued, untranslatable, invalid_fact, example, grammar, registration) -> which rule of callable catalogs the catalog broke
+        callable: string -> the `types` entry or category the catalog rule is about
+        callable_other: string -> the second name the catalog rule involves, such as a category, a referenced type, a colliding built-in or callable, or the expected `kind`
+        grammar: enum(unexpected, unclosed, missing, argument_count, no_arguments, missing_arguments, unknown_option, option_not_valid, option_order, invalid_argument, duplicate, conflict, required_after_optional, not_last, optional_not_allowed, union_not_allowed, not_allowed, nesting_limit, invalid_value, slot_position, removed, built_in_type, invalid_expression, wrong_shape, narrows_returns, narrows_unknown_parameter, narrows_rest_parameter, narrows_family, narrows_missing_overload, narrows_differing_overloads) -> which rule of the SimplifiedSchema type grammar a type string or declaration broke
+        construct: enum(type_expression, type_name, union, group, list, tuple, tuple_spread, function, parameters, rest_parameter, returns, narrows, category, operands, example, inline_example, inline_object, composition, extends, pattern_key, description, constraint_list, alphanumeric_options, enum_members, literal, default, argument_list, import, slot, property_declaration, suggest, quoted_string, name, root, root_union, property_union, property_value, property_map, property_name, types_table, object_description, removed_declaration, advise_unknown_keys, key_advice_scope, constraints_block, schema_object, overload, pattern) -> the part of the type grammar the failure is in
+        inner: enum(type_expression, type_name, union, group, list, tuple, tuple_spread, function, parameters, rest_parameter, returns, narrows, category, operands, example, inline_example, inline_object, composition, extends, pattern_key, description, constraint_list, alphanumeric_options, enum_members, literal, default, argument_list, import, slot, property_declaration, suggest, quoted_string, name, root, root_union, property_union, property_value, property_map, property_name, types_table, object_description, removed_declaration, advise_unknown_keys, key_advice_scope, constraints_block, schema_object, overload, pattern) -> what that part does not take
+        type_name: string -> the type keyword the rule is about
+        option: string -> the constraint or keyword the rule is about
+        other: string -> the type that owns the option
+        expected: string[] -> what the grammar takes at the failing place
+        found: string -> the rejected text as written
+        limit: number -> how many the grammar takes
+        position: string -> where a refused template slot stands
+        parser_message: string -> the YAML or JSON parser's own words, quoted
         validator_message: string -> the JSON Schema validator's own words, quoted
         via: string -> the operation that judged the value
         importer: string -> the registered bundle member that imports the failing library
@@ -59,12 +83,146 @@ example:
     detail:
         reason: grammar
         property: count
-        parser_message: unknown type `integr`
+        grammar: unknown_option
+        option: mni
+        type_name: number
         certain: true
 ---
 
 ::block when="err.detail.reason == 'grammar'"
-The type string{{ err.detail.property ? " for " + err.detail.property + "" : "" }} does not parse. The SimplifiedSchema parser reported: `{{ err.detail.parser_message }}`
+The type declared{{ err.detail.property ? " for `" + err.detail.property + "`" : "" }} does not parse.
+::end-block
+
+::block when="err.detail.grammar == 'unexpected'"
+{{ err.detail.found ? "`" + err.detail.found + "` is not what the grammar takes at that place." : "The text ends before it is complete." }}
+::end-block
+
+::block when="err.detail.grammar == 'unclosed'"
+A delimiter is opened and never closed. Add the closing delimiter.
+::end-block
+
+::block when="err.detail.grammar == 'missing'"
+A part the grammar needs there is absent. Add it.
+::end-block
+
+::block when="err.detail.grammar == 'argument_count'"
+`{{ err.detail.option }}` takes {{ err.detail.limit }} argument{{ err.detail.limit == 1 ? "" : "s" }}{{ is_number(err.detail.count) ? ", and " + err.detail.count + " are written" : ", and more are written" }}. Write exactly that many.
+::end-block
+
+::block when="err.detail.grammar == 'no_arguments'"
+`{{ err.detail.option }}` is a flag and takes no arguments. Write it without parentheses.
+::end-block
+
+::block when="err.detail.grammar == 'missing_arguments'"
+`{{ err.detail.option }}` needs at least one argument. Write its value inside parentheses.
+::end-block
+
+::block when="err.detail.grammar == 'unknown_option'"
+`{{ err.detail.option }}` is not a constraint{{ err.detail.type_name ? " of `" + err.detail.type_name + "`" : "" }}. Correct its spelling or remove it.
+::end-block
+
+::block when="err.detail.grammar == 'option_not_valid'"
+`{{ err.detail.option }}` does not apply{{ err.detail.type_name ? " to `" + err.detail.type_name + "`" : " to this type" }}{{ err.detail.construct == "list" ? " at the list level" : "" }}{{ err.detail.other ? "; it is an option of `" + err.detail.other + "`" : "" }}. Remove it, or change the type to one that takes it.
+::end-block
+
+::block when="err.detail.grammar == 'option_order'"
+`{{ err.detail.option }}` is an `alphanumeric` option, and options are written before the first `;`. Move it in front of the constraints.
+::end-block
+
+::block when="err.detail.grammar == 'invalid_argument'"
+{{ err.detail.found ? "`" + err.detail.found + "`" : "The value written" }} is not an argument `{{ err.detail.option }}` takes{{ err.detail.type_name ? " on `" + err.detail.type_name + "`" : "" }}{{ err.detail.name ? " for `" + err.detail.name + "`" : "" }}. Correct the argument.
+::end-block
+
+::block when="err.detail.grammar == 'duplicate'"
+{{ err.detail.name ? "`" + err.detail.name + "`" : err.detail.option ? "`" + err.detail.option + "`" : "An entry" }} is written more than once where the grammar takes it once. Keep one.
+::end-block
+
+::block when="err.detail.grammar == 'conflict'"
+`{{ err.detail.option }}` cannot be combined with the other entries written beside it. Write it alone, or remove it.
+::end-block
+
+::block when="err.detail.grammar == 'required_after_optional'"
+A required entry follows an optional one. Move every optional entry after the required ones.
+::end-block
+
+::block when="err.detail.grammar == 'not_last'"
+It must be the last entry of its list. Move it to the end.
+::end-block
+
+::block when="err.detail.grammar == 'optional_not_allowed'"
+`?` is written where nothing can be optional. Remove it; a property is optional unless it is `required`.
+::end-block
+
+::block when="err.detail.grammar == 'union_not_allowed'"
+A `|` union is written where one type is needed. Write a single type, or group the union in parentheses.
+::end-block
+
+::block when="err.detail.grammar == 'not_allowed'"
+It does not take {{ err.detail.inner == "constraint_list" ? "a constraint list" : err.detail.inner == "list" ? "a second `[]`; group a union of options instead" : err.detail.inner == "name" ? "a name: its entries are positional" : err.detail.inner == "inline_example" ? "an inline `example(call => result)`, which only a `function` type takes" : err.detail.inner == "slot" ? "a template slot" : err.detail.inner == "description" ? "a `->` description" : err.detail.inner == "type_name" ? "a named type; write a self-contained type" : err.detail.inner == "constraints_block" ? "`$constraints`, which belongs inside a declaration's object" : err.detail.inner == "pattern_key" ? "a pattern key, which belongs inside a declaration's object" : err.detail.inner == "removed_declaration" ? "a `removed(...)` declaration, which belongs to a property of an object" : err.detail.inner == "property_name" ? "that key: it applies only to a named property" : "what is written there" }}{{ err.detail.name ? " (`" + err.detail.name + "`)" : "" }}{{ err.detail.type_name ? " on `" + err.detail.type_name + "`" : "" }}. Remove it.
+::end-block
+
+::block when="err.detail.grammar == 'nesting_limit'"
+It nests more than {{ err.detail.limit }} levels deep. Flatten it, or move an inner level into a named type.
+::end-block
+
+::block when="err.detail.grammar == 'invalid_value'"
+{{ err.detail.found ? "`" + err.detail.found + "`" : "The value written" }} cannot be written there. Correct it.
+::end-block
+
+::block when="err.detail.grammar == 'slot_position'"
+A template slot is written where none is allowed (`{{ err.detail.position }}`). {{ err.detail.position == "unquoted" ? "Quote the slot so the YAML reads it as text." : err.detail.position == "partial_argument" || err.detail.position == "partial_element" ? "Make the slot the whole argument or list element." : "A template type may be a property's type, a property-level union option, or a tuple element; write the name literally everywhere else." }}
+::end-block
+
+::block when="err.detail.grammar == 'removed'"
+`{{ err.detail.option }}` is no longer part of the language. Use one of the replacements listed below.
+::end-block
+
+::block when="err.detail.grammar == 'built_in_type'"
+`{{ err.detail.type_name }}` is a built-in type, which has no members to compose. Write `{{ err.detail.type_name }}@this` to compose a local type of that name.
+::end-block
+
+::block when="err.detail.grammar == 'invalid_expression'"
+{{ err.detail.found ? "`" + err.detail.found + "`" : "The expression written there" }} is not a valid expression. Correct it.
+::end-block
+
+::block when="err.detail.grammar == 'wrong_shape'"
+The YAML value there is {{ err.detail.actual_type ? "a `" + err.detail.actual_type + "`" : "the wrong kind" }}. Write one of the kinds listed below.
+::end-block
+
+::block when="err.detail.grammar == 'narrows_returns'"
+`narrows` requires exactly `returns(boolean)`. Change the return type, or remove `narrows`.
+::end-block
+
+::block when="err.detail.grammar == 'narrows_unknown_parameter'"
+`narrows` names the parameter `{{ err.detail.name }}`, which the function does not declare. Name a declared parameter.
+::end-block
+
+::block when="err.detail.grammar == 'narrows_rest_parameter'"
+`narrows` names `{{ err.detail.name }}`, a rest parameter. Name a single parameter.
+::end-block
+
+::block when="err.detail.grammar == 'narrows_family'"
+A `true-iff` fact needs `null` or the bare type of one value family, and `{{ err.detail.found }}` is neither. Use `true-implies` for a refinement.
+::end-block
+
+::block when="err.detail.grammar == 'narrows_missing_overload'"
+One overload declares `narrows` and another does not. Declare the same fact on every overload.
+::end-block
+
+::block when="err.detail.grammar == 'narrows_differing_overloads'"
+Two overloads declare different `narrows` facts. Declare the same fact on every overload.
+::end-block
+
+::block when="err.detail.grammar && err.detail.expected"
+The grammar takes {{ err.detail.grammar == "removed" ? "these instead" : "one of these there" }}:
+
+::map err.detail.expected
+- `{{ i }}`
+::end-map
+::end-block
+
+::block when="err.detail.grammar && err.detail.construct && err.detail.construct != 'list'"
+The failure is in {{ err.detail.construct == "type_expression" ? "the type expression itself" : err.detail.construct == "type_name" ? "a type name" : err.detail.construct == "union" ? "a `|` union" : err.detail.construct == "group" ? "a parenthesized group" : err.detail.construct == "tuple" ? "a `tuple([...])` element list" : err.detail.construct == "tuple_spread" ? "a tuple spread (`...T[]`)" : err.detail.construct == "function" ? "a `function(...)` signature" : err.detail.construct == "parameters" ? "the `parameters(...)` of a function" : err.detail.construct == "rest_parameter" ? "a rest parameter (`...name`)" : err.detail.construct == "returns" ? "the `returns(...)` of a function" : err.detail.construct == "narrows" ? "the `narrows(...)` of a function" : err.detail.construct == "category" ? "`category(...)`" : err.detail.construct == "operands" ? "`operands(...)`" : err.detail.construct == "example" ? "`example(...)`" : err.detail.construct == "inline_example" ? "an inline `example(call => result)`" : err.detail.construct == "inline_object" ? "an inline object" : err.detail.construct == "composition" ? "a composition operand (`...Name`)" : err.detail.construct == "extends" ? "`$extends`" : err.detail.construct == "pattern_key" ? "a pattern key" : err.detail.construct == "description" ? "a `->` description" : err.detail.construct == "constraint_list" ? "a constraint list" : err.detail.construct == "alphanumeric_options" ? "the options of `alphanumeric`" : err.detail.construct == "enum_members" ? "the members of an `enum`" : err.detail.construct == "literal" ? "a `literal(...)` value" : err.detail.construct == "default" ? "a `default(...)` value" : err.detail.construct == "argument_list" ? "an argument list" : err.detail.construct == "import" ? "an imported type reference (`Name@file`)" : err.detail.construct == "slot" ? "a template slot" : err.detail.construct == "property_declaration" ? "`property(...)`" : err.detail.construct == "suggest" ? "`suggest(...)`" : err.detail.construct == "quoted_string" ? "a quoted string" : err.detail.construct == "root" ? "the `$schema` value" : err.detail.construct == "root_union" ? "a root `$schema` union" : err.detail.construct == "property_union" ? "a property-level union (a YAML list of options)" : err.detail.construct == "property_value" ? "a property's value" : err.detail.construct == "property_map" ? "a mapping of property names to types" : err.detail.construct == "property_name" ? "a property name" : err.detail.construct == "types_table" ? "the `types` table" : err.detail.construct == "object_description" ? "`$description`" : err.detail.construct == "removed_declaration" ? "a `removed(...)` declaration" : err.detail.construct == "advise_unknown_keys" ? "`$advise-unknown-keys`" : err.detail.construct == "key_advice_scope" ? "`$key-advice-scope`" : err.detail.construct == "constraints_block" ? "`$constraints`" : err.detail.construct == "schema_object" ? "a nested schema object" : err.detail.construct == "overload" ? "the overloads of a function" : "a `pattern`" }}.
 ::end-block
 
 ::block when="err.detail.reason == 'convert' && err.detail.cause == 'function_type'"
@@ -116,7 +274,7 @@ The slot `{{ err.detail.expression }}` returned a value that cannot fill its pos
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_json_schema'"
-`{{ err.detail.file }}` is not a valid Draft 2020-12 JSON Schema. The validator reported: `{{ err.detail.validator_message }}`
+`{{ err.detail.file }}` is not a valid Draft 2020-12 JSON Schema{{ err.detail.schema_path ? " at `" + err.detail.schema_path + "`" : "" }}. The validator reported: `{{ err.detail.validator_message }}`
 ::end-block
 
 ::block when="err.detail.reason == 'schema_document' && !err.detail.parser_message"
@@ -128,7 +286,7 @@ The schema document{{ err.detail.file ? " " + err.detail.file + "" : "" }} does 
 ::end-block
 
 ::block when="err.detail.reason == 'callable_catalog'"
-A callable in this catalog fails its check: a missing or disagreeing category, a callable mixed with an ordinary type, a duplicate or colliding name, or an invalid overload. Correct the declaration shown below; other locations involved are listed with it.
+{{ err.detail.catalog == "not_a_catalog" ? "The file is not a callable catalog of the expected kind" + (err.detail.callable_other ? " (`kind: " + err.detail.callable_other + "`)" : "") + ". Declare that `kind` at its top level." : err.detail.catalog == "missing_categories" ? "The catalog has no `categories:` list. Add one that lists every category its callables name." : err.detail.catalog == "categories_shape" ? "`categories` is not a list. Write it as a list of category entries." : err.detail.catalog == "category_entry_shape" ? "A `categories` entry is not text. Write each entry as `name` or `name -> description`." : err.detail.catalog == "category_description" ? "A `categories` entry ends in `->` with no description. Add the description, or remove the `->`." : err.detail.catalog == "category_blank" ? "A `categories` entry has a blank name. Give the category a name." : err.detail.catalog == "duplicate_category" ? "The category `" + err.detail.callable + "` is listed twice. Keep one entry." : err.detail.catalog == "types_shape" ? "`types` is not a mapping of named types. Write it as a mapping from each name to its type." : err.detail.catalog == "no_callable" ? "`types` declares no callable. Add at least one `function(...)` entry." : err.detail.catalog == "mixed_types" ? "`" + err.detail.callable + "` mixes `function(...)` options with other types. A callable is one `function` or a union of them; move the other types to a helper entry." : err.detail.catalog == "invalid_call_name" ? "`" + err.detail.callable + "` cannot be written as a call name in an expression. Rename it to an identifier." : err.detail.catalog == "built_in_name" ? "`" + err.detail.callable + "` reuses a name the built-in function `" + err.detail.callable_other + "` already owns. Rename it." : err.detail.catalog == "folded_name" ? "`" + err.detail.callable + "` and `" + err.detail.callable_other + "` are the same callable name, because names are matched without regard to ASCII case. Rename one." : err.detail.catalog == "missing_category" ? "No overload of `" + err.detail.callable + "` names a `category(...)`. Add one to at least one overload." : err.detail.catalog == "undeclared_category" ? "`" + err.detail.callable + "` names the category `" + err.detail.callable_other + "`, which `categories:` does not list. List it, or correct the name." : err.detail.catalog == "differing_categories" ? "The overloads of `" + err.detail.callable + "` name different categories. Name one category for all of them." : err.detail.catalog == "template_slot" ? "`" + err.detail.callable + "` holds a template slot. A callable catalog is read passively and resolves no slot; write the type literally." : err.detail.catalog == "foreign_reference" ? "`" + err.detail.callable + "` references `" + err.detail.callable_other + "`, a type of another file. A callable catalog resolves only its own helper types; declare the type in this catalog." : err.detail.catalog == "callable_as_type" ? "`" + err.detail.callable + "` uses the callable `" + err.detail.callable_other + "` as a type. Only helper types can be referenced; reference a helper instead." : err.detail.catalog == "undeclared_reference" ? "`" + err.detail.callable + "` references `" + err.detail.callable_other + "`, which this catalog does not declare. Declare it under `types`, or correct the name." : err.detail.catalog == "mutation_narrows" ? "The mutation `" + err.detail.callable + "` declares `narrows(...)`. Narrowing describes what an expression guard proves; remove it." : err.detail.catalog == "duplicate_overload" ? "Two overloads of `" + err.detail.callable + "` accept exactly the same call. Remove one, or change its parameters." : err.detail.catalog == "function_valued" ? "An overload of `" + err.detail.callable + "` takes or returns a function value, which no call can supply. Use a value type there." : err.detail.catalog == "untranslatable" ? "An overload of `" + err.detail.callable + "` declares a parameter or return type a call cannot be bound to. Simplify that type." : err.detail.catalog == "invalid_fact" ? "The `narrows` facts of `" + err.detail.callable + "`'s overloads do not form one fact. Declare the same fact on every overload." : err.detail.catalog == "example" ? "An example of `" + err.detail.callable + "` cannot be read, or does not fit the signature it sits on. Correct the example." : err.detail.catalog == "grammar" ? "A type string of the catalog does not parse; the rule it breaks follows." : "`" + err.detail.callable + "` breaks a registration rule of callables. Correct the declaration." }}
 ::end-block
 
 ::block when="err.detail.reason == 'baseline'"
@@ -151,8 +309,32 @@ The `$schema` value has an unsupported shape. Write it as a mapping of propertie
 The example file `{{ err.detail.reference }}` is missing, malformed, or does not match its schema. A broken example fails the schema; fix the example or the reference.
 ::end-block
 
-::block when="err.detail.reason == 'trigger_match'"
-A field of this schema-trigger file is malformed{{ err.detail.field ? ": " + err.detail.field : "" }}. The file may hold only `kind`, `name`, `description`, `match`, `$schema`, and `types`, and `match` must follow the trigger match grammar. Remove any other key, and correct the field the location names.
+::block when="err.detail.reason == 'trigger_match' && err.detail.rule == 'unknown_keys'"
+This schema-trigger file{{ err.detail.field ? ", at `" + err.detail.field + "`," : "" }} holds keys the trigger grammar does not declare:
+
+::map err.detail.keys
+- `{{ i }}`
+::end-map
+
+Only these keys may be written there:
+
+::map err.detail.allowed
+- `{{ i }}`
+::end-map
+
+Remove each unknown key, or correct its spelling.
+::end-block
+
+::block when="err.detail.reason == 'trigger_match' && err.detail.rule != 'unknown_keys'"
+A field of this schema-trigger file is malformed{{ err.detail.field ? " (`" + err.detail.field + "`)" : "" }}: {{ err.detail.rule == "missing_key" ? "the required key `" + err.detail.missing_key + "` is absent. Add it" : err.detail.rule == "wrong_shape" ? "it must be a " + err.detail.expected_type + ", and a " + err.detail.actual_type + " is written. Rewrite the value as a " + err.detail.expected_type : err.detail.rule == "null_value" ? "it is written `null`. Remove the key instead" : err.detail.rule == "empty" ? "it is empty. Give it at least one entry, or remove it where it may be omitted" : err.detail.rule == "non_string_key" ? "one of its keys is not a string. Write every key as plain text" : err.detail.rule == "invalid_name" ? "`" + err.detail.value + "` is not a kebab-case name. Use lowercase letters, digits, and single inner dashes, starting with a letter" : err.detail.rule == "count_out_of_range" ? "the count " + err.detail.count + " must be at least 1 and at most the " + err.detail.children + " conditions listed under `of`. Change the count, or list more conditions" : err.detail.rule == "type_expression" ? "a type it declares does not parse; the rule it breaks follows. Correct that type" : err.detail.rule == "union_not_allowed" ? "a match condition needs one shape per property, and a union is written. Write the alternatives as a `group:` of conditions" : err.detail.rule == "duplicate_name" ? "the name `" + err.detail.value + "` is also declared by another trigger file of the same schema source, so every file declaring it is ignored. Rename one of them" : err.detail.failure == "no_positive_pattern" ? "every `$path` pattern is a `!` exclusion. Add a pattern that selects files" : err.detail.failure == "environment_variable" ? "the `$path` pattern `" + err.detail.value + "` reads a `{{VAR}}` environment variable, and whether a schema applies must not depend on one. Write the path itself" : err.detail.failure == "magic_root" ? "the `$path` pattern `" + err.detail.value + "` starts from `@`, whose roots depend on the launch directory. Start it from a relative path, `&`, `^`, or `~/`" : err.detail.failure == "vault_root" ? "the `$path` pattern `" + err.detail.value + "` starts from `vault:`, whose roots depend on vault configuration. Start it from a relative path, `&`, `^`, or `~/`" : err.detail.failure == "glob" ? "the `$path` pattern `" + err.detail.value + "` is not a valid glob. The glob compiler reported: `" + err.detail.glob_error + "`. Correct the glob syntax" : "the `$path` pattern `" + err.detail.value + "` has a prefix a glob may not use. Remove the prefix" }}.
+::end-block
+
+::block when="err.detail.rule == 'duplicate_name'"
+The other files are:
+
+::map err.detail.others
+- `{{ i }}`
+::end-map
 ::end-block
 
 ::block when="err.detail.reason == 'kind_reserved' || err.detail.reason == 'kind_unavailable'"

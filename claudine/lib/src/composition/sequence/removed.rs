@@ -30,6 +30,17 @@ pub enum RemovedOwner {
     Group,
 }
 
+impl RemovedOwner {
+    /// The `detail.owner` value of a `lifecycle/removed` event.
+    pub fn token(self) -> &'static str {
+        match self {
+            Self::Root => "root",
+            Self::Task => "task",
+            Self::Group => "group",
+        }
+    }
+}
+
 /// The shipped schemas' replacement advice for `key` on `owner`, or `None`
 /// when the key is not removed there.
 pub fn replacement(owner: RemovedOwner, key: &str) -> Option<&'static str> {
@@ -83,6 +94,10 @@ pub(super) fn removed_key_at(
         path: key.into(),
         removed: key.into(),
         replacement,
+        spelling: crate::composition::error::RemovedSpelling::SequenceKey {
+            owner: owner.token(),
+            value: (key == "execution").then(|| value.as_str().map(str::to_owned)).flatten(),
+        },
     }
 }
 

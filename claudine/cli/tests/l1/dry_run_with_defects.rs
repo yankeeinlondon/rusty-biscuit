@@ -71,11 +71,11 @@ macro_rules! known_defects {
 
 known_defects! {
     unknown_function_in_with_is_located: task("{{ nosuchfn(1) }}"), 8, &[], "expression/unknown", "nosuchfn";
-    division_by_zero_in_with_is_located: task("{{ 3 / d }}"), 8, &[], "expression/arguments/invalid-value", "Division by zero";
+    division_by_zero_in_with_is_located: task("{{ 3 / d }}"), 8, &[], "expression/arguments/invalid-value", "divides by zero";
     invalid_arity_in_with_is_located: task("{{ upper(1, 2, 3) }}"), 8, &[], "expression/arguments/too-many", "upper";
     // A supplied value still leaves the task responsible for evaluating with.
-    overridden_with_is_still_evaluated: task("{{ 3 / 0 }}"), 8, &["v=ok"], "expression/arguments/invalid-value", "Division by zero";
-    a_group_legs_with_failure_is_located: GROUP.to_string(), 12, &[], "expression/arguments/invalid-value", "Division by zero";
+    overridden_with_is_still_evaluated: task("{{ 3 / 0 }}"), 8, &["v=ok"], "expression/arguments/invalid-value", "divides by zero";
+    a_group_legs_with_failure_is_located: GROUP.to_string(), 12, &[], "expression/arguments/invalid-value", "divides by zero";
 }
 
 const WRITTEN: &str = "kind: sequence\nagent: goose\nd: 0\nsequence:\n  - name: set\n    side_effect:\n      set: {d: 1}\n  - name: a\n    prompt: ./c.md\n    with:\n      v: \"{{ 3 / d }}\"\n";

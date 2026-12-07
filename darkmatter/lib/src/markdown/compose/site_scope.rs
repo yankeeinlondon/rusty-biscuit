@@ -187,7 +187,9 @@ pub(crate) type AuthoredOpener<'a> =
 
 /// The loaded file of `markdown` and the opener of the directive occupying
 /// `span` of the current body in it, past the directive's indentation. No
-/// stage writes an opener, so only a lost map leaves it unlocated.
+/// stage writes an opener, so only a lost map leaves it unlocated. The
+/// opener retains the loaded text, so a finding placed at it can show the
+/// lines around the directive.
 pub(crate) fn authored_opener(
     markdown: &Markdown,
     origin: Option<&BodyOrigin>,
@@ -197,7 +199,7 @@ pub(crate) fn authored_opener(
     let directive = markdown.content().get(span.clone())?;
     let start = span.end - directive.trim_start_matches([' ', '\t']).len();
     let opener = origin?.project(&(start..start + 1))?;
-    let located = AuthoredSpan::locate(&context.content, opener)?;
+    let located = AuthoredSpan::locate(&context.content, opener)?.retaining(&context.content);
     Some((context, located))
 }
 

@@ -63,7 +63,9 @@ macro_rules! expression_case {
             assert_eq!(row["data"]["user_event"]["detail"]["expression"], "name +");
             assert_eq!(row["data"]["user_event"]["detail"]["property"], "/check");
             assert_eq!(row["data"]["user_event"]["detail"]["reason"], "parse");
-            assert!(row["data"]["user_event"]["detail"]["parser_message"].is_string());
+            let detail = &row["data"]["user_event"]["detail"];
+            assert_eq!(detail["syntax"], "unexpected_end", "{row:#?}");
+            assert!(detail.get("parser_message").is_none(), "the parser's sentence is not a fact: {row:#?}");
             crate::common::assert_claimed("dmls.expression_events", row);
         }
     };
@@ -107,6 +109,24 @@ fn an_undeclared_read_is_an_undefined_value_with_its_name_and_site() {
     assert_eq!(row["data"]["user_event"]["detail"]["site"], "interpolation");
     assert!(row["data"]["user_event"]["detail"].get("consequence").is_none(), "the editor never observes the read: {row:#?}");
     crate::common::assert_claimed("dmls.undefined_value", row);
+}
+
+/// A refusal the YAML parser did not word is a rule token and its operand:
+/// the server's own sentence is never sent as the parser's quotation.
+#[test]
+fn a_refusal_the_yaml_parser_did_not_word_sends_a_rule() {
+    let (_, found) = published("data.yaml", "n: 9007199254740993\n", |_| {});
+    let row = event(&found, "frontmatter/malformed", "frontmatter/malformed");
+    crate::common::assert_claimed("dmls.schema_documents", row);
+    let number = &row["data"]["user_event"];
+    assert_eq!((number["detail"]["rule"].as_str(), number["detail"]["number"].as_str()), (Some("number_inexact"), Some("9007199254740993")), "{row:#?}");
+    assert!(number["detail"].get("parser_message").is_none(), "{row:#?}");
+    assert!(number["message"].as_str().unwrap().contains("cannot be held exactly"), "{row:#?}");
+
+    let (_, found) = published("more.yaml", "n: .inf\n", |_| {});
+    let infinite = &event(&found, "frontmatter/malformed", "frontmatter/malformed")["data"]["user_event"];
+    assert_eq!(infinite["detail"]["rule"], "number_not_finite", "{infinite:#?}");
+    assert_ne!(infinite["message"], number["message"]);
 }
 
 #[test]
@@ -389,7 +409,10 @@ fn shell_verdicts_send_tokens_and_the_command() {
     let suffix = event(&found, "dm.shell.invalid_suffix", "shell/malformed");
     let detail = &suffix["data"]["user_event"]["detail"];
     assert_eq!(detail["reason"], "invalid_suffix", "{suffix:#?}");
-    assert!(detail["parser_message"].as_str().is_some_and(|text| !text.is_empty()), "{suffix:#?}");
+    assert_eq!((detail["suffix_failure"].as_str(), detail["suffix"].as_str()), (Some("unknown"), Some("::bogus")), "{suffix:#?}");
+    assert!(detail.get("parser_message").is_none(), "the suffix parser's sentence is not a fact: {suffix:#?}");
+    let message = suffix["data"]["user_event"]["message"].as_str().unwrap();
+    assert!(message.contains("`::bogus` is not a suffix Darkmatter knows") && message.contains("`::exit-code`"), "{message}");
     assert_eq!(suffix["data"]["user_event"]["title"], "Invalid Shell Suffix");
     crate::common::assert_claimed("dmls.shell_directives", suffix);
 

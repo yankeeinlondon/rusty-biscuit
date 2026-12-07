@@ -163,13 +163,19 @@ docs/types.md
   ┃ No file exists at the hyperlink destination `./one.md`. Create the file, or correct the link.
   ┃
   ┃ docs/types.md:3:1
+  ┃   # Types
+  ┃
   ┃ ▶ [one](./one.md)
   ┃   ^
+  ┃
+  ┃   ## Setup
 
   ■ Error: Missing File for Image: ./two.png (image/missing-file)
   ┃ No file exists at the image source `./two.png`. Add the image file, or correct the source.
   ┃
   ┃ docs/types.md:7:1
+  ┃   ## Setup
+  ┃
   ┃ ▶ ![two](./two.png) [frag](#nope)
   ┃   ^
 
@@ -179,6 +185,8 @@ docs/types.md
   ┃ Correct the anchor to a heading the target has, or add that heading.
   ┃
   ┃ docs/types.md:7:19
+  ┃   ## Setup
+  ┃
   ┃ ▶ ![two](./two.png) [frag](#nope)
   ┃                     ^
 

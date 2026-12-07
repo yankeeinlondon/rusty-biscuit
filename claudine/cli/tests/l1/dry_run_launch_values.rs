@@ -1144,19 +1144,19 @@ mod configuration_guards {
         let codes: Vec<&str> = errors.iter().filter_map(|row| row["code"].as_str()).collect();
         assert_eq!((dry, codes.as_slice()), (Some(2), &[GUARD][..]), "{errors:#?}");
         assert_eq!(errors[0]["detail"]["reason"], "config_validation", "{errors:#?}");
-        assert!(errors[0]["detail"]["description"].as_str().unwrap().contains(says), "{errors:#?}");
+        assert_eq!(errors[0]["detail"]["rule"], says, "{errors:#?}");
         assert_eq!((live, launched), (Some(1), 0), "{stderr}");
         assert!(stderr.contains(GUARD), "{stderr}");
     }
 
     #[test]
     fn a_repository_rule_with_no_pattern() {
-        refused("repo-empty", Some("exit_expressions:\n  - patterns: []\n"), None, "empty `patterns` list");
+        refused("repo-empty", Some("exit_expressions:\n  - patterns: []\n"), None, "exit_patterns_empty");
     }
 
     #[test]
     fn a_repository_rule_scoped_to_an_unknown_agent() {
-        refused("repo-scope", Some("exit_expressions:\n  - pattern: done\n    scope: nosuch\n"), None, "unknown agent `nosuch`");
+        refused("repo-scope", Some("exit_expressions:\n  - pattern: done\n    scope: nosuch\n"), None, "exit_scope_unknown_agent");
     }
 
     #[test]
@@ -1165,7 +1165,7 @@ mod configuration_guards {
             "user-replaced",
             Some("exit_expressions:\n  - pattern: done\n"),
             Some("exit_expressions:\n  - patterns: []\n"),
-            "empty `patterns` list",
+            "exit_patterns_empty",
         );
     }
 

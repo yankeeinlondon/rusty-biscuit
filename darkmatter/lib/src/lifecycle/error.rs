@@ -11,6 +11,8 @@ use thiserror::Error;
 
 use crate::markdown::compose::expression::ParseError;
 
+pub use super::shape_rule::{RemovedRule, ShapeFault, ShapeRule};
+
 /// Lower-layer cause of an `action_value_to_expr` failure.
 ///
 /// Carried as the optional typed `#[source]` of
@@ -83,6 +85,8 @@ pub enum LifecycleError {
         unknown_field: Option<String>,
         /// The valid field names, when the error is an unknown field.
         expected_fields: Vec<String>,
+        /// The grammar rule broken, when the failure is not an unknown field.
+        fault: ShapeFault,
     },
 
     /// One lifecycle dictionary holds both `say` and its alias `speak`.
@@ -173,6 +177,11 @@ pub enum LifecycleError {
         removed: String,
         /// What to write instead.
         replacement: String,
+        /// Which removed spelling this is; an event sends its token in
+        /// place of `replacement`.
+        rule: RemovedRule,
+        /// The verb the removed spelling named or sat under, when it has one.
+        action: Option<String>,
     },
 
     /// A lifecycle stack, item, or body has an invalid shape (wrong type, an
@@ -189,6 +198,8 @@ pub enum LifecycleError {
         property: String,
         /// Human-readable description of the shape problem.
         message: String,
+        /// The grammar rule broken.
+        fault: ShapeFault,
     },
 
     /// A lifecycle `when:` condition failed to parse.
@@ -245,6 +256,8 @@ pub enum LifecycleError {
         action: String,
         /// Human-readable description of the long-form problem.
         message: String,
+        /// The grammar rule broken.
+        fault: ShapeFault,
         /// Typed cause when the failure came from converting an action value
         /// into an expression (`action_value_to_expr`). `None` for the
         /// shape failures — missing parameter, unknown key, wrong value type —
@@ -454,6 +467,8 @@ pub enum LifecycleError {
         verb: String,
         /// Human-readable arity description.
         message: String,
+        /// The arity rule broken, with the counts it admits.
+        fault: ShapeFault,
     },
 
     /// The short-form lifecycle action grammar `verb(args)` has been removed.
@@ -567,6 +582,8 @@ pub enum LifecycleError {
         action: String,
         /// Human-readable description of the argument problem.
         message: String,
+        /// The grammar rule broken.
+        fault: ShapeFault,
     },
 }
 
@@ -642,6 +659,16 @@ pub enum LifecycleExprError {
     #[error("{0}")]
     Prose(String),
 
+    /// A lifecycle value that breaks a rule of the lifecycle grammar when
+    /// it is evaluated. `message` is for `Display`; an event sends `rule`.
+    #[error("{message}")]
+    Rule {
+        #[allow(missing_docs)]
+        message: String,
+        #[allow(missing_docs)]
+        rule: LifecycleValueRule,
+    },
+
     /// The request's file-resolution context failed validation. Boxed like
     /// its siblings: unboxed, its `PathBuf` made this enum too large for
     /// `clippy::result_large_err` on Windows.
@@ -655,7 +682,99 @@ impl From<crate::markdown::compose::ContextBuildError> for LifecycleExprError {
     }
 }
 
+/// The rule an evaluated lifecycle value breaks, with the text that breaks
+/// it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LifecycleValueRule {
+    /// A `$( … )` shell value outside a `set` action; `value` is as authored.
+    ShellValueOutsideSet { value: String },
+    /// A control argument that is not a number; `value` is what it became.
+    NotANumber { value: String },
+    /// A control argument that is negative or fractional.
+    NotAWholeNumber { value: String },
+    /// Template syntax `found` in the `with` key `key`, which becomes the
+    /// target's lifecycle configuration.
+    TemplateInConfiguration { key: String, found: String },
+}
+
+impl LifecycleValueRule {
+    /// Writes `value_rule` and the rule's operands into an event's `detail`.
+    pub(crate) fn write_facts(&self, detail: &mut serde_json::Map<String, serde_json::Value>) {
+        let (token, facts): (&str, Vec<(&str, &String)>) = match self {
+            Self::ShellValueOutsideSet { value } => ("shell_value_outside_set", vec![("value", value)]),
+            Self::NotANumber { value } => ("not_a_number", vec![("value", value)]),
+            Self::NotAWholeNumber { value } => ("not_a_whole_number", vec![("value", value)]),
+            Self::TemplateInConfiguration { key, found } => ("template_in_configuration", vec![("name", key), ("found", found)]),
+        };
+        detail.insert("value_rule".to_string(), token.into());
+        for (field, value) in facts {
+            detail.insert(field.to_string(), value.clone().into());
+        }
+    }
+}
+
+/// Why a lifecycle action failed when no classified error says so. A
+/// `lifecycle/failed` event sends it as `action_failure` with its operands,
+/// in place of the failure's native message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub enum ActionFault {
+    /// The action reached side-effect dispatch without being one: the
+    /// grammar and the dispatcher disagree.
+    NotSideEffect,
+    /// Pre-flight approved neither the command's bytes nor its shape.
+    CommandNotApproved { command: String },
+    CommandUnresolved,
+    Interrupted,
+    CancelledBeforeEdit,
+    CancelledDuringEdit,
+    NoLocalTarget { reference: String },
+    RecursiveUnmatched { reference: String },
+    BlankPath,
+    PathType { actual_type: String },
+    MissingArgument,
+    UnknownEffect { name: String },
+    /// The host runs no recovery directive.
+    NoRecovery,
+    /// `os_error` quotes the operating system.
+    OutputWrite { os_error: String },
+    OutputOpen,
+}
+
+impl ActionFault {
+    /// Writes `action_failure` and the fault's operands into an event's
+    /// `detail`.
+    pub(crate) fn write_facts(&self, detail: &mut serde_json::Map<String, serde_json::Value>) {
+        let (token, operand): (&str, Option<(&str, &String)>) = match self {
+            Self::NotSideEffect => ("not_side_effect", None),
+            Self::CommandNotApproved { command } => ("command_not_approved", Some(("command", command))),
+            Self::CommandUnresolved => ("command_unresolved", None),
+            Self::Interrupted => ("interrupted", None),
+            Self::CancelledBeforeEdit => ("cancelled_before_edit", None),
+            Self::CancelledDuringEdit => ("cancelled_during_edit", None),
+            Self::NoLocalTarget { reference } => ("no_local_target", Some(("reference", reference))),
+            Self::RecursiveUnmatched { reference } => ("recursive_unmatched", Some(("reference", reference))),
+            Self::BlankPath => ("blank_path", None),
+            Self::PathType { actual_type } => ("path_type", Some(("actual_type", actual_type))),
+            Self::MissingArgument => ("missing_argument", None),
+            Self::UnknownEffect { name } => ("unknown_effect", Some(("name", name))),
+            Self::NoRecovery => ("no_recovery", None),
+            Self::OutputWrite { os_error } => ("output_write", Some(("os_error", os_error))),
+            Self::OutputOpen => ("output_open", None),
+        };
+        detail.insert("action_failure".to_string(), token.into());
+        if let Some((field, value)) = operand {
+            detail.insert(field.to_string(), value.clone().into());
+        }
+    }
+}
+
 impl LifecycleExprError {
+    /// A [`Self::Rule`] with its native `message`.
+    pub fn rule(message: impl Into<String>, rule: LifecycleValueRule) -> Self {
+        LifecycleExprError::Rule { message: message.into(), rule }
+    }
+
     /// Build a [`Self::Prose`] arm from anything string-shaped.
     pub fn prose(message: impl Into<String>) -> Self {
         LifecycleExprError::Prose(message.into())
