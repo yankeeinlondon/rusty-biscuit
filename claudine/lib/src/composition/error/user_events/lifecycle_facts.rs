@@ -3,10 +3,10 @@
 //!
 //! A grammar or loop refusal sends the `rule` it breaks with that rule's
 //! operands; the variant's native `message` is never sent. The free text is
-//! `authored_message`, the text of an authored `error` directive,
-//! `replacement`, the name that replaces a retired one, and `description`,
-//! which a failed action, `prep`, `initialize`, or requeue with no classified
-//! cause still fills with Claudine's own account until each cause is typed.
+//! `authored_message`, the text of an authored `error` directive, and
+//! `replacement`, the name that replaces a retired one. A failed action,
+//! `prep`, `initialize`, or requeue whose cause carried no occurrence names
+//! the step that failed and nothing else.
 
 use darkmatter::findings::{Diagnostic as Record, DiagnosticSource};
 use serde_json::json;
@@ -102,11 +102,14 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
         }
         // A wrapper whose cause carried an occurrence never reaches here, so
         // these name the step that failed and no cause.
-        E::LifecycleActionFailed { info, message, .. } => {
-            (json!({"reason": "action_failed", "action": info.variant, "description": message}), None)
+        E::LifecycleActionFailed { info, .. } => (json!({"reason": "action_failed", "action": info.variant}), None),
+        E::LifecyclePrepFailed { source_path, property, target, exit_code, .. } => {
+            let mut facts = json!({"reason": "prep_failed", "property": property, "action": "prep", "target": target});
+            if let Some(code) = exit_code {
+                facts["exit_code"] = (*code).into();
+            }
+            (facts, Some(source_path))
         }
-        E::LifecyclePrepFailed { source_path, property, target, message, .. } => (json!({"reason": "prep_failed",
-            "property": property, "action": "prep", "target": target, "description": message}), Some(source_path)),
         // The editor failure is the immediate cause the occurrence keeps.
         E::LifecycleEditFailed { source_path, property, target, error } => {
             let mut facts = json!({"reason": "edit_failed", "property": property,
@@ -117,17 +120,13 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
         E::LifecycleProxyTargetBootstrapFailed { target_path, source_path, property, stage, .. } => (json!({
             "reason": "proxy_bootstrap_failed", "property": property, "action": "proxy",
             "target": biscuit_file::to_forward_slash_string(target_path), "stage": stage.token()}), Some(source_path)),
-        E::LifecycleInitializeFailed { source_path, reason, .. } => {
-            (json!({"reason": "initialize_failed", "description": reason}), Some(source_path))
-        }
+        E::LifecycleInitializeFailed { source_path, .. } => (json!({"reason": "initialize_failed"}), Some(source_path)),
         E::LifecycleLoopGateFailed { source_path, iteration, reason } => {
             let mut facts = json!({"reason": "loop_gate_failed", "action": "error", "iteration": iteration});
             if let Some(authored) = reason { facts["authored_message"] = authored.clone().into(); }
             (facts, Some(source_path))
         }
-        E::LifecycleRequeueEnqueueFailed { source_path, message, .. } => {
-            (json!({"reason": "requeue_failed", "action": "defer", "description": message}), Some(source_path))
-        }
+        E::LifecycleRequeueEnqueueFailed { source_path, .. } => (json!({"reason": "requeue_failed", "action": "defer"}), Some(source_path)),
         E::LoopLimitExceeded { cap, prompt_path, iteration } => {
             (json!({"reason": "loop_limit_exceeded", "limit": cap, "iteration": iteration}), Some(prompt_path))
         }

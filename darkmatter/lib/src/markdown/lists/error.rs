@@ -253,7 +253,7 @@ struct Fields {
     id: Option<String>,
     key: Option<String>,
     suggestion: Option<String>,
-    validator_message: Option<String>,
+    validator_refusal: Option<crate::user_events::document_schema::ValidatorRefusal>,
     reason: Option<ListReason>,
     document: Option<PathBuf>,
     trail: Vec<PathBuf>,
@@ -277,7 +277,7 @@ impl ListError {
             id: None,
             key: None,
             suggestion: None,
-            validator_message: None,
+            validator_refusal: None,
             reason: None,
             document: None,
             trail: Vec::new(),
@@ -338,8 +338,15 @@ impl ListError {
     /// The JSON Schema validator's own words for a requirement or `$state`
     /// refusal, quoted by the event.
     #[must_use]
-    pub fn with_validator_message(mut self, message: impl Into<String>) -> Self {
-        self.inner.validator_message = Some(message.into());
+    pub fn with_validator_message(self, message: impl Into<String>) -> Self {
+        self.with_validator_refusal(crate::user_events::document_schema::ValidatorRefusal::Words(message.into()))
+    }
+
+    /// What the validator said about a requirement or `$state` refusal, as
+    /// the event sends it.
+    #[must_use]
+    pub fn with_validator_refusal(mut self, refusal: crate::user_events::document_schema::ValidatorRefusal) -> Self {
+        self.inner.validator_refusal = Some(refusal);
         self
     }
 
@@ -438,8 +445,8 @@ impl ListError {
     }
 
     #[must_use]
-    pub fn validator_message(&self) -> Option<&str> {
-        self.inner.validator_message.as_deref()
+    pub fn validator_refusal(&self) -> Option<&crate::user_events::document_schema::ValidatorRefusal> {
+        self.inner.validator_refusal.as_ref()
     }
 
     #[must_use]

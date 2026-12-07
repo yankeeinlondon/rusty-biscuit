@@ -362,6 +362,14 @@ impl CommandLocation {
         self.0.as_ref().map_or(0, ShellCommandOrigin::line_number)
     }
 
+    /// The command's opener in its file, when discovery proved it.
+    fn authored(&self) -> Option<Box<darkmatter::markdown::AuthoredSpan>> {
+        match &self.0 {
+            Some(ShellCommandOrigin::Authored { at, .. }) => Some(at.clone()),
+            _ => None,
+        }
+    }
+
     /// The frontmatter property holding the command.
     fn property(&self) -> Option<String> {
         match &self.0 {
@@ -581,6 +589,7 @@ fn approve_discovered_commands_with(
                     source_file: source_file.clone(),
                     line: location.line(),
                     property: location.property(),
+                    authored: location.authored(),
                 });
             }
             Err(crate::harness::error::HarnessError::ShellApprovalUnavailable { command }) => {
@@ -590,6 +599,7 @@ fn approve_discovered_commands_with(
                     line: location.line(),
                     property: location.property(),
                     failure: ShellApprovalFailure::NoHandler,
+                    authored: location.authored(),
                 });
             }
             Err(crate::harness::error::HarnessError::ShellCommandBlacklisted {
@@ -602,6 +612,7 @@ fn approve_discovered_commands_with(
                     line: location.line(),
                     property: location.property(),
                     failure: ShellApprovalFailure::Blacklisted(reason),
+                    authored: location.authored(),
                 });
             }
             Err(e) => {
@@ -670,6 +681,7 @@ fn blacklist_failure(
         line: location.line(),
         property: location.property(),
         failure: ShellApprovalFailure::Blacklisted(reason),
+        authored: location.authored(),
     }
 }
 
@@ -770,8 +782,12 @@ fn audit_failure(
     location: &CommandLocation,
     approval_options: &ShellApprovalOptions,
 ) -> CompositionError {
-    shell_approval_refusal(&error, &command, source_file, location.line(), location.property(), approval_options)
-        .unwrap_or(CompositionError::PreFlightShellAuditFailed { source: error })
+    let mut refusal = shell_approval_refusal(&error, &command, source_file, location.line(), location.property(), approval_options)
+        .unwrap_or(CompositionError::PreFlightShellAuditFailed { source: error });
+    if let CompositionError::ShellApprovalUnavailable { authored, .. } | CompositionError::ShellCommandDenied { authored, .. } = &mut refusal {
+        *authored = location.authored();
+    }
+    refusal
 }
 
 /// The approval family's typed refusal of `command` for `error`: a decline is
@@ -794,7 +810,7 @@ pub fn shell_approval_refusal(
     let (command, source_file) = (command.to_string(), source_file.to_path_buf());
     Some(match error {
         HarnessError::ShellCommandDenied { .. } => {
-            CompositionError::ShellCommandDenied { command, source_file, line, property }
+            CompositionError::ShellCommandDenied { command, source_file, line, property, authored: None }
         }
         HarnessError::ShellApprovalUnavailable { .. } => CompositionError::ShellApprovalUnavailable {
             command,
@@ -802,6 +818,7 @@ pub fn shell_approval_refusal(
             line,
             property,
             failure: ShellApprovalFailure::NoHandler,
+            authored: None,
         },
         HarnessError::ShellCommandBlacklisted { reason, .. } => CompositionError::ShellApprovalUnavailable {
             command,
@@ -809,6 +826,7 @@ pub fn shell_approval_refusal(
             line,
             property,
             failure: ShellApprovalFailure::Blacklisted(reason.clone()),
+            authored: None,
         },
         _ => return None,
     })

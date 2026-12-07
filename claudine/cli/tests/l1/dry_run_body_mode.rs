@@ -99,7 +99,7 @@ fn assert_both_body(fixture: &CliProcessFixture, flags: &[&str], expected: &str)
 fn assert_live_refusal(fixture: &CliProcessFixture, message: &str) {
     let live = sequence(fixture, &[]);
     assert_eq!(live.status.code(), Some(1), "{live:?}");
-    assert!(String::from_utf8_lossy(&live.stderr).contains(message), "{live:?}");
+    assert!(crate::common::report_words(&String::from_utf8_lossy(&live.stderr)).contains(message), "{live:?}");
     assert_no_launch(fixture, 1);
 }
 
@@ -611,9 +611,10 @@ fn retired_serial_group_guidance_identifies_nested_sequence() {
     assert_eq!(removed["code"], "lifecycle/removed", "{removed:#}");
     assert_eq!(removed["location"]["line"], 6, "{removed:#}");
     assert_trail(removed, &["second"]);
-    let replacement = removed["detail"]["replacement"].as_str().unwrap();
-    assert!(replacement.contains("use a nested sequence for ordered work"), "{removed:#}");
-    assert_primary_code(&fixture, "lifecycle/removed", "`execution` has been removed from the lifecycle grammar");
+    let detail = &removed["detail"];
+    assert_eq!((detail["rule"].as_str(), detail["owner"].as_str(), detail["value"].as_str()), (Some("sequence_key"), Some("group"), Some("serial")), "{removed:#}");
+    assert!(removed["message"].as_str().unwrap().contains("For work that must run in order, use a nested `sequence:`."), "{removed:#}");
+    assert_primary_code(&fixture, "lifecycle/removed", "`execution` is no longer a key of a group, and a sequence that uses it does not run.");
 }
 
 #[test]
@@ -742,7 +743,7 @@ fn later_discovery_refusal_beats_a_deferred_collision() {
 }
 
 const BROKEN_GROUP: &str = "  - {name: broken, group: {tasks: []}}\n";
-const BROKEN_GROUP_CAUSE: &str = "is invalid: `tasks` must declare at least one task";
+const BROKEN_GROUP_CAUSE: &str = "The group declares no tasks. Give its `tasks:` at least one task.";
 
 fn graph_refusal(name: &str, rows: &str, code: &str, primary: &str, trails: &[&[&str]]) {
     let fixture = competing_writers(name, rows, true, &[]);
@@ -946,7 +947,7 @@ registration_admission_cases! {
         => "sequence/conflict", "", &[], "child.md", true;
     reserved_group_variable_does_not_register:
         format!("{PARALLEL}{}{SECOND_PARALLEL}", REGISTER_GROUP.replace("max_parallel: 0", "variables: {legs: x}")), []
-        => "sequence/invalid-type", "variables.legs", &["registering"], "variables.legs", false;
+        => "sequence/invalid-type", "`variables` names `legs`, which the executor reserves", &["registering"], "`variables` names `legs`, which the executor reserves", false;
     graph_refusal_before_groups_stays_primary:
         format!("{REGISTER_GROUP}{PARALLEL}{SECOND_PARALLEL}"), []
         => "sequence/invalid-type", "max_parallel", &["registering"], "max_parallel", false;
@@ -1009,14 +1010,18 @@ registration_admission_cases! {
         => "sequence/conflict", "", &[], "child.md", true;
 }
 
+const LEG_NAME_REFUSAL: &str = "Task 1 of the group has no usable `name`: a name is text that is not empty.";
+
 macro_rules! rejected_leg_names {
     ($($name:ident: $field:expr;)*) => {$(
         #[test]
         fn $name() {
             let group = format!("  - name: registering\n    group:\n      tasks:\n        - {{{}prompt: ./child.md}}\n", $field);
             let fixture = competing_writers(stringify!($name), &format!("{PARALLEL}{group}{SECOND_PARALLEL}"), true, &[]);
-            assert_primary_code(&fixture, "sequence/invalid-type", "non-empty string");
-            assert_registration_report(&fixture, "non-empty string", false);
+            assert_primary_code(&fixture, "sequence/invalid-type", LEG_NAME_REFUSAL);
+            let report = assert_registration_report(&fixture, LEG_NAME_REFUSAL, false);
+            let refused = errors(&report).into_iter().find(|row| row["detail"]["rule"] == "group_leg_name_missing").unwrap_or_else(|| panic!("{report:#}"));
+            assert_eq!(refused["detail"]["item"], 1, "{refused:#}");
         }
     )*};
 }
@@ -1032,10 +1037,10 @@ rejected_leg_names! {
 registration_admission_cases! {
     rejected_duplicate_leg_cannot_register:
         format!("{PARALLEL}  - name: registering\n    group:\n      tasks:\n        - {{name: same, prompt: ./second.md}}\n        - {{name: same, prompt: ./child.md}}\n{SECOND_PARALLEL}"), []
-        => "sequence/invalid-type", "duplicate leg name", &["registering", "same"], "duplicate leg name", false;
+        => "sequence/invalid-type", "Task 2 of the group repeats the name `same`.", &["registering", "same"], "Task 2 of the group repeats the name `same`.", false;
     admitted_first_leg_can_register_beside_a_duplicate:
         format!("{PARALLEL}  - name: registering\n    group:\n      tasks:\n        - {{name: same, prompt: ./child.md}}\n        - {{name: same, prompt: ./second.md}}\n{SECOND_PARALLEL}"), []
-        => "sequence/conflict", "duplicate leg name", &["registering", "same"], "child.md", true;
+        => "sequence/conflict", "Task 2 of the group repeats the name `same`.", &["registering", "same"], "child.md", true;
     distinct_leg_names_register_both_prompts:
         format!("{PARALLEL}  - name: registering\n    group:\n      tasks:\n        - {{name: first, prompt: ./second.md}}\n        - {{name: same, prompt: ./child.md}}\n{SECOND_PARALLEL}"), []
         => "sequence/conflict", "", &[], "child.md", true;
@@ -1082,7 +1087,7 @@ fn inline_sequence_state_rejects_only_the_invalid_rows_registration() {
 fn inline_lifecycle_shape_is_refused_before_the_graph() {
     let registering = REGISTER_GROUP.replace("max_parallel: 0", "start: 5");
     let fixture = competing_writers("early-lifecycle-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "dictionary of verbs, got number");
+    assert_live_refusal(&fixture, "A lifecycle event takes a list of actions or a dictionary of verbs, and a number is written.");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "start", false);
 }
@@ -1091,7 +1096,7 @@ fn inline_lifecycle_shape_is_refused_before_the_graph() {
 fn an_invalid_loop_cap_is_refused_before_collision_selection() {
     let registering = REGISTER_GROUP.replace("max_parallel: 0", "loop: {while: 'true', max: 0}");
     let fixture = competing_writers("early-loop-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "greater than zero");
+    assert_live_refusal(&fixture, "`max` is 0, and a loop runs at least one pass. Set it to 1 or more.");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "max", false);
 }
@@ -1102,7 +1107,7 @@ fn removed_external_group_grammar_does_not_register() {
     let rows = format!("{PARALLEL}  - {{name: registering, group: ./register.yaml}}\n{SECOND_PARALLEL}");
     let file = "kind: group\nname: writer\nexecution: parallel\ntasks: [{name: writer, prompt: ./child.md}]\n";
     let fixture = competing_writers("removed-group-grammar-collision", &rows, true, &[("register.yaml", file.into())]);
-    assert_primary_code(&fixture, "lifecycle/removed", "`execution` has been removed from the lifecycle grammar");
+    assert_primary_code(&fixture, "lifecycle/removed", "`execution` is no longer a key of a group, and a sequence that uses it does not run.");
     let report = assert_registration_report(&fixture, "execution", false);
     let removed = errors(&report).into_iter().find(|row| row["code"] == "parameters/removed").unwrap();
     assert_trail(removed, &["registering"]);
@@ -1139,7 +1144,7 @@ registration_admission_cases! {
 fn inline_sequences_with_invalid_lifecycle_shapes_cannot_register() {
     let registering = "  - {name: registering, start: 5, sequence: [{name: writer, prompt: ./child.md}]}\n";
     let fixture = competing_writers("early-sequence-lifecycle-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "dictionary of verbs, got number");
+    assert_live_refusal(&fixture, "A lifecycle event takes a list of actions or a dictionary of verbs, and a number is written.");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "start", false);
 }

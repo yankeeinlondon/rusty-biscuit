@@ -26,6 +26,26 @@ fn embedded_examples_and_active_classifications_are_verified() {
     assert!(std::ptr::eq(catalog, embedded_catalog().unwrap()));
 }
 
+/// The detail-only reading an editor takes agrees with the prepared catalog
+/// for every active code: the same declaration and the same typed fields.
+#[test]
+fn the_detail_only_reading_equals_each_prepared_templates_detail() {
+    use darkmatter::user_events::catalog::embedded_detail;
+
+    let catalog = embedded_catalog().unwrap();
+    for code in ACTIVE_CLASSIFICATIONS {
+        let classification = code.parse().unwrap();
+        let template = catalog.select(classification).unwrap();
+        let detail = embedded_detail(classification).unwrap_or_else(|| panic!("{code} has a detail declaration"));
+        assert_eq!(detail.declaration(), template.detail_declaration(), "{code}");
+        assert_eq!(
+            detail.schema().to_json_schema().unwrap(),
+            template.detail_schema().to_json_schema().unwrap(),
+            "{code}"
+        );
+    }
+}
+
 /// A line survives only in the location link: with every declared source
 /// position set to line 7, no shipped message prints it.
 #[test]

@@ -8,12 +8,12 @@ $schema:
         $constraints: {closed: true}
         reason: enum(parse_directive, shell_block_parse, template_grammar, template_target, dynamic_command_shape, unevaluated_dependency_shape, invalid_suffix; required) -> which check refused the command, as a token a lifecycle handler can match
         command: string -> the command as authored, never with filled values
-        syntax: enum(unparsed, empty_command, unterminated_quote, unterminated_escape, trailing_backslash, unterminated_continuation, pipe, semicolon, input_redirect, append_redirect, redirect_descriptor, arbitrary_redirect, command_substitution, missing_command_after_operator, missing_command_before_operator, no_command_after_options, option_arity, timeout_not_integer, timeout_zero, timeout_not_last, exit_code_not_integer, interpolation_changed_shape, interpolated_text_unparsed, executable_from_interpolation, template_without_placeholder, ternary_condition_empty, ternary_missing_colon, ternary_branch_shape, ternary_nested, ternary_condition_unparsed, ternary_branch_unparsed, no_command, survived_expansion, missing_closing_paren, not_whole_value, block_flag_syntax, block_identifier_expected, block_colon_for_equals, block_missing_equals, block_option_value, block_unknown_option, block_pair_expected, block_pairs, no_cache_not_boolean, invalid_suffix) -> for `parse_directive` and `shell_block_parse`, the rule of the shell grammar the text breaks
+        syntax: enum(unparsed, empty_command, unterminated_quote, unterminated_escape, trailing_backslash, unterminated_continuation, pipe, semicolon, input_redirect, append_redirect, redirect_descriptor, arbitrary_redirect, command_substitution, missing_command_after_operator, missing_command_before_operator, single_command_only, no_command_after_options, option_arity, timeout_not_integer, timeout_zero, timeout_not_last, exit_code_not_integer, interpolation_changed_shape, interpolated_text_unparsed, executable_from_interpolation, template_without_placeholder, ternary_condition_empty, ternary_missing_colon, ternary_branch_shape, ternary_nested, ternary_condition_unparsed, ternary_branch_unparsed, no_command, survived_expansion, missing_closing_paren, not_whole_value, block_flag_syntax, block_identifier_expected, block_colon_for_equals, block_missing_equals, block_option_value, block_unknown_option, block_pair_expected, block_pairs, no_cache_not_boolean, invalid_suffix) -> for `parse_directive` and `shell_block_parse`, the rule of the shell grammar the text breaks
         quote: enum(single, double) -> the kind of quote left open
         accepted: string -> the one spelling the grammar accepts in this place
         target: string -> the redirection target as written
         stream: enum(stderr) -> the stream redirected, when it is not standard output
-        operator: string -> the chain operator as written
+        operator: string -> the chain operator or redirection as written
         option: string -> the option the rule is about, as written
         count: number -> how many arguments the option takes
         value: string -> the value the rule refuses, as written
@@ -99,6 +99,10 @@ Command substitution (`$( … )` inside the command) is not allowed. Run the inn
 {{ err.detail.syntax == "missing_command_after_operator" ? "Nothing follows the chain operator `" + err.detail.operator + "`" : "The command starts with a chain operator" }}. Write a command on both sides of the operator, or remove it.
 ::end-block
 
+::block when="err.detail.syntax == 'single_command_only'"
+`{{ err.detail.operator }}` is not allowed here: one command is read, without chain operators or redirections. Write one command with its arguments.
+::end-block
+
 ::block when="err.detail.syntax == 'option_arity'"
 `{{ err.detail.option }}` takes {{ err.detail.count }} argument{{ err.detail.count == 1 ? "" : "s" }}. Write {{ err.detail.count == 1 ? "it" : "them" }} after the option.
 ::end-block
@@ -128,7 +132,7 @@ Once its values are inserted, the text no longer parses as a command. Correct th
 ::end-block
 
 ::block when="err.detail.syntax == 'executable_from_interpolation'"
-The program to run comes from an inserted value{{ err.detail.branch ? ", in the " + err.detail.branch + " of the ternary" : "" }}. Write the program's name in the document.
+The executable to run comes from an inserted value{{ err.detail.branch ? ", in the " + err.detail.branch + " of the ternary" : "" }}. Write the executable's name in the document.
 ::end-block
 
 ::block when="err.detail.syntax == 'template_without_placeholder'"
@@ -215,7 +219,7 @@ The `::timeout` suffix needs a whole number of seconds{{ err.detail.suffix ? ", 
 ::end-block
 
 ::block when="!err.detail.suffix_failure || err.detail.suffix_failure == 'unknown' || err.detail.suffix_failure == 'empty' || err.detail.suffix_failure == 'trailing_text'"
-The suffixes are `::ok`, `::exit-code`, `::result`, `::no-cache`, and `::timeout:N`, each at most once.
+The suffixes are `::ok`, `::exit-code`, `::result`, `::no-cache`, and `::timeout:<seconds>`, each at most once.
 ::end-block
 ::end-block
 

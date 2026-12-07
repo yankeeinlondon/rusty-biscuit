@@ -1154,7 +1154,30 @@ mod runtime_proofs {
 
         let database = ClaudineError::Sqlite(rusqlite::Error::InvalidQuery);
         let message = proven("claudine.claudine_error.runtime", &from_claudine_error(&database), "system/file/not-readable", "database_failed", "SQLite");
-        assert!(message.contains("Claudine's database could not be read.") && message.contains("~/.claudine"), "{message}");
+        assert!(message.contains("Claudine's database could not be read (the query step failed).") && message.contains("~/.claudine"), "{message}");
+        let query = from_claudine_error(&database);
+        assert_eq!((&query.facts().detail()["operation"], &query.facts().detail()["database_error"]),
+            (&json!("query"), &json!(rusqlite::Error::InvalidQuery.to_string())));
+        let unopened = ClaudineError::Sqlite(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error { code: rusqlite::ErrorCode::CannotOpen, extended_code: 14 }, Some("unable to open database file".into())));
+        let unopened = from_claudine_error(&unopened);
+        assert_eq!(unopened.facts().detail()["operation"], "open");
+        assert!(unopened.facts().detail()["database_error"].as_str().unwrap().contains("unable to open database file"));
+        assert!(unopened.finished().message().contains("SQLite reported: `unable to open database file`"), "{}", unopened.finished().message());
+
+        let path = |argument: &str| {
+            let cause = simplified_schema::PropertyPath::parse(argument).unwrap_err();
+            from_claudine_error(&ClaudineError::ConfigValidationWithCause { message: "bad path".into(), source: ConfigCause::Path(cause) })
+        };
+        let (middle, trailing) = (path("a..b"), path("hooks."));
+        assert_eq!((&middle.facts().detail()["path"], &middle.facts().detail()["position"]), (&json!("a..b"), &json!(1)));
+        assert_eq!((&trailing.facts().detail()["path"], &trailing.facts().detail()["position"]), (&json!("hooks."), &json!(1)));
+        for occurrence in [&middle, &trailing] {
+            assert_eq!(occurrence.facts().classification.as_str(), "config/malformed-path");
+            assert_eq!(occurrence.facts().detail()["path_fault"], "empty_segment");
+            darkmatter::user_events::producer_contracts::check_occurrence("claudine.claudine_error", occurrence).unwrap();
+        }
+        assert!(middle.finished().message().contains("has an empty segment at position 1") && middle.finished().message().contains("`a..b`"), "{}", middle.finished().message());
 
         let detection = ClaudineError::LaunchContextDetection(std::sync::Arc::new(sniff::SniffError::NotARepository("/no/such/repo".into())));
         let occurrence = from_claudine_error(&detection);

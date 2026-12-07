@@ -58,12 +58,13 @@ fn io(kind: std::io::ErrorKind, text: &str) -> std::io::Error {
 fn a_refused_command_names_why_it_did_not_run_and_where_it_is_written() {
     let refused = |failure| CompositionError::ShellApprovalUnavailable {
         command: "git push".into(), source_file: PathBuf::from("/work/doc.md"), line: 0, property: Some("start[0].shell".into()), failure,
+        authored: None,
     };
     for (error, code, reason, phrase) in [
         (refused(ShellApprovalFailure::NoHandler), "shell/not-approved/non-interactive", "approval_required", "needs approval, and this run could not ask for it"),
         (refused(ShellApprovalFailure::Blacklisted("the blacklist's own sentence".into())), "shell/not-approved/rejected", "blacklisted",
             "is on the built-in list of dangerous commands"),
-        (CompositionError::ShellCommandDenied { command: "git push".into(), source_file: PathBuf::from("/work/doc.md"), line: 4, property: None },
+        (CompositionError::ShellCommandDenied { command: "git push".into(), source_file: PathBuf::from("/work/doc.md"), line: 4, property: None, authored: None },
             "shell/not-approved/rejected", "denied", "was denied when approval was asked for"),
     ] {
         let (occurrence, message) = proven(&error, code, reason);

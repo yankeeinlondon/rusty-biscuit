@@ -4,7 +4,7 @@
 use crate::render::{PageInputs, PagePresentation, apply_features, apply_presentation};
 use biscuit_terminal::output::OutputTarget;
 use biscuit_terminal::terminal::Terminal;
-use color_eyre::eyre::{Context, Result, eyre};
+use color_eyre::eyre::{Context, Result};
 use darkmatter::layout::DarkmatterPage;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -89,8 +89,10 @@ pub fn open_output_artifact(artifact: &OutputArtifact) -> Result<()> {
 /// See [`open_output_artifact`].
 pub fn open_artifact_with(artifact: &OutputArtifact, opener: &dyn ArtifactOpener) -> Result<()> {
     let temp_path = write_output_artifact_file(artifact)?;
+    // The opener's error stays in the chain, so a caller can quote it.
     opener.open(&temp_path).map_err(|error| {
-        eyre!("Failed to open {} output at {}: {error}", artifact.label, temp_path.display())
+        let message = format!("Failed to open {} output at {}", artifact.label, temp_path.display());
+        color_eyre::Report::new(error).wrap_err(message)
     })
 }
 

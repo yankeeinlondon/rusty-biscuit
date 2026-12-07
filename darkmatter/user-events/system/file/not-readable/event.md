@@ -34,6 +34,22 @@ detail-usage:
     validation_problems[].schema_default.path: report
     validation_problems[].schema_default.schema_location: report
     validation_problems[].schema_default.schema_file: report
+    validation_problems[].keyword.expected: report
+    validation_problems[].keyword.found: report
+    validation_problems[].keyword.name: report
+    validation_problems[].keyword.arm: report
+    validation_problems[].keyword.actual_type: report
+    validation_problems[].keyword.construct: report
+    validation_problems[].keyword.inner: report
+    validation_problems[].keyword.type_name: report
+    validation_problems[].keyword.option: report
+    validation_problems[].keyword.other: report
+    validation_problems[].keyword.count: report
+    validation_problems[].keyword.limit: report
+    validation_problems[].keyword.position: report
+    validation_problems[].keyword.rule: report
+    validation_problems[].keyword.allowed: report
+    validation_problems[].keyword.grammar: report
 $schema:
     detail:
         $constraints: {closed: true}
@@ -43,11 +59,14 @@ $schema:
         stream: enum(stdin, stderr) -> the standard stream an approval answer or a piped document was read from
         io_kind: string -> the operating system's error kind, as a snake_case token such as `permission_denied`
         os_error: string -> the operating system's own message, quoted
+        database_error: string -> SQLite's own message about the database, quoted
         git_error: string -> Git's own message about the repository it could not read, quoted
         reference: string -> the reference that names the file, as written
         construct: string -> the construct that wrote the reference
         failure: string -> the resolver's class of failure
         consequence: enum(dropped) -> what the run did with the optional property that named the file
+        stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
+        real_run: enum(refuses_permission, refuses_file) -> what a real run does about this refusal, reported by a dry run
         via: string -> where the reference came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
         property: string -> the property, configuration pointer, or manifest member that names the file
@@ -61,6 +80,7 @@ $schema:
             property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
             schema_path: string, location: { file: string(required), line: number, column: number, section: string },
             arm_index: number, description: string, validator_message: string, replacement: string,
+            keyword: { rule: enum(integer_magnitude, url_scheme, match_arm, datetime_format, time_format, declaration_unparsed, declaration_form, declaration_not_required, declaration_not_container, declaration_not_mapping, declaration_missing_property), allowed: string[], expected: string[], found: string, name: string, arm: number, actual_type: string, grammar: string, construct: string, inner: string, type_name: string, option: string, other: string, count: number, limit: number, position: string },
             offending_properties: string[], suggestions: string[], reference: string, failure: string,
             minimum_items: number, minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
             union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
@@ -124,6 +144,10 @@ The manifest belongs to the host registration `{{ err.detail.name }}`, which was
 The property is optional, so it was left unset and the run continued.
 ::end-block
 
+::block when="err.detail.stage"
+It was discarded {{ err.detail.stage == "pre_validation" ? "when the launch checked the document against its schema" : err.detail.stage == "composition" ? "while the document was composed" : "after the document's shell commands ran" }}.
+::end-block
+
 ::block when="err.detail.directive"
 The `::{{ err.detail.directive }}` directive reads it.
 ::end-block
@@ -134,6 +158,10 @@ The reference comes from {{ err.detail.via == "caller" ? "the caller" : err.deta
 
 ::block when="err.detail.os_error"
 The operating system reported: `{{ err.detail.os_error }}`
+::end-block
+
+::block when="err.detail.database_error"
+SQLite reported: `{{ err.detail.database_error }}`
 ::end-block
 
 ::block when="err.detail.git_error"
@@ -164,4 +192,8 @@ The same check found these problems:
 
 ::block when="err.detail.setter_argument"
 The setter was written as `{{ err.detail.setter_argument }}`.
+::end-block
+
+::block when="err.detail.real_run"
+This is a dry run: {{ err.detail.real_run == "refuses_permission" ? "a real run refuses every read and command that needs the permission" : "a real run refuses this configuration before it starts" }}.
 ::end-block

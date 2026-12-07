@@ -1020,8 +1020,8 @@ Plan for {{topic}}.
         "expected dropped property name `count` in warning; stderr:\n{plain}"
     );
     assert!(
-        plain.to_lowercase().contains("dropped"),
-        "expected `dropped` in the warning message; stderr:\n{plain}"
+        plain.contains("The run discarded this optional value and goes on without it."),
+        "expected the discard in the warning message; stderr:\n{plain}"
     );
 }
 
@@ -1071,7 +1071,8 @@ Plan for {{topic}}.
         plain.contains("count"),
         "expected dropped property name `count` in warning; stderr:\n{plain}"
     );
-    assert!(plain.to_lowercase().contains("dropped"), "the caller value was removed: {plain}");
+    assert!(plain.contains("The run discarded this optional value and goes on without it."), "the caller value was removed: {plain}");
+    assert!(plain.contains("The value comes from the caller."), "{plain}");
 }
 
 // ============================================================================

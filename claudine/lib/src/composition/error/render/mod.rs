@@ -1034,6 +1034,7 @@ impl Diagnostic for CompositionError {
                 source_file,
                 line,
                 property,
+                ..
             } => {
                 base["command"] = json!(command);
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_file));
@@ -1047,6 +1048,7 @@ impl Diagnostic for CompositionError {
                 line,
                 property,
                 failure,
+                ..
             } => {
                 base["command"] = json!(command);
                 base["source_path"] = json!(biscuit_file::to_forward_slash_string(source_file));

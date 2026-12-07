@@ -67,7 +67,8 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "grammar", "construct", "inner", "type_name", "option", "other", "expected", "found", "position",
             "catalog", "callable", "callable_other",
             "validator_message", "os_error", "remedy", "literal_glob", "grants_needed", "grants_needed[].kind", "grants_needed[].target",
-            "grants_needed[].scope", "triggers[].file", "triggers[].name", "certain"],
+            "grants_needed[].scope", "triggers[].file", "triggers[].name", "certain",
+            "refusals[].validator_message", "refusals[].keyword.rule", "refusals[].keyword.allowed", "refusals[].keyword.expected", "refusals[].keyword.found", "refusals[].keyword.name", "refusals[].keyword.arm", "refusals[].keyword.actual_type", "refusals[].keyword.grammar", "refusals[].keyword.construct", "refusals[].keyword.inner", "refusals[].keyword.type_name", "refusals[].keyword.option", "refusals[].keyword.other", "refusals[].keyword.count", "refusals[].keyword.limit", "refusals[].keyword.position", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position"],
     },
     ProducerContract {
         id: "darkmatter.list_error",
@@ -79,7 +80,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["reason", "property", "file", "key", "row", "id", "document", "trail", "limit", "position", "name",
             "reference", "expression", "schema_path", "chain", "suggestion", "value", "cause", "parser_message",
             "grammar", "construct", "inner", "type_name", "option", "other", "expected", "found", "count", "actual_type",
-            "validator_message", "os_error", "literal_glob", "triggers[].file", "triggers[].name", "data_location.file",
+            "validator_message", "refusals[].validator_message", "refusals[].keyword.rule", "refusals[].keyword.allowed", "refusals[].keyword.expected", "refusals[].keyword.found", "refusals[].keyword.name", "refusals[].keyword.arm", "refusals[].keyword.actual_type", "refusals[].keyword.grammar", "refusals[].keyword.construct", "refusals[].keyword.inner", "refusals[].keyword.type_name", "refusals[].keyword.option", "refusals[].keyword.other", "refusals[].keyword.count", "refusals[].keyword.limit", "refusals[].keyword.position", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position", "os_error", "literal_glob", "triggers[].file", "triggers[].name", "data_location.file",
             "data_location.pointer", "data_location.line", "data_location.column", "data_location.byte_offset", "certain"],
     },
     ProducerContract {
@@ -108,7 +109,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "validation_problems[].location.file", "validation_problems[].location.line",
             "validation_problems[].location.column", "validation_problems[].location.section",
             "validation_problems[].arm_index", "validation_problems[].description",
-            "validation_problems[].validator_message", "validation_problems[].replacement",
+            "validation_problems[].validator_message", "validation_problems[].keyword.rule", "validation_problems[].keyword.allowed", "validation_problems[].keyword.expected", "validation_problems[].keyword.found", "validation_problems[].keyword.name", "validation_problems[].keyword.arm", "validation_problems[].keyword.actual_type", "validation_problems[].keyword.grammar", "validation_problems[].keyword.construct", "validation_problems[].keyword.inner", "validation_problems[].keyword.type_name", "validation_problems[].keyword.option", "validation_problems[].keyword.other", "validation_problems[].keyword.count", "validation_problems[].keyword.limit", "validation_problems[].keyword.position", "validation_problems[].replacement",
             "validation_problems[].offending_properties", "validation_problems[].suggestions",
             "validation_problems[].reference", "validation_problems[].failure",
             "validation_problems[].minimum_items", "validation_problems[].minimum", "validation_problems[].pattern",
@@ -150,6 +151,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "parameters/removed", "parameters/malformed-path", "parameters/missing-file"],
         supplies: &["reason", "property", "via", "setter_argument", "supplier_action", "supplier_key", "supplier_event", "schema_path", "suggestions", "minimum_items", "minimum", "pattern",
             "missing_key", "offending_properties", "replacement", "validator_message", "reference", "failure", "certain",
+            "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position",
             "resolution.base_dir", "schema_default.path", "schema_default.schema_location", "schema_default.schema_file",
             "data_location.file", "data_location.pointer", "data_location.line", "data_location.column",
             "data_location.byte_offset", "validation_problems[].code", "validation_problems[].reason", "validation_problems[].property",
@@ -157,7 +159,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "validation_problems[].location.file", "validation_problems[].location.line",
             "validation_problems[].location.column", "validation_problems[].location.section",
             "validation_problems[].arm_index", "validation_problems[].description",
-            "validation_problems[].validator_message", "validation_problems[].replacement",
+            "validation_problems[].validator_message", "validation_problems[].keyword.rule", "validation_problems[].keyword.allowed", "validation_problems[].keyword.expected", "validation_problems[].keyword.found", "validation_problems[].keyword.name", "validation_problems[].keyword.arm", "validation_problems[].keyword.actual_type", "validation_problems[].keyword.grammar", "validation_problems[].keyword.construct", "validation_problems[].keyword.inner", "validation_problems[].keyword.type_name", "validation_problems[].keyword.option", "validation_problems[].keyword.other", "validation_problems[].keyword.count", "validation_problems[].keyword.limit", "validation_problems[].keyword.position", "validation_problems[].replacement",
             "validation_problems[].offending_properties", "validation_problems[].suggestions",
             "validation_problems[].reference", "validation_problems[].failure",
             "validation_problems[].minimum_items", "validation_problems[].minimum", "validation_problems[].pattern",
@@ -173,7 +175,8 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["parameters/ambiguous", "parameters/invalid-type", "parameters/invalid-value", "parameters/missing",
             "parameters/unknown", "parameters/removed", "parameters/malformed-path"],
         supplies: &["reason", "property", "value", "via", "expected_type", "actual_type", "consequence", "validator_message", "length",
-            "file", "parent", "suggestions", "certain"],
+            "file", "parent", "suggestions", "certain",
+            "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position"],
     },
     ProducerContract {
         id: "darkmatter.execution",
@@ -224,8 +227,8 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/lib/src/composition/report_diagnostics/{failure.rs::missing_property_diagnostic,warning.rs::dropped_optional_diagnostic}",
         codes: &["parameters/missing", "parameters/invalid-type", "parameters/invalid-value", "parameters/unknown",
             "parameters/removed", "parameters/malformed-path", "parameters/missing-file"],
-        supplies: &["reason", "property", "expected_type", "description", "consequence", "via", "reference", "failure",
-            "validator_message", "suggestions", "offending_properties", "replacement", "certain"],
+        supplies: &["reason", "property", "expected_type", "description", "consequence", "stage", "via", "reference", "failure",
+            "validator_message", "pointer", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position", "suggestions", "offending_properties", "replacement", "certain"],
     },
     ProducerContract {
         id: "claudine.cli_arguments",
@@ -245,7 +248,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "darkmatter/lib/src/user_events/execution.rs::config_problem",
         codes: &["config/invalid-value", "config/malformed", "config/malformed-path", "config/missing-file"],
         supplies: &["reason", "revision", "property", "target", "reference", "name", "value", "expanded", "failure", "shape_failure", "grammar", "character", "placeholder_type",
-            "glob_error", "git_error", "link_failure", "link", "validator_message", "parser_message", "rule", "number", "next", "certain"],
+            "glob_error", "git_error", "link_failure", "link", "validator_message", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position", "parser_message", "rule", "number", "next", "certain"],
     },
     ProducerContract {
         id: "darkmatter.init_failure",
@@ -265,7 +268,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["integration/always-true", "integration/ambiguous", "integration/conflict", "integration/malformed",
             "integration/missing-file"],
         supplies: &["reason", "reference", "name", "property", "importer", "value", "other", "companion", "os_error",
-            "parser_message", "validator_message", "bundle", "field", "version", "expected_digest", "actual_digest",
+            "parser_message", "validator_message", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position", "bundle", "field", "version", "expected_digest", "actual_digest",
             "link", "kinds", "rows_property", "namespace", "member_name", "root", "host", "recorded", "functions[].name",
             "functions[].cause", "functions[].pointer", "cause", "failure",
             "grammar", "construct", "inner", "type_name", "option", "grammar_other", "grammar_name", "expected", "found",
@@ -277,7 +280,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/lib/src/diagnostics/user_events.rs::from_claudine_error",
         codes: &["config/invalid-value", "config/malformed", "config/malformed-path", "config/missing-file"],
         supplies: &["reason", "file", "parser_message", "policy_source", "provider", "value", "from", "to", "name",
-            "other", "candidates", "providers", "rule"],
+            "other", "candidates", "providers", "rule", "path", "path_fault", "position"],
     },
     ProducerContract {
         id: "claudine.retired_guardrails",
@@ -290,14 +293,14 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/lib/src/diagnostics/user_events.rs::from_config_problem",
         codes: &["config/invalid-value", "config/malformed"],
         supplies: &["reason", "property", "name", "parser_message", "rule", "actual_type", "value", "minimum", "minimum_items",
-            "pattern", "missing_key", "replacement", "validator_message", "other", "entry_kind", "os_error", "path"],
+            "pattern", "missing_key", "replacement", "validator_message", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position", "other", "entry_kind", "os_error", "path"],
     },
     ProducerContract {
         id: "claudine.document_check_config",
         owner: "claudine/cli/src/commands/document_check/mod.rs::report_configuration",
         codes: &["config/invalid-value", "config/malformed", "config/malformed-path", "config/missing-file"],
         supplies: &["reason", "revision", "property", "target", "reference", "name", "value", "expanded",
-            "validator_message", "parser_message", "next", "real_run", "certain"],
+            "validator_message", "keyword.rule", "keyword.allowed", "keyword.expected", "keyword.found", "keyword.name", "keyword.arm", "keyword.actual_type", "keyword.grammar", "keyword.construct", "keyword.inner", "keyword.type_name", "keyword.option", "keyword.other", "keyword.count", "keyword.limit", "keyword.position", "parser_message", "next", "real_run", "certain"],
     },
     ProducerContract {
         id: "claudine.composition_error_config",
@@ -533,7 +536,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/lib/src/composition/error/user_events.rs::attach_user_event",
         codes: &["body/empty", "directive/malformed"],
         supplies: &["reason", "blocks[].line", "blocks[].authored_column", "blocks[].condition", "input", "overrides", "property",
-            "parser_message", "certain"],
+            "directive", "failure", "option", "other_option", "expected", "found", "syntax", "text", "certain"],
     },
     ProducerContract {
         id: "claudine_cli.document_check_body",
@@ -559,13 +562,14 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         id: "darkmatter.lifecycle_run_failure",
         owner: "darkmatter/lib/src/user_events/execution.rs::attach_run_failure",
         codes: &["lifecycle/unknown", "lifecycle/invalid-value", "lifecycle/failed"],
-        supplies: &["reason", "property", "event", "name", "action", "target", "edit_failure", "editor", "certain"],
+        supplies: &["reason", "property", "event", "name", "action", "target", "exit_code", "edit_failure", "editor", "certain"],
     },
     ProducerContract {
         id: "darkmatter.lifecycle_action_failure",
         owner: "darkmatter/lib/src/lifecycle/context.rs::{from_action_failure_with,from_action_fault_with,from_explicit_error_with}",
         codes: &["lifecycle/failed"],
-        supplies: &["reason", "action", "action_failure", "command", "reference", "actual_type", "name", "os_error", "event", "authored_message", "certain"],
+        supplies: &["reason", "action", "action_failure", "command", "reference", "actual_type", "name", "os_error", "failure",
+            "reference_failure", "variable", "scheme", "declaration", "event", "authored_message", "certain"],
     },
     ProducerContract {
         id: "dmls.lifecycle_host_events",
@@ -580,14 +584,14 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
             "lifecycle/failed", "loop/never-ends"],
         supplies: &["reason", "property", "name", "action", "suggestion", "expected", "actual_type", "authored", "replacement",
             "rule", "subject", "parameters", "value", "count", "minimum", "maximum", "accepted", "expression", "expected_count",
-            "allowed", "stage", "target", "edit_failure", "editor", "owner", "iteration", "action_index", "total_actions",
-            "authored_message", "limit", "certain", "description"],
+            "allowed", "stage", "target", "exit_code", "edit_failure", "editor", "owner", "iteration", "action_index", "total_actions",
+            "authored_message", "limit", "certain"],
     },
     ProducerContract {
         id: "claudine.lifecycle_action_failure",
         owner: "claudine/lib/src/composition/lifecycle/context.rs::{action_occurrence,from_explicit_error}",
         codes: &["lifecycle/failed"],
-        supplies: &["reason", "action", "event", "authored_message", "description"],
+        supplies: &["reason", "action", "action_failure", "name", "declaration", "os_error", "event", "authored_message"],
     },
     // phase-4:sequence (entries for sequence/* go below this line)
     ProducerContract {
@@ -653,7 +657,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["command/invalid-value", "command/invalid-type", "output/invalid-value", "output/empty", "output/unchanged"],
         supplies: &["reason", "command", "kind", "key", "reference", "cause", "property", "form", "failure", "agent_edit",
             "parser_message", "problems[].property", "problems[].kind", "problems[].reason", "problems[].minimum",
-            "problems[].minimum_items", "problems[].pattern", "problems[].validator_message", "certain"],
+            "problems[].minimum_items", "problems[].pattern", "problems[].validator_message", "problems[].keyword.rule", "problems[].keyword.allowed", "problems[].keyword.expected", "problems[].keyword.found", "problems[].keyword.name", "problems[].keyword.arm", "problems[].keyword.actual_type", "problems[].keyword.grammar", "problems[].keyword.construct", "problems[].keyword.inner", "problems[].keyword.type_name", "problems[].keyword.option", "problems[].keyword.other", "problems[].keyword.count", "problems[].keyword.limit", "problems[].keyword.position", "certain"],
     },
     ProducerContract {
         id: "claudine.claudine_error.commands",
@@ -672,7 +676,8 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/cli/src/{output/error_walker.rs::{selected_occurrence,ownership_detail},commands/compose/{mod.rs::DurationFlagError,setters.rs::CallerSetterError}}",
         codes: &["command/invalid-value", "command/invalid-type", "command/malformed"],
         supplies: &["reason", "command", "option", "position", "value", "parser_message", "property", "provider", "failure",
-            "readings[].provider", "readings[].accepts", "readings[].takes_word", "provider_command", "count", "minimum", "expected_type", "actual_type"],
+            "readings[].provider", "readings[].accepts", "readings[].takes_word", "provider_command", "count", "minimum", "expected_type", "actual_type",
+            "duration_fault", "unit"],
     },
     ProducerContract {
         id: "claudine_cli.wrapper_arguments",
@@ -690,7 +695,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
     // phase-5:darkmatter-runtime (Darkmatter lib, CLI, and DMLS producers of shell/*, system/*, internal/*, session/interrupted go below this line)
     ProducerContract {
         id: "darkmatter.execution.shell",
-        owner: "darkmatter/lib/src/{user_events/execution.rs::{attach_error,shell_error,shell_exit,template_target_facts},markdown/compose/context/report.rs::ComposeWarning::with_recovery}",
+        owner: "darkmatter/lib/src/{user_events/execution.rs::{attach_error,shell_error,shell_exit,template_target_facts,lifecycle_error},markdown/compose/context/report.rs::ComposeWarning::with_recovery}",
         codes: &["shell/failed", "shell/malformed", "shell/not-approved/rejected", "shell/not-approved/non-interactive", "shell/timed-out"],
         supplies: &["reason", "command", "property", "via", "exit_code", "stderr", "os_error", "timeout_ms", "recovery", "syntax", "quote", "accepted", "target", "stream", "operator", "option", "count", "value", "change", "count_before", "count_after", "action", "before", "after", "branch", "resolved", "suggestion", "pair", "pairing", "closer", "opening", "found", "suffix_failure", "suffix", "other_suffix", "grammar", "target_failure", "program", "path", "extension", "name", "dependency", "suggested_rules", "suggested_rules[].rules", "save_target", "exclusion.file", "exclusion.revision", "exclusion.entry", "certain"],
     },
@@ -728,7 +733,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         id: "darkmatter.validation_detail.system",
         owner: "darkmatter/lib/src/user_events/document_schema.rs::{validation_detail,validation_summaries}",
         codes: &["system/file/not-readable"],
-        supplies: &["reason", "property", "via", "schema_path", "reference", "failure", "certain", "validation_problems[].code", "validation_problems[].reason", "validation_problems[].property", "validation_problems[].via", "validation_problems[].origin", "validation_problems[].schema_path", "validation_problems[].location.file", "validation_problems[].location.line", "validation_problems[].location.column", "validation_problems[].location.section", "validation_problems[].arm_index", "validation_problems[].description", "validation_problems[].validator_message", "validation_problems[].replacement", "validation_problems[].offending_properties", "validation_problems[].suggestions", "validation_problems[].reference", "validation_problems[].failure", "validation_problems[].minimum_items", "validation_problems[].minimum", "validation_problems[].pattern", "validation_problems[].missing_key", "validation_problems[].union_type_mismatch", "validation_problems[].union_rules[].arm", "validation_problems[].union_rules[].kind", "validation_problems[].union_rules[].expected_type", "validation_problems[].union_rules[].minimum", "validation_problems[].union_rules[].pattern", "validation_problems[].schema_default.path", "validation_problems[].schema_default.schema_location", "validation_problems[].schema_default.schema_file"],
+        supplies: &["reason", "property", "via", "schema_path", "reference", "failure", "certain", "validation_problems[].code", "validation_problems[].reason", "validation_problems[].property", "validation_problems[].via", "validation_problems[].origin", "validation_problems[].schema_path", "validation_problems[].location.file", "validation_problems[].location.line", "validation_problems[].location.column", "validation_problems[].location.section", "validation_problems[].arm_index", "validation_problems[].description", "validation_problems[].validator_message", "validation_problems[].keyword.rule", "validation_problems[].keyword.allowed", "validation_problems[].keyword.expected", "validation_problems[].keyword.found", "validation_problems[].keyword.name", "validation_problems[].keyword.arm", "validation_problems[].keyword.actual_type", "validation_problems[].keyword.grammar", "validation_problems[].keyword.construct", "validation_problems[].keyword.inner", "validation_problems[].keyword.type_name", "validation_problems[].keyword.option", "validation_problems[].keyword.other", "validation_problems[].keyword.count", "validation_problems[].keyword.limit", "validation_problems[].keyword.position", "validation_problems[].replacement", "validation_problems[].offending_properties", "validation_problems[].suggestions", "validation_problems[].reference", "validation_problems[].failure", "validation_problems[].minimum_items", "validation_problems[].minimum", "validation_problems[].pattern", "validation_problems[].missing_key", "validation_problems[].union_type_mismatch", "validation_problems[].union_rules[].arm", "validation_problems[].union_rules[].kind", "validation_problems[].union_rules[].expected_type", "validation_problems[].union_rules[].minimum", "validation_problems[].union_rules[].pattern", "validation_problems[].schema_default.path", "validation_problems[].schema_default.schema_location", "validation_problems[].schema_default.schema_file"],
     },
     ProducerContract {
         id: "darkmatter.registration.system",
@@ -831,7 +836,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/cli/src/commands/document_check/selection.rs::{installed,push_unresolved}",
         codes: &["agent/unknown", "agent/not-installed", "agent/missing"],
         supplies: &["reason", "value", "suggestion", "provider", "executable", "providers", "unrecognized", "installed", "document",
-            "step_agent", "inputs_file", "real_run", "consulted[].source", "consulted[].state", "consulted[].value", "certain"],
+            "step_agent", "inputs_file", "real_run", "consulted[].source", "consulted[].state", "consulted[].value", "consulted[].why", "consulted[].binary", "consulted[].see", "certain"],
     },
     ProducerContract {
         id: "claudine_cli.wrapper_binary",
@@ -864,7 +869,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         owner: "claudine/lib/src/diagnostics/user_events.rs::{from_claudine_error,selected}",
         codes: &["system/network/slow", "system/network/error-response", "system/network/unreachable", "system/network/failed",
             "system/file/not-allowed", "system/file/not-readable", "system/file/not-writable", "internal/bug"],
-        supplies: &["reason", "operation", "status_code", "url", "io_kind", "os_error", "git_error", "write_failure", "path", "reference", "via",
+        supplies: &["reason", "operation", "status_code", "url", "io_kind", "os_error", "database_error", "git_error", "write_failure", "path", "reference", "via",
             "failure", "invariant", "rule", "root"],
     },
     ProducerContract {
@@ -873,6 +878,13 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["shell/failed", "shell/timed-out", "shell/not-approved/non-interactive", "shell/not-approved/rejected",
             "system/file/not-readable"],
         supplies: &["reason", "command", "os_error", "timeout_ms", "reference", "failure"],
+    },
+    ProducerContract {
+        id: "claudine.set_shell_value",
+        owner: "claudine/lib/src/composition/error/user_events.rs::attach_user_event",
+        codes: &["shell/malformed"],
+        supplies: &["reason", "property", "command", "syntax", "quote", "accepted", "target", "stream", "operator", "option", "count", "value",
+            "branch", "suffix_failure", "suffix", "other_suffix", "certain"],
     },
     ProducerContract {
         id: "claudine.runtime_wrapper_facts",
@@ -886,7 +898,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         id: "claudine.report_diagnostics.runtime",
         owner: "claudine/lib/src/composition/report_diagnostics/warning.rs::dropped_optional_diagnostic",
         codes: &["system/file/not-readable"],
-        supplies: &["reason", "property", "consequence", "via", "reference", "failure", "certain"],
+        supplies: &["reason", "property", "consequence", "stage", "via", "reference", "failure", "certain"],
     },
     ProducerContract {
         id: "claudine_cli.runtime_inputs",

@@ -532,7 +532,7 @@ impl PreparedList {
         let mut error = source
             .error(ListErrorCode::Requirement, property, format!("the caller does not meet the list's requirements: {}", problem.message))
             .with_reason(problem_reason(problem))
-            .with_validator_message(problem.message.clone());
+            .with_validator_refusal(crate::user_events::document_schema::ValidatorRefusal::of(problem));
         if let Some(key) = key {
             error = error.with_key(key);
         }
@@ -722,7 +722,7 @@ impl PreparedList {
             .with_id(id)
             .with_reason(reason);
         if !execution_only {
-            error = error.with_validator_message(problem.message.clone());
+            error = error.with_validator_refusal(crate::user_events::document_schema::ValidatorRefusal::of(problem));
         }
         if let Some(key) = key {
             error = error.with_key(key);

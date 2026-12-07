@@ -12,6 +12,8 @@ real entries:
 ┃
 ┃ The run discarded this optional value and goes on without it.
 ┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
 ┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:5:8
@@ -20,9 +22,6 @@ real entries:
 ┃ ▶ count: abc
 ┃          ^
 ┃   ---
-┃
-┃ dropped optional schema property `count` (from frontmatter, at pre-
-┃ validation): "abc" is not of type "number"
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -37,6 +36,8 @@ doc.md
   ┃
   ┃ The run discarded this optional value and goes on without it.
   ┃
+  ┃ It was discarded when the launch checked the document against its schema.
+  ┃
   ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:5:8
@@ -45,9 +46,6 @@ doc.md
   ┃ ▶ count: abc
   ┃          ^
   ┃   ---
-  ┃
-  ┃ dropped optional schema property `count` (from frontmatter, at pre-
-  ┃ validation): "abc" is not of type "number"
 
 doc.md uses Goose model default (provider default)
 
@@ -83,12 +81,13 @@ dry JSON:
         "reason": "type_mismatch",
         "property": "count",
         "consequence": "dropped",
+        "stage": "pre_validation",
         "via": "frontmatter",
         "validator_message": "\"abc\" is not of type \"number\"",
         "certain": true
       },
       "title": "Wrong Type for Parameter: count",
-      "message": "`count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"abc\" is not of type \"number\"`\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from the document's frontmatter."
+      "message": "`count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"abc\" is not of type \"number\"`\n\nThe run discarded this optional value and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
     }
   ],
   "summary": {

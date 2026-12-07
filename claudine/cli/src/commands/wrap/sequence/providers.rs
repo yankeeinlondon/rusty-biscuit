@@ -469,7 +469,7 @@ fn select_target(
         }
         TaskProviderClass::Missing => {
             if let Some((source, value)) = decisive {
-                trace.push(source, LinkState::Unusable { value: selection_trace::hint_text(&value), why: "names no provider".into() });
+                trace.push(source, LinkState::Unusable { value: selection_trace::hint_text(&value), why: selection_trace::Unusable::NoProvider });
             }
             match enclosing_target(site, &own.hints, inputs, warned, trace) {
                 Some((target, hints)) => Ok((TaskTarget::Fallback(target), hints)),

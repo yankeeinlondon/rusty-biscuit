@@ -31,7 +31,7 @@ use common::{CliProcessFixture, strip_ansi};
 use common::{InlineAgentStub, launch_recorder, sh_quote};
 
 /// The cleanup warning the launch cleaner prints when it drops a value.
-const DROPPED: &str = "dropped optional schema property";
+const DROPPED: &str = "It was discarded ";
 
 macro_rules! launch_verdict_cases {
     ($schedule:ident, $helper:ident; $($(#[$meta:meta])* $name:ident: $case:literal),+ $(,)?) => {
@@ -480,7 +480,7 @@ fn an_invalid_authored_optional_application_value_is_still_dropped() {
     let result = run(&fixture, "compose", &doc, &[]);
 
     assert_eq!(result.code, Some(0), "{}", result.stderr);
-    assert!(result.stderr.contains("dropped optional schema property `notes`"), "{}", result.stderr);
+    assert!(result.stderr.contains(DROPPED) && result.stderr.contains("notes"), "{}", result.stderr);
     assert!(marker.exists(), "the run launches:\n{}", result.stderr);
 }
 

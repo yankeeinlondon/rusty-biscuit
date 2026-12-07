@@ -309,6 +309,7 @@ mod lifecycle_mutation_root;
 // Installs the `claudine-fake-editor` and `claudine-fake-goose` fixture
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod lifecycle_failure_causes;
 mod lifecycle_refusal_reports;
 mod lifecycle_mutation_lifetime;
 #[cfg(windows)]

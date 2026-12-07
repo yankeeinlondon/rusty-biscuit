@@ -59,6 +59,9 @@ pub struct PrepFailure {
     /// What the target reported: its error, or the non-zero status it ended
     /// with.
     pub message: String,
+    /// The non-zero status the target's own run ended with, when it ended
+    /// without an error (a root `break` code).
+    pub exit_code: Option<i32>,
     /// The failure's own diagnostic identity, when its error chain carried one.
     pub snapshot: Option<Box<DiagnosticSnapshot>>,
     /// The selected occurrence before the target's concrete error is erased.

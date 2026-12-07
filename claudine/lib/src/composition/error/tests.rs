@@ -1364,7 +1364,7 @@ fn lifecycle_object_data_parameter_display_mentions_param() {
 
 #[test]
 fn removed_grammar_names_the_path_spelling_and_replacement() {
-    let err = CompositionError::RemovedGrammar { spelling: crate::composition::RemovedSpelling::LoopFailFast,
+    let err = CompositionError::RemovedGrammar { spelling: Box::new(crate::composition::RemovedSpelling::LoopFailFast),
         source_path: PathBuf::from("prompts/plan.md"),
         path: "start.stack".to_string(),
         removed: "stack".to_string(),
@@ -2739,6 +2739,7 @@ fn every_location_wrapper_speaks_with_its_cause() {
         line: 0,
         property: Some("sequence".to_string()),
         failure: ShellApprovalFailure::Blacklisted("dangerous".to_string()),
+        authored: None,
     };
     let cases: Vec<(CompositionError, &str, Value, &str)> = vec![
         (
@@ -2748,6 +2749,7 @@ fn every_location_wrapper_speaks_with_its_cause() {
                 property: "initialize[0].prep".to_string(),
                 target: "helper.md".to_string(),
                 message: model.to_string(),
+                exit_code: None,
                 snapshot: Some(Box::new(DiagnosticSnapshot::from_diagnostic(&model))),
             },
             "composition.model_required",
@@ -4074,6 +4076,7 @@ fn a_refused_shell_sources_hint_follows_its_reason() {
                 line: 0,
                 property: Some("sequence".to_string()),
                 failure,
+                authored: None,
             }),
             harness: HarnessError::ShellCommandBlacklisted {
                 command: "dd if=a of=b".to_string(),
@@ -4301,6 +4304,7 @@ fn every_wrapper_of_an_unknown_current_member_keeps_its_code_and_path() {
             property: "start[0].prep".to_string(),
             target: "@helper.md".to_string(),
             message: target.to_string(),
+            exit_code: None,
             snapshot: Some(Box::new(DiagnosticSnapshot::from_diagnostic(&target))),
         }
     };

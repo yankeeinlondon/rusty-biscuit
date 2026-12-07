@@ -668,7 +668,10 @@ impl<'a> ComposeHost<'a> {
             })?;
         drop(stdout);
         if self.document.show {
-            open_output_artifact(&artifact).map_err(|report| (report, ActionFault::OutputOpen))?;
+            open_output_artifact(&artifact).map_err(|report| {
+                let os_error = report.chain().find_map(|cause| cause.downcast_ref::<std::io::Error>()).map(ToString::to_string);
+                (report, ActionFault::OutputOpen { os_error })
+            })?;
         }
         report_compose_diagnostics(report, self.deferred_report.as_ref(), &self.entries);
         Ok(())

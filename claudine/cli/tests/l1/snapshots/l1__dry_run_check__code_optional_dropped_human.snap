@@ -14,6 +14,8 @@ doc.md
   ┃
   ┃ The run discarded this optional value and goes on without it.
   ┃
+  ┃ It was discarded when the launch checked the document against its schema.
+  ┃
   ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:5:8
@@ -22,9 +24,6 @@ doc.md
   ┃ ▶ topic: python
   ┃          ^
   ┃   ---
-  ┃
-  ┃ dropped optional schema property `topic` (from frontmatter, at pre-
-  ┃ validation): "python" is not one of "rust" or "go"
 
 doc.md uses Claude model default (provider default)
 

@@ -165,7 +165,7 @@ impl AuthoredSpan {
 
     /// The construct's line in `file`, with the retained text around it as
     /// its site; `None` when no producer retained the text.
-    pub(crate) fn excerpt(&self, file: Option<std::path::PathBuf>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt> {
+    pub fn excerpt(&self, file: Option<std::path::PathBuf>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt> {
         crate::markdown::compose::expression::DiagnosticExcerpt::anchored(file, self.source.as_ref()?, self.range(), self.line(), self.column())
     }
 
@@ -249,7 +249,9 @@ pub enum MarkdownError {
         source: YamlParseError,
         /// The loader's own refusal of YAML the parser accepted (a number it
         /// cannot hold); `None` when `source` is the YAML parser's words.
-        fault: Option<simplified_schema::yaml_documents::YamlLoadFault>,
+        /// Boxed to keep the variant within the error-size budget on
+        /// Windows, where the two paths of `ctx` are wider.
+        fault: Option<Box<simplified_schema::yaml_documents::YamlLoadFault>>,
     },
 
     /// The document opens with a near-miss frontmatter fence (e.g. `----`)

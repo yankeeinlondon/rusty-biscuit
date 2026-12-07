@@ -858,7 +858,7 @@ fn a_repository_escape_is_rejected_before_any_file_or_provider_effect() {
     assert!(!success, "{output}");
     assert!(output.contains("(lifecycle/failed)"), "{output}");
     assert!(output.contains("lifecycle initialize failed"), "the failed phase remains visible: {output}");
-    assert!(output.contains("&../outside.md") && output.contains("escapes repository root"), "{output}");
+    assert!(output.contains("cannot use the file reference `&../outside.md`") && output.contains("The reference leaves the file tree the run may reach."), "{output}");
     assert_eq!(output.matches("(lifecycle/failed)").count(), 1, "{output}");
     assert_eq!(accept.count("provider-ran"), 0, "{output}");
     assert!(!accept.fixture.workspace_path().join("outside.md").exists());

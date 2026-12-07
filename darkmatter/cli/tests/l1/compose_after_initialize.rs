@@ -216,7 +216,6 @@ fn an_assignment_that_removes_an_inclusion_removes_its_check() {
 /// the combined report a pending command's stop prints.
 #[test]
 fn an_assigned_section_is_cited_as_the_set_in_every_report() {
-    const SUPPLIER: &str = "the `initialize` stack's `set` action";
     for key in ["prologue", "epilogue"] {
         for (name, body) in [("report", "Visible.\n"), ("combined", "::shell echo hi\n")] {
             let fixture = CliProcessFixture::named(&format!("after-init-supplier-{name}-{key}"));
@@ -236,7 +235,9 @@ fn an_assigned_section_is_cited_as_the_set_in_every_report() {
                 .filter(|row| row["code"] == "transclude/missing-file")
                 .collect();
             let [row] = rows.as_slice() else { panic!("{key} {name}: {envelope}") };
-            assert!(row["detail"]["supplier"].as_str().is_some_and(|supplier| supplier.contains(SUPPLIER)), "{key} {name}: {row}");
+            assert_eq!((&row["detail"]["supplier"], &row["detail"]["supplier_event"]), (&"lifecycle_set".into(), &"initialize".into()), "{key} {name}: {row}");
+            let message = row["message"].as_str().unwrap().replace('\\', "");
+            assert!(message.contains("The reference came from a `set` action in the `initialize` event, not from the document."), "{key} {name}: {row}");
             assert!(row["location"]["line"].is_null() && row["span"].is_null(), "{key} {name}: {row}");
         }
     }

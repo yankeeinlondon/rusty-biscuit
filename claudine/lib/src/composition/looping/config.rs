@@ -362,7 +362,7 @@ fn check_loop_keys(
             path: location.key("fail_fast"),
             removed: "fail_fast".to_string(),
             replacement: FAIL_FAST_REPLACEMENT.to_string(),
-            spelling: RemovedSpelling::LoopFailFast,
+            spelling: Box::new(RemovedSpelling::LoopFailFast),
             site: None,
         });
     }

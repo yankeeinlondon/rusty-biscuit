@@ -125,7 +125,7 @@ presence_rows! {
     // Claudine's consumer policy for an invalid *optional* value: it is
     // dropped with a warning rather than failing the run.
     a_short_value_in_an_optional_nullable_union_is_dropped:
-        "a: null\nb: null\nc: null\nd: present\ne: []\nf: ab\n" => Outcome::Succeeded, &["dropped optional schema property `f`"];
+        "a: null\nb: null\nc: null\nd: present\ne: []\nf: ab\n" => Outcome::Succeeded, &["Parameter: f", "The run discarded this optional value and goes on without it."];
     // A required one is not dropped: the run fails before launch.
     a_short_value_in_a_required_nullable_union_fails_before_launch:
         "a: null\nb: null\nc: ab\nd: present\ne: []\n" => Outcome::FailedAtLaunch, &[];

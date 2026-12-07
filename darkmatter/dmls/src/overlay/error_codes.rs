@@ -232,7 +232,7 @@ impl KnownCodes {
 
 fn template_detail(code: &str) -> Option<&'static SimplifiedSchema> {
     let classification = code.parse().ok()?;
-    Some(darkmatter::user_events::catalog::embedded_catalog().ok()?.select(classification)?.detail_schema())
+    Some(darkmatter::user_events::catalog::embedded_detail(classification)?.schema())
 }
 
 fn intersect(fields: &mut Vec<DetailField>, other: &[DetailField]) {

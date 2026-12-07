@@ -25,6 +25,8 @@ $schema:
         failure: enum(missing_value, extra_value, too_few_values, attached_only) -> how the forwarded value does not fit the provider's switch
         readings: "{ provider: string(required), accepts: enum(none, one_value, optional_value, number, values, unknown; required), takes_word: boolean(required) }[] -> how each candidate provider types the switch and reads the word after it"
         parser_message: string -> the parser's own message, quoted
+        duration_fault: enum(empty, no_number, missing_unit, invalid_number, unknown_unit) -> the rule of the duration grammar the value breaks
+        unit: string -> the duration's unit as written, when the grammar does not define it
         rule: enum(no_mcp, no_config_path, export_not_implemented, local_override_target, operation) -> why the provider cannot do what was asked
         certain: boolean -> whether the problem is proven rather than inferred
 example:
@@ -139,7 +141,7 @@ Argument {{ err.detail.position }} after the composition file is not valid UTF-8
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_duration' || err.detail.reason == 'zero_duration'"
-`{{ err.detail.option }} {{ err.detail.value }}` is not a usable duration{{ err.detail.reason == "zero_duration" ? ": it must be greater than zero" : "" }}. {{ err.detail.parser_message ? "The duration parser reported: " + err.detail.parser_message + ". " : "" }}Write a number with a unit, such as `30s`, `5m`, or `1h`.
+`{{ err.detail.option }} {{ err.detail.value }}` is not a usable duration{{ err.detail.reason == "zero_duration" ? ": it must be greater than zero" : "" }}. {{ err.detail.duration_fault == "empty" ? "Nothing is written. " : err.detail.duration_fault == "no_number" ? "It does not start with a number. " : err.detail.duration_fault == "missing_unit" ? "It has no unit. " : err.detail.duration_fault == "invalid_number" ? "Its number cannot be read. " : err.detail.duration_fault == "unknown_unit" ? "Its unit (" + err.detail.unit + ") is not seconds, minutes, or hours. " : "" }}Write a number with a unit, such as `30s`, `5m`, or `1h`.
 ::end-block
 
 ::block when="err.detail.reason == 'empty_setter_key'"

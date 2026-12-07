@@ -381,9 +381,11 @@ broken `::code` target on line 9, and `types.md` pulled it in on line 8:
 
 When a problem's position cannot be proven, `location` still names the file, when known and omits unproven coordinates. A line counted in text a stage rewrote is never published as
 authored. A command `md compose` refuses before anything runs (its pre-flight approval
-check) is one such case: its message names the line the command was written on, but
-`location` names the file alone, because that check reports every document it walks
-against the one it was asked about:
+check) is placed like any other problem: a `::shell` line at the directive's
+opener, a `::shell-block` command at its own line, and a `$( … )` frontmatter
+command at its key's line with no column, each in the file that wrote it, which
+may be a transcluded child. When that position cannot be proven (a stage wrote
+the command, or a lifecycle action holds it), `location` names the file alone:
 
 ```json
 {
@@ -396,7 +398,9 @@ against the one it was asked about:
   "origin": "author",
   "disposition": "correctable",
   "location": {
-    "file": "/work/repo/notes.md"
+    "file": "/work/repo/notes.md",
+    "line": 7,
+    "column": 1
   },
   "trail": [],
   "related": [],
@@ -404,8 +408,7 @@ against the one it was asked about:
 }
 ```
 
-A `::shell-block` that same check cannot read is different: its record names the
-file that holds the block, so it keeps the line. Here `echo "open` on line 10 has
+A `::shell-block` that same check cannot read is placed the same way. Here `echo "open` on line 10 has
 no closing quote:
 
 ```json
@@ -461,7 +464,7 @@ What each family reports:
 | A `when=` condition on `::block` or `::file` that fails or warns | the directive's opener, unless a stage rewrote it (then the file alone) |
 | A `$( … )` frontmatter command | the file and the line of its key; the column is `null`. A [supplied](#a-value-the-document-did-not-write) value has the file alone |
 | A `::file`, `::code`, `::url`, or `::shell` directive that does not parse | the directive's opener in the file as written; the file alone when a stage wrote the opener or the body no longer matches the file |
-| A `::shell` command, or a `::shell-block` command, that fails while composing | the `::shell` directive's opener, or the block command's own line; the file alone when its position cannot be proven, and for a command the pre-flight approval check refuses |
+| A `::shell` command, or a `::shell-block` command, that fails while composing | the `::shell` directive's opener, or the block command's own line; also when the pre-flight approval check refuses it, in the file that wrote it, which may be a child rather than the named document; the file alone when its position cannot be proven |
 | A malformed `::block`, an `::end-block` with no opener, or a `::block` or `::shell-block` with no `::end-block` | the marker's line in the file as written; the file alone when its position cannot be proven |
 | A `prologue:` or `epilogue:` that is not a string or a list of strings (code `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened`, with a message naming the section's own fix: a string, a list of strings, or `[]`) | the file and the line of its key; the column is `null`. A value a caller supplied (`--set`, a `key=value` setter, a lifecycle `set`, a Claudine task's `with:`) is reported at the file alone, and the message names the supplier. An inline prompt's section is reported in the file that wrote the frontmatter |
 | A `::file`, `::code`, `::url`, `prologue:`, or `epilogue:` whose target is invalid (a bare `@`), refused by its directive (a `::file`, `prologue:`, or `epilogue:` file that is not Markdown, a `::url` that is not an absolute URL), missing, unreadable, or refused by the network policy | the directive's opener, or the value (each list entry its own), in the file that wrote it, which may be a child rather than the named document; when a caller supplied the value instead (`--set`, a `key=value` setter, `--state` filling a key the document left out, a lifecycle `initialize` `set`, a Claudine task's `with:`), never the document's displaced value: the file alone, with the message ending `(the value came from …)` naming the supplier; the same from composition, its pre-flight check, `md graph`, and `md validate refs`, on the warning when a `::file` tolerates a child's failure, and on the warning, under the same code, when composition leaves the inclusion out instead (an absent target with `--allow missing-transclusions`, or any of these in a document that sets `ignore_invalid: true`); the file alone when its position cannot be proven |

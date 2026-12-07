@@ -1629,6 +1629,24 @@ fn parse_runtime_set(
             fault: ShapeFault::of(ShapeRule::InvalidValue).name(format!("{path}.{value_path}")),
             source: None,
         },
+        RuntimeSetError::Shell {
+            path: value_path,
+            command,
+            message,
+            syntax,
+        } => LifecycleError::LifecycleActionInvalidLongForm {
+            source_path: source_file.to_path_buf(),
+            property: owner.clone(),
+            action: "set".to_string(),
+            message: format!("`{path}.{value_path}` is not a valid value: {message}"),
+            fault: ShapeFault::of(ShapeRule::InvalidValue).name(format!("{path}.{value_path}")),
+            source: Some(ActionExprError::ShellValue(Box::new(ShellValueError {
+                property: format!("{path}.{value_path}"),
+                command,
+                message,
+                syntax,
+            }))),
+        },
     })?;
 
     Ok(LifecycleAction {

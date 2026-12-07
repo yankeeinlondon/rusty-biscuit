@@ -26,7 +26,7 @@ fn refused_with(name: &str, document: &str, arguments: &[&str], code: &str) -> (
     for name in QUOTATIONS {
         assert!(record["detail"].get(name).is_none(), "{code} quotes its own sentence as {name}: {record:#}");
     }
-    let human = fixture.command().args(["compose", "doc.md"]).args(arguments).env("NO_COLOR", "1").output().expect("md runs");
+    let human = fixture.command().args(["compose", "doc.md"]).args(arguments).output().expect("md runs");
     let shown = crate::common::unwrapped(&String::from_utf8_lossy(&human.stderr));
     assert!(shown.contains(&format!("({code})")), "{shown}");
     assert!(!shown.contains("reported:"), "the message quotes no parser: {shown}");
@@ -131,7 +131,7 @@ fn a_setter_supplied_value_is_named_by_token_not_in_the_quotation() {
     assert_facts(&supplied, &[("via", "setter"), ("property", "/count"), ("setter_argument", "count=abc")]);
     let quoted = supplied["detail"]["validator_message"].as_str().expect("the validator's words");
     assert!(!quoted.contains("setter") && !quoted.contains("came from"), "{quoted}");
-    let human = fixture.command().args(["compose", "doc.md", "count=abc"]).env("NO_COLOR", "1").output().expect("md runs");
+    let human = fixture.command().args(["compose", "doc.md", "count=abc"]).output().expect("md runs");
     let shown = crate::common::unwrapped(&String::from_utf8_lossy(&human.stderr));
     assert!(shown.contains("The value comes from a setter") && shown.contains("The setter was written as `count=abc`"), "{shown}");
 
@@ -196,18 +196,116 @@ fn a_malformed_shell_text_sends_the_grammar_rule_it_breaks() {
     assert!(ternary["message"] != suffix["message"] && suffix["message"] != block["message"]);
 }
 
+/// A lifecycle `set` value written as `$( … )` is judged by the shell-value
+/// grammar, so its refusal is the shell rule it breaks and never the
+/// lifecycle shape rule for a value an action cannot take.
+#[test]
+fn a_refused_lifecycle_set_shell_value_sends_the_shell_rule_it_breaks() {
+    let set = |value: &str| format!("---\nfinalize:\n  - set:\n      v: \"{value}\"\n---\nBody.\n");
+    let (duplicate, shown) = refused("typed-set-shell-second-result", &set("$(git status)::ok::result"), "shell/malformed");
+    assert_facts(&duplicate, &[("reason", "parse_directive"), ("syntax", "invalid_suffix"), ("suffix_failure", "second_result"),
+        ("suffix", "::result"), ("other_suffix", "::ok"), ("property", "finalize[0].set.v"), ("command", "$(git status)::ok::result")]);
+    assert!(shown.contains("`::ok` and `::result` both choose what the value becomes."), "{shown}");
+
+    let (unknown, shown) = refused("typed-set-shell-unknown", &set("$(git status)::bogus"), "shell/malformed");
+    assert_facts(&unknown, &[("suffix_failure", "unknown"), ("suffix", "::bogus")]);
+    assert!(shown.contains("`::bogus` is not a suffix Darkmatter knows.") && shown.contains("`::timeout:<seconds>`"), "{shown}");
+
+    let (executable, shown) = refused("typed-set-shell-executable", &set("$({{ tool }} probe)"), "shell/malformed");
+    assert_facts(&executable, &[("syntax", "executable_from_interpolation")]);
+    assert!(shown.contains("The executable to run comes from an inserted value."), "{shown}");
+    for (record, shown) in [(&duplicate, ""), (&unknown, ""), (&executable, shown.as_str())] {
+        assert!(record["detail"].get("action").is_none() && record["detail"].get("rule").is_none(), "{record:#}");
+        assert!(!shown.contains("an action cannot take"), "{shown}");
+    }
+}
+
+/// A value one of SimplifiedSchema's own keywords refuses sends that
+/// keyword's rule and operands as `keyword`, and the template words it; the
+/// keyword's native sentence is not quoted as the validator's words.
+#[test]
+fn a_value_a_schema_keyword_refuses_sends_the_keyword_rule() {
+    let keyword = |name: &str, declaration: &str, value: &str| {
+        let document = format!("---\n$schema:\n  field: {declaration}\nfield: {value}\n---\nBody.\n");
+        let (record, shown) = refused(name, &document, "parameters/invalid-value");
+        assert_facts(&record, &[("reason", "constraint_violation"), ("property", "/field")]);
+        (record["detail"]["keyword"].clone(), shown)
+    };
+    let (scheme, shown) = keyword("typed-keyword-scheme", "url(scheme(http, https))", "ftp://example.com/x");
+    assert_eq!(scheme, serde_json::json!({"rule": "url_scheme", "allowed": ["http", "https"]}));
+    assert!(shown.contains("The URL's scheme is not one the declaration allows.") && shown.contains("`https`"), "{shown}");
+    assert!(!shown.contains("does not use an allowed URL scheme"), "{shown}");
+
+    let (grammar, shown) = keyword("typed-keyword-grammar", "type-definition", "string(bogus)");
+    assert_eq!(grammar["grammar"], "unknown_option", "{grammar:#}");
+    assert_eq!(grammar["option"], "bogus", "{grammar:#}");
+    assert!(grammar.get("rule").is_none(), "{grammar:#}");
+    assert!(shown.contains("not a valid SimplifiedSchema declaration") && shown.contains("`bogus` is not a constraint"), "{shown}");
+
+    let (form, shown) = keyword("typed-keyword-form", "type-definition(forms(literal, enum))", "string");
+    assert_eq!(form, serde_json::json!({"rule": "declaration_form", "expected": ["literal", "enum"]}));
+    assert!(shown.contains("The definition must use one of the forms listed below.") && shown.contains("`enum(...)`"), "{shown}");
+
+    let (optional, shown) = keyword("typed-keyword-required", "type-definition(declared-required)", "string");
+    assert_eq!(optional, serde_json::json!({"rule": "declaration_not_required"}));
+    assert!(shown.contains("must be declared `required`"), "{shown}");
+
+    let (scalar, _) = keyword("typed-keyword-container", "type-definition(container)", "string");
+    assert_eq!(scalar, serde_json::json!({"rule": "declaration_not_container", "found": "string"}));
+
+    let (list, shown) = keyword("typed-keyword-mapping", "schema(mapping)", "[a]");
+    assert_eq!(list, serde_json::json!({"rule": "declaration_not_mapping", "actual_type": "list"}));
+    assert!(shown.contains("The declaration must be a mapping, and a list is written."), "{shown}");
+
+    let contract = "schema(property(kind, type-definition(declared-required)))";
+    let (missing, shown) = keyword("typed-keyword-missing", contract, "{title: string}");
+    assert_eq!(missing, serde_json::json!({"rule": "declaration_missing_property", "name": "kind"}));
+    assert!(shown.contains("The schema must declare `kind`."), "{shown}");
+    let (kind, shown) = keyword("typed-keyword-property", contract, "{kind: string}");
+    assert_eq!(kind, serde_json::json!({"rule": "declaration_not_required", "name": "kind"}));
+    assert!(shown.contains("The declaration of `kind` must be declared `required`"), "{shown}");
+}
+
+/// Two side effects that fail for different reasons send different
+/// `action_failure` facts, and the message is the template's: neither
+/// repeats the sentence the failing code wrote for itself.
+#[test]
+fn a_failed_side_effect_sends_the_cause_it_proved() {
+    // `md compose` runs the `initialize` event.
+    let event = |action: &str| format!("---\ninitialize:\n{action}---\nBody.\n");
+    let (scheme, shown) = refused("typed-action-scheme", &event("  - ensure_file: \"gopher://host/x.md\"\n"), "lifecycle/failed");
+    assert_facts(&scheme, &[("reason", "action_failed"), ("action", "ensure_file"), ("action_failure", "file_reference"),
+        ("reference", "gopher://host/x.md"), ("failure", "invalid-reference"), ("reference_failure", "unsupported_scheme"), ("scheme", "gopher")]);
+    assert!(shown.contains("cannot use the file reference `gopher://host/x.md`.") && shown.contains("The `gopher` scheme is not a supported reference scheme."),
+        "{shown}");
+    assert!(!shown.contains("unsupported file reference scheme"), "{shown}");
+
+    let (home, shown) = refused("typed-action-home", &event("  - append_line: [\"~otheruser/x.md\", \"line\"]\n"), "lifecycle/failed");
+    assert_facts(&home, &[("action", "append_line"), ("action_failure", "file_reference"), ("reference_failure", "unsupported_user_home")]);
+    assert!(home["detail"].get("scheme").is_none(), "{home:#}");
+    assert!(shown.contains("names another user's home folder"), "{shown}");
+
+    let (reserved, shown) = refused("typed-action-reserved", &event("  - set:\n      ctx: 1\n"), "lifecycle/failed");
+    assert_facts(&reserved, &[("reason", "action_failed"), ("action", "set"), ("action_failure", "reserved_key"), ("name", "ctx")]);
+    assert!(shown.contains("`set` cannot write `ctx`: the program owns that name."), "{shown}");
+    assert!(!shown.contains("reserved root") && !shown.contains("could not complete"), "{shown}");
+    assert_ne!(scheme["message"], reserved["message"]);
+    assert_ne!(scheme["message"], home["message"]);
+}
+
 /// Two document arguments the resolver refuses for different reasons differ
 /// in facts and in the sentence, and neither entry repeats the resolver's
 /// own message as a display row.
 #[test]
 fn a_refused_document_argument_sends_the_resolver_rule_and_its_variable() {
     let fixture = CliProcessFixture::named("typed-argument");
+    let command = || fixture.command_builder().application_input_removed("DM_TYPED_ARGUMENT_UNSET").build();
     let run = |argument: &str| {
-        let data = fixture.command().args(["compose", argument, "--output", "json"]).env_remove("DM_TYPED_ARGUMENT_UNSET").output().expect("md runs");
+        let data = command().args(["compose", argument, "--output", "json"]).output().expect("md runs");
         let value: Value = serde_json::from_slice(&data.stdout).unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&data.stdout)));
         let record = value["diagnostics"].as_array().expect("diagnostics").iter().find(|record| record["code"] == "parameters/malformed-path")
             .unwrap_or_else(|| panic!("no parameters/malformed-path record: {value:#}")).clone();
-        let human = fixture.command().args(["compose", argument]).env("NO_COLOR", "1").env_remove("DM_TYPED_ARGUMENT_UNSET").output().expect("md runs");
+        let human = command().args(["compose", argument]).output().expect("md runs");
         (record, crate::common::unwrapped(&String::from_utf8_lossy(&human.stderr)))
     };
     let (unset, shown) = run("{{DM_TYPED_ARGUMENT_UNSET}}/doc.md");
@@ -235,7 +333,7 @@ fn an_unwritten_document_sends_the_action_fault_to_the_documents_handler() {
             "document line\n".repeat(64)
         ),
     );
-    let mut child = fixture.command_builder().build_std().arg("compose").arg(&doc).env("NO_COLOR", "1")
+    let mut child = fixture.command_builder().build_std().arg("compose").arg(&doc)
         .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped())
         .spawn().expect("md starts");
     drop(child.stdout.take());

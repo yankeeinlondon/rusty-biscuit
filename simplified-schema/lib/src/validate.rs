@@ -39,7 +39,7 @@ use super::{
     FileReferenceDiagnostic, JsonPointer, ValidationEvidence, ValidationProblem, ValidationProblemCode,
     ValidationProblemKind, errors::SchemaError, format, scope::SchemaScope,
 };
-use super::validation::ScalarRejection;
+use super::validation::{KeywordFault, ScalarRejection};
 
 pub use super::positions::{PositionMap, build_position_map};
 
@@ -1211,6 +1211,14 @@ fn validation_evidence(err: &jsonschema::ValidationError<'_>) -> Option<Validati
             union_missing_required(context, err.instance_path().as_str())
                 .map(|property| ValidationEvidence::UnionMissingRequired(property.to_owned()))
         }
+        ValidationErrorKind::Custom { message, .. } => crate::format::raised(message).map(ValidationEvidence::Keyword),
+        // The message of these two formats is this crate's own
+        // (`datetime_format_message`), so the refusal is typed like a keyword's.
+        ValidationErrorKind::Format { format } => match format.as_str() {
+            format::DARKMATTER_DATETIME_FORMAT => Some(ValidationEvidence::Keyword(KeywordFault::IsoFormat { time_only: false })),
+            format::DARKMATTER_TIME_FORMAT => Some(ValidationEvidence::Keyword(KeywordFault::IsoFormat { time_only: true })),
+            _ => None,
+        },
         _ => None,
     }
 }

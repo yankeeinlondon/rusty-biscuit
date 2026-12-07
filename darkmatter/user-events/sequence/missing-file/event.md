@@ -2,7 +2,6 @@
 title: 'Sequence Target Is Missing{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
 detail-usage:
-    event: lifecycle
     base: lifecycle
     resolved: lifecycle
     searched: report
@@ -67,6 +66,10 @@ The `{{ err.detail.executable }}:` reference `{{ err.detail.reference }}` names 
 
 ::block when="err.detail.reason == 'declaration_load'"
 The schema that the sequence declaration `{{ err.detail.property }}` names references a file that does not exist. Create the file, or correct the reference.
+::end-block
+
+::block when="err.detail.event"
+The reference is in the `{{ err.detail.event }}` event.
 ::end-block
 
 ::block when="err.detail.literal_glob"

@@ -374,6 +374,11 @@ pub struct ShellCommandEntry {
     pub source_file: PathBuf,
     /// Where this command originates (body line or frontmatter key).
     pub origin: ShellCommandOrigin,
+    /// `source_file`'s context, held when `origin` is
+    /// [`ShellCommandOrigin::Authored`] or a frontmatter key: a refusal of the
+    /// command is reported in the file that wrote it, which for a transcluded
+    /// child is not the document discovery started from.
+    pub context: Option<Box<SourceContext>>,
 }
 
 /// Error handling options parsed from `::shell` directive flags.

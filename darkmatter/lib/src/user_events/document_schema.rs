@@ -228,6 +228,7 @@ fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) ->
         Some(ValidationEvidence::MinimumNumber(limit)) => detail["minimum"] = limit.clone(),
         Some(ValidationEvidence::Pattern(pattern)) => detail["pattern"] = pattern.clone().into(),
         Some(ValidationEvidence::UnionMissingRequired(name)) => detail["missing_key"] = name.clone().into(),
+        Some(ValidationEvidence::Keyword(fault)) => detail["keyword"] = keyword_facts(fault),
         _ => {}
     }
     match problem.code {
@@ -237,13 +238,20 @@ fn validation_detail(problem: &ValidationProblem, supply: Option<SupplySite>) ->
         // The schema author's `removed(…)` text: the replacement they named.
         ValidationProblemCode::RemovedKey => if let Some(replacement) = &problem.hint { detail["replacement"] = replacement.clone().into(); },
         // The `jsonschema` validator's own wording where no typed operand
-        // states the rule: never a message a schema default's attribution
+        // states the rule (a SimplifiedSchema keyword's refusal is `keyword`): never a message a schema default's attribution
         // has extended, and never the clause naming a supplier, which `via`,
         // `origin`, `property`, and `setter_argument` state.
         ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation
             if problem.default.is_none() && !problem.message.is_empty()
                 && !matches!(problem.evidence, Some(ValidationEvidence::MinimumItems(_) | ValidationEvidence::MinimumNumber(_)
-                    | ValidationEvidence::Pattern(_) | ValidationEvidence::UnionMissingRequired(_))) => {
+                    | ValidationEvidence::Pattern(_) | ValidationEvidence::UnionMissingRequired(_) | ValidationEvidence::Keyword(_))) => {
+            detail["validator_message"] = problem.validator_words().into();
+        }
+        // A file verdict the resolver cannot reproduce carries no typed
+        // `reference` or `failure`; the `jsonschema` words are then the only
+        // fact that holds the refused value.
+        ValidationProblemCode::InvalidFileReference
+            if problem.file_reference.is_none() && problem.default.is_none() && !problem.message.is_empty() => {
             detail["validator_message"] = problem.validator_words().into();
         }
         _ => {}
@@ -438,9 +446,10 @@ fn list_detail(error: &ListError, detail: &mut Value) {
     if let Some(id) = error.id().filter(|_| declared("id")) { detail["id"] = id.into(); }
     if let Some(key) = error.key() { detail["key"] = key.into(); }
     if let Some(suggestion) = error.suggestion() { detail["suggestion"] = suggestion.into(); }
-    // Only `list/invalid-value` (a requirement or `$state` refusal) quotes it.
-    if let Some(message) = error.validator_message().filter(|_| matches!(error.code(), ListErrorCode::Requirement | ListErrorCode::State)) {
-        detail["validator_message"] = message.into();
+    // Only `list/invalid-value` (a requirement or `$state` refusal) sends it.
+    if let Some(refusal) = error.validator_refusal().filter(|_| matches!(error.code(), ListErrorCode::Requirement | ListErrorCode::State)) {
+        let (field, value) = refusal.fact();
+        detail[field] = value;
     }
     if let Some(file) = error.document().filter(|_| declared("document")) { detail["document"] = biscuit_file::to_forward_slash_string(file).into(); }
     if !error.trail().is_empty() && declared("trail") { detail["trail"] = json!(error.trail().iter().map(|file| biscuit_file::to_forward_slash_string(file)).collect::<Vec<_>>()); }
@@ -613,6 +622,95 @@ pub fn grammar_facts(fault: &simplified_schema::GrammarFault) -> Vec<(&'static s
     put("actual_type", fault.actual_type.clone().map(Value::from));
     put("position", fault.position.map(Value::from));
     facts
+}
+
+/// What a schema validator said about one value, in the only two forms an
+/// event sends it.
+///
+/// Every producer that reports a [`ValidationProblem`] builds its wording
+/// fact with [`Self::of`], so a SimplifiedSchema keyword's native sentence
+/// never travels as a quotation; `validator_message` holds the `jsonschema`
+/// crate's words and nothing else.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ValidatorRefusal {
+    /// One of SimplifiedSchema's own keywords refused the value: sent as the
+    /// typed `keyword` fact ([`keyword_facts`]).
+    Keyword(Box<simplified_schema::KeywordFault>),
+    /// The `jsonschema` validator's own words, without anything a host
+    /// appended: sent as the `validator_message` quotation.
+    Words(String),
+}
+
+impl ValidatorRefusal {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn of(problem: &ValidationProblem) -> Self {
+        Self::from_evidence(problem.evidence.as_ref(), problem.validator_words())
+    }
+
+    /// [`Self::of`] for a host's copy of a problem: its `evidence`, and the
+    /// validator's `words` for it.
+    #[must_use]
+    pub fn from_evidence(evidence: Option<&ValidationEvidence>, words: &str) -> Self {
+        match evidence {
+            Some(ValidationEvidence::Keyword(fault)) => Self::Keyword(Box::new(fault.clone())),
+            _ => Self::Words(words.to_string()),
+        }
+    }
+
+    /// The detail field this refusal is sent as, and its value.
+    #[must_use]
+    pub fn fact(&self) -> (&'static str, Value) {
+        match self {
+            Self::Keyword(fault) => ("keyword", keyword_facts(fault)),
+            Self::Words(words) => ("validator_message", words.clone().into()),
+        }
+    }
+}
+
+/// A SimplifiedSchema keyword's refusal as the `keyword` fact: `rule` names
+/// the value rule broken, beside its operands. A declaration the
+/// SimplifiedSchema grammar refused sends [`grammar_facts`] instead of a
+/// `rule`. No field is a sentence; the validator's `message` is not sent.
+pub fn keyword_facts(fault: &simplified_schema::KeywordFault) -> Value {
+    use simplified_schema::{DeclarationFault as D, DeclarationSubject, KeywordFault as K};
+    let subject = |facts: &mut Value, subject: &DeclarationSubject| {
+        if let Some(name) = &subject.property { facts["name"] = name.clone().into(); }
+        if let Some(arm) = subject.arm { facts["arm"] = arm.into(); }
+    };
+    match fault {
+        K::IntegerMagnitude => json!({"rule": "integer_magnitude"}),
+        K::IsoFormat { time_only } => json!({"rule": if *time_only { "time_format" } else { "datetime_format" }}),
+        K::UrlScheme { allowed } => json!({"rule": "url_scheme", "allowed": allowed}),
+        K::MatchArm { groups } => {
+            let allowed: Vec<String> = groups.iter().map(|group| format!("match({})", group.join(", "))).collect();
+            json!({"rule": "match_arm", "allowed": allowed})
+        }
+        K::Declaration(D::Grammar(fault)) => Value::Object(grammar_facts(fault).into_iter().map(|(name, value)| (name.to_string(), value)).collect()),
+        K::Declaration(D::Unparsed) => json!({"rule": "declaration_unparsed"}),
+        K::Declaration(D::Form { subject: judged, expected, found }) => {
+            let mut facts = json!({"rule": "declaration_form", "expected": expected});
+            if let Some(found) = found { facts["found"] = found.clone().into(); }
+            subject(&mut facts, judged);
+            facts
+        }
+        K::Declaration(D::NotRequired { subject: judged }) => {
+            let mut facts = json!({"rule": "declaration_not_required"});
+            subject(&mut facts, judged);
+            facts
+        }
+        K::Declaration(D::NotContainer { subject: judged, found }) => {
+            let mut facts = json!({"rule": "declaration_not_container", "found": found});
+            subject(&mut facts, judged);
+            facts
+        }
+        K::Declaration(D::NotMapping { carrier }) => json!({"rule": "declaration_not_mapping", "actual_type": carrier}),
+        K::Declaration(D::MissingProperty { name, arm }) => {
+            let mut facts = json!({"rule": "declaration_missing_property", "name": name});
+            if let Some(arm) = arm { facts["arm"] = (*arm).into(); }
+            facts
+        }
+    }
 }
 
 /// A callable-catalog verdict as the facts the templates read: `catalog` is
@@ -852,11 +950,26 @@ fn schema_detail(error: &SchemaError, detail: &mut Value) {
             detail["file"] = path(payload_path);
             detail["chain"] = chain.clone().into();
         }
-        InvalidDefault { path: property, pointer, message } => {
+        InvalidDefault { path: property, pointer, refusals, .. } => {
             reason("invalid_default");
             detail["property"] = property.to_string().into();
             detail["schema_path"] = pointer.clone().into();
-            detail["validator_message"] = message.clone().into();
+            let fact = |(words, fault): &(String, Option<simplified_schema::KeywordFault>)| match fault {
+                Some(fault) => ("keyword", keyword_facts(fault)),
+                None => ("validator_message", Value::from(words.clone())),
+            };
+            // Several refusals are a list of typed items, never one joined
+            // sentence.
+            match refusals.as_slice() {
+                [only] => {
+                    let (field, value) = fact(only);
+                    detail[field] = value;
+                }
+                several => detail["refusals"] = several.iter().map(|refusal| {
+                    let (field, value) = fact(refusal);
+                    json!({field: value})
+                }).collect(),
+            }
         }
         ConflictingDefaults { pointer, property, .. } => {
             reason("conflicting_defaults");

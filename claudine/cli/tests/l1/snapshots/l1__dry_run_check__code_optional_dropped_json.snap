@@ -26,12 +26,13 @@ expression: envelope
         "reason": "constraint_violation",
         "property": "topic",
         "consequence": "dropped",
+        "stage": "pre_validation",
         "via": "frontmatter",
         "validator_message": "\"python\" is not one of \"rust\" or \"go\"",
         "certain": true
       },
       "title": "Invalid Value for Parameter: topic",
-      "message": "`topic` breaks a rule its declaration sets. Change the value so it meets the rule.\n\nThe validator reported: `\"python\" is not one of \"rust\" or \"go\"`\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from the document's frontmatter."
+      "message": "`topic` breaks a rule its declaration sets. Change the value so it meets the rule.\n\nThe validator reported: `\"python\" is not one of \"rust\" or \"go\"`\n\nThe run discarded this optional value and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
     }
   ],
   "summary": {

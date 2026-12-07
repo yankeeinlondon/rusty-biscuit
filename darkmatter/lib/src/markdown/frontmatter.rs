@@ -354,7 +354,7 @@ pub(super) fn parse_frontmatter(
         parse_yaml_with_fallbacks(&yaml_content).map_err(|source| {
             MarkdownError::FrontmatterParse {
                 ctx: ctx.clone(),
-                fault: simplified_schema::yaml_documents::yaml_load_fault(&yaml_content),
+                fault: simplified_schema::yaml_documents::yaml_load_fault(&yaml_content).map(Box::new),
                 source,
             }
         })?

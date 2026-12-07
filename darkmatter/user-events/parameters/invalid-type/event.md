@@ -23,6 +23,19 @@ detail-usage:
     validation_problems[].union_rules[].pattern: report
     validation_problems[].schema_default.path: report
     validation_problems[].description: report
+    validation_problems[].keyword.expected: report
+    validation_problems[].keyword.found: report
+    validation_problems[].keyword.name: report
+    validation_problems[].keyword.arm: report
+    validation_problems[].keyword.actual_type: report
+    validation_problems[].keyword.construct: report
+    validation_problems[].keyword.inner: report
+    validation_problems[].keyword.type_name: report
+    validation_problems[].keyword.option: report
+    validation_problems[].keyword.other: report
+    validation_problems[].keyword.count: report
+    validation_problems[].keyword.limit: report
+    validation_problems[].keyword.position: report
 $schema:
     detail:
         $constraints: {closed: true}
@@ -35,6 +48,7 @@ $schema:
         supplier_event: string -> the lifecycle event whose stack set the value
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
+        stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
         expected_type: string -> the type the property takes
         actual_type: string -> the type the value has
         value: any -> the value as the caller wrote it
@@ -44,6 +58,7 @@ $schema:
         file: string -> the document whose frontmatter holds the property, or the one a setter path could not be applied to
         parent: string -> the parent a setter path runs through, as written
         validator_message: string -> the schema validator's own wording
+        pointer: string -> for a refusal inside the property's value, the JSON pointer of the refused part
         certain: boolean -> whether the problem is proven rather than inferred
         schema_path: string -> where the failing rule sits in the compiled schema
         schema_default:
@@ -63,6 +78,7 @@ $schema:
             property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
             schema_path: string, location: { file: string(required), line: number, column: number, section: string },
             arm_index: number, description: string, validator_message: string, replacement: string,
+            keyword: { rule: enum(integer_magnitude, url_scheme, match_arm, datetime_format, time_format, declaration_unparsed, declaration_form, declaration_not_required, declaration_not_container, declaration_not_mapping, declaration_missing_property), allowed: string[], expected: string[], found: string, name: string, arm: number, actual_type: string, grammar: string, construct: string, inner: string, type_name: string, option: string, other: string, count: number, limit: number, position: string },
             offending_properties: string[], suggestions: string[], reference: string, failure: string,
             minimum_items: number, minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
             union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
@@ -141,8 +157,16 @@ A shell command fills `{{ err.detail.name }}` with a value that is not the decla
 The `{{ err.detail.property ? err.detail.property : "/" }}` property{{ err.detail.file ? " in " + err.detail.file : "" }} has a value of a type Claudine cannot use. Correct the value in the document's frontmatter.
 ::end-block
 
+::block when="err.detail.pointer"
+The refused part of the value is at `{{ err.detail.pointer }}`.
+::end-block
+
 ::block when="err.detail.consequence == 'dropped'"
 The run discarded this optional value and goes on without it.
+::end-block
+
+::block when="err.detail.stage"
+It was discarded {{ err.detail.stage == "pre_validation" ? "when the launch checked the document against its schema" : err.detail.stage == "composition" ? "while the document was composed" : "after the document's shell commands ran" }}.
 ::end-block
 
 ::block when="err.detail.via == 'setter' && err.detail.file"
@@ -169,7 +193,7 @@ The failing value is in the data file `{{ err.detail.data_location.file }}`{{ er
 The schema check found these problems, in order:
 
 ::map err.detail.validation_problems
-- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}
+- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.keyword.rule == "integer_magnitude" ? "; an integer's magnitude must be below 2^64" : i.keyword.rule == "url_scheme" ? "; its URL scheme must be one of " + as_csv(i.keyword.allowed) : i.keyword.rule == "match_arm" ? "; its file name must match " + as_csv(i.keyword.allowed) : i.keyword.rule == "datetime_format" ? "; it must be an ISO 8601 date and time" : i.keyword.rule == "time_format" ? "; it must be an ISO 8601 time" : i.keyword.rule ? "; it is not the declaration its type requires (" + i.keyword.rule + ")" : i.keyword.grammar ? "; it is not a valid schema declaration (" + i.keyword.grammar + ")" : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}
 ::end-map
 ::end-block
 

@@ -220,6 +220,7 @@ fn approval_failures_project_a_matchable_reason() {
             line: 12,
             property: None,
             failure,
+            authored: None,
         };
         assert_eq!(err.code(), "composition.shell_approval");
         let detail = err.detail();
@@ -239,6 +240,7 @@ fn a_user_denial_shares_the_approval_code_with_reason_denied() {
         source_file: std::path::PathBuf::from("/repo/run.md"),
         line: 3,
         property: None,
+        authored: None,
     };
     assert_eq!(err.code(), "composition.shell_approval");
     assert_eq!(err.detail()["reason"], serde_json::json!("denied"));
@@ -255,6 +257,7 @@ fn a_line_less_source_projects_a_null_line_not_zero() {
         line: 0,
         property: None,
         failure: ShellApprovalFailure::NoHandler,
+        authored: None,
     };
     assert!(err.detail()["line"].is_null(), "line 0 must project null");
 }
@@ -449,6 +452,69 @@ fn deny_returns_shell_command_denied_error() {
         ),
         "expected ShellCommandDenied"
     );
+}
+
+/// The entry a declined command's event draws: its location link, the
+/// marked line, and the lines beside it.
+fn declined_entry(dir: &std::path::Path, document: &str) -> String {
+    use darkmatter::markdown::compose::RequestSnapshot;
+    use darkmatter::user_events::presentation::LogEntry;
+
+    let path = dir.join(document);
+    let md = Markdown::try_from(path.as_path()).unwrap();
+    let options = ShellApprovalOptions {
+        permissions: user_permissions(&dir.join("home"), &[]),
+        approval_handler: Some(Arc::new(MockApprovalHandler::new(ShellApprovalDecision::Deny))),
+        ..Default::default()
+    };
+    let request =
+        ComposeRequest::prepare(ComposeOptions::new().with_source_file(&path), &RequestSnapshot::new(dir)).unwrap();
+    let error = resolve_shell_approvals(Some(&md), Some(&request), &options, None, None).unwrap_err();
+    assert!(matches!(error, CompositionError::ShellCommandDenied { authored: Some(_), .. }), "{error:?}");
+    let occurrence = error.user_event_occurrence().expect("a classified refusal");
+    LogEntry::new(&occurrence, Some(dir)).plain()
+}
+
+/// The entry's rows from the location link `link` on, without its border.
+fn rows_from<'a>(entry: &'a str, link: &str) -> Vec<&'a str> {
+    let rows: Vec<&str> = entry.lines().map(|line| line.trim_start_matches(['┃', '│', '|']).trim()).collect();
+    let at = rows.iter().position(|row| *row == link).unwrap_or_else(|| panic!("no `{link}` in:\n{entry}"));
+    rows[at..].to_vec()
+}
+
+/// A declined command is shown where it was written, as a blacklisted or
+/// unapproved one is: a `::shell` line and a shell-block command in the
+/// document, and a `::shell` line in a file it transcludes.
+#[test]
+fn a_declined_command_shows_its_marked_line_and_neighbors() {
+    let dir = tempfile::TempDir::new().unwrap();
+    std::fs::write(dir.path().join("line.md"), "---\ntitle: Top\n---\nBefore.\n::shell frobnicate now\nAfter.\n").unwrap();
+    std::fs::write(
+        dir.path().join("block.md"),
+        "---\ntitle: Top\n---\nBefore.\n::shell-block\nfrobnicate now\n::end-block\nAfter.\n",
+    )
+    .unwrap();
+    std::fs::write(dir.path().join("parent.md"), "---\ntitle: Top\n---\nRoot before.\n::file ./child.md\nRoot after.\n").unwrap();
+    std::fs::write(dir.path().join("child.md"), "Child before.\n::shell frobnicate now\nChild after.\n").unwrap();
+
+    let entry = declined_entry(dir.path(), "line.md");
+    assert_eq!(rows_from(&entry, "line.md:5:1")[..5], ["line.md:5:1", "Before.", "▶ ::shell frobnicate now", "^", "After."], "{entry}");
+    assert!(!entry.contains("title: Top"), "{entry}");
+
+    let entry = declined_entry(dir.path(), "block.md");
+    assert_eq!(
+        rows_from(&entry, "block.md:6:1")[..7],
+        ["block.md:6:1", "Before.", "::shell-block", "▶ frobnicate now", "^", "::end-block", "After."],
+        "{entry}"
+    );
+
+    let entry = declined_entry(dir.path(), "parent.md");
+    assert_eq!(
+        rows_from(&entry, "child.md:2:1")[..5],
+        ["child.md:2:1", "Child before.", "▶ ::shell frobnicate now", "^", "Child after."],
+        "{entry}"
+    );
+    assert!(!entry.contains("Root before."), "{entry}");
 }
 
 #[test]
@@ -1448,12 +1514,14 @@ fn a_property_source_projects_its_property_and_a_null_line() {
         line: 0,
         property: Some("prompt".to_string()),
         failure: ShellApprovalFailure::NoHandler,
+        authored: None,
     };
     let denied = CompositionError::ShellCommandDenied {
         command: "echo unpermitted".to_string(),
         source_file: std::path::PathBuf::from("/repo/doc.md"),
         line: 0,
         property: Some("prompt".to_string()),
+        authored: None,
     };
     for error in [unavailable, denied] {
         let detail = error.detail();

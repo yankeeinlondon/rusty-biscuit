@@ -96,7 +96,7 @@ fn assert_template_site(name: &str, frontmatter: impl Fn(&str) -> String) {
     let (code, report, _) = dry_run(&case, &frontmatter(EFFECT));
     assert_no_launch(&case, &report);
     assert_eq!(code, Some(2), "report:\n{report}");
-    assert!(report.contains("a list template may not call a function with an effect"), "report:\n{report}");
+    assert!(report.contains("A list template may not call a function with an effect, and `has_alias` has one."), "report:\n{report}");
 
     assert_pure(&case, frontmatter);
 }

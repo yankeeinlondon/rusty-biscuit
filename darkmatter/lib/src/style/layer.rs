@@ -344,6 +344,8 @@ pub enum StyleProblemKind {
     /// verdict, or an unknown or deprecated key.
     #[default]
     Verdict,
+    /// A schema verdict one of SimplifiedSchema's own keywords gave.
+    Keyword(simplified_schema::KeywordFault),
     /// A document's `style:` is not a mapping.
     NotAMapping {
         /// The JSON type found.
@@ -720,8 +722,9 @@ impl Origins<'_> {
 #[derive(Default)]
 struct Admission {
     unknown: Vec<Segments>,
-    /// Value problems: path, code, message.
-    problems: Vec<(Segments, &'static str, String)>,
+    /// Value problems: path, code, message, and the reason when one of
+    /// SimplifiedSchema's own keywords refused the value.
+    problems: Vec<(Segments, &'static str, String, Option<simplified_schema::KeywordFault>)>,
 }
 
 fn prepare_layer(
@@ -794,9 +797,10 @@ fn prepare_layer(
         for warning in notices {
             push_diagnostic(warning, &origins, report);
         }
-        for (path, code, message) in &admission.problems {
+        for (path, code, message, keyword) in &admission.problems {
             let origin = origins.of(path, &canonical_spelling(path));
             report.problem(code, message.clone(), canonical_spelling(path).join("."), Some(origin));
+            if let Some(fault) = keyword { report.kind(StyleProblemKind::Keyword(fault.clone())); }
         }
     }
 
@@ -827,7 +831,7 @@ fn prepare_layer(
     // problem already failed and is not checked twice.
     let schema_rejected: Vec<&Segments> = match layer.kind {
         StyleSourceKind::Document => Vec::new(),
-        _ => admission.problems.iter().map(|(path, _, _)| path).collect(),
+        _ => admission.problems.iter().map(|(path, ..)| path).collect(),
     };
     validate_runtime(&normalized, &schema_rejected, &origins, report);
 
@@ -1004,7 +1008,7 @@ fn admit(view: &Value, schema: Option<&EffectiveSchema>, kind: StyleSourceKind) 
         if admission.unknown.len() + admission.problems.len() == found {
             break;
         }
-        for path in admission.unknown.iter().chain(admission.problems.iter().map(|(path, _, _)| path)) {
+        for path in admission.unknown.iter().chain(admission.problems.iter().map(|(path, ..)| path)) {
             remove_path(&mut remaining, path);
         }
     }
@@ -1050,7 +1054,11 @@ fn admit_pass(view: &Value, schema: &EffectiveSchema, admission: &mut Admission)
             // [`admit`]'s next pass judges what remains.
             admission.unknown.extend(undeclared.iter().cloned());
         } else {
-            admission.problems.push((path, problem.code.diagnostic_code(), problem.message));
+            let keyword = match problem.evidence {
+                Some(simplified_schema::ValidationEvidence::Keyword(fault)) => Some(fault),
+                _ => None,
+            };
+            admission.problems.push((path, problem.code.diagnostic_code(), problem.message, keyword));
         }
     }
 }

@@ -234,7 +234,7 @@ fn a_dropped_value_is_located_only_when_the_document_wrote_it() {
         stage: DroppedOptionalStage::PreValidation,
         reason: "\"abc\" is not of type \"number\"".into(),
         code: simplified_schema::ValidationProblemCode::TypeMismatch,
-        file_reference: None,
+        pointer: None, keyword: None, file_reference: None,
     };
     let authored = DiagnosticSource::at(Some(path.clone()), 5, 8);
     let excerpt = DiagnosticExcerpt::of_line(Some(path.clone()), "count: abc", 5, Some(8), Some(7));
@@ -244,7 +244,12 @@ fn a_dropped_value_is_located_only_when_the_document_wrote_it() {
     assert_eq!(record.source, Some(authored.clone()));
     assert_eq!(record.excerpt().map(DiagnosticExcerpt::text), Some("count: abc"));
     assert_eq!(record.hint.as_deref(), Some("give `count` a value its schema accepts, or remove it"));
-    assert!(record.display.notes.iter().any(|note| note.contains("dropped optional schema property `count`")));
+    assert!(record.display.notes.is_empty(), "the template words the drop: {:?}", record.display.notes);
+    let occurrence = record.event.occurrence().expect("classified");
+    assert_eq!(occurrence.facts().detail()["stage"], "pre_validation");
+    let message = occurrence.finished().message().replace('\\', "");
+    assert!(message.contains("The run discarded this optional value and goes on without it."), "{message}");
+    assert!(message.contains("It was discarded when the launch checked the document against its schema."), "{message}");
 
     drop.source = DroppedOptionalSource::Override;
     let record = dropped_optional_diagnostic(&path, &drop, Some((authored, Some(excerpt))));
@@ -261,7 +266,7 @@ fn a_dropped_unreadable_file_reference_sends_typed_facts_its_template_words() {
         stage: DroppedOptionalStage::PreValidation,
         reason: "could not read ./notes.md".into(),
         code: simplified_schema::ValidationProblemCode::InvalidFileReference,
-        file_reference: Some(simplified_schema::FileReferenceDiagnostic::ResolutionFailed {
+        pointer: None, keyword: None, file_reference: Some(simplified_schema::FileReferenceDiagnostic::ResolutionFailed {
             raw: "./notes.md".into(), failure: biscuit_file::ResolutionFailure::Io,
         }),
     };
@@ -276,6 +281,7 @@ fn a_dropped_unreadable_file_reference_sends_typed_facts_its_template_words() {
     assert!(message.contains("`notes` names `./notes.md`, which could not be read."), "{message}");
     assert!(message.contains("The property is optional, so it was left unset and the run continued."), "{message}");
     assert!(!message.contains("dropped optional schema property"), "{message}");
+    assert!(message.contains("It was discarded when the launch checked the document against its schema."), "{message}");
 }
 
 #[test]
@@ -416,7 +422,10 @@ fn a_live_reference_failure_keeps_its_typed_document_remedy_and_resolution_evide
     assert_eq!(record.source.as_ref().and_then(|source| source.line), Some(3));
     assert_eq!(record.excerpt().map(DiagnosticExcerpt::text), Some("  - proxy: ./nope.md"));
     assert_eq!(record.hint.as_deref(), Some("A `proxy` target must name an existing Markdown document."));
-    assert!(record.display.notes.iter().any(|note| note.contains("initialize[0].proxy") && note.contains("initialize")));
+    let event = record.event.occurrence().expect("a classified reference failure");
+    assert_eq!(event.facts().detail()["property"], "initialize[0].proxy");
+    assert_eq!(event.facts().detail()["event"], "initialize");
+    assert!(record.display.notes.iter().all(|note| !note.contains("referenced by")), "{:?}", record.display.notes);
     assert!(record.display.notes.iter().any(|note| note == "failure: no-match"));
 
     let dry = typed_failure_diagnostic(&error, &ReportContext::default());

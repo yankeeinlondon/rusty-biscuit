@@ -1724,14 +1724,13 @@ warning entry naming the value and why it failed:
 ┃
 ┃ The run discarded this optional value and goes on without it.
 ┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
 ┃ The value comes from the document's frontmatter.
 ┃
 ┃ opt.md:2:8
 ┃ ▶ topic: missing
 ┃          ^
-┃
-┃ dropped optional schema property `topic` (from frontmatter, at pre-
-┃ validation): "missing" is not one of "a"
 ```
 
 The entry's code is the one the schema problem has (here
@@ -1783,14 +1782,13 @@ doc.md
   ┃
   ┃ The run discarded this optional value and goes on without it.
   ┃
+  ┃ It was discarded while the document was composed.
+  ┃
   ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:2:8
   ┃ ▶ topic: "{{ 'missing' }}"   # optional, enum(a)
   ┃          ^
-  ┃
-  ┃ dropped optional schema property `topic` (from frontmatter, at
-  ┃ composition): "missing" is not one of "a"
 
   ■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
   ┃ `/count` has the wrong type for its declaration. Change the value to the
@@ -1815,9 +1813,11 @@ value is that value's problem, routed by the property's own row: with
 `config: '{ name: string(required) }(required)'` and `config: {}`, `config` is
 present but invalid, never a `name` property to collect. Every report keeps
 the problem's JSON Pointer: that `SchemaValidation` message reads
-`/config: "name" is a required property`, and a dropped optional's reason
-leads with the pointer when the problem lies inside the value
-(`/content_policy/1: "Duration(3mo)" is not valid under any of the schemas …`).
+`/config: "name" is a required property`, and a dropped optional's warning
+sends the pointer as its own fact, `err.detail.pointer`, when the problem
+lies inside the value (`/content_policy/1`), beside the validator's words in
+`err.detail.validator_message`
+(`"Duration(3mo)" is not valid under any of the schemas …`).
 
 The `Missing` row above is the **launch** view, and it splits by mode and by
 constraint. `eager` means "validate at launch when present"; `required` means

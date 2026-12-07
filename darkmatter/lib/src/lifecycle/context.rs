@@ -193,15 +193,27 @@ impl LifecycleErrorInfo {
             info.event = event;
             return info;
         }
+        if let Some(fault) = super::error::ActionFaultError::fault_in(error) {
+            info.event = Self::action_event(&info.variant, &info.msg, Some(&fault));
+            return info;
+        }
         let mut current = Some(error);
         while let Some(cause) = current {
             if let Some(markdown) = cause.downcast_ref::<MarkdownError>()
                 && let Some(warning) = markdown.blocked_diagnostics().and_then(|warnings| warnings.first())
             {
                 info.event = warning.event.clone();
-                break;
+                return info;
             }
             current = cause.source();
+        }
+        // Nothing classified the failure. An operating-system error in the
+        // chain is still a fact the event can carry, in the system's words.
+        if let Some(os_error) = std::iter::successors(Some(error), |cause| (*cause).source())
+            .find_map(|cause| cause.downcast_ref::<std::io::Error>())
+        {
+            let fault = super::error::ActionFault::OperatingSystem { os_error: os_error.to_string() };
+            info.event = Self::action_event(&info.variant, &info.msg, Some(&fault));
         }
         info
     }
@@ -249,16 +261,7 @@ impl LifecycleErrorInfo {
         let variant = verb.into();
         let msg = concise_message(&msg.into());
         let snapshot = catalog.snapshot_for_error_kind(&variant, msg.clone()).map(Box::new);
-        let mut record = crate::markdown::compose::expression::Diagnostic::projected(
-            "dm.lifecycle.failure", crate::findings::Severity::Error, msg.clone(), None,
-        );
-        let mut detail = serde_json::Map::new();
-        detail.insert("reason".to_string(), "action_failed".into());
-        detail.insert("action".to_string(), variant.clone().into());
-        if let Some(fault) = &fault {
-            fault.write_facts(&mut detail);
-        }
-        crate::user_events::document::attach(&mut record, "lifecycle/failed", serde_json::Value::Object(detail), true);
+        let event = Self::action_event(&variant, &msg, fault.as_ref());
         Self {
             kind: "LifecycleAction",
             variant,
@@ -267,8 +270,25 @@ impl LifecycleErrorInfo {
             property: None,
             reason: LifecycleEvaluationReason::Expression,
             cause: None,
-            event: record.event,
+            event,
         }
+    }
+
+    /// The `lifecycle/failed` occurrence of the failed action `verb`, with
+    /// `fault` when its cause is known. `msg` is the native message the
+    /// legacy record keeps and the event never sends.
+    fn action_event(verb: &str, msg: &str, fault: Option<&super::error::ActionFault>) -> crate::user_events::catalog::EventAttachment {
+        let mut record = crate::markdown::compose::expression::Diagnostic::projected(
+            "dm.lifecycle.failure", crate::findings::Severity::Error, msg.to_string(), None,
+        );
+        let mut detail = serde_json::Map::new();
+        detail.insert("reason".to_string(), "action_failed".into());
+        detail.insert("action".to_string(), verb.into());
+        if let Some(fault) = fault {
+            fault.write_facts(&mut detail);
+        }
+        crate::user_events::document::attach(&mut record, "lifecycle/failed", serde_json::Value::Object(detail), true);
+        record.event
     }
 
     /// Capture an authored `error` directive raised from `event`'s stack, as

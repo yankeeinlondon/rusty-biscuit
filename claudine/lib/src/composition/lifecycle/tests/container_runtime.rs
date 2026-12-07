@@ -193,7 +193,8 @@ fn cancellation_scope_inherits_first_cause_and_restores_its_caller() {
         assert_eq!(err["detail"]["leg"], "lint");
         assert_eq!(err["detail"]["cause"]["code"], "lifecycle/failed");
         assert_eq!(err["detail"]["cause"]["detail"]["reason"], "action_failed");
-        assert!(err["detail"]["cause"]["detail"].get("description").is_none());
+        assert_eq!(err["detail"]["cause"]["detail"]["action"], "shell");
+        assert!(err["detail"]["cause"]["detail"].get("description").is_none(), "the sibling's native message is not a fact");
         assert!(err["detail"]["cause"].get("msg").is_none());
         {
             let _cleanup = cancellation::CleanupScope::enter();

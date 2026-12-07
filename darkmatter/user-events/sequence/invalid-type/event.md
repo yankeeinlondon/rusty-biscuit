@@ -114,7 +114,7 @@ The sequence declaration `{{ err.detail.property }}` is {{ err.detail.actual_typ
 ::end-block
 
 ::block when="err.detail.reason == 'declaration_shape' && err.detail.rule == 'template_type'"
-The sequence declaration `{{ err.detail.property }}` is {{ err.detail.actual_type }}. Write it as a mapping.
+The sequence declaration `{{ err.detail.property }}` must be a mapping, and its value is of type `{{ err.detail.actual_type }}`. Write it as a mapping of property names to declarations.
 ::end-block
 
 ::block when="err.detail.reason == 'declaration_shape' && err.detail.rule == 'declaration_null'"
@@ -154,7 +154,7 @@ The group's `tasks` is {{ err.detail.actual_type }}. Write it as a list of tasks
 ::end-block
 
 ::block when="err.detail.reason == 'group_invalid' && err.detail.rule == 'group_leg_name_missing'"
-Task {{ err.detail.item }} of the group has no `name`. Give every task of a group a `name` that is not empty.
+Task {{ err.detail.item }} of the group has no usable `name`: a name is text that is not empty. Give every task of a group a `name`.
 ::end-block
 
 ::block when="err.detail.reason == 'group_invalid' && err.detail.rule == 'group_leg_name_duplicate'"

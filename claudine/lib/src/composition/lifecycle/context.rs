@@ -105,6 +105,11 @@ pub trait LifecycleErrorInfoExt: Sized {
     /// `(attempt N)` suffix survives it intact.
     fn from_action_failure(verb: impl Into<String>, msg: impl Into<String>) -> Self;
 
+    /// [`Self::from_action_failure`] for a failure whose cause the caller
+    /// proved: the event sends `fault` as `action_failure` with its operands,
+    /// and `msg` stays the native message.
+    fn from_action_fault(verb: impl Into<String>, msg: impl Into<String>, fault: darkmatter::lifecycle::error::ActionFault) -> Self;
+
     /// Capture an authored `error` directive raised from `event`'s stack
     /// (`None` where no single event owns the stack). `reason` is the
     /// directive's own text, published (folded onto one line, like `msg`) as
@@ -163,7 +168,7 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
     fn from_error_or_action(verb: impl Into<String>, error: &(dyn StdError + 'static)) -> Self {
         let mut info = Self::from_error_or_action_with(&ClaudineDiagnostics, verb, error);
         if let Some(occurrence) = crate::diagnostics::user_events::selected(error) { info.event = occurrence.into(); }
-        if info.event.occurrence().is_none() { info.event = action_occurrence(&info.variant, &info.msg).into(); }
+        if info.event.occurrence().is_none() { info.event = action_occurrence(&info.variant, None).into(); }
         attribute_error(&mut info);
         info
     }
@@ -187,8 +192,15 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
             };
             info.event = occurrence.into();
         } else {
-            info.event = action_occurrence(&verb, &info.msg).into();
+            info.event = action_occurrence(&verb, None).into();
         }
+        info
+    }
+
+    fn from_action_fault(verb: impl Into<String>, msg: impl Into<String>, fault: darkmatter::lifecycle::error::ActionFault) -> Self {
+        let verb = verb.into();
+        let mut info = Self::from_action_failure_with(&ClaudineDiagnostics, verb.clone(), msg);
+        info.event = action_occurrence(&verb, Some(&fault)).into();
         info
     }
 
@@ -208,10 +220,17 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
     }
 }
 
-/// An action failure with no classified cause still quotes the action's own
-/// account of it as `description`; typing each cause removes it.
-fn action_occurrence(verb: &str, message: &str) -> darkmatter::user_events::catalog::EventOccurrence {
-    failure_occurrence(serde_json::json!({"reason": "action_failed", "action": verb, "description": message}))
+/// An action failure with no classified cause names the action and, when
+/// the caller proved one, the `fault` behind it.
+fn action_occurrence(verb: &str, fault: Option<&darkmatter::lifecycle::error::ActionFault>) -> darkmatter::user_events::catalog::EventOccurrence {
+    let mut detail = serde_json::json!({"reason": "action_failed", "action": verb});
+    if let Some(fault) = fault {
+        // The fault's own serializer writes `action_failure` and operands.
+        let info = LifecycleErrorInfo::from_action_fault_with(&ClaudineDiagnostics, verb, String::new(), fault.clone());
+        if let Some(occurrence) = info.event.occurrence() { detail = occurrence.facts().detail().clone(); }
+        if let Some(detail) = detail.as_object_mut() { detail.remove("certain"); }
+    }
+    failure_occurrence(detail)
 }
 
 fn failure_occurrence(detail: serde_json::Value) -> darkmatter::user_events::catalog::EventOccurrence {
@@ -225,23 +244,9 @@ fn failure_occurrence(detail: serde_json::Value) -> darkmatter::user_events::cat
     darkmatter::user_events::catalog::EventOccurrence::new(facts).expect("action failure has remediation facts")
 }
 
-/// Give an action failure with no classified cause its native account as
-/// `description`. Darkmatter's executor names such a failure's action alone,
-/// which would drop the only statement of what went wrong.
-pub(crate) fn describe_unclassified(info: &mut LifecycleErrorInfo) {
-    let Some(occurrence) = info.event.occurrence() else { return };
-    let detail = occurrence.facts().detail();
-    if detail["reason"] == "action_failed" && detail.get("action_failure").is_none() && detail.get("description").is_none() {
-        let mut fields = serde_json::Map::new();
-        fields.insert("description".into(), info.msg.clone().into());
-        info.event = occurrence.with_detail_fields(fields).into();
-    }
-}
-
 /// Attribute the `err` a Claudine handler reads to Claudine, whichever library
 /// classified it; the delivery claim is shared with the original.
 pub(crate) fn attribute_error(info: &mut LifecycleErrorInfo) {
-    describe_unclassified(info);
     if let Some(occurrence) = info.event.occurrence()
         && occurrence.facts().app != darkmatter::user_events::EventApp::Claudine
     {

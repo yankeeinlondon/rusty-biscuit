@@ -51,6 +51,25 @@ pub enum ActionExprError {
     /// A scalar shape that cannot become an action expression at all.
     #[error("{0}")]
     Invalid(String),
+    /// A `set` value written as a whole-value `$( … )` breaks the
+    /// shell-value grammar. Classified as `shell/malformed`, never as a
+    /// lifecycle shape.
+    #[error(transparent)]
+    ShellValue(Box<ShellValueError>),
+}
+
+/// The payload of [`ActionExprError::ShellValue`].
+#[derive(Error, Debug)]
+#[error("{message}")]
+pub struct ShellValueError {
+    /// The authored path of the value, e.g. `start[0].set.branch`.
+    pub property: String,
+    /// The value as authored.
+    pub command: String,
+    /// The shell parser's native message.
+    pub message: String,
+    /// The grammar rule broken, which an event sends in place of `message`.
+    pub syntax: crate::markdown::compose::shell_expansion::ShellSyntax,
 }
 
 /// The payload of [`ActionExprError::SpanParse`].
@@ -738,34 +757,128 @@ pub enum ActionFault {
     NoRecovery,
     /// `os_error` quotes the operating system.
     OutputWrite { os_error: String },
-    OutputOpen,
+    /// `os_error` quotes the opener or the operating system, when either
+    /// said why.
+    OutputOpen { os_error: Option<String> },
+    /// The file reference a side effect was given cannot name its target.
+    /// `class` is the resolver's failure class and `rule` the resolver
+    /// variant; `operand` is the one fact that variant proves.
+    FileReference { reference: String, class: &'static str, rule: &'static str, operand: Option<(&'static str, String)> },
+    /// The host owns `name`, so `set` cannot write it.
+    ReservedKey { name: String },
+    /// `name` would replace the host declaration `declaration`.
+    DeclarationKey { name: String, declaration: String },
+    /// A container failed because a child it ran failed, and the child's
+    /// own occurrence was not kept.
+    ChildFailed,
+    /// A container's cleanup events failed after its children finished.
+    CleanupFailed,
+    /// An operating-system call the action made failed, and nothing
+    /// narrower classifies it. `os_error` quotes the operating system.
+    OperatingSystem { os_error: String },
 }
 
 impl ActionFault {
+    /// The fault of a file reference the resolver refused, as `reference`
+    /// was authored.
+    #[must_use]
+    pub fn file_reference(reference: impl Into<String>, error: &biscuit_file::FileReferenceError) -> Self {
+        use biscuit_file::FileReferenceError as E;
+        let operand = match error {
+            E::MissingEnvironmentVariable { name } => Some(("variable", name.clone())),
+            E::UnsupportedScheme { scheme, .. } => Some(("scheme", scheme.clone())),
+            E::Io { source, .. } | E::CurrentDirectory(source) => Some(("os_error", source.to_string())),
+            _ => None,
+        };
+        Self::FileReference {
+            reference: reference.into(),
+            class: crate::markdown::errors::resolution_failure_name(error.resolution_failure()),
+            rule: crate::markdown::compose::report_diagnostics::document_events::file_reference_token(error),
+            operand,
+        }
+    }
+
     /// Writes `action_failure` and the fault's operands into an event's
     /// `detail`.
     pub(crate) fn write_facts(&self, detail: &mut serde_json::Map<String, serde_json::Value>) {
-        let (token, operand): (&str, Option<(&str, &String)>) = match self {
-            Self::NotSideEffect => ("not_side_effect", None),
-            Self::CommandNotApproved { command } => ("command_not_approved", Some(("command", command))),
-            Self::CommandUnresolved => ("command_unresolved", None),
-            Self::Interrupted => ("interrupted", None),
-            Self::CancelledBeforeEdit => ("cancelled_before_edit", None),
-            Self::CancelledDuringEdit => ("cancelled_during_edit", None),
-            Self::NoLocalTarget { reference } => ("no_local_target", Some(("reference", reference))),
-            Self::RecursiveUnmatched { reference } => ("recursive_unmatched", Some(("reference", reference))),
-            Self::BlankPath => ("blank_path", None),
-            Self::PathType { actual_type } => ("path_type", Some(("actual_type", actual_type))),
-            Self::MissingArgument => ("missing_argument", None),
-            Self::UnknownEffect { name } => ("unknown_effect", Some(("name", name))),
-            Self::NoRecovery => ("no_recovery", None),
-            Self::OutputWrite { os_error } => ("output_write", Some(("os_error", os_error))),
-            Self::OutputOpen => ("output_open", None),
+        let mut put = |field: &str, value: &str| { detail.insert(field.to_string(), value.into()); };
+        let token = match self {
+            Self::NotSideEffect => "not_side_effect",
+            Self::CommandNotApproved { command } => { put("command", command); "command_not_approved" }
+            Self::CommandUnresolved => "command_unresolved",
+            Self::Interrupted => "interrupted",
+            Self::CancelledBeforeEdit => "cancelled_before_edit",
+            Self::CancelledDuringEdit => "cancelled_during_edit",
+            Self::NoLocalTarget { reference } => { put("reference", reference); "no_local_target" }
+            Self::RecursiveUnmatched { reference } => { put("reference", reference); "recursive_unmatched" }
+            Self::BlankPath => "blank_path",
+            Self::PathType { actual_type } => { put("actual_type", actual_type); "path_type" }
+            Self::MissingArgument => "missing_argument",
+            Self::UnknownEffect { name } => { put("name", name); "unknown_effect" }
+            Self::NoRecovery => "no_recovery",
+            Self::OutputWrite { os_error } => { put("os_error", os_error); "output_write" }
+            Self::OutputOpen { os_error } => {
+                if let Some(os_error) = os_error { put("os_error", os_error); }
+                "output_open"
+            }
+            Self::FileReference { reference, class, rule, operand } => {
+                put("reference", reference);
+                put("failure", class);
+                put("reference_failure", rule);
+                if let Some((field, value)) = operand { put(field, value); }
+                "file_reference"
+            }
+            Self::ReservedKey { name } => { put("name", name); "reserved_key" }
+            Self::DeclarationKey { name, declaration } => {
+                put("name", name);
+                put("declaration", declaration);
+                "declaration_key"
+            }
+            Self::ChildFailed => "child_failed",
+            Self::CleanupFailed => "cleanup_failed",
+            Self::OperatingSystem { os_error } => { put("os_error", os_error); "operating_system" }
         };
         detail.insert("action_failure".to_string(), token.into());
-        if let Some((field, value)) = operand {
-            detail.insert(field.to_string(), value.clone().into());
+    }
+}
+
+/// A failed action whose cause the host proved: `fault` is what a
+/// `lifecycle/failed` event sends, and `message` is the native account for
+/// `Display`.
+///
+/// A host returns it (boxed) from a seam that hands back an erased error,
+/// such as [`LifecycleHost::commit_set`](super::executor::LifecycleHost::commit_set),
+/// so the executor names the cause instead of the action alone.
+#[derive(Error, Debug, Clone, PartialEq, Eq)]
+#[error("{message}")]
+pub struct ActionFaultError {
+    #[allow(missing_docs)]
+    pub message: String,
+    #[allow(missing_docs)]
+    pub fault: ActionFault,
+}
+
+impl ActionFaultError {
+    /// The typed cause in `error`'s chain: a host's [`ActionFaultError`], or
+    /// a file reference the resolver refused (which knows its own spelling).
+    #[must_use]
+    pub fn fault_in(error: &(dyn std::error::Error + 'static)) -> Option<ActionFault> {
+        use biscuit_file::FileReferenceError as E;
+        let mut current = Some(error);
+        while let Some(error) = current {
+            if let Some(typed) = error.downcast_ref::<Self>() { return Some(typed.fault.clone()); }
+            if let Some(reference) = error.downcast_ref::<E>() {
+                let authored = match reference {
+                    E::UnsupportedScheme { reference, .. } | E::RepositoryEscape { reference, .. } | E::BoundaryEscape { reference, .. }
+                    | E::ResolutionUnavailable { reference } | E::RelativeTreeEscape { reference, .. } => Some(reference.clone()),
+                    _ => None,
+                };
+                // A variant that keeps no spelling cannot name the reference.
+                return authored.map(|authored| ActionFault::file_reference(authored, reference));
+            }
+            current = error.source();
         }
+        None
     }
 }
 

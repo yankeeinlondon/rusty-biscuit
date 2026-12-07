@@ -797,8 +797,11 @@ task's turn does; the walk drops a `with:` entry a caller value replaces from
 the reference's late keys. Every layer that adds a runtime write names it
 (`runtime_set_supplier`), and `AnchoredOverlay::retry` names a `retry.with`
 apart from a `proxy.with`. Supplier operation identity is typed separately
-from that wording: command/runtime setters use Darkmatter's
-`SupplySite::Setter`, task/proxy/retry inputs use `SupplySite::With`.
+from that wording, and each layer has its own Darkmatter `SupplySite`: a
+command-line setter is `Setter` (`setter`), a task's `with:` is `With`
+(`with`), a runtime `set` is `LifecycleSet` (`lifecycle_set`, from
+`runtime_set_supplier`), and a `proxy.with` or `retry.with` is
+`LifecycleAction` (`lifecycle_action`, naming the action and key).
 `Supplier::with_origin` independently marks CLI setters `Caller` and authored
 runtime setters / task / proxy / retry inputs `Author`.
 `LayeredOverrides::apply_to` retains that metadata; schema events read the operation as
@@ -1184,9 +1187,12 @@ cannot prove the document of a prompt-property error. Existing wrappers keep
 their original source when another document enriches the error. The mapper
 never attaches a wrapper's retained line to a different typed source file.
 A classified entry shows source only where its code's template places
-`::code`, cut from the site captured with the occurrence (every line of the
-site flagged, no line numbers); it has no automatic one-line excerpt and no
-frontmatter appendix. Only an unclassified `DiagnosticEntry` keeps the
+`::code`, cut from the site captured with the occurrence: the site's lines
+marked, an unmarked neighboring line on each side, a caret under a proven
+column, and no line numbers
+(`cli/tests/l1/contextual_errors.rs::a_refused_command_in_a_wrapper_harness_shows_its_marked_line_and_neighbors`).
+A record whose producer captured no site shows its `file:line:column` link
+alone; it has no automatic one-line excerpt and no frontmatter appendix. Only an unclassified `DiagnosticEntry` keeps the
 one-line excerpt with a caret for a proven column.
 Supplied/inserted/transformed positions borrow no document excerpt;
 `display` metadata remains outside serialization and finding identity.

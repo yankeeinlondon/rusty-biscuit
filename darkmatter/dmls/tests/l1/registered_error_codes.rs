@@ -534,9 +534,12 @@ mod nested_event_fields {
         let mut session = Session::start(&workspace);
         check_fields(&mut session, "aggregate-facts.md", "err.code == 'parameters/invalid-type'",
             "err.detail.validation_problems[0]",
-            &["code", "property", "reason", "schema_path", "via", "origin", "location", "description", "validator_message", "replacement", "arm_index",
+            &["code", "property", "reason", "schema_path", "via", "origin", "location", "description", "validator_message", "keyword", "replacement", "arm_index",
                 "offending_properties", "suggestions", "reference", "failure", "minimum_items", "minimum", "pattern",
                 "missing_key", "union_type_mismatch", "union_rules", "schema_default"]);
+        check_fields(&mut session, "keyword-facts.md", "err.code == 'parameters/invalid-value'", "err.detail.keyword",
+            &["rule", "allowed", "expected", "found", "name", "arm", "actual_type", "grammar", "construct", "inner", "type_name", "option",
+                "other", "count", "limit", "position"]);
         check_fields(&mut session, "aggregate-location.md", "err.code == 'parameters/invalid-type'",
             "err.detail.validation_problems[0].location", &["file", "line", "column", "section"]);
         check_fields(&mut session, "setting-origin.md", "err.code == 'session/conflict'",

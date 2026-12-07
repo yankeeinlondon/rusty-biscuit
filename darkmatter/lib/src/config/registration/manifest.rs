@@ -156,7 +156,7 @@ fn unknown_key(problem: &ValidationProblem) -> Option<&str> {
 }
 
 /// The typed reason of `problem`: an unknown or missing field by name, else
-/// the validator's own message.
+/// what the validator said ([`ValidatorRefusal`](crate::user_events::document_schema::ValidatorRefusal)).
 fn reason_of(problem: &ValidationProblem) -> RegistrationReason {
     if let Some(key) = unknown_key(problem) {
         return RegistrationReason::UnknownManifestField { field: key.to_string() };
@@ -164,7 +164,7 @@ fn reason_of(problem: &ValidationProblem) -> RegistrationReason {
     if let Some(missing) = &problem.property {
         return RegistrationReason::MissingManifestField { field: missing.clone() };
     }
-    RegistrationReason::ManifestContract { validator_message: problem.message.clone() }
+    RegistrationReason::ManifestContract { refusal: crate::user_events::document_schema::ValidatorRefusal::of(problem) }
 }
 
 /// One problem, worded for a manifest author.

@@ -174,6 +174,9 @@ fn an_excluded_inline_block_has_a_prompt_relative_line() {
     location(row, ROOT, 4);
     let live = refusal(&fixture, &["inline-compose", ROOT]);
     assert!(live.contains("in the inline prompt") && live.contains("`review`") && !live.contains("line 1"), "{live}");
+    let output = run(&fixture, &["inline-compose", ROOT, "--dry-run"]);
+    let human = crate::common::report_words(&format!("{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)));
+    assert!(human.contains("in the inline prompt") && !human.contains("line 1 of the inline prompt") && !human.contains("rendered to nothing because"), "{human}");
 }
 
 #[test]

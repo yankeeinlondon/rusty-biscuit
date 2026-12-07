@@ -91,8 +91,10 @@ pub enum ConfigReason {
     UnknownSetting { name: String },
     /// A nested key the schema does not declare.
     UnknownNestedSetting { name: String },
-    /// The schema validator refused a value; its own message is quoted.
-    SchemaViolation { validator_message: String },
+    /// The schema validator refused a value; `refusal` is what it said.
+    SchemaViolation { refusal: crate::user_events::document_schema::ValidatorRefusal },
+    /// The scope's schema could not judge the file at all.
+    SchemaUnprepared,
     /// `permissions` is neither a mapping nor a file reference.
     PermissionsNotMappingOrReference,
     /// A `permissions` reference is blank.
@@ -210,6 +212,7 @@ impl ConfigReason {
             Self::UnknownSetting { .. } => "unknown_setting",
             Self::UnknownNestedSetting { .. } => "unknown_nested_setting",
             Self::SchemaViolation { .. } => "schema_violation",
+            Self::SchemaUnprepared => "schema_unprepared",
             Self::PermissionsNotMappingOrReference => "permissions_not_mapping_or_reference",
             Self::BlankReference => "blank_reference",
             Self::EmptyPattern => "empty_pattern",
@@ -247,13 +250,19 @@ impl ConfigReason {
 
     /// The typed operands beside the token, by detail field name.
     #[must_use]
-    pub fn facts(&self) -> Vec<(&'static str, String)> {
+    pub fn facts(&self) -> Vec<(&'static str, serde_json::Value)> {
+        if let Self::SchemaViolation { refusal } = self {
+            return vec![refusal.fact()];
+        }
+        self.text_facts().into_iter().map(|(name, value)| (name, value.into())).collect()
+    }
+
+    fn text_facts(&self) -> Vec<(&'static str, String)> {
         match self {
             Self::YamlSyntax { parser_message, fault } => yaml_syntax_facts(parser_message.as_ref(), fault.as_ref()),
             Self::UnknownSetting { name } | Self::UnknownNestedSetting { name } | Self::UndeclaredPortableVariable { name } => {
                 vec![("name", name.clone())]
             }
-            Self::SchemaViolation { validator_message } => vec![("validator_message", validator_message.clone())],
             Self::InvalidGlob { value, failure } => {
                 let mut facts = vec![("value", value.clone()), ("failure", failure.token().to_string())];
                 if let GlobFailure::Syntax { glob_error } = failure {
@@ -325,11 +334,13 @@ pub enum GlobFailure {
 
 impl GlobFailure {
     pub(super) fn of(error: &biscuit_file::GlobReferenceError) -> Self {
-        use biscuit_file::{GlobReferenceError as Glob, ResolutionFailure};
+        use biscuit_file::{GlobReferenceError, ResolutionFailure};
         match error {
-            Glob::InvalidGlob { message, .. } => Self::Syntax { glob_error: message.clone() },
-            Glob::RejectedPrefix { .. } if error.resolution_failure() == ResolutionFailure::UnsupportedRemote => Self::RemotePrefix,
-            Glob::RejectedPrefix { .. } => Self::RecursivePrefix,
+            GlobReferenceError::InvalidGlob { message, .. } => Self::Syntax { glob_error: message.clone() },
+            GlobReferenceError::RejectedPrefix { .. } if error.resolution_failure() == ResolutionFailure::UnsupportedRemote => {
+                Self::RemotePrefix
+            }
+            GlobReferenceError::RejectedPrefix { .. } => Self::RecursivePrefix,
             _ => Self::MalformedPrefix,
         }
     }

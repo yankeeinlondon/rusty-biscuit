@@ -1515,7 +1515,7 @@ fn materialization_err_info(error: &color_eyre::Report) -> LifecycleErrorInfo {
     } else if let Some(launch) = error.downcast_ref::<crate::commands::wrap::launch_plan::LaunchPlanError>() {
         LifecycleErrorInfo::from_error_or_action("materialize", launch)
     } else {
-        LifecycleErrorInfo::from_action_failure("materialize", error.to_string())
+        LifecycleErrorInfo::from_error_or_action("materialize", error.as_ref())
     }
 }
 

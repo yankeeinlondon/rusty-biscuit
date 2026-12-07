@@ -82,9 +82,9 @@ that rule as facts of their own:
 
 | `err.detail.rule` | Facts that describe it |
 | --- | --- |
-| `type_mismatch`, `kind_check`, `invalid_file_reference` | `actual_type`, and `value` as the file wrote it (masked, at most 80 characters); `validator_message` quotes the validator |
+| `type_mismatch`, `kind_check`, `invalid_file_reference` | `actual_type`, and `value` as the file wrote it (masked, at most 80 characters); `validator_message` quotes the validator, or `keyword` holds the typed rule when a SimplifiedSchema keyword refused the value |
 | `no_form_matches` | `actual_type` and `value`: the value fits none of the forms the setting accepts |
-| `constraint_violation` | `value`, and the limit that was broken: `minimum`, `minimum_items`, or `pattern`; `validator_message` when the limit is none of those |
+| `constraint_violation` | `value`, and the limit that was broken: `minimum`, `minimum_items`, or `pattern`; `validator_message` (or the typed `keyword`) when the limit is none of those |
 | `missing_required` | `missing_key` |
 | `removed_key`, `unknown_key`, `near_miss_key` | `replacement`, when the schema names one |
 | `exclusive_settings` | `name` and `other`, the two settings that cannot both be set |
@@ -364,8 +364,35 @@ Rules for a new refusal:
 4. Run `just user-event-catalog --write` in `darkmatter/`; it rejects a
    declared fact no template reads.
 
-A failed lifecycle action that has no classified cause sends only its
-`action`. The text Claudine assembled for it is not in `detail`.
+A failed lifecycle action follows the same rule. The event names the
+`action`, and the cause travels one of three ways, never as the failing
+code's own sentence:
+
+| What failed | What the handler reads |
+| --- | --- |
+| The cause is already a classified event (a failed `shell` command, a `prep` target that could not be read, a failed `edit`) | that event, as `err` itself or as `err.cause` |
+| A side effect was given a file reference it cannot use | `action_failure: file_reference`, with `reference`, `failure` (the resolver's class), and `reference_failure` (the rule, such as `relative_tree_escape`) |
+| `set` named a property the program owns, or one that would replace a declaration | `action_failure: reserved_key` or `declaration_key`, with `name` (and `declaration`) |
+| A sequence or group failed with no event of its own | `action_failure: child_failed` (a child failed) or `cleanup_failed` (its closing events failed) |
+| An operating-system call failed and nothing narrower classifies it (the provider could not be spawned, for example) | `action_failure: operating_system`, with `os_error` quoting the operating system |
+
+```yaml
+failure:
+    - when: "err.detail.action_failure == 'file_reference'"
+      warn: "{{ err.detail.action }} cannot use {{ err.detail.reference }} ({{ err.detail.reference_failure }})"
+    - when: "err.detail.action_failure == 'reserved_key'"
+      warn: "choose another name than {{ err.detail.name }}"
+```
+
+A refused `set` value written as `$( … )` is a `shell/malformed` event, with
+the shell rule it breaks in `syntax` (and `suffix_failure`, `suffix`, and
+`other_suffix` for a suffix), not a lifecycle shape error.
+
+To type a new cause, add an `ActionFault` variant in Darkmatter
+(`darkmatter/lib/src/lifecycle/error.rs`), raise it with
+`LifecycleErrorInfo::from_action_fault` (or return an `ActionFaultError` from
+a host seam that hands back an erased error), and word it in the
+`lifecycle/failed` template.
 
 ## Migrate a consumer
 

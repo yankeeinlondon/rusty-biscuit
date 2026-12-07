@@ -98,6 +98,14 @@ const CODE_DIRECTIVE: BodySite = BodySite {
     caret: true,
     status: 1,
 };
+const REFUSED_SHELL: BodySite = BodySite {
+    name: "refused-shell",
+    offending: "::shell rm -rf /",
+    code: "shell/not-approved/rejected",
+    location: "doc.md:6:1",
+    caret: true,
+    status: 1,
+};
 
 struct Run {
     stdout: String,
@@ -248,6 +256,13 @@ fn a_missing_code_target_shows_both_neighbors_on_each_side() {
     CODE_DIRECTIVE.assert_neighbors_on_the_terminal();
 }
 
+/// A command refused before anything runs is still placed in the file that
+/// wrote it, not in the body the pre-flight scan read.
+#[test]
+fn a_refused_shell_command_shows_both_neighbors_on_each_side() {
+    REFUSED_SHELL.assert_neighbors_on_the_terminal();
+}
+
 #[test]
 fn json_messages_stay_free_of_the_excerpt() {
     for site in [&EXPRESSION_PARSE, &SUBSTITUTION_WARNING, &DIRECTIVE_PARSE, &TRANSCLUSION, &HYPERLINK, &IMAGE] {
@@ -300,6 +315,62 @@ fn a_broken_link_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
     let block = ["┃ child.md:3:1", "┃   Child one.", "┃   Child two.", "┃ ▶ [x](./gone.md)", "┃   ^", "┃   Child three.", "┃   Child four."];
     assert_block(&run.stderr, &block.map(str::to_string));
     assert!(!run.stderr.contains("Root before.") && !run.stderr.contains("Root after."), "{}", run.stderr);
+}
+
+#[test]
+fn a_refused_shell_command_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
+    let fixture = CliProcessFixture::named("body-excerpt-child-shell");
+    fixture.write_file("cwd/doc.md", "---\ntitle: Top\n---\nRoot before.\n\n::file ./child.md\n\nRoot after.\n");
+    fixture.write_file("cwd/child.md", "Child one.\nChild two.\n::shell rm -rf /\nChild three.\nChild four.\n");
+    let run = compose(&fixture, "doc.md", &[], 1);
+
+    assert!(run.stderr.contains("(shell/not-approved/rejected)"), "{}", run.stderr);
+    let block = ["┃ child.md:3:1", "┃   Child one.", "┃   Child two.", "┃ ▶ ::shell rm -rf /", "┃   ^", "┃   Child three.", "┃   Child four."];
+    assert_block(&run.stderr, &block.map(str::to_string));
+    assert!(!run.stderr.contains("Root before.") && !run.stderr.contains("Root after."), "{}", run.stderr);
+}
+
+/// A refused shell-block command is placed like a refused `::shell` line:
+/// at its own line of the file that wrote it, root or transcluded child.
+#[test]
+fn a_refused_shell_block_command_shows_its_marked_line_and_neighbors() {
+    let fixture = CliProcessFixture::named("body-excerpt-shell-block");
+    let block = "Block before.\n::shell-block\necho safe\nrm -rf /\n::end-block\nBlock after.\n";
+    fixture.write_file("cwd/doc.md", &format!("---\ntitle: Top\n---\n{block}"));
+    fixture.write_file("cwd/parent.md", "---\ntitle: Top\n---\nRoot before.\n\n::file ./child.md\n\nRoot after.\n");
+    fixture.write_file("cwd/child.md", block);
+
+    for (document, location) in [("doc.md", "doc.md:7:1"), ("parent.md", "child.md:4:1")] {
+        let run = compose(&fixture, document, &[], 1);
+
+        assert!(run.stderr.contains("(shell/not-approved/rejected)"), "{}", run.stderr);
+        let expected =
+            [&format!("┃ {location}"), "┃   ::shell-block", "┃   echo safe", "┃ ▶ rm -rf /", "┃   ^", "┃   ::end-block", "┃   Block after."];
+        assert_block(&run.stderr, &expected.map(str::to_string));
+        assert!(!run.stderr.contains("title: Top") && !run.stderr.contains("Root before."), "{}", run.stderr);
+    }
+}
+
+/// A refused frontmatter command is shown in the file whose frontmatter
+/// holds its key, and its context never leaves that frontmatter.
+#[test]
+fn a_refused_frontmatter_command_stays_within_its_own_frontmatter() {
+    let fixture = CliProcessFixture::named("body-excerpt-frontmatter-shell");
+    fixture.write_file("cwd/doc.md", "---\ntitle: Top\nver: $(rm -rf /)\nother: 1\n---\nBody one.\nBody two.\n");
+    fixture.write_file("cwd/parent.md", "---\nname: Root\n---\nRoot before.\n\n::file ./doc.md\n\nRoot after.\n");
+
+    for document in ["doc.md", "parent.md"] {
+        let run = compose(&fixture, document, &[], 1);
+
+        assert!(run.stderr.contains("(shell/not-approved/rejected)"), "{}", run.stderr);
+        let block = ["┃ doc.md:3", "┃   ---", "┃   title: Top", "┃ ▶ ver: $(rm -rf /)", "┃   other: 1", "┃   ---"];
+        assert_block(&run.stderr, &block.map(str::to_string));
+        assert!(
+            !run.stderr.contains("Body one.") && !run.stderr.contains("Root before.") && !run.stderr.contains("name: Root"),
+            "{}",
+            run.stderr
+        );
+    }
 }
 
 #[test]

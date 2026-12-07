@@ -159,7 +159,7 @@ pub use validation::{
     SCHEMA_INVALID_FILE_REFERENCE_CODE, SCHEMA_KIND_CHECK_CODE, SCHEMA_MISSING_REQUIRED_CODE, SCHEMA_PREPARE_CODE,
     SCHEMA_TYPE_MISMATCH_CODE, SCHEMA_UNKNOWN_KEY_CODE, SCHEMA_REMOVED_KEY_CODE, SCHEMA_NEAR_MISS_KEY_CODE,
     REMOVED_KEYS_ANNOTATION, ADVISE_UNKNOWN_KEYS_ANNOTATION, ValidationProblem, ValidationProblemCode,
-    ProblemSupplier, ValidationEvidence, ValidationProblemKind, authored_node_at,
+    DeclarationFault, DeclarationSubject, KeywordFault, ProblemSupplier, ValidationEvidence, ValidationProblemKind, authored_node_at,
 };
 
 /// Benchmarking seam: empties this crate's process-wide schema caches so the

@@ -221,7 +221,7 @@ impl Check {
         };
         let (result, mut trace) = sequence_providers::select_traced(&site, &inputs);
         if task.step_agent.is_some() {
-            trace.annotate("with.agent", "see `agent:` above");
+            trace.refer("with.agent", "agent");
         }
         match result {
             Ok(TaskTarget::Own(target) | TaskTarget::Fallback(target)) => self.installed(task, target, &trace),
@@ -278,6 +278,16 @@ impl Check {
                         finding = finding.with_note(line);
                     }
                     error.attach_user_event(&mut finding);
+                    // The classified entry words the trace from `consulted`.
+                    if let Some(event) = finding.event.occurrence()
+                        && darkmatter::user_events::document::declares_detail(event.facts().classification.as_str(), "consulted")
+                    {
+                        let consulted = trace.facts();
+                        if !consulted.is_empty() {
+                            let fields = serde_json::json!({"consulted": consulted});
+                            finding.event = event.with_detail_fields(fields.as_object().expect("typed selection trace").clone()).into();
+                        }
+                    }
                     self.sink.push(task.subject, finding);
                 }
                 Selected::None

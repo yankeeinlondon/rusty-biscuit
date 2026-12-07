@@ -1071,7 +1071,10 @@ fn markdown_group_schema_cannot_admit_a_group_key() {
     let unknown = key_rows.iter().find(|row| row.code == "parameters/unknown").unwrap();
     assert_eq!(unknown.reason, "unknown_key (max_paralel, $schema)");
     assert_eq!(unknown.at, at("child.md", 3, 1));
-    assert!(key_rows.iter().any(|row| row.reason.contains("a group object takes no `$schema`")));
+    assert!(
+        key_rows.iter().any(|row| row.code == "sequence/not-allowed" && row.reason.contains("A group object takes no `$schema`.")),
+        "{envelope:#}"
+    );
 }
 
 #[test]

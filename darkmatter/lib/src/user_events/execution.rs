@@ -439,7 +439,7 @@ pub fn config_problem(record: &mut Diagnostic, error: &crate::config::load::Conf
     let mut detail = json!({"reason": problem.reason.token(), "revision": problem.revision.token()});
     if !problem.pointer.is_empty() { detail["property"] = problem.pointer.clone().into(); }
     if let Some(target) = &problem.reference_target { detail["target"] = biscuit_file::to_forward_slash_string(target).into(); }
-    for (name, value) in problem.reason.facts() { detail[name] = value.into(); }
+    for (name, value) in problem.reason.facts() { detail[name] = value; }
     if code == "system/file/not-readable" { detail["operation"] = "read".into(); }
     attach(record, code, detail);
 }
@@ -575,6 +575,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleActionInvalidLongForm { property, source_path, source, .. } => {
             let code = match source {
                 Some(crate::lifecycle::error::ActionExprError::Parse(_) | crate::lifecycle::error::ActionExprError::SpanParse(_)) => "expression/malformed",
+                Some(crate::lifecycle::error::ActionExprError::ShellValue(_)) => "shell/malformed",
                 Some(crate::lifecycle::error::ActionExprError::Invalid(_)) | None => "lifecycle/invalid-type",
             };
             (code, property.as_str(), Some(source_path.as_path()))
@@ -613,6 +614,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleNestedSpanInLiteral { .. } => Some("nested_span_in_literal"),
         LifecycleWhenExpressionInvalid { .. } => Some("when_expression"),
         LifecycleActionInvalidLongForm { source: Some(crate::lifecycle::error::ActionExprError::Parse(_) | crate::lifecycle::error::ActionExprError::SpanParse(_)), .. } => Some("action_expression"),
+        LifecycleActionInvalidLongForm { source: Some(crate::lifecycle::error::ActionExprError::ShellValue(_)), .. } => Some("parse_directive"),
         LifecycleWrongArity { .. } => Some("wrong_arity"),
         LifecycleInvalidArgs { .. } => Some("invalid_args"),
         LifecycleInvalid { unknown_field: Some(_), .. } => Some("unknown_field"),
@@ -648,6 +650,13 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
     };
     let mut detail = json!({"reason": reason, "property": property});
     match error {
+        // A `shell/malformed` template declares no `action`, and the value's
+        // own path says where the command is written.
+        LifecycleActionInvalidLongForm { source: Some(crate::lifecycle::error::ActionExprError::ShellValue(shell)), .. } => {
+            detail["property"] = shell.property.clone().into();
+            detail["command"] = shell.command.clone().into();
+            shell.syntax.write_facts(detail.as_object_mut().expect("lifecycle facts are an object"));
+        }
         LifecycleWithUnsupported { verb, .. } | LifecycleExpressionFunctionKeyValueUnsupported { verb, .. } => detail["action"] = verb.clone().into(),
         LifecycleUnknownVerb { verb, .. } => {
             detail["action"] = verb.clone().into();
@@ -700,7 +709,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
                     syntax_facts(&span.source.failure, &mut detail);
                     detail["expression"] = span.expression.clone().into();
                 }
-                crate::lifecycle::error::ActionExprError::Invalid(_) => {}
+                crate::lifecycle::error::ActionExprError::Invalid(_) | crate::lifecycle::error::ActionExprError::ShellValue(_) => {}
             }
         }
         LifecycleWrongArity { verb: action, fault, .. } | LifecycleInvalidArgs { action, fault, .. } => {
@@ -782,12 +791,15 @@ pub fn attach_run_failure(failure: &LifecycleRunFailure, info: &mut LifecycleErr
         UnknownEffect { event, name } => ("lifecycle/unknown", None, None, json!({"reason": "unknown_effect", "event": event, "name": name})),
         BreakWithoutLoop { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.clone()), json!({"reason": "break_outside_loop"})),
         PrepUnavailable { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.clone()), json!({"reason": "prep_unavailable"})),
-        PrepFailed { source_path, property, target, event, .. } => {
+        PrepFailed { source_path, property, target, exit_code, event, .. } => {
             if event.occurrence().is_some() { info.event = event.clone(); return; }
             // The target reported no classified occurrence, so the event
-            // names the target and no cause.
-            ("lifecycle/failed", Some(source_path.as_path()), Some(property.clone()),
-                json!({"reason": "prep_failed", "action": "prep", "target": target}))
+            // names the target and, when it ended with one, its status.
+            let mut detail = json!({"reason": "prep_failed", "action": "prep", "target": target});
+            if let Some(code) = exit_code {
+                detail["exit_code"] = (*code).into();
+            }
+            ("lifecycle/failed", Some(source_path.as_path()), Some(property.clone()), detail)
         },
         EditFailed { source_path, property, target, error } => {
             use crate::editor::EditError;

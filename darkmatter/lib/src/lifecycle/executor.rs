@@ -1301,10 +1301,13 @@ impl<'a> StackExecutor<'a> {
     /// Resolve a side effect's document-authored mutation target; see
     /// [`Self::mutation_target`]. Every failure is a dispatch failure of `verb`.
     fn resolve_effect_path(&self, verb: &str, raw: &str) -> Result<String, ActionFailure> {
-        let reference = FileReference::new(raw).map_err(|error| ActionFailure::Dispatch(self.error_or_action(verb, &error)))?;
+        let refused = |error: biscuit_file::FileReferenceError| {
+            ActionFailure::Dispatch(self.action_fault(verb, error.to_string(), ActionFault::file_reference(raw, &error)))
+        };
+        let reference = FileReference::new(raw).map_err(refused)?;
         match self.mutation_target(&reference) {
             Ok(path) => Ok(path.to_string_lossy().into_owned()),
-            Err(MutationTargetError::Reference(error)) => Err(ActionFailure::Dispatch(self.error_or_action(verb, &error))),
+            Err(MutationTargetError::Reference(error)) => Err(refused(error)),
             Err(MutationTargetError::NoLocalTarget) => Err(ActionFailure::Dispatch(
                 self.action_fault(
                     verb,
@@ -1717,12 +1720,13 @@ impl<'a> StackExecutor<'a> {
                     property,
                 },
             ))),
-            Err(PrepError::Failed { message, snapshot, event }) => Err(ActionFailure::Dispatch(self.inputs.host.failure(
+            Err(PrepError::Failed { message, exit_code, snapshot, event }) => Err(ActionFailure::Dispatch(self.inputs.host.failure(
                 LifecycleRunFailure::PrepFailed {
                     source_path: self.inputs.source_path.to_path_buf(),
                     property: property.clone(),
                     target: target.clone(),
                     message,
+                    exit_code,
                     snapshot,
                     event,
                 },

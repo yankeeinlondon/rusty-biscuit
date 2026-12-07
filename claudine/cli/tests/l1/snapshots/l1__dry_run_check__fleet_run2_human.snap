@@ -48,7 +48,7 @@ task find (sequence[0])
   ┃ The places read for a provider, in order:
   ┃
   ┃ - agent= setter: not given
-  ┃ - with.agent: not set
+  ┃ - with.agent: not set, see `agent:` above
   ┃ - _find.md frontmatter agent: not set
   ┃ - enclosing frontmatter agent: not set
   ┃ - _fleet.yaml agent: not set

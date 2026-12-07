@@ -461,7 +461,7 @@ pub(crate) fn removed_loop_read_in_composition(
         return Some(CompositionError::RemovedGrammar {
             source_path: source_path.to_path_buf(), path: "render".into(),
             removed: read.path.clone(), replacement: format!("use `{replacement}`"),
-            spelling: crate::composition::error::RemovedSpelling::Renamed { replacement },
+            spelling: Box::new(crate::composition::error::RemovedSpelling::Renamed { replacement }),
             site: authored_site(error).map(Box::new),
         });
     }
@@ -593,7 +593,7 @@ pub(crate) fn removed_loop_grammar(
         path,
         removed: removed.to_string(),
         replacement: format!("use `{LOOP_ROOT}.{member}`"),
-        spelling: crate::composition::error::RemovedSpelling::Renamed { replacement: format!("{LOOP_ROOT}.{member}") },
+        spelling: Box::new(crate::composition::error::RemovedSpelling::Renamed { replacement: format!("{LOOP_ROOT}.{member}") }),
         site: None,
     }
 }

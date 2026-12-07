@@ -65,5 +65,6 @@ mod type_scope_ownership_guard;
 mod typed_stream_protocols;
 mod claudine_schema_parity;
 mod yaml_serializer_guard;
+mod validator_refusal_guard;
 
 mod user_event_migration;

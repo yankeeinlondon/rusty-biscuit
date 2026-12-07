@@ -10,7 +10,7 @@ use darkmatter::markdown::schemas::SCHEMA_INVALID_TRIGGER_CODE;
 use biscuit_file::SourcePositions;
 use biscuit_file::yaml::{YamlLocations, YamlPathSegment};
 
-use crate::composition::{DroppedOptional, DroppedOptionalSource, ResolvedCompositionSource, TriggerWarning, is_yaml_source};
+use crate::composition::{DroppedOptional, DroppedOptionalSource, DroppedOptionalStage, ResolvedCompositionSource, TriggerWarning, is_yaml_source};
 
 /// The code of an optional value the schema refused and the run discarded.
 pub const OPTIONAL_DROPPED: &str = "composition.optional_dropped";
@@ -38,8 +38,7 @@ pub fn dropped_optional_diagnostic(
         format!("give `{}` a value its schema accepts, or remove it", drop.property),
     )
     .with_source(source)
-    .with_excerpt(excerpt)
-    .with_display_note(drop.message());
+    .with_excerpt(excerpt);
     use simplified_schema::{FileReferenceDiagnostic, ValidationProblemCode};
     let code = match drop.code {
         ValidationProblemCode::TypeMismatch => "parameters/invalid-type",
@@ -61,15 +60,30 @@ pub fn dropped_optional_diagnostic(
     let mut detail = serde_json::json!({
         "reason": darkmatter::user_events::document_schema::problem_reason(drop.code),
         "property": drop.property, "consequence": "dropped",
+        "stage": match drop.stage {
+            DroppedOptionalStage::PreValidation => "pre_validation",
+            DroppedOptionalStage::Composition => "composition",
+            DroppedOptionalStage::PostShellExpansion => "post_shell_expansion",
+        },
         "via": match drop.source {
             DroppedOptionalSource::Frontmatter => "frontmatter",
             DroppedOptionalSource::Override => "caller",
             DroppedOptionalSource::Composed => "composition",
         },
     });
-    // The validator's own wording, quoted where no typed operand states the rule.
-    if matches!(drop.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation) && !drop.reason.is_empty() {
+    // A SimplifiedSchema keyword's refusal is typed; otherwise the validator's
+    // own wording is quoted where no typed operand states the rule.
+    if let Some(fault) = &drop.keyword {
+        detail["keyword"] = darkmatter::user_events::document_schema::keyword_facts(fault);
+    } else if matches!(drop.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation) && !drop.reason.is_empty() {
         detail["validator_message"] = drop.reason.clone().into();
+    }
+    // Only the type and value templates place a refusal inside the value;
+    // an unknown or removed key is named by `property` alone.
+    if let Some(pointer) = &drop.pointer
+        && matches!(code, "parameters/invalid-type" | "parameters/invalid-value")
+    {
+        detail["pointer"] = pointer.clone().into();
     }
     if let Some(reference) = &drop.file_reference {
         let raw = match reference {

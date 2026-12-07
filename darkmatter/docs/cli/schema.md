@@ -58,6 +58,23 @@ schema, and a `schema_file` is added when a schema file declares the default: a
 referenced schema file, a trigger file, or the file a `Name@file` import read the
 type from); the key is absent when there are none. The file itself is never changed.
 
+A problem's `message` is the validator's own sentence, in English, and it is
+the only place a problem is explained: a record in `problems` has no error
+code and no typed detail. A value that must itself be a schema declaration
+(a `type-definition` or `schema` property) therefore shows the schema
+grammar's sentence there:
+
+```json
+{ "kind": "invalid", "path": "/field", "line": 4, "column": 8, "property": null,
+  "message": "invalid SimplifiedSchema for property `<instance>`: unknown constraint `bogus`",
+  "arm_index": null, "description": null }
+```
+
+Do not match on `message` text. `md compose` reports the same refusal as a
+coded `parameters/invalid-value` event whose `detail.keyword` names the rule
+(`grammar: unknown_option`, `option: bogus`); see
+[user events](../errors/user-events.md).
+
 A problem whose fix the schema proves also carries a `hint` (absent
 otherwise), and the formatted output shows it on a `hint:` line under the
 problem. A key the schema declares `removed(<replacement>)` is a removed-key

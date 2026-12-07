@@ -127,9 +127,9 @@ pub struct SchemaRefusal {
     pub missing_key: Option<String>,
     /// The setting to write in place of a removed one, as the schema says.
     pub replacement: Option<String>,
-    /// The schema validator's own message, where no typed operand states
-    /// the rule.
-    pub validator_message: Option<String>,
+    /// What the schema validator said, where no typed operand states the
+    /// rule.
+    pub validator: Option<darkmatter::user_events::document_schema::ValidatorRefusal>,
 }
 
 impl ConfigRule {
@@ -173,12 +173,12 @@ impl SchemaRefusal {
             Some(Evidence::MinimumItems(limit)) => refusal.minimum_items = Some(*limit),
             Some(Evidence::Pattern(pattern)) => refusal.pattern = Some(pattern.clone()),
             Some(Evidence::UnionMissingRequired(name)) => refusal.missing_key = Some(name.clone()),
-            // The validator's words stand in only where no operand states
-            // the rule.
+            // What the validator said stands in only where no operand
+            // states the rule.
             _ if matches!(problem.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation)
                 && refusal.violation != "no_form_matches" =>
             {
-                refusal.validator_message = Some(problem.message.clone());
+                refusal.validator = Some(darkmatter::user_events::document_schema::ValidatorRefusal::of(problem));
             }
             _ => {}
         }

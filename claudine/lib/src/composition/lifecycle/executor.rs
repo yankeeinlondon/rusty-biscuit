@@ -583,7 +583,21 @@ impl LifecycleHost for StackExecutionContext<'_> {
                 &fallback
             }
         };
-        state.set_batch_from(engine, updates, &prior_base, self.source_path).map_err(Into::into)
+        // A refusal travels as the typed fault the executor's event sends;
+        // an effect refusal is already classified by Darkmatter.
+        use super::super::runtime_state::RuntimeMutationError;
+        use darkmatter::lifecycle::error::{ActionFault, ActionFaultError};
+        state.set_batch_from(engine, updates, &prior_base, self.source_path).map_err(|error| {
+            let message = error.to_string();
+            let fault = match error {
+                RuntimeMutationError::ReservedKey { key } => ActionFault::ReservedKey { name: key },
+                RuntimeMutationError::DeclarationKey { key, declaration } => {
+                    ActionFault::DeclarationKey { name: key, declaration: declaration.to_string() }
+                }
+                RuntimeMutationError::Effect(effect) => return effect.into(),
+            };
+            ActionFaultError { message, fault }.into()
+        })
     }
 
     fn in_loop(&self) -> bool {
@@ -608,7 +622,12 @@ impl LifecycleHost for StackExecutionContext<'_> {
         };
         runner
             .run(&call)
-            .map_err(|failure| PrepError::Failed { message: failure.message, snapshot: failure.snapshot, event: failure.event })
+            .map_err(|failure| PrepError::Failed {
+                message: failure.message,
+                exit_code: failure.exit_code,
+                snapshot: failure.snapshot,
+                event: failure.event,
+            })
     }
 
     /// The `!` rules of the configuration the prepared context captured for
@@ -677,8 +696,8 @@ pub(crate) fn classify_run_failure(failure: LifecycleRunFailure) -> LifecycleErr
             LifecycleRunFailure::PrepUnavailable { source_path, property } => {
                 CompositionError::LifecyclePrepUnavailable { source_path, property }
             }
-            LifecycleRunFailure::PrepFailed { source_path, property, target, message, snapshot, event } => {
-                CompositionError::LifecyclePrepFailed { source_path, property, target, message, snapshot, event }
+            LifecycleRunFailure::PrepFailed { source_path, property, target, message, exit_code, snapshot, event } => {
+                CompositionError::LifecyclePrepFailed { source_path, property, target, message, exit_code, snapshot, event }
             }
             LifecycleRunFailure::WithEvaluationFailed { source_path, property, path, target, message, cause } => {
                 CompositionError::LifecycleWithEvaluationFailed {

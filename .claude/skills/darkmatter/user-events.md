@@ -183,7 +183,14 @@ guide's "Author and verify a template"; internals:
       as `authored_message`, names the raising `event` when one owns the
       stack, and keeps a host default out of the facts; every
       other action failure without a classified cause is `action_failed`
-      with the runtime's words as `description`. A failed `edit` keeps its
+      with its `action` and, when proven, an `ActionFault` (`action_failure`
+      plus operands); no producer sends a `description`. A host seam that
+      returns an erased error (`LifecycleHost::commit_set`) returns a boxed
+      `lifecycle::error::ActionFaultError`, which `from_reported_error_with`
+      finds with `ActionFaultError::fault_in` (it also types a
+      `FileReferenceError` in the chain as `ActionFault::file_reference`).
+      A refused `set` shell value is `ActionExprError::ShellValue` →
+      `shell/malformed` with the `ShellSyntax` facts. A failed `edit` keeps its
       typed failure as the immediate cause; a refusal with no classified
       cause sends `edit_failure` (and `editor`) from the shared
       `execution::edit_failure_facts` (`editor::TerminalShortfall::token`
@@ -274,12 +281,12 @@ guide's "Author and verify a template"; internals:
   beside each stays for `Display` alone. `lib/tests/l1/user_event_sentences.rs`
   holds `assert_no_inner_sentence` (use it in every producer test of a typed
   refusal) and the corpus guard, whose lists name every sentence-shaped
-  detail field with its owner; `PENDING_CLAUDINE` lists the fields only Claudine's producers still
-  fill with a sentence, and `PENDING_DARKMATTER` and `QUOTED_BUT_ALSO_OWN`
-  are empty: a Darkmatter producer never adds to them. A shared template
-  keeps a `description` Claudine still sends (`lifecycle/failed`,
-  `lifecycle/invalid-value`, `expression/arguments/invalid-value`); removing
-  it makes Claudine's event fall back to the unprepared message. An action
+  detail field with its owner; `PENDING_CLAUDINE`, `PENDING_DARKMATTER`, and
+  `QUOTED_BUT_ALSO_OWN` are empty, and no producer adds to them. A
+  SimplifiedSchema keyword's refusal (`ValidationEvidence::Keyword`, also on
+  `SchemaError::InvalidDefault::fault` and `StyleProblemKind::Keyword`) is
+  the nested `keyword` fact from `document_schema::keyword_facts`, never
+  `validator_message`, which is left for the `jsonschema` crate's words. An action
   failure with no classified error is a `lifecycle::error::ActionFault`
   (`LifecycleErrorInfo::from_action_fault_with` → `action_failure`);
   `from_action_failure_with` sends the action and no cause. A function failure is an `expression::FunctionFault`

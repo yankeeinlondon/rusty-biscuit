@@ -28,7 +28,7 @@
 //!   functions invoked for their result.
 
 use crate::markdown::compose::expression::{Expr, GuardOrigin, Polarity, TypeScope, WriteSet};
-use crate::markdown::compose::shell_expansion::ShellExpansionError;
+use crate::markdown::compose::shell_expansion::{ShellExpansionError, ShellSyntax, ShellSyntaxRule};
 use crate::markdown::compose::{ResolvedShellValue, check_frontmatter_shell_value};
 use indexmap::IndexMap;
 
@@ -473,6 +473,18 @@ pub enum RuntimeSetError {
         /// The reason from the shared rule.
         message: String,
     },
+    /// A whole-value `$( … )` breaks the shell-value grammar.
+    Shell {
+        /// The destination key.
+        path: String,
+        /// The value as authored.
+        command: String,
+        /// The parser's native message, for `Display`.
+        message: String,
+        /// The grammar rule broken, which an event sends in place of
+        /// `message`.
+        syntax: ShellSyntax,
+    },
 }
 
 /// One lifecycle runtime mutation action.
@@ -517,9 +529,14 @@ impl RuntimeSet {
             if let serde_json::Value::String(text) = &value
                 && text.trim_start().starts_with("$(")
             {
-                check_frontmatter_shell_value(&key, text).map_err(|error| RuntimeSetError::Value {
+                check_frontmatter_shell_value(&key, text).map_err(|error| RuntimeSetError::Shell {
                     path: key.clone(),
+                    command: text.trim().to_string(),
                     message: shell_value_error_message(&error),
+                    syntax: match error {
+                        ShellExpansionError::ParseDirective { syntax, .. } => syntax,
+                        _ => ShellSyntax::of(ShellSyntaxRule::Unparsed),
+                    },
                 })?;
                 typed.insert(
                     key,

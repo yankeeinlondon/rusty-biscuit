@@ -131,7 +131,7 @@ fn grammar_wrappers_send_their_tokens_and_operands() {
             key: String::new(), message: "destination keys must not be empty".into() }, "lifecycle/invalid-value", "set_empty_key"),
         (CompositionError::LifecycleSetInvalidKey { source_path: doc.clone(), property: "start[0]".into(), path: "set".into(),
             key: "{{ name }}".into(), message: "destination keys must be literal".into() }, "lifecycle/invalid-value", "set_dynamic_key"),
-        (CompositionError::RemovedGrammar { spelling: crate::composition::RemovedSpelling::LoopFailFast, source_path: doc.clone(), path: "loop.fail_fast".into(), removed: "fail_fast".into(),
+        (CompositionError::RemovedGrammar { spelling: Box::new(crate::composition::RemovedSpelling::LoopFailFast), source_path: doc.clone(), path: "loop.fail_fast".into(), removed: "fail_fast".into(),
             replacement: "a loop has no `fail_fast`".into(), site: None }, "lifecycle/removed", "removed_grammar"),
         (CompositionError::LifecycleSetPositionalRemoved { source_path: doc.clone(), property: "start[0]".into(), path: "set".into() },
             "lifecycle/removed", "set_positional_removed"),
@@ -188,7 +188,7 @@ fn failure_wrappers_name_the_step_and_keep_authored_text_apart() {
     let doc = PathBuf::from("doc.md");
     let cases = [
         (CompositionError::LifecyclePrepFailed { source_path: doc.clone(), property: "initialize[0].prep".into(), target: "setup.md".into(),
-            message: "the target reported a failure".into(), snapshot: None, event: Default::default() }, "prep_failed"),
+            message: "the target reported a failure".into(), exit_code: Some(3), snapshot: None, event: Default::default() }, "prep_failed"),
         (CompositionError::LifecycleProxyTargetBootstrapFailed { stage: crate::composition::ProxyBootstrapStage::BootstrapRead, target_path: PathBuf::from("next.md"), source_path: doc.clone(),
             property: "failure[0].proxy".into(), reason: "the staged boot produced no prompt".into() }, "proxy_bootstrap_failed"),
         (CompositionError::LifecycleInitializeFailed { source_path: doc.clone(), reason: "lifecycle initialize failed: boom".into() },
@@ -197,18 +197,7 @@ fn failure_wrappers_name_the_step_and_keep_authored_text_apart() {
             message: "the scheduler is unavailable".into() }, "requeue_failed"),
         (CompositionError::LifecycleLoopGateFailed { source_path: doc.clone(), iteration: 3, reason: None }, "loop_gate_failed"),
     ];
-    for (error, reason) in cases {
-        // A step with no classified cause still quotes its native account as
-        // `description`, so only the typed wrappers are proven sentence-free.
-        match reason {
-            "prep_failed" | "initialize_failed" | "requeue_failed" => {
-                let (occurrence, _) = delivered(&error, "lifecycle/failed", reason);
-                let description = occurrence.facts().detail()["description"].as_str().expect("the native account").to_string();
-                assert!(message(&occurrence).contains(&description), "{}", message(&occurrence));
-            }
-            _ => { proven(&error, "lifecycle/failed", reason); }
-        }
-    }
+    for (error, reason) in cases { proven(&error, "lifecycle/failed", reason); }
 
     let gate = proven(&CompositionError::LifecycleLoopGateFailed { source_path: doc.clone(), iteration: 3,
         reason: Some("the final state is wrong".into()) }, "lifecycle/failed", "loop_gate_failed");
@@ -222,8 +211,8 @@ fn failure_wrappers_name_the_step_and_keep_authored_text_apart() {
     // A handler receives the wrapper's `info`, which here carries no
     // occurrence, so only the report's record is compared.
     let (occurrence, _) = delivered(&failed, "lifecycle/failed", "action_failed");
-    assert_eq!(occurrence.facts().detail(), &json!({"reason": "action_failed", "action": "materialize",
-        "description": "the overlay could not be written", "certain": true}));
+    assert_eq!(occurrence.facts().detail(), &json!({"reason": "action_failed", "action": "materialize", "certain": true}));
+    assert!(!message(&occurrence).contains("the overlay could not be written"), "{}", message(&occurrence));
 
     let stages = [(crate::composition::ProxyBootstrapStage::BootstrapRead, "first read"),
         (crate::composition::ProxyBootstrapStage::StabilizedReread, "reread of that document after its `initialize` event")];
@@ -261,9 +250,16 @@ fn action_failures_and_authored_errors_publish_their_own_words() {
     assert_eq!(occurrence.facts().detail()["reason"], "action_failed");
     check_occurrence("claudine.lifecycle_action_failure", &occurrence).unwrap();
     assert_ne!(occurrence.finished().message(), FALLBACK);
+    assert_eq!(occurrence.facts().detail(), &json!({"reason": "action_failed", "action": "materialize"}));
+    assert!(!occurrence.finished().message().contains("the overlay could not be written"), "{}", occurrence.finished().message());
+
+    let reserved = LifecycleErrorInfo::from_action_fault("set", "`seq` is reserved and cannot be written by `set`",
+        darkmatter::lifecycle::error::ActionFault::ReservedKey { name: "seq".into() });
+    let occurrence = reserved.event.occurrence().cloned().unwrap();
+    check_occurrence("claudine.lifecycle_action_failure", &occurrence).unwrap();
     assert_eq!(occurrence.facts().detail(),
-        &json!({"reason": "action_failed", "action": "materialize", "description": "the overlay could not be written"}));
-    assert!(occurrence.finished().message().contains("the overlay could not be written"), "{}", occurrence.finished().message());
+        &json!({"reason": "action_failed", "action": "set", "action_failure": "reserved_key", "name": "seq"}));
+    assert!(occurrence.finished().message().contains("`set` cannot write `seq`"), "{}", occurrence.finished().message());
 
     let authored = LifecycleErrorInfo::from_explicit_error(None, Some("the release notes are missing"), "unused");
     assert_eq!(authored.msg, "the release notes are missing");

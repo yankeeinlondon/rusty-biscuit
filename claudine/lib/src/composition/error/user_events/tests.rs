@@ -69,9 +69,9 @@ fn typed_lifecycle_and_approval_splits_keep_legacy_fields() {
         (CompositionError::LifecycleActionPlacement { source_path: file.clone(), property: "start[0].retry".into(), action: "retry".into(), event: "start".into() }, "lifecycle/not-allowed"),
         (CompositionError::LifecycleUnknownVerb { source_path: file.clone(), property: "start[0].seet".into(), verb: "seet".into(), rewrite: "set".into() }, "lifecycle/unknown"),
         (CompositionError::LifecycleSetNotMapping { source_path: file.clone(), property: "start[0].set".into(), path: "start[0].set".into(), actual: "number".into() }, "lifecycle/invalid-type"),
-        (CompositionError::ShellApprovalUnavailable { command: "echo hello".into(), source_file: file.clone(), line: 4, property: None, failure: ShellApprovalFailure::NoHandler }, "shell/not-approved/non-interactive"),
-        (CompositionError::ShellApprovalUnavailable { command: "rm -rf /".into(), source_file: file.clone(), line: 4, property: None, failure: ShellApprovalFailure::Blacklisted("destructive".into()) }, "shell/not-approved/rejected"),
-        (CompositionError::ShellCommandDenied { command: "echo hello".into(), source_file: file.clone(), line: 0, property: Some("prompt".into()) }, "shell/not-approved/rejected"),
+        (CompositionError::ShellApprovalUnavailable { command: "echo hello".into(), source_file: file.clone(), line: 4, property: None, failure: ShellApprovalFailure::NoHandler, authored: None }, "shell/not-approved/non-interactive"),
+        (CompositionError::ShellApprovalUnavailable { command: "rm -rf /".into(), source_file: file.clone(), line: 4, property: None, failure: ShellApprovalFailure::Blacklisted("destructive".into()), authored: None }, "shell/not-approved/rejected"),
+        (CompositionError::ShellCommandDenied { command: "echo hello".into(), source_file: file.clone(), line: 0, property: Some("prompt".into()), authored: None }, "shell/not-approved/rejected"),
     ] { assert_code(&error, expected); }
 }
 
@@ -248,6 +248,22 @@ fn schema_validation_and_wrappers_use_darkmatter_events() {
 }
 
 #[test]
+fn a_schema_grammar_failure_sends_its_fault_and_never_the_native_message() {
+    let directory = tempfile::tempdir().unwrap();
+    let file = directory.path().join("prompt.md");
+    let declaration: serde_yaml_ng::Value = serde_yaml_ng::from_str("name: string(min(").unwrap();
+    let cause = simplified_schema::parse_schema_declaration(&declaration).expect_err("an unclosed constraint");
+    let fault = cause.grammar_fault().expect("a grammar verdict").rule.token();
+    let wrapper = crate::composition::schema::schema_error_to_composition_error(&file, cause.to_string(), Some(&cause));
+    let CompositionError::SchemaParse { message, .. } = &wrapper else { panic!("a schema parse wrapper: {wrapper:?}") };
+    let occurrence = wrapper.user_event_occurrence().unwrap();
+    assert_eq!(occurrence.facts().classification.as_str(), "schema/malformed");
+    let detail = occurrence.facts().detail();
+    assert_eq!((&detail["reason"], &detail["grammar"]), (&"grammar".into(), &fault.into()), "{detail}");
+    assert!(detail.as_object().unwrap().values().all(|value| value.as_str() != Some(message.as_str())), "{detail}");
+}
+
+#[test]
 fn schema_aggregate_events_share_the_selected_report_occurrence_with_lifecycle() {
     use crate::composition::ResolvedCompositionSource;
     use darkmatter::markdown::Markdown;
@@ -338,7 +354,7 @@ fn dropped_optional_preserves_typed_verdict_and_warning() {
         (ValidationProblemCode::ConstraintViolation, None, "parameters/invalid-value"),
         (ValidationProblemCode::InvalidFileReference, Some(simplified_schema::FileReferenceDiagnostic::NoMatch { raw: "missing.md".into(), resolved_from: Some(directory.path().into()) }), "parameters/missing-file"),
     ] {
-        let dropped = DroppedOptional { property: "count".into(), source: DroppedOptionalSource::Override, stage: DroppedOptionalStage::PreValidation, reason: "validator verdict".into(), code, file_reference: reference };
+        let dropped = DroppedOptional { property: "count".into(), source: DroppedOptionalSource::Override, stage: DroppedOptionalStage::PreValidation, reason: "validator verdict".into(), pointer: None, code, keyword: None, file_reference: reference };
         let record = dropped_optional_diagnostic(&file, &dropped, None);
         assert_eq!(record.severity, Severity::Warning);
         assert_eq!(record.code, "composition.optional_dropped");
@@ -386,7 +402,7 @@ fn composition_failed_wrappers_keep_their_typed_directive_and_document_causes() 
     let file = directory.path().join("prompt.md");
     let directive = CompositionError::InlinePromptDirectiveFailed {
         source_path: file.clone(), property: "prompt".into(), message: "invalid authored directive".into(),
-        remedy: "correct the directive".into(), command: None, cause: None,
+        remedy: "correct the directive".into(), command: None, cause: None, facts: None,
     };
     assert_code(&directive, "directive/malformed");
     assert_eq!(failure_diagnostics(&directive, &ReportContext::default())[0].code, "composition.failed");
@@ -562,7 +578,7 @@ fn prep_keeps_the_childs_proven_setting_origin_in_report_and_lifecycle() {
     assert_eq!(original_value["related"].as_array().unwrap().len(), 1);
     let parent = CompositionError::LifecyclePrepFailed {
         source_path: parent_path, property: "initialize[0].prep".into(), target: "./child.md".into(),
-        message: child.to_string(), snapshot: None, event: original.into(),
+        message: child.to_string(), exit_code: None, snapshot: None, event: original.into(),
     };
     let record = failure_diagnostics(&parent, &ReportContext::default()).remove(0);
     let report = serde_json::to_value(&record).unwrap();
@@ -595,7 +611,7 @@ fn task_prep_and_loop_wrappers_keep_live_verdict_time_and_cause() {
         },
         CompositionError::LifecyclePrepFailed {
             event: event(), snapshot: snapshot(), source_path: path.clone(), property: "initialize[0].prep".into(),
-            target: "./child.md".into(), message: "prep failed".into(),
+            target: "./child.md".into(), message: "prep failed".into(), exit_code: None,
         },
         CompositionError::LoopIterationFailed {
             event: event(), snapshot: snapshot(), iteration: 1, prompt_path: path, exit_code: 1,
@@ -979,12 +995,19 @@ mod report_diagnostics_proofs {
         ] {
             let dropped = DroppedOptional {
                 property: "count".into(), source: DroppedOptionalSource::Override, stage: DroppedOptionalStage::PreValidation,
-                reason: "expected number, found string".into(), code, file_reference: None,
+                reason: "expected number, found string".into(), pointer: Some("/count/0".into()), code, keyword: None, file_reference: None,
             };
             let record = dropped_optional_diagnostic(std::path::Path::new("prompt.md"), &dropped, None);
             let detail = proven(&record, expected, reason);
             assert_eq!(detail["consequence"], "dropped");
             assert_eq!(detail.get("validator_message").is_some(), quoted, "{expected}: {detail:#}");
+            // The path inside the value is its own fact, never a prefix of the quotation.
+            assert_eq!(detail.get("pointer").and_then(|pointer| pointer.as_str()), quoted.then_some("/count/0"), "{expected}: {detail:#}");
+            if quoted {
+                assert_eq!(detail["validator_message"], "expected number, found string");
+                let message = record.user_event().unwrap().message().replace('\\', "");
+                assert!(message.contains("The refused part of the value is at `/count/0`."), "{message}");
+            }
         }
     }
 }
@@ -1120,7 +1143,10 @@ mod document_facts {
     }
 
     #[test]
-    fn a_failed_inline_directive_quotes_only_the_directive_parser() {
+    fn a_failed_inline_directive_sends_the_rule_it_broke_and_no_sentence() {
+        use darkmatter::markdown::compose::directive_failure::{DirectiveFailure, DirectiveRule};
+        let mut facts = serde_json::Map::new();
+        DirectiveFailure::of(DirectiveRule::UnknownOption).option("--wat").write_facts(&mut facts);
         let error = CompositionError::InlinePromptDirectiveFailed {
             source_path: "prompt.md".into(),
             property: "prompt".into(),
@@ -1128,9 +1154,66 @@ mod document_facts {
             remedy: "remove the option".into(),
             command: None,
             cause: None,
+            facts: Some(Box::new(facts)),
         };
         let occurrence = proven(&error, "directive/malformed", "inline_prompt_directive");
-        assert_eq!(occurrence.facts().detail()["property"], "prompt");
-        assert_eq!(occurrence.facts().detail()["parser_message"], "unknown option `--wat` for `::toc`");
+        let detail = occurrence.facts().detail();
+        assert_eq!((&detail["property"], &detail["failure"], &detail["option"]), (&"prompt".into(), &"unknown_option".into(), &"--wat".into()));
+        assert!(detail.get("parser_message").is_none(), "{detail}");
+        let message = occurrence.finished().message().replace('\\', "");
+        assert!(message.contains("`--wat` is not an option this directive defines."), "{message}");
+
+        // A failure of another family sends the property alone.
+        let error = CompositionError::InlinePromptDirectiveFailed {
+            source_path: "prompt.md".into(), property: "prompt".into(), message: "condition `x` failed".into(),
+            remedy: "correct the directive".into(), command: None, cause: None, facts: None,
+        };
+        let occurrence = proven(&error, "directive/malformed", "inline_prompt_directive");
+        assert_eq!(occurrence.facts().detail().as_object().unwrap().keys().filter(|key| *key != "certain").count(), 2, "{}", occurrence.facts().detail());
+    }
+}
+
+mod set_shell_value_proofs {
+    use std::path::Path;
+
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    use serde_json::json;
+
+    use super::*;
+    use crate::composition::parse_lifecycle_config;
+
+    /// The refusal of a `set` value written as `$( … )`, as the report and a
+    /// lifecycle handler receive it.
+    fn refused(value: &str) -> (serde_json::Value, String) {
+        let error = parse_lifecycle_config(&json!({"start": [{"set": {"v": value}}]}), Path::new("prompt.md"))
+            .expect_err("the shell value is refused");
+        let record = failure_diagnostics(&error, &ReportContext::default()).remove(0);
+        let occurrence = record.event.occurrence().cloned().expect("a classified refusal");
+        assert_eq!(occurrence.facts().classification.as_str(), "shell/malformed", "{error:?}");
+        check_occurrence("claudine.set_shell_value", &occurrence).unwrap_or_else(|mismatch| panic!("{error:?}: {mismatch}"));
+        let handler = LifecycleErrorInfo::from_composition_error(&error).to_value();
+        assert_eq!((&handler["code"], &handler["detail"]), (&json!("shell/malformed"), occurrence.facts().detail()));
+        let message = occurrence.finished().message().replace('\\', "");
+        assert!(!message.contains("an action cannot take") && !message.contains("could not be prepared"), "{message}");
+        (occurrence.facts().detail().clone(), message)
+    }
+
+    #[test]
+    fn each_broken_shell_rule_sends_its_own_facts_and_sentence() {
+        let (second, message) = refused("$(git status)::ok::result");
+        assert_eq!(second, json!({
+            "reason": "parse_directive", "property": "start[0].set.v", "command": "$(git status)::ok::result",
+            "syntax": "invalid_suffix", "suffix_failure": "second_result", "suffix": "::result", "other_suffix": "::ok", "certain": true,
+        }));
+        assert!(message.contains("`::ok` and `::result` both choose what the value becomes."), "{message}");
+
+        let (unknown, message) = refused("$(git status)::bogus");
+        assert_eq!((unknown["suffix_failure"].as_str(), unknown["suffix"].as_str()), (Some("unknown"), Some("::bogus")));
+        assert!(unknown.get("other_suffix").is_none(), "an absent operand is never sent as null: {unknown:#}");
+        assert!(message.contains("`::bogus` is not a suffix Darkmatter knows."), "{message}");
+
+        let (executable, message) = refused("$({{ tool }} probe)");
+        assert_eq!(executable["syntax"], "executable_from_interpolation");
+        assert!(message.contains("The executable to run comes from an inserted value."), "{message}");
     }
 }

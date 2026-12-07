@@ -463,8 +463,14 @@ pub fn reference_issue_diagnostics<'i>(issues: impl IntoIterator<Item = &'i Refe
 /// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference)),
 /// with local path aliases resolved as the reference check resolves them.
 pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
+    error_diagnostics_as(error, document_events::RefusedRead::ConfigurationFinding)
+}
+
+/// [`error_diagnostics`], recording a remote read an invalid `permissions`
+/// setting refused as `refused`.
+pub fn error_diagnostics_as(error: &(dyn Error + 'static), refused: document_events::RefusedRead) -> Vec<Diagnostic> {
     if let Some(authored) = error.downcast_ref::<WithAuthoredSource>() {
-        let mut records = error_diagnostics(authored.error.as_ref());
+        let mut records = error_diagnostics_as(authored.error.as_ref(), refused);
         authored.capture_properties(&mut records);
         return records;
     }
@@ -474,7 +480,7 @@ pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
         record.identity = crate::findings::FindingKey::of_reference(record).with_local_aliases_resolved().into();
     }
     crate::findings::number_occurrences(records.iter_mut());
-    document_events::attach_error(error, &mut records);
+    document_events::attach_error_as(error, &mut records, refused);
     crate::user_events::execution::attach_error(error, &mut records);
     for record in &mut records { crate::user_events::document::refresh(record); }
     records

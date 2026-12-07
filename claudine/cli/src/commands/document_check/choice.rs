@@ -58,7 +58,18 @@ impl Check {
             // The run's own refusal: the miss, and why the picker cannot
             // recover it here.
             Err(refusal) => {
-                self.sink.push(subject, missing.clone().with_note(format!("a real run stops here: {refusal}")).identified_by_reference())
+                let mut row = missing.clone();
+                let choice = match &refusal {
+                    CompositionError::AutocompleteNotInteractive => Some("not_interactive"),
+                    CompositionError::AutocompleteNoMatches { .. } => Some("no_matches"),
+                    CompositionError::AutocompleteOverCap { .. } => Some("too_many"),
+                    _ => None,
+                };
+                if let (Some(choice), Some(event)) = (choice, row.record().event.occurrence()) {
+                    let fields = serde_json::json!({"choice": choice});
+                    row.record_mut().event = event.with_detail_fields(fields.as_object().expect("typed choice refusal").clone()).into();
+                }
+                self.sink.push(subject, row.identified_by_reference())
             }
         };
         Some(id)

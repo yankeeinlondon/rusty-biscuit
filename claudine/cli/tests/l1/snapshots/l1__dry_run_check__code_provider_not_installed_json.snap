@@ -26,13 +26,15 @@ expression: envelope
           {
             "source": "doc.md agent",
             "state": "unusable",
-            "value": "codex"
+            "value": "codex",
+            "why": "not_installed",
+            "binary": "codex"
           }
         ],
         "certain": false
       },
       "title": "Agent Is Not Installed: codex",
-      "message": "The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not usable (codex)\n\nA non-interactive run fails here."
+      "message": "The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not installed, since \\`codex\\` is not on PATH (codex)\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

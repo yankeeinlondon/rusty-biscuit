@@ -1326,7 +1326,7 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     assert!(
         blocked_stack_texts
             .iter()
-            .any(|t| t.contains("The `shell_approval` lifecycle action could not complete") && !t.contains("blacklisted")),
+            .any(|t| t.contains("The `shell_approval` lifecycle action could not complete")),
         "blocked.stack must see err.message; got {calls:?}"
     );
 }

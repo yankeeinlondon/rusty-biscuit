@@ -426,14 +426,22 @@ pub(super) fn build_missing_properties_error(
     }
 }
 
-/// Why a property was dropped: the validator message, led by the problem's
-/// instance path when the problem lies inside the value
-/// (`/content_policy/1: …`), since the drop itself names only the property.
+/// Why a property was dropped, in the validator's own words.
 pub(super) fn drop_reason(problem: &ValidationProblem) -> String {
-    if problem.instance_path.segments().len() > 1 {
-        format!("{}: {}", problem.path, problem.message)
-    } else {
-        problem.message.clone()
+    problem.validator_words().to_string()
+}
+
+/// The problem's instance path when it lies inside the dropped value
+/// (`/content_policy/1`), since the drop itself names only the property.
+pub(super) fn drop_pointer(problem: &ValidationProblem) -> Option<String> {
+    (problem.instance_path.segments().len() > 1).then(|| problem.path.clone())
+}
+
+/// The SimplifiedSchema keyword whose refusal dropped a property.
+pub(super) fn drop_keyword(problem: &ValidationProblem) -> Option<Box<simplified_schema::KeywordFault>> {
+    match &problem.evidence {
+        Some(simplified_schema::ValidationEvidence::Keyword(fault)) => Some(Box::new(fault.clone())),
+        _ => None,
     }
 }
 
@@ -473,6 +481,8 @@ pub(super) fn source_with_dropped_optionals(
                 source: DroppedOptionalSource::Frontmatter,
                 stage: DroppedOptionalStage::Composition,
                 reason: drop_reason(problem),
+                pointer: drop_pointer(problem),
+                keyword: drop_keyword(problem),
                     code: problem.code,
                     file_reference: problem.file_reference.clone(),
             });
@@ -514,6 +524,8 @@ pub(super) fn options_with_dropped_optionals(
                 source: DroppedOptionalSource::Override,
                 stage: DroppedOptionalStage::Composition,
                 reason: drop_reason(problem),
+                pointer: drop_pointer(problem),
+                keyword: drop_keyword(problem),
                     code: problem.code,
                     file_reference: problem.file_reference.clone(),
             });

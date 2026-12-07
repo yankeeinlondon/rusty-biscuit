@@ -22,11 +22,22 @@ pub(crate) enum CallerSetterError {
 
 impl CallerSetterError {
     /// The refusal's code and typed facts; the template writes the
-    /// explanation. The JSON5 parser's words are quoted with secrets masked.
+    /// explanation. Only the JSON5 parser's own words are quoted, with secrets
+    /// masked, never the wrapper `Display` puts around them.
     pub(crate) fn event_detail(&self) -> (&'static str, serde_json::Value) {
         match self {
-            Self::MalformedSet(error) => ("command/malformed", serde_json::json!({"reason":"set_malformed", "option":"--set",
-                "parser_message":claudine::secrets::mask_secrets(&error.to_string()).into_owned()})),
+            Self::MalformedSet(error) => {
+                let mut detail = serde_json::json!({"reason":"set_malformed", "option":"--set"});
+                let parser = match error {
+                    biscuit_file::Json5Error::Parse(parser) => Some(parser.clone()),
+                    biscuit_file::Json5Error::Json(parser) => Some(parser.to_string()),
+                    _ => None,
+                };
+                if let Some(parser) = parser {
+                    detail["parser_message"] = claudine::secrets::mask_secrets(&parser).into_owned().into();
+                }
+                ("command/malformed", detail)
+            }
             Self::WrongSetType(actual) => ("command/invalid-type", serde_json::json!({"reason":"set_not_object", "option":"--set",
                 "expected_type":"object", "actual_type":actual})),
             Self::EmptyKey => ("command/invalid-value", serde_json::json!({"reason":"empty_setter_key"})),

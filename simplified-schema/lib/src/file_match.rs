@@ -677,10 +677,10 @@ impl MatchKeyword {
 impl<'i> Keyword<'i> for MatchKeyword {
     fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
         match instance {
-            Value::String(value) if !self.check(value) => Err(ValidationError::custom(format!(
-                "`{value}` is outside this schema arm's {}",
-                self.describe()
-            ))),
+            Value::String(value) if !self.check(value) => Err(crate::format::raise(
+                format!("`{value}` is outside this schema arm's {}", self.describe()),
+                crate::validation::KeywordFault::MatchArm { groups: self.groups.clone() },
+            )),
             _ => Ok(()),
         }
     }

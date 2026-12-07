@@ -314,6 +314,11 @@ pub enum CompositionError {
         /// same cause as another report of that directive. It names no
         /// document and no line (`0`), as `message` names no position.
         cause: Option<Box<MarkdownError>>,
+        /// The grammar rule and operands Darkmatter's `directive/malformed`
+        /// event proved for the failing directive, which this error's event
+        /// sends in place of `message`. `None` for a failure of another
+        /// family (a block command, a condition, a reference).
+        facts: Option<Box<serde_json::Map<String, serde_json::Value>>>,
     },
 
     /// No installed providers can run composition.
@@ -762,6 +767,10 @@ pub enum CompositionError {
         property: Option<String>,
         /// Why approval could not be obtained.
         failure: ShellApprovalFailure,
+        /// The command's opener in `source_file`, with that file's text,
+        /// when discovery proved where it was written: a report shows the
+        /// line and its neighbors from it.
+        authored: Option<Box<darkmatter::markdown::AuthoredSpan>>,
     },
 
     /// The user denied a shell command during pre-flight approval.
@@ -776,6 +785,8 @@ pub enum CompositionError {
         line: usize,
         /// As [`CompositionError::ShellApprovalUnavailable`]'s `property`.
         property: Option<String>,
+        /// As [`CompositionError::ShellApprovalUnavailable`]'s `authored`.
+        authored: Option<Box<darkmatter::markdown::AuthoredSpan>>,
     },
 
     /// A lifecycle frontmatter property has an invalid value.
@@ -909,7 +920,7 @@ pub enum CompositionError {
         site: Option<Box<SequenceSite>>,
         /// Which removed spelling this is; an event sends it in place of
         /// `replacement`.
-        spelling: RemovedSpelling,
+        spelling: Box<RemovedSpelling>,
     },
 
     /// A lifecycle stack, item, or body has an invalid shape (wrong type, an
@@ -1608,6 +1619,8 @@ pub enum CompositionError {
         target: String,
         /// What the target reported.
         message: String,
+        /// The non-zero status the target ended with, when it raised no error.
+        exit_code: Option<i32>,
         /// The target failure's own diagnostic identity, when its error chain
         /// carried one. Boxed to keep `CompositionError` small.
         snapshot: Option<Box<DiagnosticSnapshot>>,
@@ -4172,10 +4185,16 @@ pub struct DroppedOptional {
     pub source: DroppedOptionalSource,
     /// Pipeline stage where the property was dropped.
     pub stage: DroppedOptionalStage,
-    /// Human-readable reason (the underlying validator message).
+    /// The validator's own words for the refusal, with nothing added.
     pub reason: String,
+    /// Where the refused part lies when it is inside the property's value
+    /// (`/config/size`); `None` when the value itself is refused.
+    pub pointer: Option<String>,
     /// Validator verdict retained independently of the rendered reason.
     pub code: simplified_schema::ValidationProblemCode,
+    /// The SimplifiedSchema keyword that refused the value, when one did;
+    /// the event sends it in place of `reason`.
+    pub keyword: Option<Box<simplified_schema::KeywordFault>>,
     /// The typed reference failure when a file contract rejected the value.
     pub file_reference: Option<simplified_schema::FileReferenceDiagnostic>,
 }
@@ -4185,10 +4204,11 @@ impl DroppedOptional {
     /// warning row too.
     pub fn message(&self) -> String {
         format!(
-            "dropped optional schema property `{property}` (from {source}, at {stage}): {reason}",
+            "dropped optional schema property `{property}` (from {source}, at {stage}): {pointer}{reason}",
             property = self.property,
             source = self.source.label(),
             stage = self.stage.label(),
+            pointer = self.pointer.as_ref().map(|pointer| format!("{pointer}: ")).unwrap_or_default(),
             reason = self.reason,
         )
     }
@@ -4366,7 +4386,6 @@ impl CompositionError {
     /// Phase scope is display evidence; native error text and public facts stay intact.
     pub fn from_lifecycle_error(signal: super::LifecycleSignal, info: &super::lifecycle_context::LifecycleErrorInfo) -> Self {
         let mut info = info.clone();
-        super::lifecycle_context::describe_unclassified(&mut info);
         let scope = format!("lifecycle {} failed", signal.property_name());
         let notes = if let Some(occurrence) = info.event.occurrence() {
             let mut evidence = occurrence.evidence().clone();
@@ -4457,6 +4476,18 @@ impl CompositionError {
     pub(crate) fn with_directive_cause(mut self, error: MarkdownError) -> Self {
         if let Self::InlinePromptDirectiveFailed { cause, .. } = &mut self {
             *cause = Some(Box::new(error));
+        }
+        self
+    }
+
+    /// An [`Self::InlinePromptDirectiveFailed`] carrying `directive` as its
+    /// typed facts unless it already holds some; any other error is unchanged.
+    #[must_use]
+    pub(crate) fn with_directive_facts(mut self, directive: Option<Box<serde_json::Map<String, serde_json::Value>>>) -> Self {
+        if let Self::InlinePromptDirectiveFailed { facts, .. } = &mut self
+            && facts.is_none()
+        {
+            *facts = directive;
         }
         self
     }

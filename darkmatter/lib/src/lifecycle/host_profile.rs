@@ -197,14 +197,13 @@ pub fn lifecycle_artifact_with_errors(
 /// External host metadata remains authoritative for external classifications.
 pub fn builtin_error_codes(host: &str) -> BTreeMap<String, Vec<String>> {
     if !matches!(host, "md" | "claudine") { return BTreeMap::new(); }
-    let catalog = crate::user_events::catalog::embedded_catalog().expect("embedded event catalog is valid");
     let mut codes: BTreeMap<String, Vec<String>> = crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.iter().filter(|code| {
         host == "claudine" || !matches!(code.split('/').next(),
             Some("agent" | "changes" | "integration" | "loop" | "output" | "sequence" | "session"))
     }).map(|code| {
         let classification = code.parse().expect("active classification is registered");
-        let template = catalog.select(classification).expect("active classification has a template");
-        let fields = template.detail_declaration().as_object().expect("closed detail object").keys()
+        let detail = crate::user_events::catalog::embedded_detail(classification).expect("active classification has a valid template");
+        let fields = detail.declaration().as_object().expect("closed detail object").keys()
             .filter(|name| !name.starts_with('$')).cloned().collect();
         ((*code).to_string(), fields)
     }).collect();

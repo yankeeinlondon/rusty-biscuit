@@ -478,6 +478,7 @@ macro_rules! document_input_sites {
             assert_eq!(event.facts().detail()["via"], $site);
             assert_eq!(event.facts().origin, Some(darkmatter::user_events::EventOrigin::$origin));
             assert!(!event.message().contains("could not be prepared"));
+            assert!(!event.message().contains("``") && !event.message().contains("`with.`"), "the supplier is named whole: {}", event.message());
             assert!(event.facts().location.as_ref().is_none_or(|location| location.line.is_none()), "a supplied value must not borrow count's displaced authored line");
             assert_eq!(records.len(), 1);
             assert_eq!(records[0].code, "dm.schema.type_mismatch");
@@ -492,6 +493,6 @@ document_input_sites! {
         let mut overrides = LayeredOverrides::new();
         overrides.insert_supplied(OverrideOrigin::Data, "count".into(), json!("wrong"), runtime_set_supplier());
         overrides
-    } => "setter", Author;
-    document_event_retains_proxy_with_site: LayeredOverrides::proxy_overlay(&crate::composition::AnchoredOverlay::new(indexmap::IndexMap::from_iter([("count".into(), json!("wrong"))]), &biscuit_file::FileResolutionContext::from_snapshot(std::env::temp_dir(), None, std::collections::HashMap::new()))) => "with", Author;
+    } => "lifecycle_set", Author;
+    document_event_retains_proxy_with_site: LayeredOverrides::proxy_overlay(&crate::composition::AnchoredOverlay::new(indexmap::IndexMap::from_iter([("count".into(), json!("wrong"))]), &biscuit_file::FileResolutionContext::from_snapshot(std::env::temp_dir(), None, std::collections::HashMap::new()))) => "lifecycle_action", Author;
 }

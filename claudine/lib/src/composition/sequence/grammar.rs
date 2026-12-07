@@ -344,7 +344,7 @@ fn validate_task_grammar_at(
         return Err(CompositionError::RemovedGrammar {
             source_path: origin.to_path_buf(), path: (*key).into(), removed: (*key).into(),
             replacement: "container events belong on an inline `sequence:` list or inside a `group:` object; put referenced sequence events in its target document".into(),
-            spelling: crate::composition::error::RemovedSpelling::ReferencedContainerEvent,
+            spelling: Box::new(crate::composition::error::RemovedSpelling::ReferencedContainerEvent),
             site: None,
         });
     }

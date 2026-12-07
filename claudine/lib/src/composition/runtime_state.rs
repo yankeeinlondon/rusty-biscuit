@@ -488,7 +488,7 @@ pub struct LayeredOverrides {
 }
 
 /// The supplier of a run's authored override key, a command-line setter.
-fn setter_supplier(key: &str, value: &Value) -> Supplier {
+pub fn setter_supplier(key: &str, value: &Value) -> Supplier {
     match value {
         Value::String(text) => Supplier::setter(&format!("{key}={text}")),
         _ => Supplier::new(format!("a command-line setter of `{key}`")),

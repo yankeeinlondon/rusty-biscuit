@@ -1215,7 +1215,8 @@ impl<'a> Fill<'a> {
         if messages.is_empty() {
             Ok(())
         } else {
-            Err(SchemaError::InvalidDefault { path, pointer: first.pointer.clone(), message: messages.join("; ") })
+            let refusals = messages.iter().map(|words| (words.to_string(), crate::format::raised(words))).collect();
+            Err(SchemaError::InvalidDefault { path, pointer: first.pointer.clone(), message: messages.join("; "), refusals })
         }
     }
 

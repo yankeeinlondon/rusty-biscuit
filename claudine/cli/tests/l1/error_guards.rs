@@ -1094,6 +1094,7 @@ mod corpus {
                     remedy: "close the block with `::end-block`".to_string(),
                     command: None,
                     cause: None,
+                    facts: None,
                 }),
             ),
             (
@@ -1108,6 +1109,7 @@ mod corpus {
                     line: 4,
                     property: None,
                     failure: ShellApprovalFailure::Blacklisted("destructive".to_string()),
+                    authored: None,
                 }),
             ),
             (

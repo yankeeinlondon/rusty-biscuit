@@ -94,10 +94,10 @@ pub(super) fn removed_key_at(
         path: key.into(),
         removed: key.into(),
         replacement,
-        spelling: crate::composition::error::RemovedSpelling::SequenceKey {
+        spelling: Box::new(crate::composition::error::RemovedSpelling::SequenceKey {
             owner: owner.token(),
             value: (key == "execution").then(|| value.as_str().map(str::to_owned)).flatten(),
-        },
+        }),
     }
 }
 

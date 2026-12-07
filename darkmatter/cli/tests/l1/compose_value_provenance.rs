@@ -66,7 +66,7 @@ fn set_value_with_malformed_template_still_fails() {
     let stderr = strip_ansi_codes(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(expression/malformed)")), "stderr: {stderr}");
     assert!(stderr.contains("note"), "stderr: {stderr}");
-    assert!(stderr.contains("command-line override (`--set`)"), "stderr: {stderr}");
+    assert!(stderr.contains("The value of `note` came from a setter, not from the document."), "stderr: {stderr}");
     // No authored line: the value is not the document's.
     assert!(!stderr.contains('▶') && !stderr.contains(" │ "), "stderr: {stderr}");
 }

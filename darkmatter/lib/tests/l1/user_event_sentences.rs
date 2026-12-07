@@ -56,6 +56,7 @@ const QUOTED: &[(&str, &str)] = &[
     ("renderer_message", "the render-tree renderer"),
     ("os_error", "the operating system"),
     ("git_error", "Git"),
+    ("database_error", "SQLite"),
     ("glob_error", "the glob compiler"),
     ("host_error", "the host tool whose registered function refused a call"),
     ("provider_error", "the Git provider client's refusal of a query"),
@@ -96,7 +97,6 @@ const PENDING_DARKMATTER: &[(&str, &str, &str)] = &[
 
 /// Fields only Claudine's producers still fill with a sentence.
 const PENDING_CLAUDINE: &[(&str, &str, &str)] = &[
-    ("lifecycle/failed", "description", "a failed action (Darkmatter's untyped executor failures included), prep, initialize, or requeue with no classified cause"),
 ];
 
 /// A [`QUOTED`] name that some producer of the template still fills with a
@@ -152,4 +152,81 @@ fn no_shipped_detail_declares_an_unowned_sentence_field() {
     for (name, _) in QUOTED {
         assert!(declared.iter().any(|(_, field)| field == name), "no template declares the quotation `{name}`");
     }
+}
+
+/// Production lines under `src` that put a problem's `message` into
+/// `validator_message`, by `file:line`. A `ValidationProblem`'s message is
+/// this repository's own sentence when a SimplifiedSchema keyword refused
+/// the value, so the fact is built by `ValidatorRefusal` and nowhere else.
+pub fn direct_validator_message_copies(src: &std::path::Path, allowed: &[&str]) -> Vec<String> {
+    fn walk(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap().map(Result::unwrap) {
+            let path = entry.path();
+            if path.is_dir() { walk(&path, files); } else if path.extension().is_some_and(|extension| extension == "rs") { files.push(path); }
+        }
+    }
+    let mut files = Vec::new();
+    walk(src, &mut files);
+    files.sort();
+    let mut found = Vec::new();
+    for file in files {
+        let name = biscuit_file::to_forward_slash_string(file.strip_prefix(src).unwrap());
+        if name.ends_with("tests.rs") || name.contains("/tests/") || allowed.contains(&name.as_str()) { continue; }
+        for (index, line) in std::fs::read_to_string(&file).unwrap().lines().enumerate() {
+            let code = line.split("//").next().unwrap_or_default();
+            if (code.contains("validator_message") || code.contains("ValidatorRefusal::Words(")) && code.contains(".message") {
+                found.push(format!("{name}:{}", index + 1));
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn no_producer_copies_a_validation_message_into_validator_message() {
+    let src = biscuit_test_harness::manifest_dir!().join("src");
+    // A `StyleProblem` is not a `ValidationProblem`: its keyword refusals
+    // are `StyleProblemKind::Keyword`, which that file sends as `keyword`.
+    let allowed = ["markdown/compose/report_diagnostics/document_events.rs"];
+    assert_eq!(direct_validator_message_copies(&src, &allowed), Vec::<String>::new());
+}
+
+#[test]
+fn a_keyword_refusal_is_a_typed_fact_and_any_other_quotes_the_validator() {
+    use darkmatter::user_events::document_schema::ValidatorRefusal;
+    let schema = simplified_schema::SimplifiedSchema::try_from("$schema:\n  at: datetime\n  starts: time\n  count: number\n").unwrap();
+    let failure = schema.validate_strict(&serde_json::json!({"at": "noonish", "starts": "late", "count": "x"})).unwrap_err();
+    let fact = |property: &str| {
+        let problem = failure.problems().iter().find(|problem| problem.path == format!("/{property}")).unwrap_or_else(|| panic!("{property}: {:#?}", failure.problems()));
+        (ValidatorRefusal::of(problem).fact(), problem.message.clone())
+    };
+    let ((field, value), native) = fact("at");
+    assert_eq!((field, &value), ("keyword", &serde_json::json!({"rule": "datetime_format"})), "{native}");
+    assert!(native.contains("is not an ISO-8601 datetime"), "{native}");
+    assert_eq!(fact("starts").0, ("keyword", serde_json::json!({"rule": "time_format"})));
+    let ((field, value), native) = fact("count");
+    assert_eq!((field, value.as_str()), ("validator_message", Some(native.as_str())));
+}
+
+#[test]
+fn a_default_refused_more_than_once_sends_a_list_of_typed_refusals() {
+    use simplified_schema::{KeywordFault, SchemaError};
+    let refused = |refusals: Vec<(String, Option<KeywordFault>)>| {
+        let message = refusals.iter().map(|(words, _)| words.as_str()).collect::<Vec<_>>().join("; ");
+        darkmatter::user_events::document_schema::schema_facts(&SchemaError::InvalidDefault {
+            path: simplified_schema::PropertyPath::parse("n").unwrap(), pointer: "/properties/n/default".into(), message, refusals,
+        })
+    };
+    let keyword = ("1e30 is too large".to_string(), Some(KeywordFault::IntegerMagnitude));
+    let words = ("\"x\" is not of type \"number\"".to_string(), None);
+
+    let one = refused(vec![keyword.clone()]);
+    assert_eq!((&one["keyword"], one.get("validator_message"), one.get("refusals")), (&serde_json::json!({"rule": "integer_magnitude"}), None, None), "{one:#}");
+
+    let several = refused(vec![keyword, words]);
+    assert_eq!(several["refusals"], serde_json::json!([{"keyword": {"rule": "integer_magnitude"}}, {"validator_message": "\"x\" is not of type \"number\""}]), "{several:#}");
+    assert!(several.get("validator_message").is_none() && several.get("keyword").is_none(), "{several:#}");
+    let mut found = Vec::new();
+    strings(&several, &mut found);
+    assert!(!found.iter().any(|text| text.contains("; ")), "{found:?}");
 }

@@ -728,12 +728,15 @@ fn collect_document(
             }
         };
         // The line it was written on: the prepared body's count is shifted
-        // by whatever interpolation inserted. Only the line moves; the error
-        // contexts of discovery are the root's, so a placed origin would
-        // publish a child's line against it.
+        // by whatever interpolation inserted. A site keeps only the moved
+        // line, because its errors are raised in the root's context; an
+        // entry also keeps the opener and the file that wrote it, so a
+        // refused command is shown where it was authored.
         let mut directive = directive;
-        if let DirectiveSite::Authored(_, at) = DirectiveSite::of_span(&prepared, prepared_origin.as_ref(), &directive_line.span) {
+        let mut authored = None;
+        if let DirectiveSite::Authored(context, at) = DirectiveSite::of_span(&prepared, prepared_origin.as_ref(), &directive_line.span) {
             directive.origin = ShellCommandOrigin::Body { line: at.line() };
+            authored = Some((Box::new(context), Box::new(at)));
         }
         let directive = &directive;
         let line = directive.origin.line_number();
@@ -759,7 +762,11 @@ fn collect_document(
                     args,
                     normalized,
                     source_file: source_file.clone(),
-                    origin: ShellCommandOrigin::Body { line },
+                    origin: match &authored {
+                        Some((_, at)) => ShellCommandOrigin::Authored { site: Box::new(ShellCommandOrigin::Body { line }), at: at.clone() },
+                        None => ShellCommandOrigin::Body { line },
+                    },
+                    context: authored.as_ref().map(|(context, _)| context.clone()),
                 };
                 local_entries.push(entry.clone());
                 entries.push(entry);
@@ -824,7 +831,7 @@ fn collect_document(
         .collect();
     let blocks_linked = authored_blocks.len() == resolved_pairs.len();
     let mut add_entries = |pipeline: &crate::markdown::compose::shell_expansion::types::ShellPipeline,
-                           origin: &ShellCommandOrigin,
+                           (origin, context): &(ShellCommandOrigin, Option<Box<biscuit_terminal::errors::SourceContext>>),
                            template_required: bool|
      -> Vec<String> {
         let mut site_keys = Vec::new();
@@ -850,6 +857,7 @@ fn collect_document(
                 normalized,
                 source_file: source_file.clone(),
                 origin: origin.clone(),
+                context: context.clone(),
             };
             local_entries.push(entry.clone());
             entries.push(entry);
@@ -899,7 +907,18 @@ fn collect_document(
                         site.requirement = ModeRequirement::TemplateRequired;
                         continue;
                     }
-                    let origin = site.site.origin.clone();
+                    // The site's lines count the loaded file; the body's are
+                    // `authored_offset` fewer.
+                    let placed = match &site.site.origin {
+                        ShellCommandOrigin::ShellBlock { start_line: opener, .. } => placed_block_command(
+                            markdown,
+                            crate::markdown::compose::body_origin::BodyOrigin::capture(markdown).as_ref(),
+                            opener.saturating_sub(authored_offset),
+                            *start_line,
+                            site.site.origin.clone(),
+                        ),
+                        origin => (origin.clone(), None),
+                    };
                     let mut keys = Vec::new();
                     // Its authored bytes, so its lines are the loaded file's.
                     let authored = |error: super::super::shell_blocks::ShellBlockError| {
@@ -915,7 +934,7 @@ fn collect_document(
                     for command in super::super::shell_blocks::split_block_commands(raw, *start_line, authored_offset)
                         .map_err(authored)?
                     {
-                        keys.extend(add_entries(&command.pipeline, &origin, false));
+                        keys.extend(add_entries(&command.pipeline, &placed, false));
                     }
                     site.resolved = Some(keys);
                 }
@@ -943,7 +962,9 @@ fn collect_document(
             let template_required = site
                 .as_ref()
                 .is_some_and(|site| site.requirement == ModeRequirement::TemplateRequired);
-            let keys = add_entries(&command.pipeline, &origin, template_required || awaiting);
+            let placed =
+                placed_block_command(&prepared, prepared_origin.as_ref(), pair.start_line, command.start_line, origin.clone());
+            let keys = add_entries(&command.pipeline, &placed, template_required || awaiting);
             if let Some(site) = site {
                 site.site.origin = origin;
                 if site.requirement == ModeRequirement::AnyMode {
@@ -1408,6 +1429,25 @@ fn collect_document(
     })
 }
 
+/// `origin`, a shell-block command's, with the block opener and command line
+/// in the file that wrote them and that file's context, when `document`'s
+/// body map proves both lines (one-based lines of its current body).
+fn placed_block_command(
+    document: &Markdown,
+    body_origin: Option<&crate::markdown::compose::body_origin::BodyOrigin>,
+    opener_line: usize,
+    command_line: usize,
+    origin: ShellCommandOrigin,
+) -> (ShellCommandOrigin, Option<Box<biscuit_terminal::errors::SourceContext>>) {
+    let opener = DirectiveSite::of_line(document, body_origin, opener_line);
+    let command = DirectiveSite::of_line(document, body_origin, command_line);
+    let context = match (&opener, &command) {
+        (DirectiveSite::Authored(..), DirectiveSite::Authored(context, _)) => Some(Box::new(context.clone())),
+        _ => None,
+    };
+    (origin.placed_in_block(&opener, &command), context)
+}
+
 /// Fetches a remote Markdown child for pre-flight collection.
 ///
 /// Registers the URL on demand (the eager pre-scan only covers the root) and
@@ -1630,6 +1670,9 @@ fn scan_one_frontmatter(
                         normalized,
                         source_file: source_file.to_path_buf(),
                         origin: origin.clone(),
+                        // The file whose frontmatter holds the key: for a
+                        // transcluded child, not the root's.
+                        context: Some(Box::new(authored_ctx.clone())),
                     };
                     local_entries.push(entry.clone());
                     entries.push(entry);
@@ -3148,11 +3191,16 @@ replace:
             child_entry.source_file.canonicalize().unwrap(),
             child_path.canonicalize().unwrap()
         );
-        assert_eq!(
-            child_entry.origin,
-            ShellCommandOrigin::Body { line: 2 },
-            "line should be 2 in the child file"
-        );
+        let ShellCommandOrigin::Authored { site, at } = &child_entry.origin else {
+            panic!("a file-backed body command is placed: {:?}", child_entry.origin);
+        };
+        assert_eq!(**site, ShellCommandOrigin::Body { line: 2 }, "line should be 2 in the child file");
+        assert_eq!((at.line(), at.column()), (2, 1));
+        // The entry holds the child's own context, so a refusal is never
+        // reported at the child's line in the root.
+        let context = child_entry.context.as_ref().expect("a placed entry keeps its file's context");
+        assert_eq!(context.absolute.canonicalize().unwrap(), child_path.canonicalize().unwrap());
+        assert!(context.content.contains("echo from-child"), "{:?}", context.content);
     }
 
     #[test]
@@ -3569,16 +3617,14 @@ out: \"$(flag ? {{cmd_name}} hi : '')\"
             child_entry.source_file.canonicalize().unwrap(),
             child_path.canonicalize().unwrap()
         );
-        match &child_entry.origin {
-            ShellCommandOrigin::ShellBlock {
-                start_line,
-                command_line,
-            } => {
-                assert_eq!(*start_line, 2);
-                assert_eq!(*command_line, 3);
-            }
-            other => panic!("Expected ShellBlock origin, got: {other:?}"),
-        }
+        // Placed in the child's file, whose context the entry holds.
+        let ShellCommandOrigin::Authored { site, at } = &child_entry.origin else {
+            panic!("expected a placed origin, got: {:?}", child_entry.origin);
+        };
+        assert_eq!(**site, ShellCommandOrigin::ShellBlock { start_line: 2, command_line: 3 });
+        assert_eq!((at.line(), at.column()), (3, 1));
+        let context = child_entry.context.as_ref().expect("a placed entry keeps its file's context");
+        assert_eq!(context.absolute.canonicalize().unwrap(), child_path.canonicalize().unwrap());
     }
 
     /// T1 (remote): a `::url` remote transclusion child contributes its commands

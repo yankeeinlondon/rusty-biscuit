@@ -20,7 +20,7 @@ use std::path::Path;
 use darkmatter::findings::{DiagnosticExcerpt, DiagnosticSource, Trail};
 
 pub use failure::{
-    BUG_HINT, INTERNAL_BUG, MISSING_INPUT, blacklisted_shell_diagnostic, darkmatter_diagnostics, failure_diagnostics, is_document_failure,
+    BUG_HINT, INTERNAL_BUG, MISSING_INPUT, blacklisted_shell_diagnostic, darkmatter_diagnostics, darkmatter_diagnostics_as, failure_diagnostics, is_document_failure,
     missing_input_hint, missing_property_diagnostic, prompt_property_diagnostic, task_grammar_message,
     typed_failure_diagnostic,
 };

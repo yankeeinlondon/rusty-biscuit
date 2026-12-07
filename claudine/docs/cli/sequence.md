@@ -912,15 +912,21 @@ What the check does:
 
   ```text
   doc.md
-    ■ Warning (parameters/invalid-type)
-    ┃ dropped optional schema property `topic` (from frontmatter, at pre-
-    ┃ validation): "missing" is not one of "a"
+    ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+    ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
+    ┃ the rule.
+    ┃
+    ┃ The validator reported: `"missing" is not one of "a"`
+    ┃
+    ┃ The run discarded this optional value and goes on without it.
+    ┃
+    ┃ It was discarded when the launch checked the document against its schema.
+    ┃
+    ┃ The value comes from the document's frontmatter.
     ┃
     ┃ doc.md:3:8
-    ┃ 3 │ topic: missing
-    ┃   │        ^
-    ┃
-    ┃ hint: give `topic` a value its schema accepts, or remove it
+    ┃ ▶ topic: missing
+    ┃          ^
   ```
 
   A sequence `prompt:` task's document, and a body step of a nested or

@@ -1075,9 +1075,11 @@ impl Check {
                     ..Default::default()
                 };
             }
-            if self.setters.contains_key(key) {
+            if let Some(value) = self.setters.get(key) {
+                let supplier = claudine::composition::setter_supplier(key, value);
                 return ValidationProblemSite {
                     source: Some(file_only()), supply: Some(SupplySite::Setter), origin: Some(EventOrigin::Caller),
+                    setter: supplier.setter_argument().map(str::to_string),
                     ..Default::default()
                 };
             }

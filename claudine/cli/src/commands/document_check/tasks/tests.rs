@@ -63,6 +63,11 @@ fn owner_and_body_keep_independent_problems_after_reconciliation() {
     with_task.with_evaluated.insert("state".into(), Value::String(String::new()));
     with_task.with_source = Some((&path, vec![YamlPathSegment::Key("with".into())]));
     assert!(check.report_repeated_body_schema(&with_task, &failure(), true));
+    // A setter's own event names the argument as written; a summary row
+    // carries only `via` and `origin`.
+    let site = check.schema_problem_site(&path, &make_problem("name", ValidationProblemCode::TypeMismatch), None);
+    assert!(matches!(site.supply, Some(darkmatter::markdown::compose::SupplySite::Setter)));
+    assert_eq!(site.setter.as_deref(), Some("name="));
     let report = check.sink.finish();
     assert_eq!(report.diagnostics().len(), 3);
     let mut suppliers = Vec::new();
@@ -82,9 +87,11 @@ fn owner_and_body_keep_independent_problems_after_reconciliation() {
                 problem["location"].get("line").and_then(Value::as_u64))
         }));
     }
+    // `state` is in `assigned_at_run`: a lifecycle `set` wrote it, so the
+    // document's author supplied it, not the caller's setter.
     assert_eq!(suppliers, [
-        ("setter".into(), "caller".into(), None), ("setter".into(), "author".into(), None),
-        ("setter".into(), "caller".into(), None), ("setter".into(), "author".into(), None),
+        ("setter".into(), "caller".into(), None), ("lifecycle_set".into(), "author".into(), None),
+        ("setter".into(), "caller".into(), None), ("lifecycle_set".into(), "author".into(), None),
         ("with".into(), "author".into(), Some(8)), ("with".into(), "author".into(), Some(9)),
     ]);
 }

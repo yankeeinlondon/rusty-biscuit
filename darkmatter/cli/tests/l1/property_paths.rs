@@ -195,7 +195,9 @@ fn a_rejected_value_names_its_place_whether_a_number_was_an_index_or_a_key() {
         let compose = failure(&["compose", "doc.md", &setter, "--output", "json"]);
         assert_eq!(compose["diagnostics"][0]["detail"]["via"], "setter", "{compose:#}");
         let message = compose["diagnostics"][0]["message"].as_str().unwrap();
-        assert!(message.contains(&setter) && message.contains(&format!("`{path}`")), "{message}");
+        let pointer = format!("/{}", path.replace('.', "/"));
+        assert_eq!(compose["diagnostics"][0]["detail"]["property"], pointer.as_str(), "{compose:#}");
+        assert!(message.contains(&format!("The setter was written as `{setter}`.")) && message.contains(&format!("`{pointer}`")), "{message}");
         for report in [&set, &compose] {
             let diagnostic = &report["diagnostics"][0];
             assert_eq!(diagnostic["code"], "parameters/invalid-type", "{report:#}");

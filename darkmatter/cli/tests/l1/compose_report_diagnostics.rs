@@ -182,7 +182,7 @@ mod other_families_report_their_positions_and_no_reference_details {
         file_condition: ("condition.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::file ./x.md when=\"current.nosuch\"\n", "expression/unknown", Some("condition.md"), Some(6), Some(1)),
         block_condition: ("block.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::block when=\"current.nosuch\"\nhi\n::end-block\n", "expression/unknown", Some("block.md"), Some(6), Some(1)),
         transclusion_cycle: ("transclusion.md", "::file ./cycle.md\n", "transclude/cycle", Some("cycle.md"), None, None),
-        body_shell: ("shell.md", "::shell not-a-real-command --flag\n", "shell/not-approved/non-interactive", Some("shell.md"), None, None),
+        body_shell: ("shell.md", "::shell not-a-real-command --flag\n", "shell/not-approved/non-interactive", Some("shell.md"), Some(1), Some(1)),
         frontmatter_shell: ("frontmatter_shell.md", "---\nx: \"$(echo hello)\"\n---\nbody\n", "shell/not-approved/non-interactive", Some("frontmatter_shell.md"), Some(2), None),
         lifecycle_shell: ("lifecycle_shell.md", "---\ncomposed:\n  - shell: \"false\"\n---\nbody\n", "shell/not-approved/non-interactive", Some("lifecycle_shell.md"), None, None),
         // Names nothing a document wrote: a lifecycle `error:` is a message.

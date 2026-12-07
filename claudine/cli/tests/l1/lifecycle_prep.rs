@@ -224,7 +224,7 @@ sequence:
     fn a_non_zero_code_fails_the_call() {
         let fails = run("sequence", &[("seq.yaml", SEQ), ("caller.md", CALLER), ("target.md", &looping_target(5))], "seq.yaml");
         assert_eq!(fails.status.code(), Some(1), "stderr:\n{}", fails.stderr);
-        assert!(fails.prose().contains("it exited with status 5"), "stderr:\n{}", fails.stderr);
+        assert!(fails.prose().contains("and it exited with status 5"), "stderr:\n{}", fails.stderr);
         assert_eq!(fails.trace, ["pass 1"]);
     }
 }

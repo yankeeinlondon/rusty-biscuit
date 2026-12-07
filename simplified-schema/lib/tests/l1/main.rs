@@ -4,6 +4,7 @@
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
 mod claimed_values;
+mod keyword_faults;
 mod alias_positions;
 mod arm_reference_scope;
 mod bundle_resolution;

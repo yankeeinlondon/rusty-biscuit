@@ -21,8 +21,8 @@ use darkmatter::markdown::compose::shell_expansion::template::{
 };
 use darkmatter::markdown::compose::shell_expansion::tokenize::{ShellToken, tokenize};
 use darkmatter::markdown::compose::shell_expansion::{
-    ShellApprovalDecision, ShellApprovalHandler, ShellExpansionError, ShellRuleEntry, ShellRuleSet,
-    check_builtin_blacklist, check_template_blacklist, check_template_exclusion, check_user_blacklist,
+    ShellApprovalDecision, ShellApprovalHandler, ShellExpansionError, ShellRuleEntry, ShellRuleSet, ShellSyntax,
+    ShellSyntaxRule, check_builtin_blacklist, check_template_blacklist, check_template_exclusion, check_user_blacklist,
     check_whitelist, normalize_command,
 };
 
@@ -118,19 +118,24 @@ pub(crate) fn tokenize_words_strict(raw: &str) -> Result<Vec<String>, ShellExpan
     let tokens = tokenize(raw, &ctx)?;
     let mut words = Vec::with_capacity(tokens.len());
     for tok in tokens {
-        match tok {
-            ShellToken::Word(w) => words.push(w),
-            _ => {
-                return Err(ShellExpansionError::ParseDirective {
-                    ctx: Box::new(ctx.clone()),
-                    origin: ShellCommandOrigin::Body { line: 0 },
-                    message: format!(
-                        "chain operators and redirections are not allowed here: {raw}"
-                    ),
-                    syntax: darkmatter::markdown::compose::shell_expansion::ShellSyntax::of(darkmatter::markdown::compose::shell_expansion::ShellSyntaxRule::Unparsed),
-                });
+        let operator = match tok {
+            ShellToken::Word(w) => {
+                words.push(w);
+                continue;
             }
-        }
+            ShellToken::And => "&&",
+            ShellToken::Or => "||",
+            ShellToken::RedirectStdoutNull => "> /dev/null",
+            ShellToken::RedirectStderrNull => "2> /dev/null",
+            ShellToken::RedirectStderrToStdout => "2>&1",
+            ShellToken::RedirectStdoutToStderr => ">&2",
+        };
+        return Err(ShellExpansionError::ParseDirective {
+            ctx: Box::new(ctx.clone()),
+            origin: ShellCommandOrigin::Body { line: 0 },
+            message: format!("chain operators and redirections are not allowed here: {raw}"),
+            syntax: ShellSyntax::of(ShellSyntaxRule::SingleCommandOnly).with("operator", operator),
+        });
     }
     Ok(words)
 }

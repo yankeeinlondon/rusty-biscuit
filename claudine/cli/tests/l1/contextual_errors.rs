@@ -77,6 +77,9 @@ fn compose_shell_expansion_failure_renders_rich_block() {
         plain.contains("rm") || plain.contains("rm -rf"),
         "expected the denied command to appear in the report; got:\n{plain}"
     );
+    let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches('┃').trim()).collect();
+    let marked = lines.iter().position(|line| *line == "▶ ::shell rm -rf /").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
+    assert_eq!(&lines[marked - 3..marked + 4], ["compose.md:7:1", "Pre.", "", "▶ ::shell rm -rf /", "^", "", "Post."], "{plain}");
     assert!(
         !plain.contains("__claudine_pre_rendered__"),
         "legacy pre-render marker must never reach the user; got:\n{plain}"
@@ -244,5 +247,56 @@ fn compose_transclusion_cycle_renders_file_chain() {
     assert!(
         !plain.contains("__claudine_pre_rendered__"),
         "legacy pre-render marker must never reach the user; got:\n{plain}"
+    );
+}
+
+/// A provider wrapper run audits the `::shell` commands of the provider
+/// memory file it runs as its harness. A refused one is reported at its line
+/// in that file, marked, between its neighbors.
+#[cfg(unix)]
+#[test]
+fn a_refused_command_in_a_wrapper_harness_shows_its_marked_line_and_neighbors() {
+    let fixture = CliProcessFixture::named("contextual-errors-wrapper-harness-audit");
+    fs::write(
+        fixture.cwd().join("CLAUDE.md"),
+        "---\ntimeout: 30s\n---\nBefore the command.\n::shell rm -rf /\nAfter the command.\n",
+    )
+    .unwrap();
+    write_executable(&fixture.bin_dir().join(shim_name("claude")), successful_provider_shim());
+
+    let output = fixture.command().args(["claude", "do it"]).output().unwrap();
+
+    let plain = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{plain}");
+    let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches(['┃', '│', '|']).trim()).collect();
+    let marked = lines.iter().position(|line| *line == "▶ ::shell rm -rf /").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
+    assert_eq!(&lines[marked - 2..marked + 3], ["CLAUDE.md:5:1", "Before the command.", "▶ ::shell rm -rf /", "^", "After the command."], "{plain}");
+    assert!(plain.contains("is on the built-in list of dangerous commands"), "{plain}");
+}
+
+/// A loop's prompt is audited like any other before its first pass. A
+/// command no rule approves is reported at its line in the prompt, marked,
+/// between its neighbors.
+#[test]
+fn an_unapproved_command_in_a_loop_prompt_shows_its_marked_line_and_neighbors() {
+    let fixture = CliProcessFixture::named("contextual-errors-loop-unapproved");
+    let md_file = fixture.cwd().join("loop.md");
+    fs::write(
+        &md_file,
+        "---\nloop:\n  until: \"loop.count >= 2\"\n  max: 3\n---\nBefore the command.\n::shell frobnicate now\nAfter the command.\n",
+    )
+    .unwrap();
+    write_executable(&fixture.bin_dir().join(shim_name("claude")), successful_provider_shim());
+
+    let output = fixture.command().args(["compose", "--claude", md_file.to_str().unwrap()]).output().unwrap();
+
+    let plain = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{plain}");
+    let lines: Vec<&str> = plain.lines().map(|line| line.trim_start_matches('┃').trim()).collect();
+    let marked = lines.iter().position(|line| *line == "▶ ::shell frobnicate now").unwrap_or_else(|| panic!("no marked line:\n{plain}"));
+    assert_eq!(
+        &lines[marked - 2..marked + 3],
+        ["loop.md:7:1", "Before the command.", "▶ ::shell frobnicate now", "^", "After the command."],
+        "{plain}"
     );
 }

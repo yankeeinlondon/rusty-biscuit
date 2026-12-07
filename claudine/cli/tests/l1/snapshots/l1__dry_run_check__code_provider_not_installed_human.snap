@@ -11,7 +11,7 @@ doc.md
   ┃
   ┃ The places read for a provider, in order:
   ┃
-  ┃ - doc.md agent: not usable (codex)
+  ┃ - doc.md agent: not installed, since `codex` is not on PATH (codex)
   ┃
   ┃ A non-interactive run fails here.
 

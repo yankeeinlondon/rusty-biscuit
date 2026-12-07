@@ -610,14 +610,16 @@ fn shell_failures_report_their_authored_line() {
     let parse = record("---\na: 1\nb: 2\n---\n\n::block when=\"false\"\nhidden\n::end-block\n# Doc\n::shell echo \"open\n");
     assert_eq!(parse["code"], "shell/malformed", "{parse:#}");
     assert_eq!((&parse["location"]["line"], &parse["location"]["column"]), (&10.into(), &1.into()), "{parse:#}");
-    assert_eq!((parse["detail"]["reason"].as_str(), parse["detail"]["parser_message"].as_str()), (Some("parse_directive"), Some("Unterminated double quote")), "{parse:#}");
+    let detail = &parse["detail"];
+    assert_eq!((detail["reason"].as_str(), detail["syntax"].as_str(), detail["quote"].as_str()), (Some("parse_directive"), Some("unterminated_quote"), Some("double")), "{parse:#}");
+    assert!(parse["message"].as_str().unwrap().contains("A double quote is opened and never closed."), "{parse:#}");
 
     let approval = record("---\nv: \"a\\nb\\nc\\nd\"\n---\n\n{{ v }}\n\n::shell darkmatter-r11f2-unapproved\n");
     assert_eq!(approval["code"], "shell/not-approved/non-interactive", "{approval:#}");
     assert_eq!(approval["detail"]["reason"], "approval_required", "{approval:#}");
-    // The prepared body, three lines longer than the file, counts 10: an
-    // unplaced command names its file and never a prepared-body line.
-    assert!(approval["location"].get("line").is_none(), "{approval:#}");
+    // The prepared body, three lines longer than the file, counts 10: the
+    // refusal names the directive's opener in the file, never that line.
+    assert_eq!((&approval["location"]["line"], &approval["location"]["column"]), (&7.into(), &1.into()), "{approval:#}");
     assert!(!approval["message"].as_str().unwrap().contains("line 10"), "{approval:#}");
 
     // A block command that does not tokenize, refused by pre-flight before

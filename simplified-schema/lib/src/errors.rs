@@ -1528,6 +1528,10 @@ pub enum SchemaError {
         path: crate::PropertyPath,
         pointer: String,
         message: String,
+        /// Each refusal `message` joins, in the order it reports them: the
+        /// validator's words, and the reason when the refusal is by one of
+        /// this crate's own keywords.
+        refusals: Vec<(String, Option<crate::KeywordFault>)>,
     },
 
     /// One object location declares different defaults for one property,

@@ -3,6 +3,7 @@ title: '{{ err.detail.reason == "authored_error" || err.detail.reason == "loop_g
 severity: error
 detail-usage:
     certain: lifecycle
+    failure: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
@@ -15,13 +16,18 @@ $schema:
         event: string -> the lifecycle event whose stack raised the authored `error`, as the host names it
         iteration: number -> the 1-based loop pass the gate followed
         authored_message: string -> the text the document's own `error` action gave, quoted
-        action_failure: enum(not_side_effect, command_not_approved, command_unresolved, interrupted, cancelled_before_edit, cancelled_during_edit, no_local_target, recursive_unmatched, blank_path, path_type, missing_argument, unknown_effect, no_recovery, output_write, output_open) -> why the action failed, when no classified cause says so
+        action_failure: enum(not_side_effect, command_not_approved, command_unresolved, interrupted, cancelled_before_edit, cancelled_during_edit, no_local_target, recursive_unmatched, blank_path, path_type, missing_argument, unknown_effect, no_recovery, output_write, output_open, file_reference, reserved_key, declaration_key, child_failed, cleanup_failed, operating_system) -> why the action failed, when no classified cause says so
         command: string -> the command the action would have run, as authored
         reference: string -> the file reference the action could not use, as authored
         actual_type: string -> the type of the value given where a path was needed
-        name: string -> the side effect the action named
-        os_error: string -> the operating system's words, quoted
-        description: string -> Claudine's account of a failed action, `prep`, `initialize`, or requeue that has no classified cause yet, quoted
+        failure: enum(invalid-reference, missing-context, no-match, io, unsupported-remote) -> for a refused file reference, the resolver's failure class
+        reference_failure: enum(invalid_syntax, unsupported_scheme, foreign_absolute_path, missing_environment_variable, current_directory, git, bare_repository, vault_not_configured, unsupported_user_home, missing_home_context, outside_repository, repository_escape, boundary_escape, repository_root_not_containing_source, cwd_outside_base_dir, resolution_unavailable, relative_context_directory, base_dir_not_repository_root, relative_tree_escape, relative_path, io, remote_not_local, invalid_url) -> for a refused file reference, the rule it breaks
+        variable: string -> the environment variable a file reference reads that is not set
+        scheme: string -> the URL scheme a file reference uses that is not supported
+        name: string -> the side effect the action named, or the property `set` may not write
+        declaration: string -> the host declaration a `set` property would replace
+        os_error: string -> the operating system's or the viewer's words, quoted
+        exit_code: number -> the non-zero status a `prep` target ended with, when it raised no error
         stage: enum(bootstrap_read, stabilized_reread) -> for a `proxy` target that could not be prepared, the read that produced no lifecycle events
         certain: boolean -> whether the failure is proven rather than inferred
 example:
@@ -93,16 +99,80 @@ The `{{ err.detail.action }}` step was given an action that is not a side effect
 This program runs no recovery action, so the failure stands.
 ::end-block
 
+::block when="err.detail.action_failure == 'operating_system'"
+The `{{ err.detail.action }}` lifecycle action could not complete. The operating system reported: `{{ err.detail.os_error }}`.
+::end-block
+
 ::block when="err.detail.action_failure == 'output_write'"
 The composed document could not be written to standard output. The operating system reported: `{{ err.detail.os_error }}`.
 ::end-block
 
 ::block when="err.detail.action_failure == 'output_open'"
-The composed document could not be opened for viewing. Check that a viewer is available, or run without `--show`.
+The composed document could not be opened for viewing{{ err.detail.os_error ? ". The viewer reported: `" + err.detail.os_error + "`" : "" }}. Check that a viewer is available, or run without `--show`.
 ::end-block
 
-::block when="err.detail.reason == 'prep_failed'"
+::block when="err.detail.action_failure == 'file_reference'"
+The `{{ err.detail.action }}` action cannot use the file reference `{{ err.detail.reference }}`.
+::end-block
+
+::block when="err.detail.reference_failure == 'repository_escape' || err.detail.reference_failure == 'boundary_escape' || err.detail.reference_failure == 'relative_tree_escape' || err.detail.reference_failure == 'relative_path' || err.detail.reference_failure == 'outside_repository'"
+The reference leaves the file tree the run may reach. Name a file inside the repository or the document's folder.
+::end-block
+
+::block when="err.detail.reference_failure == 'unsupported_scheme'"
+The `{{ err.detail.scheme }}` scheme is not a supported reference scheme. Use a local path.
+::end-block
+
+::block when="err.detail.reference_failure == 'missing_environment_variable'"
+The reference reads the environment variable `{{ err.detail.variable }}`, which is not set. Set the variable, or write the path out.
+::end-block
+
+::block when="err.detail.reference_failure == 'foreign_absolute_path'"
+The reference is an absolute path of another operating system, which this host cannot locate. Write it relative to the document or to the repository.
+::end-block
+
+::block when="err.detail.reference_failure == 'unsupported_user_home'"
+The reference names another user's home folder, which is not supported. Write the path out.
+::end-block
+
+::block when="err.detail.reference_failure == 'invalid_syntax' || err.detail.reference_failure == 'invalid_url'"
+Its syntax is not a file reference. Write a relative path such as `./notes.md`, or a repository path such as `/docs/notes.md`.
+::end-block
+
+::block when="err.detail.reference_failure == 'remote_not_local'"
+The reference names a remote file, and the action changes only local files. Name a local file.
+::end-block
+
+::block when="err.detail.reference_failure == 'io'"
+The operating system reported `{{ err.detail.os_error }}` while locating the file.
+::end-block
+
+::block when="err.detail.reference_failure == 'current_directory' || err.detail.reference_failure == 'git' || err.detail.reference_failure == 'bare_repository' || err.detail.reference_failure == 'vault_not_configured' || err.detail.reference_failure == 'missing_home_context' || err.detail.reference_failure == 'repository_root_not_containing_source' || err.detail.reference_failure == 'cwd_outside_base_dir' || err.detail.reference_failure == 'resolution_unavailable' || err.detail.reference_failure == 'relative_context_directory' || err.detail.reference_failure == 'base_dir_not_repository_root'"
+This run has no {{ err.detail.reference_failure == "vault_not_configured" ? "configured vault" : err.detail.reference_failure == "missing_home_context" ? "home folder" : "repository or folder" }} to resolve the reference against{{ err.detail.os_error ? ". The operating system reported: " + err.detail.os_error : "" }}. Write the path relative to the document.
+::end-block
+
+::block when="err.detail.action_failure == 'reserved_key'"
+`set` cannot write `{{ err.detail.name }}`: the program owns that name. Choose another property name.
+::end-block
+
+::block when="err.detail.action_failure == 'declaration_key'"
+`set` cannot write `{{ err.detail.name }}`: it would replace the document's `{{ err.detail.declaration }}` declaration. Choose another property name.
+::end-block
+
+::block when="err.detail.action_failure == 'child_failed'"
+The {{ err.detail.action }} failed because one of the documents it ran failed. See that document's own failure.
+::end-block
+
+::block when="err.detail.action_failure == 'cleanup_failed'"
+The {{ err.detail.action }} failed in its closing events, after its members had finished. Check its `finalize` and outcome events.
+::end-block
+
+::block when="err.detail.reason == 'prep_failed' && !err.detail.exit_code"
 `prep` could not prepare `{{ err.detail.target }}`, so the event that called it failed. Correct the target document, or the reference to it.
+::end-block
+
+::block when="err.detail.reason == 'prep_failed' && err.detail.exit_code"
+`prep` ran `{{ err.detail.target }}`, and it exited with status {{ err.detail.exit_code }}, so the event that called it failed. A target reports success by ending with status 0.
 ::end-block
 
 ::block when="err.detail.reason == 'edit_failed' && !err.detail.edit_failure"
@@ -195,10 +265,6 @@ The run was interrupted while the editor was open, so the editor was closed.
 
 ::block when="err.cause.code && err.cause.code != 'system/file/not-allowed' && err.cause.code != 'system/program/launch-failed' && err.cause.code != 'system/file/not-readable' && err.cause.code != 'system/file/not-writable' && err.cause.code != 'session/interrupted'"
 The cause, `{{ err.cause.code }}`, says what went wrong underneath.
-::end-block
-
-::block when="err.detail.description"
-The reported failure: {{ err.detail.description }}
 ::end-block
 
 ::code {{ err.location }}

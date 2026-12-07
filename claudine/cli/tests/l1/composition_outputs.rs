@@ -328,7 +328,7 @@ fn set_targeting_a_reserved_key_fails_the_run_before_launch() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(
-        stderr.contains("(lifecycle/failed)") && stderr.contains("`seq` is reserved and cannot be written by `set`"),
+        stderr.contains("(lifecycle/failed)") && stderr.contains("`set` cannot write `seq`: the program owns that name."),
         "the setup stack must fail the run; stderr:\n{stderr}"
     );
     assert_eq!(stderr.matches("(lifecycle/failed)").count(), 1, "{stderr}");

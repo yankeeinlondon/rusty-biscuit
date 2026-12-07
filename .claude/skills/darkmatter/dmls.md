@@ -813,7 +813,9 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   retained `composition.cancelled` context (`group`, `leg`, `cause`). Routine
   context codes narrow exactly and never acquire derived classification fields.
   `KnownCodes::builtin`
-  resolves field types and requiredness from each embedded prepared template,
+  resolves field types and requiredness from each embedded template's detail
+  declaration (`user_events::catalog::embedded_detail`, read per code and
+  cached, so no process prepares the whole catalog for it),
   including inherited templates, arrays, and unions. External hosts keep their
   published metadata; a host publishing none retains the open legacy list
   fallback. Never infer shared classification semantics for a foreign code.

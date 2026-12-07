@@ -1534,7 +1534,7 @@ mod declaration_routes {
     route!(a_yaml_sequences_declarations_compose_its_step, "flow.yaml", YAML, composes);
     route!(a_yaml_template_of_the_wrong_shape_is_refused_with_its_file, "flow.yaml",
         YAML.replace("template:\n  desc: \"{{ name }}-{{ rank }}\"\n", "template: [desc]\n"),
-        refuses: ["The sequence declaration `template` is array.", "flow.yaml", "Write it as a mapping."]);
+        refuses: ["The sequence declaration `template` must be a mapping, and its value is of type `array`.", "flow.yaml", "Write it as a mapping"]);
     route!(a_yaml_duplicate_declaration_key_is_refused_with_its_file, "flow.yaml",
         YAML.replace("sequence:\n", "$state:\n  rank: string\nsequence:\n"),
         refuses: ["flow.yaml", "duplicate entry with key \"$state\""]);

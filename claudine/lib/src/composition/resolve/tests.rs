@@ -1098,6 +1098,43 @@ fn magic_no_match_lists_each_search_root_on_its_own_row() {
 }
 
 #[test]
+fn a_classified_magic_miss_sends_its_search_roots_as_facts_the_template_words() {
+    let (_fixture, home, repo) = staged_repo_under_home();
+    let context = with_prompt_magic_roots(
+        FileResolutionContext::from_snapshot(&repo, Some(home.clone()), HashMap::new())
+            .with_repository_root(&repo),
+        &repo,
+        None,
+        None,
+        Some(&home),
+    );
+    let err = resolve_composition_source_in_context("@prompts/missing.md", &context).unwrap_err();
+    let (_, resolution, _) = err.file_reference_no_match().unwrap();
+    let expected: Vec<serde_json::Value> = resolution.magic_search_roots().iter().map(|root| serde_json::json!({
+        "tier": if root.provenance() == biscuit_file::RootProvenance::Magic { "configured" } else { "standard" },
+        "path": biscuit_file::to_forward_slash_string(root.path()),
+    })).collect();
+
+    let records = crate::composition::report_diagnostics::failure_diagnostics(&err, &Default::default());
+    let [record] = records.as_slice() else { panic!("one miss: {records:?}") };
+    let event = record.event.occurrence().expect("a classified miss");
+    assert_eq!(event.facts().classification.as_str(), "parameters/missing-file");
+    let detail = event.facts().detail();
+    assert_eq!(detail["payload"], "prompts/missing.md");
+    assert_eq!(detail["searched"], serde_json::Value::Array(expected.clone()), "the roots, in search order");
+    assert!(record.display.notes.is_empty(), "the template words the search: {:?}", record.display.notes);
+
+    let message = event.finished().message().replace('\\', "");
+    assert!(message.contains("`prompts/missing.md` was not found under any directory an `@` reference searches:"), "{message}");
+    let mut from = 0;
+    for root in &expected {
+        let marker = if root["tier"] == "configured" { " (*)" } else { "" };
+        let row = format!("- `{}`{marker}\n", root["path"].as_str().unwrap());
+        from += message[from..].find(&row).unwrap_or_else(|| panic!("`{row}` missing or out of order: {message}"));
+    }
+}
+
+#[test]
 fn candidate_no_match_lists_each_tried_path_and_suggestion_on_its_own_row() {
     let repo = TempDir::new().unwrap();
     let launch = repo.path().join("launch");

@@ -259,6 +259,16 @@ expected type, numeric minimum, or string pattern when these rules explain
 all the errors at that value. Keep the arm boundaries and operand values so
 consumers can distinguish equivalent verdicts from stronger rules.
 
+`ValidationEvidence::Keyword(KeywordFault)` is the typed reason one of the
+crate's own keywords (`x-darkmatter-integer`, `-url-scheme`, `-match`,
+`-type-definition`, `-schema`) refused a value; `message` stays the native
+sentence. `jsonschema` carries only a custom keyword's message, so a keyword
+raises through `format::raise(message, fault)` (a thread-local memo keyed by
+that message) and `validate.rs::validation_evidence` reads it back with
+`format::raised`; never build a keyword error with a bare
+`ValidationError::custom`. `SchemaError::InvalidDefault::fault` carries it
+for a default with exactly one refusal. Tests: `tests/l1/keyword_faults.rs`.
+
 `ValidationFailure` is `#[non_exhaustive]`: `InvalidData { problems }`,
 `UnavailableCheck { problems }` (a check this build or an in-memory schema
 cannot run, such as a file check without a file context), and

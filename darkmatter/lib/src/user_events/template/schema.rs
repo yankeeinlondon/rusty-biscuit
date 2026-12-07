@@ -91,20 +91,36 @@ pub(super) fn compile(value: &Value, path: &str) -> Result<SimplifiedSchema, Tem
     Ok(schema)
 }
 
+/// The shipped facts object every template's declaration starts from, and
+/// its `cause` property. Both are the same for every template, so they are
+/// resolved from the shipped sources once per process.
+fn shipped_facts() -> Result<&'static (SchemaShape, simplified_schema::PropertyDef), TemplateError> {
+    static SHIPPED: std::sync::OnceLock<Result<(SchemaShape, simplified_schema::PropertyDef), TemplateError>> =
+        std::sync::OnceLock::new();
+    SHIPPED
+        .get_or_init(|| {
+            let value = serde_yaml_ng::to_value(json!({"facts":"event_facts@darkmatter:user-event", "cause":"event_facts@darkmatter:user-event"}))
+                .map_err(|e| TemplateError::schema("$schema", e))?;
+            let (resolved, _) = simplified_schema::resolve::prepare_embedded_catalog_declaration(
+                &value, "darkmatter/user-events/template.md", &[], simplified_schema::resolve::Sharing::Off,
+                crate::markdown::schemas::embedded::SHIPPED_SOURCES,
+            ).map_err(|e| TemplateError::schema("$schema", e))?;
+            let SchemaRoot::Single(wrapper) = resolved.simplified.as_ref().expect("resolved facts shape") else { unreachable!() };
+            let shape = simplified_schema::nested_property_shape_with_definitions(wrapper, &Value::Null, &["facts"], &resolved.definitions)
+                .ok_or_else(|| TemplateError::schema("$schema", "shipped facts must be an object"))?;
+            Ok((shape, wrapper.properties["cause"].clone()))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 pub(super) fn facts_schema(detail: &Value) -> Result<(SimplifiedSchema, SchemaShape), TemplateError> {
-    let value = serde_yaml_ng::to_value(json!({"facts":"event_facts@darkmatter:user-event", "cause":"event_facts@darkmatter:user-event"}))
-        .map_err(|e| TemplateError::schema("$schema", e))?;
-    let (resolved, _) = simplified_schema::resolve::prepare_embedded_catalog_declaration(
-        &value, "darkmatter/user-events/template.md", &[], simplified_schema::resolve::Sharing::Off,
-        crate::markdown::schemas::embedded::SHIPPED_SOURCES,
-    ).map_err(|e| TemplateError::schema("$schema", e))?;
-    let SchemaRoot::Single(wrapper) = resolved.simplified.as_ref().expect("resolved facts shape") else { unreachable!() };
-    let mut shape = simplified_schema::nested_property_shape_with_definitions(wrapper, &Value::Null, &["facts"], &resolved.definitions)
-        .ok_or_else(|| TemplateError::schema("$schema", "shipped facts must be an object"))?;
+    let (shipped, cause) = shipped_facts()?;
+    let mut shape = shipped.clone();
     let yaml = serde_yaml_ng::to_value(json!({"detail":detail})).map_err(|e| TemplateError::schema("$schema.detail", e))?;
     let SchemaRoot::Single(detail_shape) = simplified_schema::parse_yaml_schema(&yaml).map_err(|e| TemplateError::schema("$schema.detail", e))? else { unreachable!() };
     shape.properties.extend(detail_shape.properties);
-    shape.properties.insert("cause".into(), wrapper.properties["cause"].clone());
+    shape.properties.insert("cause".into(), cause.clone());
     for key in ["origin", "disposition"] {
         if let Some(definition) = shape.properties.get_mut(key) {
             let atoms = match definition { simplified_schema::PropertyDef::Single(atom) => std::slice::from_mut(atom), simplified_schema::PropertyDef::Union(atoms) => atoms.as_mut_slice() };

@@ -23,12 +23,26 @@ detail-usage:
     validation_problems[].union_rules[].pattern: report
     validation_problems[].schema_default.path: report
     validation_problems[].description: report
+    validation_problems[].keyword.expected: report
+    validation_problems[].keyword.found: report
+    validation_problems[].keyword.name: report
+    validation_problems[].keyword.arm: report
+    validation_problems[].keyword.actual_type: report
+    validation_problems[].keyword.construct: report
+    validation_problems[].keyword.inner: report
+    validation_problems[].keyword.type_name: report
+    validation_problems[].keyword.option: report
+    validation_problems[].keyword.other: report
+    validation_problems[].keyword.count: report
+    validation_problems[].keyword.limit: report
+    validation_problems[].keyword.position: report
 $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(invalid_file_reference, effect_invalid_file_path, document_argument, non_absolute_hook_value, non_absolute_entry_directory, system_prompt_file_unresolvable, repo_root_required, path_resolution_failed, file_reference_unresolvable, invalid_reference, autocomplete_no_matches, sequence_reference_invalid, sequence_home_directory; required) -> what was wrong, as a token a lifecycle handler can match
         property: string -> the property or setting that holds the path
         reference: string -> the path or reference as written
+        validator_message: string -> the schema validator's own wording, when the resolver gives no class of failure
         failure: string -> the resolver's class of failure
         resolver: enum(missing_environment_variable) -> the resolver rule that refused a command-line argument, where the failure class alone does not name the repair
         variable: string -> the environment variable the reference reads
@@ -39,6 +53,7 @@ $schema:
         supplier_event: string -> the lifecycle event whose stack set the value
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
+        stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
         value: any -> the value as given
         expected_type: string -> the kind of path the setting takes
         event: string -> the lifecycle event holding the reference
@@ -61,6 +76,7 @@ $schema:
             property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
             schema_path: string, location: { file: string(required), line: number, column: number, section: string },
             arm_index: number, description: string, validator_message: string, replacement: string,
+            keyword: { rule: enum(integer_magnitude, url_scheme, match_arm, datetime_format, time_format, declaration_unparsed, declaration_form, declaration_not_required, declaration_not_container, declaration_not_mapping, declaration_missing_property), allowed: string[], expected: string[], found: string, name: string, arm: number, actual_type: string, grammar: string, construct: string, inner: string, type_name: string, option: string, other: string, count: number, limit: number, position: string },
             offending_properties: string[], suggestions: string[], reference: string, failure: string,
             minimum_items: number, minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
             union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
@@ -84,7 +100,15 @@ example:
         certain: true
 ---
 
-::block when="err.detail.reason == 'invalid_file_reference'"
+::block when="err.detail.reason == 'invalid_file_reference' && !err.detail.reference"
+`{{ err.detail.property ? err.detail.property : "/" }}` holds a value that cannot be used as a file. Name a local file the declaration accepts.
+::end-block
+
+::block when="err.detail.reason == 'invalid_file_reference' && err.detail.validator_message"
+The validator reported: `{{ err.detail.validator_message }}`
+::end-block
+
+::block when="err.detail.reason == 'invalid_file_reference' && err.detail.reference"
 `{{ err.detail.property ? err.detail.property : "/" }}` names `{{ err.detail.reference }}`, which cannot be used as a file: {{ err.detail.failure == "unsupported-remote" || err.detail.failure == "unsupported_remote" ? "it names a remote location, which is not supported here" : err.detail.failure == "missing-context" || err.detail.failure == "missing_context" ? "nothing gives it a base directory to resolve from" : "it is not a valid file reference" }}. Write a path to a local file.
 ::end-block
 
@@ -132,6 +156,10 @@ The reference is in the `{{ err.detail.event }}` event.
 The run discarded this optional value and goes on without it.
 ::end-block
 
+::block when="err.detail.stage"
+It was discarded {{ err.detail.stage == "pre_validation" ? "when the launch checked the document against its schema" : err.detail.stage == "composition" ? "while the document was composed" : "after the document's shell commands ran" }}.
+::end-block
+
 ::block when="err.detail.via"
 The value comes from {{ err.detail.via == "lifecycle_action" ? "the `" + err.detail.supplier_action + "` action's `with." + err.detail.supplier_key + "`" : err.detail.via == "lifecycle_set" ? (err.detail.supplier_event ? "a `set` action in the `" + err.detail.supplier_event + "` event" : "a lifecycle `set` earlier in the run") : err.detail.via == "directive_set" ? "the including directive's `set` option" : err.detail.via == "data" ? "data the caller supplied" : err.detail.via == "caller" ? "the caller" : err.detail.via == "setter" ? "a setter" : err.detail.via == "with" ? (err.detail.supplier_key ? "the task's `with." + err.detail.supplier_key + "`" : "a task's with: values") : err.detail.via == "parent" ? "the parent document" : err.detail.via == "state" ? "a value set while the document ran" : err.detail.via == "default" ? "a default the caller supplied" : err.detail.via == "schema-default" ? "the schema default" : err.detail.via == "frontmatter" ? "the document's frontmatter" : err.detail.via == "file" ? "a style file" : err.detail.via == "composition" ? "composition" : err.detail.via == "environment" ? "the environment" : err.detail.via == "config" ? "the configuration" : err.detail.via }}.
 ::end-block
@@ -148,7 +176,7 @@ The failing value is in the data file `{{ err.detail.data_location.file }}`{{ er
 The schema check found these problems, in order:
 
 ::map err.detail.validation_problems
-- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}
+- `{{ i.property ? i.property : "/" }}` {{ i.reason == "missing_required" ? "is required but has no value" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "constraint_violation" ? "breaks a rule of its declaration" : i.reason == "kind_check" ? "fails a check this kind of document adds" : i.reason == "unknown_key" ? "holds keys the schema does not declare" : i.reason == "near_miss_key" ? "holds a key the schema does not declare" : i.reason == "removed_key" ? "holds a key the schema has removed" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "could not receive its schema default" }}{{ i.offending_properties ? ": " + as_csv(i.offending_properties) : "" }}{{ i.missing_key ? "; it lacks the key " + i.missing_key : "" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.union_type_mismatch ? "; no alternative of its declared type accepts a value of this type" : "" }}{{ i.suggestions ? "; did you mean " + first(i.suggestions) + "?" : "" }}{{ i.replacement ? "; the schema says to use instead: " + i.replacement : "" }}{{ i.reference ? "; the reference " + i.reference + " failed with " + i.failure : "" }}{{ i.keyword.rule == "integer_magnitude" ? "; an integer's magnitude must be below 2^64" : i.keyword.rule == "url_scheme" ? "; its URL scheme must be one of " + as_csv(i.keyword.allowed) : i.keyword.rule == "match_arm" ? "; its file name must match " + as_csv(i.keyword.allowed) : i.keyword.rule == "datetime_format" ? "; it must be an ISO 8601 date and time" : i.keyword.rule == "time_format" ? "; it must be an ISO 8601 time" : i.keyword.rule ? "; it is not the declaration its type requires (" + i.keyword.rule + ")" : i.keyword.grammar ? "; it is not a valid schema declaration (" + i.keyword.grammar + ")" : "" }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}{{ i.schema_default ? "; the value is the schema default at " + i.schema_default.schema_location : "" }}{{ i.schema_default.schema_file ? " in " + i.schema_default.schema_file : "" }}{{ i.via ? " (from " + (i.via == "caller" ? "the caller" : i.via == "setter" ? "a setter" : i.via == "with" ? "a task's with: values" : i.via == "parent" ? "the parent document" : i.via == "state" ? "a value set while the document ran" : i.via == "default" ? "a default the caller supplied" : i.via == "schema-default" ? "the schema default" : i.via == "frontmatter" ? "the document's frontmatter" : i.via == "file" ? "a style file" : i.via == "composition" ? "composition" : i.via == "environment" ? "the environment" : i.via == "config" ? "the configuration" : i.via) + ")" : "" }}
 ::end-map
 ::end-block
 

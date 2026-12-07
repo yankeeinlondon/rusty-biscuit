@@ -505,6 +505,8 @@ fn post_shell_validate(
                     source: DroppedOptionalSource::Composed,
                     stage: DroppedOptionalStage::PostShellExpansion,
                     reason: drop_reason(problem),
+                    pointer: drop_pointer(problem),
+                keyword: drop_keyword(problem),
                     code: problem.code,
                     file_reference: problem.file_reference.clone(),
                 });
@@ -1587,6 +1589,8 @@ fn drop_invalid_optionals_with_schemas(
                 source: DroppedOptionalSource::Frontmatter,
                 stage: DroppedOptionalStage::PreValidation,
                 reason: drop_reason(problem),
+                pointer: drop_pointer(problem),
+                keyword: drop_keyword(problem),
                 code: problem.code,
                 file_reference: problem.file_reference.clone(),
             });
@@ -1605,6 +1609,8 @@ fn drop_invalid_optionals_with_schemas(
                     source: DroppedOptionalSource::Override,
                     stage: DroppedOptionalStage::PreValidation,
                     reason: drop_reason(problem),
+                    pointer: drop_pointer(problem),
+                keyword: drop_keyword(problem),
                 code: problem.code,
                 file_reference: problem.file_reference.clone(),
                 });

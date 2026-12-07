@@ -134,7 +134,7 @@ fn a_dropped_override_is_not_blamed_on_the_documents_value() {
     assert_eq!(row["detail"]["consequence"], "dropped", "{row:#?}");
     assert_eq!(row["detail"]["via"], "caller", "{row:#?}");
     let words = live_words(&fixture, &["compose", "typed.md", "qty=abc"]);
-    assert!(words.contains("(from override,") && !words.contains("(from frontmatter,"), "{words}");
+    assert!(words.contains("The value comes from the caller.") && !words.contains("the document's frontmatter"), "{words}");
 
     fs::write(fixture.cwd().join("typed.md"), optional.replace("qty: 3", "qty: abc")).unwrap();
     let row = one_row(&fixture, &["compose", "typed.md"], "parameters/invalid-type");

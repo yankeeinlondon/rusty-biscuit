@@ -56,8 +56,9 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
 }
 
 /// One completion problem's typed facts: its kind, the validator's category
-/// token, and the operands of the broken rule. The validator's own wording is
-/// quoted only where no typed operand states the rule.
+/// token, and the operands of the broken rule. Where no typed operand states
+/// the rule it sends what the validator said: a SimplifiedSchema keyword's
+/// refusal as `keyword`, else the validator's own wording, quoted.
 fn problem_facts(problem: &CompletionProblem) -> Value {
     let mut facts = json!({"property": problem.property, "kind": problem.kind.as_str(),
         "reason": darkmatter::user_events::document_schema::problem_reason(problem.code)});
@@ -67,7 +68,8 @@ fn problem_facts(problem: &CompletionProblem) -> Value {
         Some(ValidationEvidence::Pattern(pattern)) => facts["pattern"] = pattern.clone().into(),
         _ if problem.kind == CompletionProblemKind::Invalid && !problem.message.is_empty()
             && matches!(problem.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation) => {
-            facts["validator_message"] = problem.message.clone().into();
+            let (field, value) = darkmatter::user_events::document_schema::ValidatorRefusal::from_evidence(problem.evidence.as_ref(), &problem.message).fact();
+            facts[field] = value;
         }
         _ => {}
     }

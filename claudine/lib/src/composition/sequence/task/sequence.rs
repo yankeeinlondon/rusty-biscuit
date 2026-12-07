@@ -421,8 +421,8 @@ impl TaskExecution<'_> {
                     // A failure beats a pending `break`, including one its own
                     // events or cleanup fired.
                     if let Some(ambient) = loop_values { ambient.breaks.discard(); }
-                    let info = runner.primary_error().cloned().or(error).unwrap_or_else(|| crate::composition::lifecycle::context::LifecycleErrorInfo::from_action_failure(
-                        "sequence", "nested sequence failed",
+                    let info = runner.primary_error().cloned().or(error).unwrap_or_else(|| crate::composition::lifecycle::context::LifecycleErrorInfo::from_action_fault(
+                        "sequence", "nested sequence failed", darkmatter::lifecycle::error::ActionFault::ChildFailed,
                     ));
                     secondary_errors.extend(runner.secondary_errors().iter().cloned().map(|info|
                         TaskDiagnostic { stage: TaskStage::Primary, info }));

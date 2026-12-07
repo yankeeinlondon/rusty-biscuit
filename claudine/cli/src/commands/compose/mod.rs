@@ -344,14 +344,20 @@ pub(crate) struct DurationFlagError {
 }
 
 impl DurationFlagError {
-    /// The refusal's typed facts: a zero duration, or the duration parser's
-    /// own words for one it cannot read. The value is masked.
+    /// The refusal's typed facts: a zero duration, or the duration grammar
+    /// rule the value breaks (with the unit as written). The value is masked.
     pub(crate) fn event_detail(&self) -> serde_json::Value {
         let value = claudine::secrets::mask_secrets(&self.value).into_owned();
         match darkmatter::lifecycle::duration::parse_duration_secs(&self.value) {
             Ok(_) => serde_json::json!({"reason":"zero_duration", "option":self.option, "value":value}),
-            Err(error) => serde_json::json!({"reason":"invalid_duration", "option":self.option, "value":value,
-                "parser_message":claudine::secrets::mask_secrets(&error.detail).into_owned()}),
+            Err(error) => {
+                let mut detail = serde_json::json!({"reason":"invalid_duration", "option":self.option, "value":value,
+                    "duration_fault":error.rule.token()});
+                if let Some(unit) = &error.unit {
+                    detail["unit"] = claudine::secrets::mask_secrets(unit).into_owned().into();
+                }
+                detail
+            }
         }
     }
 }

@@ -25,13 +25,14 @@ expression: envelope
           {
             "source": "doc.md agent",
             "state": "unusable",
-            "value": "nosuch"
+            "value": "nosuch",
+            "why": "unknown_provider"
           }
         ],
         "certain": false
       },
       "title": "Unknown Agent: nosuch",
-      "message": "`nosuch` is not a provider Claudine knows.\n\nCheck the spelling against the provider names Claudine accepts, such as `claude` or `codex`.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not usable (nosuch)\n\nA non-interactive run fails here."
+      "message": "`nosuch` is not a provider Claudine knows.\n\nCheck the spelling against the provider names Claudine accepts, such as `claude` or `codex`.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not a known provider (nosuch)\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

@@ -202,7 +202,7 @@ impl Markdown {
         // every shape, before the permissions are read or anything is asked.
         for entry in &report.entries {
             if let Some(reason) = check_builtin_blacklist(&entry.executable, &entry.args) {
-                return Err(blacklisted(&ctx, &entry.normalized, reason, &entry.origin));
+                return Err(blacklisted(entry.context.as_deref().unwrap_or(&ctx), &entry.normalized, reason, &entry.origin));
             }
         }
         for candidate in &report.candidates {
@@ -350,6 +350,18 @@ struct SitePolicy<'a> {
     user_approved: usize,
 }
 
+/// `error`, a refusal of `entry`, in the context of the file that wrote the
+/// command when discovery placed it there: the origin's line and column are
+/// that file's, not the root document's.
+fn in_entry_context(mut error: ShellExpansionError, entry: &ShellCommandEntry) -> ShellExpansionError {
+    if let Some(context) = entry.context.as_deref()
+        && let Some((ctx, _)) = error.location_mut()
+    {
+        *ctx = context.clone();
+    }
+    error
+}
+
 /// The built-in blacklist's refusal of `command`.
 fn blacklisted(
     ctx: &biscuit_terminal::errors::SourceContext,
@@ -461,8 +473,30 @@ impl SitePolicy<'_> {
         })
     }
 
-    /// Decides one command site.
+    /// Decides one command site. A refusal of a site discovery matched to
+    /// resolved commands is reported where the first of them was written
+    /// ([`in_entry_context`]); a site keeps only its line.
     fn decide_site(
+        &mut self,
+        candidate: &ShellCandidate,
+        entries: &HashMap<&str, &ShellCommandEntry>,
+    ) -> Result<(), ShellExpansionError> {
+        self.decide_site_unplaced(candidate, entries).map_err(|mut error| {
+            let written = candidate
+                .resolved
+                .as_ref()
+                .and_then(|keys| keys.first())
+                .and_then(|key| entries.get(key.as_str()).copied())
+                .filter(|entry| entry.context.is_some());
+            let Some(entry) = written else { return error };
+            if let Some((_, origin)) = error.location_mut() {
+                *origin = entry.origin.clone();
+            }
+            in_entry_context(error, entry)
+        })
+    }
+
+    fn decide_site_unplaced(
         &mut self,
         candidate: &ShellCandidate,
         entries: &HashMap<&str, &ShellCommandEntry>,
@@ -619,7 +653,7 @@ impl SitePolicy<'_> {
                 None,
                 std::slice::from_ref(&entry.executable),
             );
-            return Err(self.approval_required(&entry.normalized, &entry.origin, exclusion, rules));
+            return Err(in_entry_context(self.approval_required(&entry.normalized, &entry.origin, exclusion, rules), entry));
         };
         let request = ShellApprovalRequest {
             source: self.source.clone(),
@@ -644,7 +678,7 @@ impl SitePolicy<'_> {
             }
             ShellApprovalDecision::AllowOnce => {}
             ShellApprovalDecision::Deny | ShellApprovalDecision::AllowTemplatePersist => {
-                return Err(self.denied(&entry.normalized, &entry.origin));
+                return Err(in_entry_context(self.denied(&entry.normalized, &entry.origin), entry));
             }
         }
         self.approved.insert_exact(entry.normalized.clone());

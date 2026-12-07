@@ -277,7 +277,7 @@ fn runtime_failures_supply_only_their_claimed_facts() {
         (LifecycleRunFailure::WithEvaluationFailed { source_path: doc.clone(), property: "failure[0].retry".into(), path: "with.a".into(),
             target: "next.md".into(), message: "the value could not be read".into(), cause: None }, "lifecycle/invalid-value", "with_evaluation_failed"),
         (LifecycleRunFailure::PrepFailed { source_path: doc.clone(), property: "start[0].prep".into(), target: "setup.md".into(),
-            message: "the target reported a failure".into(), snapshot: None, event: Default::default() }, "lifecycle/failed", "prep_failed"),
+            message: "the target reported a failure".into(), exit_code: Some(3), snapshot: None, event: Default::default() }, "lifecycle/failed", "prep_failed"),
     ];
     for (failure, code, reason) in cases {
         let occurrence = run_failure(&failure);

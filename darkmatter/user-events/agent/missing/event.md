@@ -32,7 +32,7 @@ $schema:
         suggestion: string -> the installed provider the step's own agent key names
         inputs_file: string -> the file whose task supplies the prompt's inputs, when that is not the step itself
         real_run: enum(asks_to_choose, fails_non_interactive, fails_before_tasks) -> what a real run does about this finding, reported by a dry run
-        consulted: "{ source: string(required), state: enum(not_given, not_set, chosen, at_launch, unusable; required), value: string }[] -> each place a dry run read for the provider, in order, and the value it wrote"
+        consulted: "{ source: string(required), state: enum(not_given, not_set, chosen, at_launch, unusable; required), value: string, why: enum(no_provider, unknown_provider, not_installed, multiple_installed, none_installed), binary: string, see: string }[] -> each place a dry run read for the provider, in order, the value it wrote, why an unusable value selects no provider (with the `binary` a provider that is not installed runs as), and, as `see`, the task key the message explains above, when the task wrote its value there and not in this place"
         certain: boolean -> whether the verdict is proven rather than inferred
 example:
     code: agent/missing
@@ -148,7 +148,7 @@ The places read for a provider, in order:
 ::end-block
 
 ::map err.detail.consulted
-- {{ i.source }}: {{ i.state == 'not_given' ? "not given" : i.state == 'not_set' ? "not set" : i.state == 'chosen' ? "chosen" : i.state == 'at_launch' ? "decided when the task runs" : "not usable" }}{{ i.value ? " (" + i.value + ")" : "" }}
+- {{ i.source }}: {{ i.state == 'not_given' ? "not given" : i.state == 'not_set' ? "not set" : i.state == 'chosen' ? "chosen" : i.state == 'at_launch' ? "decided when the task runs" : i.why == 'no_provider' ? "names no provider" : i.why == 'unknown_provider' ? "not a known provider" : i.why == 'not_installed' ? "not installed, since `" + i.binary + "` is not on PATH" : i.why == 'multiple_installed' ? "more than one listed provider is installed, so a run asks" : i.why == 'none_installed' ? "no listed provider is installed" : "not usable" }}{{ i.value ? " (" + i.value + ")" : "" }}{{ i.see ? ", see `" + i.see + ":` above" : "" }}
 ::end-map
 
 ::block when="err.detail.real_run == 'asks_to_choose'"

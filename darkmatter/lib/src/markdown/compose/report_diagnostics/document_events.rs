@@ -68,15 +68,38 @@ impl Placement {
 /// and evidence have been placed. Foreign errors remain unclassified here;
 /// execution failures are projected by `user_events::execution`.
 pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
+    attach_error_as(error, records, RefusedRead::ConfigurationFinding);
+}
+
+/// How a remote read refused under an invalid `permissions` setting is
+/// recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RefusedRead {
+    /// The record is the configuration finding, at the setting: the read
+    /// itself has nothing to correct.
+    ConfigurationFinding,
+    /// The record stays the read's refusal, at the reference, with the
+    /// configuration finding as its cause: for a host that reports that
+    /// finding once for the invocation, as its own record.
+    Refusal,
+}
+
+/// [`attach_error`], recording a read an invalid setting refused as `refused`.
+pub fn attach_error_as(error: &(dyn Error + 'static), records: &mut [Diagnostic], refused: RefusedRead) {
     for record in records {
         if record.event.occurrence().is_some() { continue; }
         let mut current = Some(error);
         while let Some(error) = current {
             if let Some(markdown) = super::as_markdown_error(error) {
                 let leaf = super::innermost(markdown);
-                if let MarkdownError::Transclusion(transclusion) = leaf
-                    && let TransclusionError::RemoteFetchFailed { config: Some(config), .. } = transclusion.without_site()
-                {
+                let refusing = match leaf {
+                    MarkdownError::Transclusion(transclusion) => match transclusion.without_site() {
+                        TransclusionError::RemoteFetchFailed { config: Some(config), .. } => Some(config),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let (Some(config), RefusedRead::ConfigurationFinding) = (refusing, refused) {
                     invalid_configuration(record, config);
                 } else if let Some(placement) = markdown_placement(leaf, record) {
                     if matches!(leaf, MarkdownError::Setter { .. }) {
@@ -87,14 +110,17 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                             Some(crate::user_events::EventOrigin::Caller));
                     } else { placement.apply(record, true); }
                 } else if let Some(cause) = super::expression_cause(markdown) {
-                    self::expression(record, cause, true);
+                    expression_as(record, cause, true, refused);
+                }
+                if let (Some(config), RefusedRead::Refusal) = (refusing, refused) {
+                    configuration_cause(record, config);
                 }
                 break;
             }
             if let Some(expression) = error.downcast_ref::<ExpressionError>()
                 .or_else(|| error.downcast_ref::<Box<ExpressionError>>().map(AsRef::as_ref))
             {
-                self::expression(record, expression, true);
+                expression_as(record, expression, true, refused);
                 break;
             }
             if let Some(reference) = error.downcast_ref::<crate::markdown::reference::ReferenceError>()
@@ -116,11 +142,21 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
 }
 
 /// A read refused because the configuration is invalid is that
-/// configuration's own finding, at the setting that broke it: the read
-/// itself has nothing to correct.
+/// configuration's own finding, at the setting that broke it.
 fn invalid_configuration(record: &mut Diagnostic, config: &crate::config::load::ConfigError) {
     if let Some(projected) = super::config_error_diagnostics(config).into_iter().next() {
         record.event = projected.event.occurrence().map(|event| event.pin_location()).map(Into::into).unwrap_or_default();
+    }
+}
+
+/// [`RefusedRead::Refusal`]: the read's own refusal keeps its placement and
+/// carries the configuration finding as its cause.
+fn configuration_cause(record: &mut Diagnostic, config: &crate::config::load::ConfigError) {
+    if let Some(occurrence) = record.event.occurrence()
+        && let Some(projected) = super::config_error_diagnostics(config).into_iter().next()
+        && let Some(cause) = projected.event.occurrence()
+    {
+        record.event = occurrence.clone().with_cause(cause.pin_location()).into();
     }
 }
 
@@ -132,6 +168,14 @@ pub fn collection(record: &mut Diagnostic, error: &CollectionError, certain: boo
 /// A passive or evaluated expression keeps the check that actually decided its
 /// failure. This projector performs no reads and never evaluates an expression.
 pub fn expression(record: &mut Diagnostic, error: &ExpressionError, certain: bool) {
+    expression_as(record, error, certain, RefusedRead::ConfigurationFinding);
+}
+
+fn expression_as(record: &mut Diagnostic, error: &ExpressionError, certain: bool, refused: RefusedRead) {
+    let refusing = match error.without_callbacks() {
+        ExpressionError::RemoteRead { config: Some(config), .. } => Some(config),
+        _ => None,
+    };
     if let ExpressionError::SlotReadRefused {
         refusal: crate::markdown::compose::expression::read_gate::GateRefusal::InvalidPermissions(config), ..
     } = error.without_callbacks()
@@ -141,7 +185,7 @@ pub fn expression(record: &mut Diagnostic, error: &ExpressionError, certain: boo
         }
         return;
     }
-    if let ExpressionError::RemoteRead { config: Some(config), .. } = error.without_callbacks() {
+    if let (Some(config), RefusedRead::ConfigurationFinding) = (refusing, refused) {
         invalid_configuration(record, config);
         return;
     }
@@ -150,6 +194,9 @@ pub fn expression(record: &mut Diagnostic, error: &ExpressionError, certain: boo
         return;
     }
     if let Some(placement) = expression_placement(error, record) { placement.apply(record, certain); }
+    if let Some(config) = refusing {
+        configuration_cause(record, config);
+    }
     if let ExpressionError::SlotReadRefused {
         refusal: crate::markdown::compose::expression::read_gate::GateRefusal::ApprovalFailed { event, .. }, ..
     } = error.without_callbacks()
@@ -1020,7 +1067,11 @@ pub fn style_problem(record: &mut Diagnostic, problem: &crate::style::StyleProbl
         // A style value checked against its schema keeps the validator's
         // verdict as a typed token and its wording as a quotation.
         simplified_schema::SCHEMA_TYPE_MISMATCH_CODE => Placement::token(code, "type_mismatch").field("validator_message", problem.message.clone()),
-        simplified_schema::SCHEMA_CONSTRAINT_CODE => Placement::token(code, "constraint_violation").field("validator_message", problem.message.clone()),
+        simplified_schema::SCHEMA_CONSTRAINT_CODE => match &problem.kind {
+            crate::style::StyleProblemKind::Keyword(fault) => Placement::token(code, "constraint_violation")
+                .field("keyword", crate::user_events::document_schema::keyword_facts(fault)),
+            _ => Placement::token(code, "constraint_violation").field("validator_message", problem.message.clone()),
+        },
         simplified_schema::SCHEMA_KIND_CHECK_CODE => Placement::token(code, "kind_check"),
         simplified_schema::SCHEMA_MISSING_REQUIRED_CODE => Placement::token(code, "missing_required"),
         simplified_schema::SCHEMA_UNKNOWN_KEY_CODE => Placement::token(code, "unknown_key"),
@@ -1088,6 +1139,7 @@ fn style_kind_placement(code: &'static str, problem: &crate::style::StyleProblem
             "style/invalid-type" => "root_not_a_mapping",
             _ => "invalid_value",
         }),
+        K::Keyword(fault) => Placement::token(code, "constraint_violation").field("keyword", crate::user_events::document_schema::keyword_facts(fault)),
     }
 }
 
@@ -1162,7 +1214,7 @@ fn reference_failure_placement(error: &biscuit_file::FileReferenceError) -> Plac
 }
 
 /// A file-reference error's variant as a `reason` token.
-fn file_reference_token(error: &biscuit_file::FileReferenceError) -> &'static str {
+pub(crate) fn file_reference_token(error: &biscuit_file::FileReferenceError) -> &'static str {
     use biscuit_file::FileReferenceError as E;
     match error {
         E::InvalidSyntax(_) => "invalid_syntax",

@@ -822,7 +822,7 @@ initialize:\n  - append_line: [events.log, {}]\n\
 start:\n  - append_line: [events.log, {}]\n\
 blocked:\n  - append_line: [events.log, {}]\n\
 success:\n  - append_line: [events.log, {}]\n\
-failure:\n  - append_line: [events.log, {}]\n  - append_line: [failure-error.log, \"{{{{ err.message }}}}\"]\n\
+failure:\n  - append_line: [events.log, {}]\n  - append_line: [failure-error.log, \"{{{{ err.code }}}} {{{{ err.detail.action_failure }}}} {{{{ err.detail.os_error }}}}\"]\n\
 finalize:\n  - append_line: [events.log, {}]\n\
 ---\n\
 Say hello.\n",
@@ -909,7 +909,7 @@ Say hello.\n",
             "{}",
             run.stderr
         );
-        assert!(failure_error(&fixture).contains("injected spawn failure"), "{:?}", events(&fixture));
+        assert!(failure_error(&fixture).contains("lifecycle/failed operating_system injected spawn failure"), "{:?}", failure_error(&fixture));
         assert_no_partial_capture(&run);
     }
 
@@ -961,7 +961,7 @@ Say hello.\n",
             "{}",
             run.stderr
         );
-        assert!(failure_error(&fixture).contains("injected post-spawn setup failure"), "{:?}", events(&fixture));
+        assert!(failure_error(&fixture).contains("lifecycle/failed operating_system injected post-spawn setup failure"), "{:?}", events(&fixture));
     }
 
     /// Kimi's wire (JSON-RPC) launch: a stub that records its own ID, reads
@@ -1142,7 +1142,7 @@ Say hello.\n",
                 "{}",
                 run.stderr
             );
-            assert!(failure_error(&fixture).contains("injected spawn failure"), "{:?}", events(&fixture));
+            assert!(failure_error(&fixture).contains("lifecycle/failed operating_system injected spawn failure"), "{:?}", events(&fixture));
             assert_no_partial_capture(&run);
         }
     }

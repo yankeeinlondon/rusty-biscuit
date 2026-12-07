@@ -208,6 +208,38 @@ pub struct PreparedTemplate {
     instance_salt: usize,
 }
 
+/// A template's closed `$schema.detail` declaration and its compiled schema,
+/// read from the frontmatter alone: no facts schema, example, title, or body
+/// is prepared, and none of them is judged. A reader that needs only the
+/// names and types a code's detail declares takes this; whether the template
+/// is valid as a whole is [`PreparedTemplate`]'s to say.
+pub struct DetailDeclaration {
+    detail: Value,
+    schema: SimplifiedSchema,
+}
+
+#[allow(missing_docs)]
+impl DetailDeclaration {
+    pub fn parse(source: &str) -> Result<Self, TemplateError> {
+        let (frontmatter, _) = schema::frontmatter(source)?;
+        Self::of_frontmatter(&frontmatter)
+    }
+
+    fn of_frontmatter(frontmatter: &serde_json::Map<String, Value>) -> Result<Self, TemplateError> {
+        let declaration = schema::required_map(frontmatter, "$schema")?;
+        if declaration.len() != 1 || !declaration.contains_key("detail") {
+            return Err(TemplateError::schema("$schema", "declare only the closed inline detail object"));
+        }
+        let detail = declaration["detail"].clone();
+        schema::check_detail(&detail, "$schema.detail")?;
+        let schema = schema::compile(&detail, "$schema.detail")?;
+        Ok(Self { detail, schema })
+    }
+
+    pub fn declaration(&self) -> &Value { &self.detail }
+    pub fn schema(&self) -> &SimplifiedSchema { &self.schema }
+}
+
 #[allow(missing_docs)]
 impl PreparedTemplate {
     /// Parse and check every expression, including branches that would not run.
@@ -262,13 +294,7 @@ impl PreparedTemplate {
             "info" => EventSeverity::Info, "debug" => EventSeverity::Debug,
             _ => return Err(TemplateError::schema("severity", "expected error, warn, info, or debug")),
         };
-        let declaration = schema::required_map(&frontmatter, "$schema")?;
-        if declaration.len() != 1 || !declaration.contains_key("detail") {
-            return Err(TemplateError::schema("$schema", "declare only the closed inline detail object"));
-        }
-        let detail = declaration["detail"].clone();
-        schema::check_detail(&detail, "$schema.detail")?;
-        let detail_schema = schema::compile(&detail, "$schema.detail")?;
+        let DetailDeclaration { detail, schema: detail_schema } = DetailDeclaration::of_frontmatter(&frontmatter)?;
         let (facts_schema, facts_shape) = schema::facts_schema(&detail)?;
         let mut example = Value::Object(schema::required_map(&frontmatter, "example")?.clone());
         let cause_severity = if let Some(severity) = cause_severity { Some(severity) }

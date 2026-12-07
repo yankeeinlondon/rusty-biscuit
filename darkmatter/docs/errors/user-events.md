@@ -200,6 +200,7 @@ handler never needs the message to choose a repair:
 | `style/invalid-value`, `invalid_length`, `invalid_color`, `invalid_rule` | `rule`: `unsupported_unit`, `negative`, `malformed_percent`, `percent_range`, `zero_width`, …; `hex_length`, `non_hex_digit`, `opacity_range`, `unrecognized`, …; `rules_not_mapping`, `unknown_rule`, `rule_value` | `property`, `value`, and `allowed[]` where the field accepts a fixed set |
 | `frontmatter/malformed` and `config/malformed`, `yaml_syntax` (also `source_yaml_syntax`, `target_yaml_syntax`) | `parser_message` when the YAML parser refused the text; otherwise `rule`: `number_inexact`, `number_not_finite`, `number_underflow`, `non_string_key`, and in an editor `nesting_depth`, `anchor_count`, `alias_expansion`, `circular_alias`, `undefined_alias`, `unresolved_scalar`, `unexpected_end`, `unreadable` | `number` (as written) for the number rules; `alias` for the alias rules |
 | `parameters/*` schema problems | `via`: who supplied the value (`frontmatter`, `setter`, `with`, `directive_set`, `lifecycle_set`, `lifecycle_action`, `parent`, `state`, `default`, `data`, `caller`, `schema-default`) | `property`; `setter_argument` (the `key=value` as written) for a command-line setter; `supplier_action` and `supplier_key` for a lifecycle action's `with`, `supplier_key` for a task's `with`, `supplier_event` for a lifecycle `set`; `validator_message` holds the validator's words only, never the supplier |
+| `parameters/invalid-value`, `config/invalid-value`, `config/malformed-path`, `integration/malformed`, `list/invalid-value`, each `output/invalid-value` problem, and `schema/malformed` (`invalid_default`; each item of `refusals` when a default is refused more than once), a SimplifiedSchema keyword's refusal | `keyword.rule`: `integer_magnitude`, `url_scheme`, `match_arm`, `datetime_format`, `time_format`, `declaration_form`, `declaration_not_required`, `declaration_not_container`, `declaration_not_mapping`, `declaration_missing_property`, `declaration_unparsed`; or `keyword.grammar` (the schema grammar's rule) when a value that must be a declaration does not parse | under `keyword`: `allowed[]` (URL schemes, or `match(...)` groups), `expected[]` (the admitted forms), `found`, `name` and `arm` (the declared property and root-union alternative judged), `actual_type`; for `grammar`, that rule's operands |
 | `schema/malformed`, `trigger_match` | `rule`: `unknown_keys`, `missing_key`, `wrong_shape`, `null_value`, `empty`, `non_string_key`, `invalid_name`, `count_out_of_range`, `path_pattern`, `type_expression`, `union_not_allowed`, `duplicate_name` | `field`, and per rule `keys[]` and `allowed[]`, `missing_key`, `expected_type` and `actual_type`, `value`, `count` and `children`, `failure` and `glob_error`, the `grammar` rule and its operands for `type_expression`, `others[]` |
 | `data/invalid-type`, `contract_mismatch` | `violation`: `wrong_type`, `malformed_text`, `number_not_admitted`, `constraint`, `missing_required`, `unexpected_element`, `unexpected_property`, `ambiguous_union`, `conflicting_declarations`, `no_option_accepts`, `assertion_failed`, `resource_limit` | `constraint` (the rule as the contract wrote it) for `constraint`; `expected_type`, `actual_type`, `data_location` |
 
@@ -484,7 +485,9 @@ cause. Capturing either event does not run another action or change cleanup.
 Claudine's `CompositionError::user_event_occurrence()` reuses the selected
 finding of a collected check and the Darkmatter occurrence of a document
 wrapper. Each discarded optional input retains its original validation problem,
-with `severity: warn` and `detail.consequence: dropped`. A predicted preflight
+with `severity: warn` and `detail.consequence: dropped`; when the refused part
+lies inside the value, `detail.pointer` is its JSON pointer (`/config/size`)
+and `detail.validator_message` holds only the validator's words. A predicted preflight
 problem carries `detail.certain: false` independently of severity.
 
 Provider signals are captured at observation in `ObservedSignal` and shared
@@ -570,7 +573,11 @@ quotation:
 
 A remote read refused because the `permissions` block itself is invalid is
 not a transclusion failure at all: the record is that configuration
-finding (for example `config/missing-file`), located at the setting.
+finding (for example `config/missing-file`), located at the setting. A host
+that already reports the finding once for the whole invocation, as Claudine's
+dry run does, keeps the read's own `transclude/not-readable` record at the
+reference instead, with `remote_failure: invalid_configuration` and the
+finding as its `cause`.
 
 `shell/malformed` with `parse_directive` or `shell_block_parse` sends
 `syntax`, the grammar rule the text breaks, and that rule's operands; no
@@ -582,6 +589,7 @@ sentence travels with it:
 | `pipe`, `semicolon`, `input_redirect`, `append_redirect`, `command_substitution`, `empty_command`, `trailing_backslash`, `unterminated_escape`, `unterminated_continuation` | |
 | `redirect_descriptor`, `arbitrary_redirect` | `accepted` (the one redirect allowed), or `target` and `stream` |
 | `missing_command_after_operator`, `missing_command_before_operator`, `no_command_after_options` | `operator` |
+| `single_command_only` | `operator`: the chain operator or redirection written where one command is read |
 | `option_arity`, `timeout_not_integer`, `timeout_zero`, `timeout_not_last`, `exit_code_not_integer` | `option`, `count`, `value` |
 | `interpolation_changed_shape`, `interpolated_text_unparsed`, `executable_from_interpolation`, `template_without_placeholder` | `change` (`action_count`, `operator`, `executable`) with `count_before` and `count_after`, `action`, `before` and `after` |
 | `ternary_condition_empty`, `ternary_missing_colon`, `ternary_branch_shape`, `ternary_nested`, `ternary_condition_unparsed`, `ternary_branch_unparsed` | `branch`, `resolved` |
@@ -695,6 +703,23 @@ The codes that report a provider or model that could not be selected
 `model_required`, `binary_missing`, `single_invalid`, and
 `provider_tail_mismatch`. Each template under `darkmatter/user-events/agent/`
 declares its complete list.
+
+A dry run's `agent/missing`, `agent/not-installed`, and `agent/unknown`
+events also list every place read for a provider as `consulted`, in order.
+Each entry has a `source`, a `state` (`not_given`, `not_set`, `chosen`,
+`at_launch`, `unusable`), and the `value` written there. An `unusable` entry
+adds `why` (`no_provider`, `unknown_provider`, `not_installed`,
+`multiple_installed`, `none_installed`), and `not_installed` adds the
+`binary` that is not on `PATH`. `see` names the task key (`agent`) that
+holds a value the author wrote there instead of in this place, which the
+message explains:
+
+```yaml
+failure:
+  - when: "err.code == 'agent/not-installed' && err.detail.consulted[0].why == 'not_installed'"
+    then:
+      - say: "{{ err.detail.consulted[0].binary }} is not installed"
+```
 
 Timing is typed. `reset_at` is the time the provider says the limit lifts,
 `retry_after_ms` is the delay it asks for, and `limit_ms` is the length of a
@@ -1354,7 +1379,7 @@ with a `detail.reason` token. A handler matches the token, never the message:
 | `lifecycle/invalid-type` | `stack_invalid_shape`, `action_invalid_long_form`, `object_data_positional`, `object_data_parameter`, `set_not_mapping`, `with_not_mapping`, `invalid_property`, `empty_action` | `property`, `action`, `name`, `actual_type`, `rule`, `subject`, `parameters`, `count`, `maximum`, `accepted`, `description` |
 | `lifecycle/invalid-value` | `invalid_property`, `empty_action`, `set_empty_key`, `set_dynamic_key`, `with_whole_mapping`, `with_dynamic_key`, `lifecycle_expression`, `evaluation_failed`, `with_evaluation_failed`, `cancellation_recovery`, `loop_invalid`, `rate_limit_policy_not_accepted`, `invalid_loop_action` | `property`, `name`, `expression`, `event`, `target`, `action`, `owner`, `iteration`, `action_index`, `total_actions`, `rule`, `actual_type`, `value_rule` (`shell_value_outside_set`, `not_a_number`, `not_a_whole_number`, `template_in_configuration`) with `value` and `found`; `description` only from `claudine`, for a loop or property rule it has not typed |
 | `lifecycle/removed` | `removed_grammar`, `set_positional_removed`, `short_form_removed`, `renamed_event` | `property`, `name`, `rule`, `action`, `replacement`, `authored`, `suggestion` |
-| `lifecycle/failed` | `authored_error`, `action_failed`, `prep_failed`, `edit_failed`, `proxy_bootstrap_failed`, `initialize_failed`, `loop_gate_failed`, `requeue_failed` | `property`, `action`, `target`, `edit_failure`, `editor`, `iteration`, `event`, `authored_message`; for `action_failed` with no classified cause, `action_failure` (`command_not_approved`, `command_unresolved`, `interrupted`, `cancelled_before_edit`, `cancelled_during_edit`, `no_local_target`, `recursive_unmatched`, `blank_path`, `path_type`, `missing_argument`, `unknown_effect`, `not_side_effect`, `no_recovery`, `output_write`, `output_open`) with `command`, `reference`, `actual_type`, `name`, or `os_error`; `description` only from `claudine`, for an action failure it has not typed |
+| `lifecycle/failed` | `authored_error`, `action_failed`, `prep_failed`, `edit_failed`, `proxy_bootstrap_failed`, `initialize_failed`, `loop_gate_failed`, `requeue_failed` | `property`, `action`, `target`, `edit_failure`, `editor`, `iteration`, `event`, `authored_message`; for `prep_failed` whose target ended with a non-zero status and raised no error, `exit_code`; for `action_failed` with no classified cause, `action_failure` (`command_not_approved`, `command_unresolved`, `interrupted`, `cancelled_before_edit`, `cancelled_during_edit`, `no_local_target`, `recursive_unmatched`, `blank_path`, `path_type`, `missing_argument`, `unknown_effect`, `not_side_effect`, `no_recovery`, `output_write`, `output_open`, `file_reference`, `reserved_key`, `declaration_key`, `child_failed`, `cleanup_failed`, `operating_system`) with `command`, `reference`, `actual_type`, `name`, `declaration`, or `os_error`; a `file_reference` also sends `failure` (the resolver's class, such as `invalid-reference`), `reference_failure` (the rule, such as `relative_tree_escape` or `unsupported_scheme`), and `variable` or `scheme` where the rule has one |
 | `loop/never-ends` | `loop_limit_exceeded` | `limit`, `iteration` |
 
 Some tokens carry quoted text beside them. `authored_message` is the text an
@@ -1394,13 +1419,23 @@ failure:
       warn: "{{ err.detail.property }} must be a list of actions, not a {{ err.detail.actual_type }}"
 ```
 
-`description` remains on two reasons Darkmatter has not yet typed: an
-expression written as prose (`lifecycle_expression`) and a run-time
-evaluation or action failure with no classified cause. Do not match its
-text. A failure that has a classified cause, such as a
-failed `edit`, keeps it as `err.cause` instead of copying its message; an
-`edit` refused before anything ran names why in `edit_failure` (for example
-`occupied` or `stdout_not_terminal`):
+A failed action never sends the failing code's own sentence. When the cause
+is proven it is `action_failure` with its operands: a side effect given a file
+reference it cannot use sends `file_reference` with the `reference` and the
+`reference_failure` rule, and a `set` of a name the program owns sends
+`reserved_key` with the `name`. A failure that has a classified cause, such
+as a failed `edit` or a failed `prep` target, keeps it as `err.cause` instead
+of copying its message; an `edit` refused before anything ran names why in
+`edit_failure` (for example `occupied` or `stdout_not_terminal`). An action
+failure with neither names only its `action`:
+
+```yaml
+failure:
+    - when: "err.detail.action_failure == 'file_reference' && err.detail.reference_failure == 'relative_tree_escape'"
+      warn: "{{ err.detail.reference }} points outside the project"
+    - when: "err.detail.action_failure == 'reserved_key'"
+      warn: "rename the property {{ err.detail.name }}"
+```
 
 ```yaml
 failure:
@@ -1487,8 +1522,10 @@ problem: `missing_required`, `type_mismatch`, `constraint_violation`,
 `kind_check`, `unknown_key`, `near_miss_key`, `removed_key`,
 `invalid_file_reference`, or `default_preparation_failed`. Read `schema_path`
 and fields such as `minimum`, `pattern`, `missing_key`, `suggestions`, or
-`replacement` when the validator established them; where no typed field
-fits, `validator_message` quotes the validator's own wording. An item has no
+`replacement` when the validator established them. A refusal by one of
+SimplifiedSchema's own keywords is `keyword`, with its `rule` (or `grammar`)
+and operands. Where no typed field fits, `validator_message` quotes the
+`jsonschema` validator's own wording. An item has no
 `hint` or `message`: the template writes one sentence per item from these
 facts. `location`
 points to the item's own source. When established, `via` identifies the

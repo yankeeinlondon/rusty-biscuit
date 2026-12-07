@@ -1142,6 +1142,11 @@ impl<'a> PromptOrigin<'a> {
     /// only in that body, the [`CompositionError::InlinePromptDirectiveFailed`]
     /// it is published as.
     fn translate(&self, error: MarkdownError) -> Result<MarkdownError, CompositionError> {
+        let facts = directive_facts(&error);
+        self.translate_located(error).map_err(|directive| directive.with_directive_facts(facts))
+    }
+
+    fn translate_located(&self, error: MarkdownError) -> Result<MarkdownError, CompositionError> {
         match error {
             MarkdownError::ShellExpansion(mut shell) => {
                 self.shell_error(&mut shell);
@@ -1210,7 +1215,7 @@ impl<'a> PromptOrigin<'a> {
                         failure.error = Box::new(inner);
                         Ok(MarkdownError::InIteration(failure))
                     }
-                    Err(CompositionError::InlinePromptDirectiveFailed { source_path, property, message, remedy, command, cause }) => {
+                    Err(CompositionError::InlinePromptDirectiveFailed { source_path, property, message, remedy, command, cause, facts }) => {
                         Err(CompositionError::InlinePromptDirectiveFailed {
                             source_path,
                             property,
@@ -1218,6 +1223,7 @@ impl<'a> PromptOrigin<'a> {
                             remedy,
                             command,
                             cause,
+                            facts,
                         })
                     }
                     Err(other) => Err(other),
@@ -1252,6 +1258,7 @@ impl<'a> PromptOrigin<'a> {
             remedy,
             command,
             cause: None,
+            facts: None,
         }
     }
 
@@ -1315,6 +1322,22 @@ impl<'a> PromptOrigin<'a> {
             _ => None,
         }
     }
+}
+
+/// The grammar rule and operands of Darkmatter's own `directive/malformed`
+/// event for `error`, without its reason, position, or parser words; `None`
+/// when Darkmatter classifies the failure in another family.
+fn directive_facts(error: &MarkdownError) -> Option<Box<serde_json::Map<String, serde_json::Value>>> {
+    let records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error);
+    let occurrence = records.iter().find_map(|record| record.event.occurrence())?;
+    if occurrence.facts().classification.as_str() != "directive/malformed" {
+        return None;
+    }
+    let kept: serde_json::Map<String, serde_json::Value> = occurrence.facts().detail().as_object()?.iter()
+        .filter(|(field, _)| matches!(field.as_str(), "directive" | "failure" | "option" | "other_option" | "expected" | "found" | "syntax" | "text"))
+        .map(|(field, value)| (field.clone(), value.clone()))
+        .collect();
+    (!kept.is_empty()).then(|| Box::new(kept))
 }
 
 /// The remedy of a page-block or transclusion directive failure

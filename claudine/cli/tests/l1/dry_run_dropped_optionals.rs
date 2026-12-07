@@ -171,7 +171,7 @@ macro_rules! dropped_optionals {
             assert_eq!(real.status.code(), Some($real), "{stderr}");
             assert_eq!(launches(&fixture), $launched, "{stderr}");
             if matches!($dry, Dry::Dropped(_) | Dry::Refused(_, [_, ..])) {
-                assert!(stderr.contains("■ Warning:") && stderr.contains("dropped optional schema property"), "{stderr}");
+                assert!(stderr.contains("■ Warning:") && stderr.contains("It was discarded "), "{stderr}");
                 let properties = match &$dry {
                     Dry::Dropped(properties) | Dry::Refused(_, properties) | Dry::RefusedBeside(_, properties) => *properties,
                 };

@@ -4,7 +4,8 @@ use std::error::Error as StdError;
 use std::path::Path;
 
 use darkmatter::findings::{Diagnostic, DiagnosticRelated, DiagnosticSource, ReferenceDetails, Severity};
-use darkmatter::markdown::compose::report_diagnostics::{COMPOSE_FAILURE_CODE, error_diagnostics, with_document_fallback};
+use darkmatter::markdown::compose::report_diagnostics::document_events::RefusedRead;
+use darkmatter::markdown::compose::report_diagnostics::{COMPOSE_FAILURE_CODE, error_diagnostics_as, with_document_fallback};
 use simplified_schema::ValidationProblemCode;
 
 use super::ReportContext;
@@ -236,14 +237,17 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
             source_file,
             line,
             failure: ShellApprovalFailure::Blacklisted(reason),
+            authored,
             ..
         } = composition
         {
-            let source = context.source.clone().unwrap_or_else(|| match *line {
-                0 => DiagnosticSource::file_only(Some(source_file.clone())),
-                line => DiagnosticSource::at(Some(source_file.clone()), line, 1),
+            let source = context.source.clone().unwrap_or_else(|| match (authored, *line) {
+                (Some(at), _) => DiagnosticSource::at(Some(source_file.clone()), at.line(), at.column()),
+                (None, 0) => DiagnosticSource::file_only(Some(source_file.clone())),
+                (None, line) => DiagnosticSource::at(Some(source_file.clone()), line, 1),
             });
-            let record = blacklisted_shell_diagnostic(command, reason, source).with_excerpt(context.excerpt.clone());
+            let excerpt = context.excerpt.clone().or_else(|| authored.as_ref()?.excerpt(Some(source_file.clone())));
+            let record = blacklisted_shell_diagnostic(command, reason, source).with_excerpt(excerpt);
             return vec![with_context(record, context)];
         }
         if let Some(records) = missing_properties_diagnostics(composition) {
@@ -288,11 +292,6 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
         if record.hint.is_none() && !site.hint.is_empty() {
             record.hint = Some(site.hint.clone());
         }
-        let surface = match &site.event {
-            Some(event) => format!("referenced by `{}` in the `{event}` event", site.property),
-            None => format!("referenced by `{}`", site.property),
-        };
-        record = record.with_display_note(surface);
         let failure = match source {
             crate::harness::HarnessError::PathResolutionFailed { failure, .. } => Some(match failure {
                 crate::harness::PathResolutionFailure::EmptyReference => biscuit_file::ResolutionFailure::InvalidReference,
@@ -312,17 +311,11 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
             }
         }
     }
-    if let Some(CompositionError::FileReferenceNoMatch { resolution, suggestions, .. }) = error.downcast_ref::<CompositionError>() {
-        use biscuit_file::{FileReference, FileReferenceKind, RootProvenance};
-        if resolution.kind() == FileReferenceKind::Magic && !resolution.magic_search_roots().is_empty() {
-            let parsed = FileReference::new(resolution.reference()).expect("a no-match reference already parsed");
-            record = record.with_display_note(format!("`{}` was not found under any directory an `@` reference searches:", parsed.payload()));
-            for root in resolution.magic_search_roots() {
-                let marker = if root.provenance() == RootProvenance::Magic { " (*)" } else { "" };
-                record = record.with_display_note(format!("- `{}`{marker}", biscuit_file::to_forward_slash_string(root.path())));
-            }
-            record = record.with_display_note("(*) searched in addition to the standard `@` roots, for this context");
-        } else {
+    if let Some(CompositionError::FileReferenceNoMatch { resolution, .. }) = error.downcast_ref::<CompositionError>() {
+        use biscuit_file::{FileReferenceKind, RootProvenance};
+        // A direct `@` miss is worded by its template from `detail.searched`;
+        // every other kind shows the resolver's probe as fact rows.
+        if resolution.kind() != FileReferenceKind::Magic || resolution.magic_search_roots().is_empty() {
             record = record.with_display_note(format!("relative to {}", biscuit_file::to_forward_slash_string(resolution.base_dir())));
             for candidate in resolution.candidates() {
                 let provenance = match candidate.candidate().provenance() {
@@ -341,9 +334,6 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
         }
         if record.hint.is_none() {
             record.hint = Some(error.downcast_ref::<CompositionError>().and_then(CompositionError::glob_hint).unwrap_or("Correct the reference and try again.").to_string());
-        }
-        if !suggestions.is_empty() {
-            record = record.with_display_note(format!("did you mean: {}", suggestions.join(", ")));
         }
     }
     if record.source.is_none()
@@ -494,17 +484,26 @@ pub fn is_document_failure(error: &CompositionError) -> bool {
 
 /// Darkmatter's records for `error`, each naming `document` when it names
 /// no file of its own: a slot refusal's own typed records, else
-/// [`error_diagnostics`]. `None` when Darkmatter has no record for it but
+/// [`error_diagnostics_as`]. `None` when Darkmatter has no record for it but
 /// its catch-all, which never speaks for a failure Claudine reports.
 #[must_use]
 pub fn darkmatter_diagnostics(error: &(dyn StdError + 'static), document: Option<&Path>) -> Option<Vec<Diagnostic>> {
+    darkmatter_diagnostics_as(error, document, RefusedRead::ConfigurationFinding)
+}
+
+/// [`darkmatter_diagnostics`], recording a remote read an invalid
+/// `permissions` setting refused as `refused`.
+#[must_use]
+pub fn darkmatter_diagnostics_as(
+    error: &(dyn StdError + 'static), document: Option<&Path>, refused: RefusedRead,
+) -> Option<Vec<Diagnostic>> {
     let error = presented(error);
     let mut records = match error.downcast_ref::<CompositionError>() {
         Some(CompositionError::SchemaSlotFailed { slots, .. }) if !slots.is_empty() => slots.clone(),
         // The authored edit owns the primary record. Its I/O verdict
         // belongs to the independently classified cause.
         Some(CompositionError::LifecycleEditFailed { .. }) => return None,
-        _ => error_diagnostics(error),
+        _ => error_diagnostics_as(error, refused),
     };
     with_document_fallback(&mut records, document);
     let unclassified = matches!(records.as_slice(), [only] if only.code == COMPOSE_FAILURE_CODE);

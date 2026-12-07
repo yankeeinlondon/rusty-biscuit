@@ -458,7 +458,7 @@ pub(crate) fn execute_sequence(
                 (LifecycleSignal::Cancelled, root.runner.primary_error().cloned())
             },
             Ok(0) => (LifecycleSignal::Success, None),
-            Ok(_) => (LifecycleSignal::Failure, root.child_error.take().or_else(|| Some(LifecycleErrorInfo::from_action_failure("sequence", "a sequence child failed")))),
+            Ok(_) => (LifecycleSignal::Failure, root.child_error.take().or_else(|| Some(LifecycleErrorInfo::from_action_fault("sequence", "a sequence child failed", darkmatter::lifecycle::error::ActionFault::ChildFailed)))),
             // A failure before the root reached `start` blocks it.
             Err(error) => (claudine::composition::lifecycle::policy::failure_event(darkmatter::lifecycle::run::FailureStage::Setup, root.started),
                 Some(LifecycleErrorInfo::from_error_or_action("sequence", error.as_ref()))),
@@ -1125,8 +1125,9 @@ fn execute_sequence_inner(
             iterate::run_sequence_steps(&run_context, &mut perf_accumulator, &root.runtime)?;
 
         if let Some(step) = summary.steps.iter().find(|step| !step.success) {
-            let mut error = claudine::composition::lifecycle::context::LifecycleErrorInfo::from_action_failure(
-                "sequence", step.error.clone().unwrap_or_else(|| "a sequence child failed".into()));
+            let mut error = claudine::composition::lifecycle::context::LifecycleErrorInfo::from_action_fault(
+                "sequence", step.error.clone().unwrap_or_else(|| "a sequence child failed".into()),
+                darkmatter::lifecycle::error::ActionFault::ChildFailed);
             error.snapshot = step.error_snapshot.clone();
             if step.error_event.occurrence().is_some() { error.event = step.error_event.clone(); }
             root.child_error = Some(error);

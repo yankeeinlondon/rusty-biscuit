@@ -826,8 +826,9 @@ pub enum RegistrationReason {
     UnknownManifestField { field: String },
     /// The manifest lacks a required field.
     MissingManifestField { field: String },
-    /// The manifest schema refused a value; the validator's message is quoted.
-    ManifestContract { validator_message: String },
+    /// The manifest schema refused a value; `refusal` is what the validator
+    /// said about it.
+    ManifestContract { refusal: crate::user_events::document_schema::ValidatorRefusal },
     /// The manifest schema could not judge the manifest.
     ManifestUnjudged,
     /// A member uses a name the bundle reserves for its manifest.
@@ -1070,7 +1071,10 @@ impl RegistrationReason {
                 if let Some(message) = parser_message { put("parser_message", json!(message)); }
             }
             Self::UnknownManifestField { field } | Self::MissingManifestField { field } => put("field", json!(field)),
-            Self::ManifestContract { validator_message } => put("validator_message", json!(validator_message)),
+            Self::ManifestContract { refusal } => {
+                let (field, value) = refusal.fact();
+                put(field, value);
+            }
             Self::UnsupportedFormat { version } => put("version", json!(version)),
             Self::MissingDigest { value }
             | Self::CatalogExtension { value }

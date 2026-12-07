@@ -267,6 +267,11 @@ impl CompositionError {
                 detail["reference"] = reference.clone().into();
                 detail["operation"] = "resolve".into();
             }
+            Self::ShellApprovalUnavailable { source_file, authored: Some(at), .. }
+            | Self::ShellCommandDenied { source_file, authored: Some(at), .. } if record.source.is_none() => {
+                record.source = Some(DiagnosticSource::at(Some(source_file.clone()), at.line(), at.column()));
+                if record.display.excerpt.is_none() { record.display.excerpt = at.excerpt(Some(source_file.clone())); }
+            }
             Self::ShellCommandDenied { source_file, line, .. }
             | Self::ShellApprovalUnavailable { source_file, line, .. } if record.source.is_none() => {
                 record.source = Some(if *line == 0 { DiagnosticSource::file_only(Some(source_file.clone())) }
@@ -337,6 +342,19 @@ impl CompositionError {
         {
             detail = facts;
         }
+        if let Self::LifecycleActionInvalidLongForm { source_path, source: Some(super::ActionExprError::ShellValue(shell)), .. } = error {
+            // A `set` value's `$( … )` breaks the shell grammar: the
+            // `shell/malformed` template words the parser's typed rule.
+            let mut facts = serde_json::Map::new();
+            facts.insert("reason".to_string(), "parse_directive".into());
+            facts.insert("property".to_string(), shell.property.clone().into());
+            facts.insert("command".to_string(), shell.command.clone().into());
+            shell.syntax.write_facts(&mut facts);
+            detail = facts.into();
+            if record.source.as_ref().is_none_or(|source| source.file.is_none()) {
+                record.source = Some(DiagnosticSource::file_only(Some(source_path.clone())));
+            }
+        }
         if let Self::ComposedBodyEmpty { cause, inline_input, provided_overrides, source_path, .. } = error {
             // The template writes the explanation from the typed cause; the
             // native message is not detail, and the prompt file is the
@@ -360,10 +378,13 @@ impl CompositionError {
                 }
             }
         }
-        if let Self::InlinePromptDirectiveFailed { source_path, property, message, .. } = error {
-            // Darkmatter's directive sentence, without the generated body's
-            // position, is the only account of which rule the directive broke.
-            detail = json!({"reason": "inline_prompt_directive", "property": property, "parser_message": message});
+        if let Self::InlinePromptDirectiveFailed { source_path, property, facts, .. } = error {
+            // The rule the directive broke travels as Darkmatter's typed
+            // directive facts; its sentence stays in the native message.
+            let mut typed = facts.as_deref().cloned().unwrap_or_default();
+            typed.insert("reason".into(), "inline_prompt_directive".into());
+            typed.insert("property".into(), property.clone().into());
+            detail = typed.into();
             // The native message named the file; the template does not, so
             // the file holding the property stays the location.
             if record.source.as_ref().is_none_or(|source| source.file.is_none()) {
@@ -449,6 +470,7 @@ fn wrapper_facts(error: &CompositionError, detail: &mut serde_json::Value) {
             detail["failure"] = "no_match".into();
             detail["suggestions"] = json!(suggestions);
             reference_probe(detail, Some(resolution), None);
+            magic_search(detail, resolution);
         }
         E::InvalidFileReference { context, source } => {
             detail["reference"] = context.reference.clone().into();
@@ -565,7 +587,7 @@ fn document_facts(error: &CompositionError, code: &str) -> Option<serde_json::Va
     if !(code.starts_with("schema/") || code == "frontmatter/malformed") { return None; }
     Some(match error {
         E::MarkdownLoad { source: MarkdownLoadCause::Yaml(source), .. } => {
-            json!({"reason": "yaml_syntax", "parser_message": parser_text(source)})
+yaml_syntax_facts("yaml_syntax", source)
         }
         E::SequenceReferenceResolution { source, .. } | E::SequenceSourceParse { source, .. } => load_cause_facts(source),
         E::FrontmatterParse(_) => json!({"reason": "frontmatter_parse"}),
@@ -603,8 +625,12 @@ fn document_facts(error: &CompositionError, code: &str) -> Option<serde_json::Va
 fn load_cause_facts(cause: &super::SequenceLoadCause) -> serde_json::Value {
     use super::SequenceLoadCause as C;
     match cause {
-        C::Yaml(source) => json!({"reason": "source_yaml_syntax", "parser_message": parser_text(source)}),
-        C::Json5(source) => json!({"reason": "json5_syntax", "parser_message": parser_text(source)}),
+        C::Yaml(source) => yaml_syntax_facts("source_yaml_syntax", source),
+        // `Parse` holds the JSON5 parser's message; every other arm is a
+        // reader refusal the template words from `rule`.
+        C::Json5(biscuit_file::Json5Error::Parse(parser)) => json!({"reason": "json5_syntax", "parser_message": parser}),
+        C::Json5(biscuit_file::Json5Error::Json(parser)) => json!({"reason": "json5_syntax", "parser_message": parser.to_string()}),
+        C::Json5(_) => json!({"reason": "json5_syntax", "rule": "unreadable"}),
         C::JsonLine { source, .. } => json!({"reason": "json_line_syntax", "parser_message": source.to_string()}),
         C::DuplicateKey { key, path, .. } => {
             let mut facts = json!({"reason": "duplicate_key", "key": key});
@@ -619,11 +645,14 @@ fn load_cause_facts(cause: &super::SequenceLoadCause) -> serde_json::Value {
     }
 }
 
-/// The deepest cause's words: the third-party parser beneath a wrapper.
-fn parser_text(error: &(dyn std::error::Error + 'static)) -> String {
-    let mut current = error;
-    while let Some(next) = current.source() { current = next; }
-    current.to_string()
+/// A YAML load failure under `reason`: the YAML parser's own words as
+/// `parser_message`, or `rule: unreadable` when the reader refused text the
+/// parser accepted (no parser spoke, so nothing is quoted).
+fn yaml_syntax_facts(reason: &str, error: &biscuit_file::YamlError) -> serde_json::Value {
+    match error {
+        biscuit_file::YamlError::Parse(parser) => json!({"reason": reason, "parser_message": parser.to_string()}),
+        _ => json!({"reason": reason, "rule": "unreadable"}),
+    }
 }
 
 /// The typed facts of a `parameters/*` verdict: a `reason` token naming the
@@ -675,6 +704,7 @@ fn parameter_facts(error: &CompositionError) -> Option<serde_json::Value> {
             let mut facts = json!({"reason": "file_reference_no_match", "reference": reference, "failure": "no_match"});
             if !suggestions.is_empty() { facts["suggestions"] = json!(suggestions); }
             reference_probe(&mut facts, Some(resolution), None);
+            magic_search(&mut facts, resolution);
             facts
         }
         E::PromptPropertyWrongType(actual) => hint("prompt_wrong_type", "prompt", "string", actual),
@@ -715,7 +745,7 @@ fn expression_facts(error: &CompositionError) -> Option<serde_json::Value> {
             ActionExprError::Parse(parse) => with_syntax_facts(&parse.failure, json!({"reason": "action_expression", "property": property, "action": action})),
             ActionExprError::SpanParse(span) => with_syntax_facts(&span.source.failure,
                 json!({"reason": "action_expression", "property": property, "action": action, "expression": span.expression})),
-            ActionExprError::Invalid(_) => return None,
+            ActionExprError::Invalid(_) | ActionExprError::ShellValue(_) => return None,
         },
         E::LifecycleWhenExpressionInvalid { property, source, .. } => with_syntax_facts(&source.failure, json!({"reason": "when_expression", "property": property})),
         E::TaskWhenInvalid { property, actual_type, source, .. } => {
@@ -808,6 +838,20 @@ fn reference_probe(
     detail["resolution"] = probe;
 }
 
+/// The directories a direct `@` miss searched, in resolution order, as
+/// `detail.searched`, with the reference's path without its sigil as
+/// `detail.payload`. Nothing for any other reference kind, whose probe
+/// already lists each candidate.
+fn magic_search(detail: &mut serde_json::Value, resolution: &crate::harness::ResolutionDetail) {
+    use biscuit_file::{FileReference, FileReferenceKind, RootProvenance};
+    if resolution.kind() != FileReferenceKind::Magic || resolution.magic_search_roots().is_empty() { return; }
+    if let Ok(parsed) = FileReference::new(resolution.reference()) { detail["payload"] = parsed.payload().into(); }
+    detail["searched"] = resolution.magic_search_roots().iter().map(|root| json!({
+        "tier": if root.provenance() == RootProvenance::Magic { "configured" } else { "standard" },
+        "path": biscuit_file::to_forward_slash_string(root.path()),
+    })).collect();
+}
+
 fn classification(error: &CompositionError) -> &'static str {
     use CompositionError as E;
     match error {
@@ -845,6 +889,7 @@ fn classification(error: &CompositionError) -> &'static str {
         },
         E::LifecycleInvalid { unknown_field: Some(_), .. } => "lifecycle/unknown",
         E::LifecycleActionInvalidLongForm { source: Some(super::ActionExprError::Parse(_) | super::ActionExprError::SpanParse(_)), .. } => "expression/malformed",
+        E::LifecycleActionInvalidLongForm { source: Some(super::ActionExprError::ShellValue(_)), .. } => "shell/malformed",
         E::ResolutionContext(darkmatter::markdown::compose::ContextBuildError::Discovery { .. }) => "system/file/not-readable",
         E::SequenceDefaultValuesInvalid { key: Some(_), .. } => "sequence/not-allowed",
         E::SequenceTaskProviderSelection { problem, .. } => match problem.as_ref() {

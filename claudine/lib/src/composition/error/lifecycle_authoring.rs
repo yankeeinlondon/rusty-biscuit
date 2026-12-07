@@ -76,7 +76,7 @@ impl From<LifecycleError> for CompositionError {
                 path,
                 removed,
                 replacement,
-                spelling: super::RemovedSpelling::Lifecycle { rule, action },
+                spelling: Box::new(super::RemovedSpelling::Lifecycle { rule, action }),
                 site: None,
             },
             LifecycleError::LifecycleStackInvalidShape {

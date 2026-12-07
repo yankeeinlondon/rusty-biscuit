@@ -411,7 +411,17 @@ impl Check {
         {
             finding = finding.with_note(format!("`{key}` was supplied by the caller"));
         }
-        if let Some(occurrence) = claudine::diagnostics::user_events::selected(error) { finding.event = occurrence.into(); }
+        if let Some(occurrence) = claudine::diagnostics::user_events::selected(error) {
+            // The supplier travels as the typed `via` its template words.
+            let caller = at.is_some_and(|(_, key)| self.setters.contains_key(key))
+                && occurrence.facts().detail().get("via").is_none()
+                && darkmatter::user_events::document::declares_detail(occurrence.facts().classification.as_str(), "via");
+            finding.event = if caller {
+                occurrence.with_detail_fields(serde_json::json!({"via": "caller"}).as_object().expect("typed supplier").clone())
+            } else {
+                occurrence
+            }.into();
+        }
         darkmatter::user_events::document::refresh(&mut finding);
         self.push_row(task.subject, finding);
     }

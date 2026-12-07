@@ -581,11 +581,13 @@ fn publish_with_edited_member(home: &Path, member: &str, edit: impl FnOnce(&str)
     path
 }
 
-/// A home whose published `schemas/action.yaml` no longer parses, so
+/// A home whose published `schemas/task-file.yaml` no longer parses, so
 /// Darkmatter refuses the bundle; with the home's tree before the run.
+/// No member imports that file: a broken library is prepared again by every
+/// member that imports it, which doubled these tests' time.
 fn refused_bundle(prefix: &str) -> (CliProcessFixture, BTreeMap<PathBuf, Option<Vec<u8>>>) {
     let fixture = healthy(prefix);
-    publish_with_edited_member(fixture.home(), "schemas/action.yaml", |text| format!("{text}\nbroken: [\n"));
+    publish_with_edited_member(fixture.home(), "schemas/task-file.yaml", |text| format!("{text}\nbroken: [\n"));
     let before = tree(fixture.home());
     (fixture, before)
 }

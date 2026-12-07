@@ -58,6 +58,20 @@ pub fn attributed_warnings(
 
 fn safe(text: &str) -> String { crate::secrets::mask_secrets(text).into_owned() }
 
+/// The step of database work SQLite refused, as the `operation` token.
+fn sqlite_operation(error: &rusqlite::Error) -> &'static str {
+    use rusqlite::ErrorCode as Code;
+    match error {
+        rusqlite::Error::SqliteFailure(failure, _) => match failure.code {
+            Code::CannotOpen | Code::NotADatabase | Code::DatabaseCorrupt => "open",
+            Code::ReadOnly | Code::DiskFull | Code::ConstraintViolation | Code::TooBig => "write",
+            Code::DatabaseBusy | Code::DatabaseLocked => "lock",
+            _ => "query",
+        },
+        _ => "query",
+    }
+}
+
 /// The check a refusal failed, as `rule`, with its operands masked.
 fn refusal_facts(reason: &str, refusal: &crate::error::Refusal) -> Value {
     let mut facts = json!({"reason":reason, "rule":refusal.check.token()});
@@ -212,7 +226,10 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
             crate::error::ConfigCause::Read(cause) => ("system/file/not-readable", Caller, Correctable, io_facts("config_read", cause)),
             crate::error::ConfigCause::Json(cause) => ("config/malformed", Caller, Correctable, json!({"reason":"json_parse", "parser_message":safe(&cause.to_string())})),
             crate::error::ConfigCause::Json5(cause) => ("config/malformed", Caller, Correctable, json!({"reason":"json5_parse", "parser_message":safe(&cause.to_string())})),
-            crate::error::ConfigCause::Path(_) => ("config/malformed-path", Caller, Correctable, json!({"reason":"invalid_property_path"})),
+            crate::error::ConfigCause::Path(simplified_schema::PropertyPathError::EmptySegment { argument, position }) => {
+                ("config/malformed-path", Caller, Correctable, json!({"reason":"invalid_property_path", "path":safe(argument),
+                    "path_fault":"empty_segment", "position":position}))
+            }
         },
         ConfigValidation(refusal) => ("config/invalid-value", Caller, Correctable, refusal_facts("config_validation", refusal)),
         ConfigInvalid { .. } | ConfigConversion { .. } | ConfigEditRefused { .. } =>
@@ -251,7 +268,8 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
             ("system/file/not-writable", Environment, Correctable, detail)
         }
         // The database's own error has no stable token here; its sentence is not a fact.
-        Sqlite(_) => ("system/file/not-readable", Environment, Correctable, json!({"reason":"database_failed"})),
+        Sqlite(source) => ("system/file/not-readable", Environment, Correctable, json!({"reason":"database_failed",
+            "operation":sqlite_operation(source), "database_error":safe(&source.to_string())})),
         SystemPromptFileNotFound(reference) => ("parameters/missing-file", Caller, Correctable,
             json!({"reason":"system_prompt_file_not_found", "reference":reference, "via":"caller"})),
         SystemPromptFileUnresolvable { reference, source } => {
@@ -360,7 +378,15 @@ fn config_rule_facts(rule: &crate::config::load::ConfigRule, detail: &mut Value)
             detail["pattern"] = refusal.pattern.clone().into();
             detail["missing_key"] = refusal.missing_key.clone().into();
             detail["replacement"] = refusal.replacement.clone().into();
-            detail["validator_message"] = refusal.validator_message.as_deref().map(safe).into();
+            use darkmatter::user_events::document_schema::ValidatorRefusal;
+            match &refusal.validator {
+                Some(ValidatorRefusal::Words(words)) => detail["validator_message"] = safe(words).into(),
+                Some(keyword) => {
+                    let (field, value) = keyword.fact();
+                    detail[field] = value;
+                }
+                None => {}
+            }
         }
         ConfigRule::ExclusiveSettings { names } | ConfigRule::RequiresOneOf { names } => {
             detail["name"] = names[0].into();
@@ -416,7 +442,15 @@ pub fn from_harness_error(error: &HarnessError) -> EventOccurrence {
         ShellAuditParseError { source, .. } => {
             if let Some(occurrence) = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref())
                 .into_iter().find_map(|record| record.event.occurrence().cloned()) { return attributed(&occurrence); }
-            ("shell/malformed", json!({"reason":"parse_directive"}))
+            // Reached only when Darkmatter classified nothing: the parse
+            // error's own rule, or `unparsed` for a failure of another kind.
+            let mut detail = serde_json::Map::new();
+            detail.insert("reason".into(), "parse_directive".into());
+            match source.as_ref() {
+                darkmatter::markdown::compose::shell_expansion::ShellExpansionError::ParseDirective { syntax, .. } => syntax.write_facts(&mut detail),
+                _ => { detail.insert("syntax".into(), "unparsed".into()); }
+            }
+            ("shell/malformed", detail.into())
         }
     };
     capture(code, detail, Utc::now(), EventOrigin::Author, EventDisposition::Correctable, EventSeverity::Error)

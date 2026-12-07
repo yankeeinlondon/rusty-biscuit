@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::embedded_templates::EMBEDDED_TEMPLATES;
 use super::source::{CapturedSite, CapturedSources, ExcerptTarget};
-use super::template::{PreparedTemplate, TemplateError, declared_severity, example_cause_code};
+use super::template::{DetailDeclaration, PreparedTemplate, TemplateError, declared_severity, example_cause_code};
 use super::{Classification, ClassificationPrefix, EventFacts, EventFactsError, UserEvent, UserEventCause};
 
 /// Producers migrated so far. The complete registry also contains planned codes.
@@ -390,6 +390,19 @@ static EMBEDDED_CATALOG: OnceLock<Result<PreparedCatalog, CatalogError>> = OnceL
 /// Runtime occurrences prepare only their selected templates until this is requested.
 pub fn embedded_catalog() -> Result<&'static PreparedCatalog, &'static CatalogError> {
     EMBEDDED_CATALOG.get_or_init(|| PreparedCatalog::parse(EMBEDDED_TEMPLATES.iter().copied())).as_ref()
+}
+
+/// The detail declaration of the embedded template `classification`
+/// selects, prepared on first use from that template's frontmatter alone.
+/// Unlike [`embedded_catalog`] it prepares no facts schema, example, or body
+/// of any template, which is most of the catalog's cost; `None` when no
+/// template is selected or its declaration is invalid (the catalog's own
+/// verification reports why).
+pub fn embedded_detail(classification: Classification) -> Option<&'static DetailDeclaration> {
+    static DETAILS: OnceLock<Vec<OnceLock<Option<DetailDeclaration>>>> = OnceLock::new();
+    let details = DETAILS.get_or_init(|| EMBEDDED_TEMPLATES.iter().map(|_| OnceLock::new()).collect());
+    let index = embedded_index(classification.as_str())?;
+    details[index].get_or_init(|| DetailDeclaration::parse(EMBEDDED_TEMPLATES[index].1).ok()).as_ref()
 }
 
 fn finish_template(

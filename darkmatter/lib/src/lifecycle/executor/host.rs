@@ -176,6 +176,8 @@ pub enum PrepError {
     Failed {
         /// What the target reported.
         message: String,
+        /// The non-zero status the target ended with, when it raised no error.
+        exit_code: Option<i32>,
         /// The failure's own diagnostic identity, when it carried one.
         snapshot: Option<Box<DiagnosticSnapshot>>,
         /// The target's already classified occurrence, when it carried one.
@@ -252,6 +254,8 @@ pub enum LifecycleRunFailure {
         target: String,
         /// What the target reported.
         message: String,
+        /// The non-zero status the target ended with, when it raised no error.
+        exit_code: Option<i32>,
         /// The target failure's own diagnostic identity.
         snapshot: Option<Box<DiagnosticSnapshot>>,
         /// The target's already classified occurrence, when it carried one.

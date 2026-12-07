@@ -28,6 +28,9 @@ pub enum ShellSyntaxRule {
     CommandSubstitution,
     MissingCommandAfterOperator,
     MissingCommandBeforeOperator,
+    /// A chain operator or redirection where exactly one command is read;
+    /// `operator` is the token as written.
+    SingleCommandOnly,
     NoCommandAfterOptions,
     OptionArity,
     TimeoutNotInteger,
@@ -84,6 +87,7 @@ impl ShellSyntaxRule {
             Self::CommandSubstitution => "command_substitution",
             Self::MissingCommandAfterOperator => "missing_command_after_operator",
             Self::MissingCommandBeforeOperator => "missing_command_before_operator",
+            Self::SingleCommandOnly => "single_command_only",
             Self::NoCommandAfterOptions => "no_command_after_options",
             Self::OptionArity => "option_arity",
             Self::TimeoutNotInteger => "timeout_not_integer",
@@ -123,10 +127,10 @@ impl ShellSyntaxRule {
 /// the rule.
 ///
 /// One pointer wide: it sits inside error variants that must stay small.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShellSyntax(Box<SyntaxFacts>);
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct SyntaxFacts {
     rule: ShellSyntaxRule,
     operands: Vec<(&'static str, Value)>,

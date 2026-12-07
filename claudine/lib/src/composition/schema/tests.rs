@@ -1986,17 +1986,18 @@ fn pre_validation_drop_surfaces_diagnostic() {
     );
 }
 
-/// A drop names only the property, so a problem inside its value leads the
-/// reason with its instance path; a problem on the value itself does not.
+/// A drop names only the property, so a problem inside its value carries
+/// its instance path as `pointer`; a problem on the value itself does not.
+/// The reason is the validator's words either way.
 #[test]
-fn drop_reason_locates_a_problem_inside_the_value() {
+fn a_drop_locates_a_problem_inside_the_value() {
     let dir = TempDir::new().unwrap();
     let source = make_source(
         &dir,
         "---\n$schema:\n  count: 'number'\n  config: '{ size: number }'\ncount: nope\nconfig:\n  size: big\n---\nbody\n",
     );
-    let reasons = |drops: &[DroppedOptional]| -> Vec<(String, String)> {
-        let mut reasons: Vec<_> = drops.iter().map(|d| (d.property.clone(), d.reason.clone())).collect();
+    let reasons = |drops: &[DroppedOptional]| -> Vec<(String, Option<String>, String)> {
+        let mut reasons: Vec<_> = drops.iter().map(|d| (d.property.clone(), d.pointer.clone(), d.reason.clone())).collect();
         reasons.sort();
         reasons
     };
@@ -2005,10 +2006,9 @@ fn drop_reason_locates_a_problem_inside_the_value() {
     let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
     for drops in [reasons(&pre.dropped_optionals), reasons(&prepared.dropped_optionals)] {
         assert_eq!(drops.len(), 2, "{drops:?}");
-        assert_eq!(drops[0].0, "config");
-        assert!(drops[0].1.starts_with("/config/size: "), "{drops:?}");
-        assert_eq!(drops[1].0, "count");
-        assert!(!drops[1].1.starts_with('/'), "{drops:?}");
+        assert_eq!((drops[0].0.as_str(), drops[0].1.as_deref()), ("config", Some("/config/size")), "{drops:?}");
+        assert_eq!((drops[1].0.as_str(), drops[1].1.as_deref()), ("count", None), "{drops:?}");
+        assert!(drops.iter().all(|drop| !drop.2.is_empty() && !drop.2.starts_with('/')), "{drops:?}");
     }
 }
 

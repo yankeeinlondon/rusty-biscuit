@@ -132,7 +132,7 @@ pub(crate) fn rows(envelope: &Value) -> Vec<(String, String, String)> {
 /// The outcome every reader shares for `setting`: `allow` is clean having
 /// requested `fetched` distinct URLs (a preparation may read one more than
 /// once, as the real run does), `deny` is an error naming the refused host with
-/// none (its `denied` reason token, or the remote runtime's quoted words), and
+/// none (its `denied` token, as `reason` or as `remote_failure`), and
 /// `ask` is one approval reason with none. An inline prompt
 /// is both a frontmatter value and the body composed from it, so its one
 /// read is two rows sharing that reason, listed together in the report.
@@ -149,9 +149,7 @@ fn assert_cell(setting: &str, server: &Responder, (code, envelope): (Option<i32>
             assert_eq!(code, Some(2), "{rows:#?}");
             let denial = envelope["diagnostics"].as_array().unwrap().iter().find(|row| {
                 row["severity"] == "error"
-                    && ["reason", "provider_message"]
-                        .iter()
-                        .any(|key| row["detail"][*key].as_str().is_some_and(|text| text.contains(denied)))
+                    && ["reason", "remote_failure"].iter().any(|key| row["detail"][*key].as_str() == Some(denied))
             });
             let denial = denial.unwrap_or_else(|| panic!("{envelope:#}"));
             assert!(denial["detail"].to_string().contains("127.0.0.1"), "the refused host: {denial:#}");
@@ -170,8 +168,8 @@ fn assert_cell(setting: &str, server: &Responder, (code, envelope): (Option<i32>
     }
 }
 
-/// The remote runtime's words for a refused `::file`/`::code` fetch.
-const DENIED_HOST: &str = "remote read denied for host '127.0.0.1'";
+/// The `remote_failure` token of a `::file`/`::code` fetch the policy refused.
+const TRANSCLUSION_DENIED: &str = "denied";
 /// The reason token of a `load_data()` read the network policy refused.
 const LOAD_DATA_DENIED: &str = "remote_denied";
 
@@ -223,7 +221,7 @@ fn compose_transclusion(setting: &str) {
         assert_eq!(server.requests(), 0, "{rows:#?}");
         return;
     }
-    assert_cell(setting, &server, (code, envelope), 2, DENIED_HOST);
+    assert_cell(setting, &server, (code, envelope), 2, TRANSCLUSION_DENIED);
 }
 
 /// A schema slot whose enum reads the responder.

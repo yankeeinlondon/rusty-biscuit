@@ -391,3 +391,20 @@ fn frozen_options_deny_new_commands_after_cache_populated() {
         "handler must not be called after freeze"
     );
 }
+
+#[test]
+fn a_chain_or_redirect_where_one_command_is_read_names_its_rule_and_operator() {
+    use darkmatter::markdown::compose::shell_expansion::{ShellExpansionError, ShellSyntaxRule};
+    for (raw, operator) in [("git status && ls", "&&"), ("ls 2>&1", "2>&1")] {
+        let Err(ShellExpansionError::ParseDirective { syntax, .. }) = super::tokenize_words_strict(raw) else {
+            panic!("`{raw}` is refused");
+        };
+        assert_eq!(syntax.rule(), ShellSyntaxRule::SingleCommandOnly, "{raw}");
+        assert_eq!(syntax.operand("operator"), Some(&operator.into()), "{raw}");
+    }
+    // The tokenizer's own refusal keeps the rule it proved.
+    let Err(ShellExpansionError::ParseDirective { syntax, .. }) = super::tokenize_words_strict("echo 'open") else {
+        panic!("an unterminated quote is refused");
+    };
+    assert_eq!(syntax.rule(), ShellSyntaxRule::UnterminatedQuote);
+}

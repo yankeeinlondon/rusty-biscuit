@@ -324,6 +324,7 @@ pub fn lifecycle_shell_sources(config: &LifecycleConfig, source_path: &Path) -> 
                         normalized: normalize_command(&action.command.executable, &action.command.args),
                         source_file: source_path.to_path_buf(),
                         origin: origin.clone(),
+                        context: None,
                     });
                 }
             }
@@ -334,6 +335,7 @@ pub fn lifecycle_shell_sources(config: &LifecycleConfig, source_path: &Path) -> 
                 normalized: command.clone(),
                 source_file: source_path.to_path_buf(),
                 origin,
+                context: None,
             }),
         }
     }
@@ -502,7 +504,10 @@ impl LifecycleHost for MdStackHost<'_> {
         prior_base: &SharedFrontmatter,
     ) -> Result<IndexMap<String, Value>, Box<dyn StdError + Send + Sync>> {
         if let Some(key) = updates.keys().find(|key| is_reserved_namespace(key.split('.').next().unwrap_or(key))) {
-            return Err(format!("`set` cannot write `{key}`, which is a reserved root").into());
+            return Err(Box::new(super::error::ActionFaultError {
+                message: format!("`set` cannot write `{key}`, which is a reserved root"),
+                fault: super::error::ActionFault::ReservedKey { name: key.clone() },
+            }));
         }
         let mut state = self.state.0.lock().expect("runtime state lock");
         let prior = updates

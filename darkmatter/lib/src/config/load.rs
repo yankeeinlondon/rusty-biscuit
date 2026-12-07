@@ -1194,7 +1194,6 @@ fn judge_setting(
 
 /// `(instance path segments, reason, message)` of every problem in `failure`.
 fn failure_problems(failure: &ValidationFailure) -> Vec<SettingProblem> {
-    let quoted = |message: String| (ConfigReason::SchemaViolation { validator_message: message.clone() }, message);
     match failure {
         ValidationFailure::InvalidData { problems } | ValidationFailure::UnavailableCheck { problems } => problems
             .iter()
@@ -1203,14 +1202,8 @@ fn failure_problems(failure: &ValidationFailure) -> Vec<SettingProblem> {
                 (segments(problem), reason, message)
             })
             .collect(),
-        ValidationFailure::Unprepared { error } => {
-            let (reason, message) = quoted(error.to_string());
-            vec![(Vec::new(), reason, message)]
-        }
-        other => {
-            let (reason, message) = quoted(format!("{other:?}"));
-            vec![(Vec::new(), reason, message)]
-        }
+        ValidationFailure::Unprepared { error } => vec![(Vec::new(), ConfigReason::SchemaUnprepared, error.to_string())],
+        other => vec![(Vec::new(), ConfigReason::SchemaUnprepared, format!("{other:?}"))],
     }
 }
 
@@ -1218,14 +1211,17 @@ fn segments(problem: &ValidationProblem) -> Vec<String> {
     problem.instance_path.segments().to_vec()
 }
 
-/// The reason and native wording of one validator problem; the validator's
-/// own message is quoted only where no typed key identifies the problem.
+/// The reason and native wording of one validator problem; what the
+/// validator said is sent only where no typed key identifies the problem.
 fn message(problem: &ValidationProblem) -> (ConfigReason, String) {
     match &problem.offending_property {
         Some(key) if problem.message.contains("Additional properties") => {
             (ConfigReason::UnknownNestedSetting { name: key.clone() }, format!("`{key}` is not a setting here"))
         }
-        _ => (ConfigReason::SchemaViolation { validator_message: problem.message.clone() }, problem.message.clone()),
+        _ => (
+            ConfigReason::SchemaViolation { refusal: crate::user_events::document_schema::ValidatorRefusal::of(problem) },
+            problem.message.clone(),
+        ),
     }
 }
 

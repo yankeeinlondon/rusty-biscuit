@@ -297,7 +297,7 @@ impl TaskExecution<'_> {
                         // A failure beats a pending `break`.
                         if let Some(ambient) = loop_stack.loop_values { ambient.breaks.discard(); }
                         let info = runner.primary_error().cloned().or(error)
-                            .unwrap_or_else(|| LifecycleErrorInfo::from_action_failure("error", "group finalization failed"));
+                            .unwrap_or_else(|| LifecycleErrorInfo::from_action_fault("group", "group finalization failed", darkmatter::lifecycle::error::ActionFault::CleanupFailed));
                         result.secondary.extend(runner.secondary_errors().iter().cloned().map(|info|
                             TaskDiagnostic { stage: TaskStage::Primary, info }));
                         result.result = super::PrimaryResult::Failed(TaskDiagnostic { stage: TaskStage::Primary, info });

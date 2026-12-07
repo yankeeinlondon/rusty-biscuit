@@ -13,7 +13,7 @@ doc.md
   ┃
   ┃ The places read for a provider, in order:
   ┃
-  ┃ - doc.md agent: not usable (nosuch)
+  ┃ - doc.md agent: not a known provider (nosuch)
   ┃
   ┃ A non-interactive run fails here.
 

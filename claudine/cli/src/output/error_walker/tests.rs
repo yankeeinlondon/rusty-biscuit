@@ -259,6 +259,7 @@ fn a_runtime_failure_naming_a_prompt_is_not_a_document_failure() {
         line: 3,
         property: None,
         failure: claudine::composition::ShellApprovalFailure::NoHandler,
+        authored: None,
     };
     assert!(document_failure(&approval).is_none(), "an approval decision is not a document problem");
     let untyped: Report = eyre!("bare error");
@@ -719,7 +720,11 @@ mod results_proofs {
         proven(&TimeoutModeRefusal::NonInteractiveRequired { option: "--timeout" }, "command/invalid-value", "timeout_needs_non_interactive");
         let error = crate::commands::compose::parse_duration_flag("abc", "--timeout", false).unwrap_err();
         let (detail, _) = proven(&error, "command/invalid-value", "invalid_duration");
-        assert!(detail["parser_message"].as_str().is_some_and(|text| !text.is_empty()), "{detail:#}");
+        assert_eq!((&detail["duration_fault"], detail.get("unit"), detail.get("parser_message")), (&serde_json::json!("no_number"), None, None), "{detail:#}");
+        let error = crate::commands::compose::parse_duration_flag("5x", "--timeout", false).unwrap_err();
+        let (detail, message) = proven(&error, "command/invalid-value", "invalid_duration");
+        assert_eq!((&detail["duration_fault"], &detail["unit"]), (&serde_json::json!("unknown_unit"), &serde_json::json!("x")), "{detail:#}");
+        assert!(message.contains("Its unit (x) is not seconds, minutes, or hours.") && !message.contains("expected one of"), "{message}");
         let error = crate::commands::compose::parse_duration_flag("0s", "--timeout", false).unwrap_err();
         let (detail, message) = proven(&error, "command/invalid-value", "zero_duration");
         assert_eq!(detail["value"], "0s");
@@ -731,7 +736,7 @@ mod results_proofs {
         use crate::commands::compose::CallerSetterError;
         let malformed = crate::commands::compose::merge_set_overrides(Some("{name:"), serde_json::Map::new(), Vec::new()).unwrap_err();
         let (detail, _) = proven(malformed.as_ref(), "command/malformed", "set_malformed");
-        assert!(detail["parser_message"].as_str().is_some_and(|text| !text.is_empty()), "{detail:#}");
+        assert!(detail["parser_message"].as_str().is_some_and(|text| !text.is_empty() && !text.starts_with("JSON5 parse error")), "{detail:#}");
         let (detail, message) = proven(&CallerSetterError::WrongSetType("array"), "command/invalid-type", "set_not_object");
         assert_eq!((detail["expected_type"].as_str(), detail["actual_type"].as_str()), (Some("object"), Some("array")));
         assert!(message.contains("but it received an array"), "{message}");

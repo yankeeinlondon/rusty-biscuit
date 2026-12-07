@@ -1150,6 +1150,7 @@ impl Check {
             line,
             property,
             failure: claudine::composition::ShellApprovalFailure::Blacklisted(reason),
+            ..
         }) = error.downcast_ref::<CompositionError>()
         {
             // The live message names the document by its absolute path; the
@@ -1179,7 +1180,14 @@ impl Check {
         // by each slot's own); its catch-all never does: Claudine's own code
         // speaks for an error it types, and an error neither crate types is
         // `internal.bug`.
-        if let Some(projected) = report_diagnostics::darkmatter_diagnostics(error, document) {
+        // The invalid permission verdict is already this invocation's own
+        // row, so a read it refused stays that read's refusal and relates
+        // to it; otherwise the refusal is the configuration finding.
+        let refused = {
+            use darkmatter::markdown::compose::report_diagnostics::document_events::RefusedRead;
+            if self.permission_error.is_some() { RefusedRead::Refusal } else { RefusedRead::ConfigurationFinding }
+        };
+        if let Some(projected) = report_diagnostics::darkmatter_diagnostics_as(error, document, refused) {
             let authored = error.downcast_ref::<CompositionError>().and_then(|error| self.task_error_source(error, task));
             let mut first = None;
             for mut diagnostic in projected {
@@ -1591,15 +1599,13 @@ impl Check {
             };
             let diagnostics = darkmatter::markdown::compose::report_diagnostics::config_error_diagnostics(&error);
             for (problem, mut diagnostic) in error.problems().iter().zip(diagnostics) {
-                let hint = diagnostic.hint.get_or_insert_with(|| hint.to_string()).clone();
-                if let Some(event) = diagnostic.event.occurrence() {
-                    // A `config/*` template writes the remedy from a token;
-                    // another family's template still reads the prose hint.
-                    let fields = if event.facts().classification.as_str().starts_with("config/") {
-                        serde_json::json!({"real_run": if verdict { "refuses_permission" } else { "refuses_file" }})
-                    } else {
-                        serde_json::json!({"hint": hint})
-                    };
+                diagnostic.hint.get_or_insert_with(|| hint.to_string());
+                // The template writes the remedy from this token; a code
+                // whose template does not declare it says nothing more.
+                if let Some(event) = diagnostic.event.occurrence()
+                    && darkmatter::user_events::document::declares_detail(event.facts().classification.as_str(), "real_run")
+                {
+                    let fields = serde_json::json!({"real_run": if verdict { "refuses_permission" } else { "refuses_file" }});
                     diagnostic.event = event.with_detail_fields(fields.as_object().expect("typed configuration remedy").clone()).into();
                 }
                 // A problem in Claudine's own file, or a reference to it,

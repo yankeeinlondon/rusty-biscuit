@@ -61,7 +61,7 @@ fn removed_read(source: &Path, path: String, site: SequenceSite, (removed, repla
     CompositionError::RemovedGrammar {
         source_path: source.to_path_buf(), path, removed,
         replacement: format!("use `{replacement}`"),
-        spelling: crate::composition::error::RemovedSpelling::Renamed { replacement },
+        spelling: Box::new(crate::composition::error::RemovedSpelling::Renamed { replacement }),
         site: Some(Box::new(site)),
     }
 }

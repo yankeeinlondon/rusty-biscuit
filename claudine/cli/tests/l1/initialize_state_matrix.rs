@@ -180,19 +180,25 @@ fn assert_row(mutation: Mutation, construct: Construct, route: Route, present: P
     assert!(!errors.is_empty() || unchecked, "{label}: the real run failed, so the dry run must refuse or defer: {rows:#?}\nreal: {real_stderr}");
 }
 
-/// One `#[test]` per route, mutation, and construct, under the default
-/// allowance or a document that tolerates invalid references; each runs
-/// both file states side by side, since a spawned run is most of a row's
-/// time.
+/// One `#[test]` per route, mutation, construct, and file state, under the
+/// default allowance or a document that tolerates invalid references. A row
+/// is two spawned runs, which are most of its time, so nextest schedules the
+/// rows: two file states side by side in one test doubled its processes and
+/// took a loaded host past the L1 budget.
 macro_rules! matrix {
     ($($name:ident: $route:ident, $mutation:ident, $construct:ident, $tolerant:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            std::thread::scope(|scope| {
-                for present in [Present::Old, Present::New] {
-                    scope.spawn(move || assert_row(Mutation::$mutation, Construct::$construct, Route::$route, present, $tolerant));
-                }
-            });
+        mod $name {
+            use super::*;
+
+            #[test]
+            fn with_the_old_file() {
+                assert_row(Mutation::$mutation, Construct::$construct, Route::$route, Present::Old, $tolerant);
+            }
+
+            #[test]
+            fn with_the_new_file() {
+                assert_row(Mutation::$mutation, Construct::$construct, Route::$route, Present::New, $tolerant);
+            }
         }
     )*};
 }
@@ -297,14 +303,43 @@ type AssignedCase = (&'static str, String, &'static str, &'static str, Option<&'
 /// value held before the stack ran. A sequence reads it the same way. Each
 /// case's real run is the oracle, and the standalone control, whose `set`
 /// does not reach its composition, keeps the verdict on its own value.
-#[test]
-fn an_assigned_value_a_schema_declares_is_judged_at_launch() {
-    assert_judged_at_launch(&assigned_cases()[..4]);
+///
+/// One `#[test]` per case, named as the case with `_` for `-`.
+macro_rules! judged_at_launch {
+    ($($name:ident,)*) => {
+        mod an_assigned_value_is_judged_at_launch {
+            use super::*;
+
+            const STAMPED: &[&str] = &[$(stringify!($name)),*];
+
+            $(
+                #[test]
+                fn $name() {
+                    let name = stringify!($name).replace('_', "-");
+                    let cases = assigned_cases();
+                    let case = cases.iter().find(|case| case.0 == name).unwrap_or_else(|| panic!("no case is named `{name}`"));
+                    assert_judged_at_launch(case);
+                }
+            )*
+
+            #[test]
+            fn every_case_has_exactly_one_test() {
+                let cases: Vec<String> = assigned_cases().iter().map(|case| case.0.replace('-', "_")).collect();
+                assert_eq!(cases, STAMPED);
+            }
+        }
+    };
 }
 
-#[test]
-fn an_assigned_value_that_selects_content_is_judged_at_launch() {
-    assert_judged_at_launch(&assigned_cases()[4..]);
+judged_at_launch! {
+    loop_fixes_optional,
+    loop_fixes_required,
+    loop_breaks_required,
+    sequence_breaks_required,
+    loop_selects_block,
+    loop_empties_section,
+    loop_replaces_setter,
+    loop_replaces_missing_setter,
 }
 
 fn assigned_schema(required: &str, assigned: &str, authored: &str) -> String {
@@ -356,25 +391,19 @@ fn assigned_cases() -> [AssignedCase; 8] {
     ]
 }
 
-fn assert_judged_at_launch(cases: &[AssignedCase]) {
-    std::thread::scope(|scope| {
-        for (name, head, body, command, extra, launches) in cases {
-            scope.spawn(move || {
-                let text = format!("---\nagent: goose\n{head}---\n{body}\n");
-                let args: Vec<&str> = [*command, "doc.md"].into_iter().chain(*extra).collect();
-                let dry = staged(&format!("init-assigned-{name}-dry"), &text, Present::Old);
-                let output = dry.command().env("PROVIDER_MARKER", marker(&dry)).args(&args).args(["--dry-run", "--json"]).output().unwrap();
-                let stdout = String::from_utf8_lossy(&output.stdout);
-                let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{name}: {error}: {stdout}"));
-                assert_eq!(output.status.code(), Some(0), "{name}: {envelope:#}");
-                assert!(rows(&envelope).iter().any(|(code, _, _)| code == "dm.check.not_checked"), "{name}: {envelope:#}");
+fn assert_judged_at_launch((name, head, body, command, extra, launches): &AssignedCase) {
+    let text = format!("---\nagent: goose\n{head}---\n{body}\n");
+    let args: Vec<&str> = [*command, "doc.md"].into_iter().chain(*extra).collect();
+    let dry = staged(&format!("init-assigned-{name}-dry"), &text, Present::Old);
+    let output = dry.command().env("PROVIDER_MARKER", marker(&dry)).args(&args).args(["--dry-run", "--json"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{name}: {error}: {stdout}"));
+    assert_eq!(output.status.code(), Some(0), "{name}: {envelope:#}");
+    assert!(rows(&envelope).iter().any(|(code, _, _)| code == "dm.check.not_checked"), "{name}: {envelope:#}");
 
-                let real = staged(&format!("init-assigned-{name}-real"), &text, Present::Old);
-                let output = real.command().env("PROVIDER_MARKER", marker(&real)).args(&args).output().unwrap();
-                assert_eq!(marker(&real).exists(), *launches, "{name}: {}", String::from_utf8_lossy(&output.stderr));
-            });
-        }
-    });
+    let real = staged(&format!("init-assigned-{name}-real"), &text, Present::Old);
+    let output = real.command().env("PROVIDER_MARKER", marker(&real)).args(&args).output().unwrap();
+    assert_eq!(marker(&real).exists(), *launches, "{name}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
 #[test]
