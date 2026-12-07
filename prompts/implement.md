@@ -15,7 +15,9 @@ description: |-
         - we will investigate if there is a associated spec attached to that plan
         - if there is no associated spec then we will look for an associated review
         - if neither spec or review's are found nearby we'll implement the plan without linked/associated content
-
+agent: claude
+model: opus
+yolo: true
 pending-review: |-
     {{ 
         spec && file_exists(spec)

@@ -18,6 +18,8 @@ ground-truth: |-
     }}
 plan: "{{ dirname(spec || review) + '/plan.md' }}"
 yolo: true
+agent: codex
+model: gpt-6.2-sol
 initialize:
     - when: "!spec && !review"
       then:

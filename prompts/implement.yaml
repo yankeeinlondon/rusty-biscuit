@@ -1,0 +1,21 @@
+kind: sequence
+$schema:
+    spec: file(required;eager;match(**/*.md)) -> the specification file for what's being implemented
+    implementation-log: file(required)
+    implemented: boolean(required)
+    ready: boolean(required;default(false)) -> whether the implementation of the specification is seen as "production ready"
+    phase: number(required)
+
+phase: "{{ frontmatter(spec, 'phase') || 1 }}"
+plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
+implementation-log: "{{ spec ? dirname(spec) + '/implementation-log.md'  : null }}"
+implemented: "{{ frontmatter(spec, 'implemented') ? true : false }}"
+ready: "{{ frontmatter(spec, 'ready') ? true : false }}"
+
+sequence:
+    - name: "Implementation"
+      compose: ./_implement/implement-plan.md
+    - name: "Review / Fix Cycle"
+      sequence: ./_implement/review-fix.yaml
+    - name: "Reporting and Lessons Learned"
+      compose: ./_implement/summarize.md

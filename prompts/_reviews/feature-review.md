@@ -25,7 +25,9 @@ description: |-
 
         In the first review -- but _only_ when a `next-spec` is passed and no human ruling is pending -- the next spec and plan are
         refreshed against what this spec actually built, and the outcome is recorded as `next-spec-refresh` on the review file.
-    
+agent: codex
+model: gpt-6.2-sol
+yolo: true
 dir: "{{dirname(spec)}}"
 design: |-
     {{ file_exists(dir + '/design.md') ? dir + '/design.md' : null }}

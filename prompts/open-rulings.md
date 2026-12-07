@@ -5,6 +5,8 @@ $schema:
     open-rulings: string[]
     original-rulings: string[] -> the spec's `open-rulings` before this run cleared it; restored if the run fails
 yolo: true
+agent: claude
+model: sonnet
 initialize:
     - set:
         original-rulings: "{{ frontmatter(spec, 'open-rulings') }}"
@@ -36,7 +38,7 @@ success:
           - info: "There _are_ open rulings in the `{{parent_dir(spec)}}` spec file which must be addressed:\n\n{{ as_unordered_list(open-rulings) }}"
           - message: "There are open rulings in the `{{parent_dir(spec)}}` spec file which must be addressed before planning\n\n{{ as_unordered_list(open-rulings) }}"
           - proxy: 
-              target: "./close-rulings.md"
+              target: "./_rulings/close-rulings.md"
               with:
                 spec: "{{spec}}"
                 open-rulings: "{{open-rulings}}"

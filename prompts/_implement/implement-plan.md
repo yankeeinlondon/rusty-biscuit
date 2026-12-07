@@ -13,6 +13,8 @@ $schema:
     log: file -> the implementation's log file
     stop-before-phase: number -> read from the plan; the first phase that must not start (a hold placed on the plan)
 yolo: true
+agent: claude
+model: opus
 commit-message: ""
 plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || frontmatter(plan, 'start-phase') || 1 : null }}"
