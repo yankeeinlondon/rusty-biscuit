@@ -225,6 +225,9 @@ setting still uses `lifecycle/not-allowed/resume`.
   strings, with the authored property path and event in `err.detail`. The
   existing parameter checks handle wrong types and unknown `backoff` values.
   An invalid value starts no resume and spends no resume attempt.
+- Apply the same validation to the `delay` of `retry`, with the same code and
+  detail. An invalid value starts no retry and spends no retry attempt. One
+  parameter has one rule on both directives.
 - Check resume eligibility before waiting. An exhausted budget, an absent
   session, or an unsupported provider takes its existing outcome immediately.
   Wait before rereading the document and starting the next attempt. Use the
@@ -242,8 +245,11 @@ setting still uses `lifecycle/not-allowed/resume`.
   recognizes the registered refusal codes and their declared detail fields.
 
 > **Reader note.** `retry` currently treats a malformed duration string as
-> no wait. `resume` rejects it because a typo in unattended recovery could
-> otherwise send another request into the same provider outage immediately.
+> no wait, so `delay: "2 mins"` retries at once. A typo in unattended recovery
+> then sends another request into the same provider outage immediately. Both
+> directives reject it. This changes `retry`: a document with a malformed
+> `retry` delay now fails preparation. No prompt under `prompts/` has one;
+> each `delay` there is `"2m"`.
 
 For a document recovering an already opened session, this handler waits 2
 minutes on the first overload, then 4 and 8 minutes if the overload recurs.
@@ -298,9 +304,10 @@ failure:
 
 ### Boundaries
 
-- Existing `retry` behavior and container restart scope are compatibility
-  requirements. A sequence or group can retry its own attempt. A provider
-  session belongs to the prompt document that opened it.
+- Apart from rejecting an invalid `delay`, `retry` behaves as it does today,
+  and container restart scope is unchanged. A sequence or group can retry
+  its own attempt. A provider session belongs to the prompt document that
+  opened it.
 - Leave the shipped prompts and sequences as written for this fix. After
   verifying real recovery, the author can move individual prompts to
   `resume` and decide which sequences are safe to retry as a whole.
@@ -313,7 +320,8 @@ failure:
 ### Documentation
 
 - Add `delay`, `backoff`, and the temporary failure example to
-  [Flow Control](claudine/docs/topics/flow-control/flow-control.md). Describe
+  [Flow Control](claudine/docs/topics/flow-control/flow-control.md), and state
+  under both `retry` and `resume` that an invalid `delay` is refused. Describe
   the wait and cancellation order in the
   [Flow Control Reference](claudine/docs/topics/flow-control/flow-control-reference.md).
 - Update the [composition re-entry contract](claudine/docs/topics/composition.md)
@@ -354,6 +362,8 @@ failure:
    waits of 2, 4, and 8 seconds, and no wait or launch after the budget is
    exhausted. A malformed literal fails preparation and a malformed computed
    delay fails the recovery, both with `lifecycle/invalid-value/duration`.
+   The same two cases are covered for `retry`, which starts no new attempt
+   and keeps its budget.
    Exercise cancellation during the wait without real multi-second sleeps.
    Check that it starts no new attempt and cleanup runs once.
 4. A provider-free Claude overload fixture with a known session ID exercises
