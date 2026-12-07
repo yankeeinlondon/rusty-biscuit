@@ -341,7 +341,7 @@ fn check_positional_signature(
 }
 
 /// Suggest a known lifecycle verb that is close to the unknown `verb`.
-pub(super) fn did_you_mean_verb(verb: &str) -> Option<&'static str> {
+pub fn did_you_mean_verb(verb: &str) -> Option<&'static str> {
     closest_spelling(verb, all_lifecycle_verbs())
 }
 

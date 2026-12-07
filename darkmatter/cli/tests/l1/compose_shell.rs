@@ -39,8 +39,8 @@ fn test_compose_with_an_excluded_command_requires_approval() {
         .arg(&md_path)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Approval required for 'echo secret'"))
-        .stderr(predicate::str::contains("excluded by '!exact echo secret'"))
+        .stderr(predicate::str::contains("The shell command `echo secret` needs approval"))
+        .stderr(predicate::str::contains("The entry `!exact echo secret` in"))
         .stdout(predicate::str::contains("secret").not());
     assert_eq!(std::fs::read(&config).unwrap(), before, "a run never edits the exclusion");
 }
@@ -79,10 +79,10 @@ fn test_compose_stdin_unapproved_command_fails_with_guidance() {
         ))
         .stderr(predicate::str::contains("echo hello"))
         .stderr(predicate::str::contains(
-            "To allow in non-interactive mode, add one of these to `permissions.shell-commands` in",
+            "add the rules of one of these alternatives to `permissions.shell-commands` in",
         ))
         .stderr(predicate::str::contains(
-            config_path.display().to_string(),
+            biscuit_file::to_forward_slash_string(&config_path),
         ))
         .stderr(predicate::str::contains("exact echo hello"))
         .stderr(predicate::str::contains("prefix echo"));
@@ -106,10 +106,10 @@ fn test_compose_file_unapproved_command_fails_with_guidance() {
         ))
         .stderr(predicate::str::contains("echo hello"))
         .stderr(predicate::str::contains(
-            "To allow in non-interactive mode, add one of these to `permissions.shell-commands` in",
+            "add the rules of one of these alternatives to `permissions.shell-commands` in",
         ))
         .stderr(predicate::str::contains(
-            config_path.display().to_string(),
+            biscuit_file::to_forward_slash_string(&config_path),
         ))
         .stderr(predicate::str::contains("exact echo hello"))
         .stderr(predicate::str::contains("prefix echo"));
@@ -131,7 +131,7 @@ fn test_compose_with_nonexistent_command_fails() {
         .arg(&md_path)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Command not found"));
+        .stderr(predicate::str::contains("Shell Command Not Found (shell/failed)"));
 }
 
 #[test]
@@ -151,7 +151,7 @@ fn test_compose_timeout_flag_fails_timed_out_shell() {
         .arg("1")
         .assert()
         .failure()
-        .stderr(predicate::str::contains("timed out"));
+        .stderr(predicate::str::contains("Shell Command Timed Out (shell/timed-out)"));
 }
 
 #[test]
@@ -174,7 +174,7 @@ fn test_compose_allow_shell_timeout_emits_warning() {
         .success()
         .stdout(predicate::str::contains("# Test"))
         .stdout(predicate::str::contains("After"))
-        .stderr(predicate::str::contains("timed out"))
+        .stderr(predicate::str::contains("Warning: Shell Command Timed Out (shell/timed-out)"))
         .stderr(predicate::str::contains("replaced with an empty"));
 }
 

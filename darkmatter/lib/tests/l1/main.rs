@@ -465,6 +465,10 @@ mod user_event_parameters_producers;
 mod user_event_config_producers;
 mod user_event_expression_producers;
 mod user_event_reference_producers;
+mod user_event_orchestration_producers;
+mod user_event_sequence_producers;
+mod user_event_result_producers;
+mod user_event_runtime_producers;
 
 mod user_event_migration;
 

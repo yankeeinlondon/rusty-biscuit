@@ -33,7 +33,8 @@ fn walks_past_wrapper_error_to_typed_inner() {
 
     let rendered = try_render_block_report(&report, &width80()).expect("block error found");
     let plain = strip_escape_codes(&rendered);
-    assert!(plain.to_lowercase().contains("approval required"), "got:\n{plain}");
+    assert!(plain.contains("Shell Command Is Not Approved (shell/not-approved/non-interactive)"), "got:\n{plain}");
+    assert!(plain.contains("The shell command `gh repo list` needs approval"), "got:\n{plain}");
     assert!(plain.contains("/tmp/home/.darkmatter.yaml"), "got:\n{plain}");
 }
 
@@ -550,7 +551,7 @@ fn non_utf8_argument_position_is_a_declared_numeric_fact() {
     assert_eq!(event.facts().classification.as_str(), "command/invalid-value");
     assert_eq!(event.facts().detail()["position"], 3);
     assert!(event.facts().detail().get("context").is_none());
-    assert!(event.message().contains("argument 3"), "{}", event.message());
+    assert!(event.message().contains("Argument 3 after the composition file"), "{}", event.message());
 }
 
 #[test]
@@ -586,7 +587,7 @@ fn ownership_refusals_preserve_typed_caller_fields_without_source_guesses() {
         (OwnershipError::ReservedArgv, Some("argv"), None),
         (OwnershipError::Ambiguous(AmbiguousSwitch { switch: "--mode".into(), readings: vec![] }), None, Some("--mode")),
         (OwnershipError::ContestedSetter { switch: "--mode".into(), key: "topic".into() }, Some("topic"), Some("--mode")),
-        (OwnershipError::Mismatch(TailMismatch { provider: claudine::provider::Provider::Codex, command_path: vec![], switch: "--model".into(), kind: MismatchKind::MissingValue, value: None, declared_setter: None }), None, None),
+        (OwnershipError::Mismatch(TailMismatch { provider: claudine::provider::Provider::Codex, command_path: vec![], switch: "--model".into(), kind: MismatchKind::MissingValue, value: None, declared_setter: None }), None, Some("--model")),
     ];
     for (error, property, option) in cases {
         let value = serde_json::to_value(selected_occurrence(&error).unwrap().finished()).unwrap();
@@ -595,7 +596,7 @@ fn ownership_refusals_preserve_typed_caller_fields_without_source_guesses() {
         assert_eq!(value["disposition"], "correctable");
         assert_eq!(value["detail"]["property"].as_str(), property);
         assert_eq!(value["detail"]["option"].as_str(), option);
-        assert!(value["detail"]["reason"].as_str().unwrap().contains(&error.to_string()));
+        assert!(!value["message"].as_str().unwrap().contains(&error.to_string()), "{value:#}");
         assert!(value.get("location").is_none());
     }
 }
@@ -664,5 +665,113 @@ mod parameters_proofs {
         let error = crate::argv::MissingWrapperOptionValue { option: "-m".into() };
         let detail = proven(&error, "parameters/missing", "missing_option_value");
         assert_eq!(detail["option"], "-m");
+    }
+}
+
+/// F2/L1: the CLI's own `command/*` refusals send a token and typed operands,
+/// and their templates, not the native sentences, write the message.
+mod results_proofs {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+
+    use super::*;
+
+    fn proven_by(producer: &str, occurrence: &darkmatter::user_events::catalog::EventOccurrence, native: &str, code: &str, reason: &str)
+        -> (serde_json::Value, String) {
+        assert_eq!(occurrence.facts().classification.as_str(), code, "{native}");
+        assert_eq!(occurrence.facts().detail()["reason"], reason, "{native}: {:#?}", occurrence.facts().detail());
+        check_occurrence(producer, occurrence).unwrap_or_else(|mismatch| panic!("{native}: {mismatch}"));
+        let event = occurrence.finished();
+        assert_ne!(event.title(), code, "the title fell back to the bare code");
+        assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        assert!(!event.message().contains(native), "the native message is quoted: {}", event.message());
+        (occurrence.facts().detail().clone(), event.message().to_string())
+    }
+
+    fn proven(error: &(dyn StdError + 'static), code: &str, reason: &str) -> (serde_json::Value, String) {
+        let occurrence = selected_occurrence(error).expect("a classified CLI argument failure");
+        proven_by("claudine_cli.cli_arguments", &occurrence, &error.to_string(), code, reason)
+    }
+
+    #[test]
+    fn argument_order_refusals_name_the_command_and_switch() {
+        use crate::argv::PartitionError;
+        let (detail, message) = proven(&PartitionError::SwitchBeforeFile { subcommand: "compose".into(), switch: "--model=opus".into() },
+            "command/invalid-value", "switch_before_file");
+        assert_eq!((detail["command"].as_str(), detail["option"].as_str()), (Some("compose"), Some("--model")));
+        assert!(message.contains("claudine compose <file>"), "{message}");
+        proven(&PartitionError::SeparatorBeforeFile { subcommand: "sequence".into() }, "command/invalid-value", "separator_before_file");
+        let (detail, _) = proven(&PartitionError::NonUtf8Argument { position: 2 }, "command/invalid-value", "non_utf8_argument");
+        assert_eq!(detail["position"], 2);
+    }
+
+    #[test]
+    fn mode_scope_and_duration_refusals_send_their_operands() {
+        use crate::commands::wrap::wrapper_stages::TimeoutModeRefusal;
+        proven(&crate::commands::mcp::RepoScopeRequired { command: "mcp list", option: "--repo" }, "command/invalid-value", "repo_scope_required");
+        proven(&TimeoutModeRefusal::Interactive { option: "--timeout" }, "command/invalid-value", "timeout_with_interactive");
+        proven(&TimeoutModeRefusal::NonInteractiveRequired { option: "--timeout" }, "command/invalid-value", "timeout_needs_non_interactive");
+        let error = crate::commands::compose::parse_duration_flag("abc", "--timeout", false).unwrap_err();
+        let (detail, _) = proven(&error, "command/invalid-value", "invalid_duration");
+        assert!(detail["parser_message"].as_str().is_some_and(|text| !text.is_empty()), "{detail:#}");
+        let error = crate::commands::compose::parse_duration_flag("0s", "--timeout", false).unwrap_err();
+        let (detail, message) = proven(&error, "command/invalid-value", "zero_duration");
+        assert_eq!(detail["value"], "0s");
+        assert!(message.contains("it must be greater than zero"), "{message}");
+    }
+
+    #[test]
+    fn setter_refusals_select_their_own_command_codes() {
+        use crate::commands::compose::CallerSetterError;
+        let malformed = crate::commands::compose::merge_set_overrides(Some("{name:"), serde_json::Map::new(), Vec::new()).unwrap_err();
+        let (detail, _) = proven(malformed.as_ref(), "command/malformed", "set_malformed");
+        assert!(detail["parser_message"].as_str().is_some_and(|text| !text.is_empty()), "{detail:#}");
+        let (detail, message) = proven(&CallerSetterError::WrongSetType("array"), "command/invalid-type", "set_not_object");
+        assert_eq!((detail["expected_type"].as_str(), detail["actual_type"].as_str()), (Some("object"), Some("array")));
+        assert!(message.contains("but it received an array"), "{message}");
+        proven(&CallerSetterError::EmptyKey, "command/invalid-value", "empty_setter_key");
+        proven(&CallerSetterError::MissingFile, "command/invalid-value", "missing_file");
+    }
+
+    #[test]
+    fn wrapper_switch_refusals_send_their_operands() {
+        use crate::commands::wrap::flags::WrapperArgumentError;
+        use claudine::provider::Provider;
+        for (error, reason) in [
+            (WrapperArgumentError::InteractiveTerminalRequired { option: "--edit" }, "interactive_terminal_required"),
+            (WrapperArgumentError::DirectYolo { provider: Provider::Codex, argument: "--full-auto".into() }, "direct_yolo"),
+            (WrapperArgumentError::InteractivePromptConflict { provider: Provider::Gemini, option: "-i" }, "interactive_prompt_conflict"),
+            (WrapperArgumentError::ApprovalModeConflict { provider: Provider::Gemini, value: "plan".into() }, "approval_mode_conflict"),
+        ] {
+            let occurrence = selected_occurrence(&error).expect("a captured wrapper refusal");
+            proven_by("claudine_cli.wrapper_arguments", &occurrence, &error.to_string(), "command/invalid-value", reason);
+        }
+    }
+
+    #[test]
+    fn ownership_refusals_list_each_providers_reading() {
+        use claudine::composition::ownership::{AmbiguousSwitch, MismatchKind, OwnershipError, SwitchReading, TailMismatch};
+        use claudine::provider::Provider;
+        let reading = |provider, takes_word| SwitchReading { provider, value: claudine::provider::SwitchValue::None, takes_word };
+        let error = OwnershipError::Ambiguous(AmbiguousSwitch { switch: "--mode".into(),
+            readings: vec![reading(Provider::Codex, true), reading(Provider::Claude, false)] });
+        let (detail, message) = proven(&error, "command/invalid-value", "ambiguous_switch");
+        assert_eq!(detail["readings"], serde_json::json!([{"provider":"codex", "accepts":"none", "takes_word":true}, {"provider":"claude", "accepts":"none", "takes_word":false}]));
+        let codex = message.find("codex takes no value, so it takes the word as the switch's value").unwrap_or_else(|| panic!("{message}"));
+        let claude = message.find("claude takes no value, so it leaves the word to Claudine").unwrap_or_else(|| panic!("{message}"));
+        assert!(codex < claude, "{message}");
+        proven(&OwnershipError::ReservedArgv, "command/invalid-value", "reserved_argv");
+        proven(&OwnershipError::ContestedSetter { switch: "--mode".into(), key: "topic".into() }, "command/invalid-value", "contested_setter");
+        let (detail, _) = proven(&OwnershipError::Mismatch(TailMismatch { provider: Provider::Codex, command_path: vec![], switch: "--model".into(),
+            kind: MismatchKind::AttachedOnly, value: Some("x".into()), declared_setter: None }), "command/invalid-value", "tail_mismatch");
+        assert_eq!((detail["provider"].as_str(), detail["failure"].as_str(), detail["value"].as_str()), (Some("codex"), Some("attached_only"), Some("x")));
+        let (detail, message) = proven(&OwnershipError::Mismatch(TailMismatch { provider: Provider::Codex, command_path: vec!["exec".into()],
+            switch: "--image".into(), kind: MismatchKind::TooFewValues { min: 2, given: 1 }, value: None, declared_setter: None }),
+            "command/invalid-value", "tail_mismatch");
+        assert_eq!((detail["minimum"].as_u64(), detail["count"].as_u64(), detail["provider_command"].as_str()), (Some(2), Some(1), Some("exec")));
+        assert!(message.contains("needs at least 2 values, and 1 were forwarded"), "{message}");
+        let (detail, message) = proven(&OwnershipError::Mismatch(TailMismatch { provider: Provider::Codex, command_path: vec![], switch: "-c".into(),
+            kind: MismatchKind::MissingValue, value: None, declared_setter: Some("phase".into()) }), "command/invalid-value", "tail_mismatch");
+        assert_eq!(detail["property"], "phase");
+        assert!(message.contains("The `phase` setter after it is a parameter the document declares"), "{message}");
     }
 }

@@ -265,6 +265,8 @@ fn a_known_host_only_event_in_an_unidentified_document_names_its_host() {
     assert_eq!(unknown[0]["range"]["start"]["line"].as_u64().unwrap(), line_containing(text, "success"));
     assert_eq!(unknown[0]["severity"], json!(2));
     assert_eq!(unknown[0]["data"]["user_event"]["code"], unknown[0]["code"], "{unknown:#?}");
+    crate::common::assert_claimed("dmls.lifecycle_host_events", unknown[0]);
+    assert_eq!(unknown[0]["data"]["user_event"]["detail"]["reason"], json!("host_not_identified"), "{unknown:#?}");
     assert_eq!(unknown[0]["data"]["user_event"]["detail"]["host"], json!("relay"), "{unknown:#?}");
     assert_eq!(unknown[0]["data"]["user_event"]["detail"]["event"], json!("success"), "{unknown:#?}");
     let message = unknown[0]["message"].as_str().unwrap();

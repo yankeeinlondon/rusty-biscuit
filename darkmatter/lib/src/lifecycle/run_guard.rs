@@ -591,10 +591,11 @@ impl<'a, H: LifecycleRunHost> LifecycleRunGuard<'a, H> {
                 }));
             }
             if let StackControl::Error { reason } = control {
-                warnings.push(LifecycleErrorInfo::from_action_failure_with(
+                warnings.push(LifecycleErrorInfo::from_explicit_error_with(
                     self.host.diagnostics(),
-                    "error",
-                    reason.clone().unwrap_or_else(|| "cancellation cleanup failed".into()),
+                    None,
+                    reason.as_deref(),
+                    || "cancellation cleanup failed".into(),
                 ));
             }
         }

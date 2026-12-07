@@ -637,7 +637,7 @@ fn compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning(co
 compose_output_cases! {
     compose_lifecycle_shell_failing_in_preparation_keeps_the_bootstrap_warning;
     missing_value: ("echo {{ nope }}", "A shell command reads `nope`, which has no value when the command runs"),
-    approval_required: ("echo lifecycle-shell-ran", "Approval required"),
+    approval_required: ("echo lifecycle-shell-ran", "needs approval"),
 }
 
 /// A composed document that cannot be delivered fails after composition,
@@ -976,7 +976,7 @@ fn compose_approval_failure_keeps_the_root_warning(mode: ComposeOutput) {
     incident_repository(&process);
     let document = write(process.cwd(), "docs/prompt.md", "---\ntitle: prompt\n---\nPrompt body\n\n::shell echo review-probe\n");
 
-    let output = assert_compose_warns_once(&process, &document, 1, "Approval required", mode);
+    let output = assert_compose_warns_once(&process, &document, 1, "needs approval", mode);
     if matches!(mode, ComposeOutput::Text) {
         assert!(!stdout_of(&output).contains("review-probe"));
     }
@@ -1008,7 +1008,7 @@ fn compose_approval_failure_keeps_a_child_only_warning(lifecycle: &str, mode: Co
     let process = CliProcessFixture::new();
     child_only_trigger_repository(&process);
     let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
-    assert_compose_warns_once(&process, &document, 1, "Approval required", mode);
+    assert_compose_warns_once(&process, &document, 1, "needs approval", mode);
 }
 compose_lifecycle_cases!(compose_approval_failure_keeps_a_child_only_warning);
 
@@ -1018,7 +1018,7 @@ fn compose_exclusion_keeps_a_child_only_warning(lifecycle: &str, mode: ComposeOu
     child_only_trigger_repository(&process);
     process.shell_permissions(&["prefix echo", "!exact echo review-probe"]);
     let document = prompt_with(&process, lifecycle, CHILD_AND_SHELL);
-    assert_compose_warns_once(&process, &document, 1, "excluded by", mode);
+    assert_compose_warns_once(&process, &document, 1, "removes this command's approval", mode);
 }
 compose_lifecycle_cases!(compose_exclusion_keeps_a_child_only_warning);
 

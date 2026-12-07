@@ -209,7 +209,9 @@ fn an_unknown_set_suffix_fails_the_composition_and_lists_the_valid_ones() {
     for fragment in ["`::bogus`", "`::ok`", "`::exit-code`", "`::result`", "`::timeout:<seconds>`", "`::no-cache`"] {
         assert!(spellings.contains(fragment), "missing {fragment}: {collapsed}");
     }
-    assert!(!collapsed.contains("start ran"), "{collapsed}");
+    // The refusal's excerpt quotes the authored `"start ran"`; only an
+    // unquoted occurrence would mean the `stderr` action ran.
+    assert_eq!(collapsed.matches("start ran").count(), collapsed.matches("\"start ran\"").count(), "{collapsed}");
 }
 
 #[test]
@@ -219,7 +221,9 @@ fn a_duplicate_result_suffix_fails_the_composition_naming_both() {
     let collapsed = run.collapsed();
     // Backticked, so the echoed value `$(git status)::ok::result` cannot match.
     assert!(collapsed.contains("`::ok` and `::result`"), "{collapsed}");
-    assert!(!collapsed.contains("start ran"), "{collapsed}");
+    // The refusal's excerpt quotes the authored `"start ran"`; only an
+    // unquoted occurrence would mean the `stderr` action ran.
+    assert_eq!(collapsed.matches("start ran").count(), collapsed.matches("\"start ran\"").count(), "{collapsed}");
 }
 
 /// Two branches of one guard, each with ordered communication around a shell

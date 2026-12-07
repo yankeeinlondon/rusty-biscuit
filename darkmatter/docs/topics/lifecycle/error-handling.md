@@ -191,15 +191,37 @@ ineligible host, a refused reference) leaves no new file or directory. A
 failure after that point keeps whatever exists: the created file, and any
 bytes the editor saved.
 
-The message names the action's property, then the reason. The target is
-added in parentheses only when the reason does not already name it:
+The entry's title names the action's property, and the message names the
+target and the reason:
 
 ```text
-`initialize[0].else[0].edit` could not edit the file: /work/specs/new-widget/spec.md already exists, and `create_new` requires a new file
-`initialize[1].edit` could not edit the file: `nvim` is a terminal editor and needs an interactive terminal, but stdout is not a terminal (/work/plan.md)
+Error: Lifecycle Action Failed: initialize[0].else[0].edit (lifecycle/failed)
+The `edit` action could not edit `/work/specs/new-widget/spec.md`: the name is already taken, and `create_new` requires a new file. Choose another name, or remove `create_new` to open the existing file.
 ```
 
-The failure's reason carries the complete paths in `err.detail.reason`.
+The event is `lifecycle/failed` with `err.detail.reason` `edit_failed`, and
+`err.detail.target` carries the complete target path. When the editor or a
+refused write failed, that classified failure is the immediate `err.cause`.
+When `edit` refused before anything ran, `err.detail.edit_failure` says why,
+and `err.detail.editor` names the editor when the refusal concerns one:
+
+| `edit_failure` | Meaning |
+| --- | --- |
+| `occupied` | `create_new` is set and the name is already taken |
+| `not_regular_file` | the target is a directory or another non-file entry |
+| `url_refused`, `no_local_target` | the reference is a URL, or has no local path |
+| `structured_output` | a terminal editor cannot run under a data output such as `--output json` |
+| `parallel_group_member` | a terminal editor cannot run inside a parallel group member |
+| `stdin_reserved`, `stdin_not_terminal`, `stdout_not_terminal`, `stderr_not_terminal`, `not_foreground` | a terminal editor needs this stream to be an interactive terminal |
+| `no_display_session` | a GUI editor has no display to open on |
+| `surface_busy` | another editor already holds the terminal |
+
+```yaml
+failure:
+    - when: "err.code == 'lifecycle/failed' && err.detail.edit_failure == 'occupied'"
+      info: "{{ err.detail.target }} already exists; leaving it alone"
+```
+
 The terminal log entry and the JSON diagnostic prepare their message from the
 same occurrence that `failed` and `finalize` read. Pass `md compose
 --timestamps doc.md` to show that occurrence's local time in the terminal
@@ -329,6 +351,18 @@ finalize:
 
 See [user events — Refused lifecycle actions](darkmatter/docs/errors/user-events.md#refused-lifecycle-actions)
 for every token and each child's facts.
+
+The other lifecycle codes carry a `detail.reason` token too. An `error`
+action's own text is `err.detail.authored_message`, never the reason:
+
+```yaml
+finalize:
+    - when: "err.code == 'lifecycle/failed' && err.detail.reason == 'authored_error'"
+      warn: "Stopped on purpose: {{ err.detail.authored_message }}"
+```
+
+See [user events — Lifecycle grammar and action failures](darkmatter/docs/errors/user-events.md#lifecycle-grammar-and-action-failures)
+for every token.
 
 `err.message` is the full prepared explanation. For a short speech or
 notification, supply fixed text or use `err.title`. A delivery channel decides

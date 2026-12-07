@@ -1,7 +1,8 @@
 use crate::common::{CliProcessFixture, strip_ansi, write};
 use serde_json::Value;
 
-fn run_refs(route: &str, args: &[&str], code: &str, expected: &str, actual_type: Option<&str>) {
+/// `reason` is the refusal's token; `expected` is a phrase of its template's message.
+fn run_refs(route: &str, args: &[&str], code: &str, reason: &str, expected: &str, actual_type: Option<&str>) {
     let fixture = CliProcessFixture::named("classified-setter-refusal");
     write(&fixture.cwd().join("prompt.md"), "---\nprompt: Say hello.\n---\nSay hello.\n");
     write(&fixture.cwd().join("flow.yaml"), "kind: sequence\nsequence:\n  - name: hello\n    prompt: ./prompt.md\n");
@@ -10,7 +11,7 @@ fn run_refs(route: &str, args: &[&str], code: &str, expected: &str, actual_type:
     let text = strip_ansi(&String::from_utf8_lossy(&live.stderr));
     assert_eq!(live.status.code(), Some(1), "{text}");
     assert!(text.contains(&format!("({code})")), "{text}");
-    assert!(text.contains(expected), "{text}");
+    assert!(crate::common::report_words(&text).contains(expected), "{text}");
     assert!(!text.contains("(internal/bug)"), "{text}");
 
     let check = fixture.command().args([route, file, "--dry-run", "--json"]).args(args).output().unwrap();
@@ -23,7 +24,8 @@ fn run_refs(route: &str, args: &[&str], code: &str, expected: &str, actual_type:
     let event = events[0];
     assert_eq!(event["origin"], "caller", "{event}");
     assert_eq!(event["severity"], "error", "{event}");
-    assert!(event["detail"]["reason"].as_str().unwrap().contains(expected), "{event}");
+    assert_eq!(event["detail"]["reason"], reason, "{event}");
+    assert!(crate::common::report_words(event["message"].as_str().unwrap()).contains(expected), "{event}");
     assert_eq!(event["detail"]["actual_type"].as_str(), actual_type, "{event}");
     if let Some(actual_type) = actual_type {
         assert_eq!(event["detail"]["expected_type"], "object", "{actual_type}: {event}");
@@ -32,27 +34,27 @@ fn run_refs(route: &str, args: &[&str], code: &str, expected: &str, actual_type:
 }
 
 macro_rules! refusals {
-    ($($name:ident: $route:literal, $args:expr, $code:literal, $text:literal $(, $actual:literal)?;)+) => {$(
+    ($($name:ident: $route:literal, $args:expr, $code:literal, $reason:literal, $text:literal $(, $actual:literal)?;)+) => {$(
         #[test]
         fn $name() {
             let actual_type = [$($actual),*].first().copied();
-            run_refs($route, $args, $code, $text, actual_type);
+            run_refs($route, $args, $code, $reason, $text, actual_type);
         }
     )+};
 }
 
 refusals! {
-    compose_malformed: "compose", &["--set", "nope"], "command/malformed", "Invalid JSON/JSON5";
-    compose_null_root: "compose", &["--set", "null"], "command/invalid-type", "expected a JSON object", "null";
-    compose_empty_setter_name: "compose", &["=x"], "command/invalid-value", "setter key must not be empty";
-    inline_empty_json: "inline-compose", &["--set="], "command/malformed", "Invalid JSON/JSON5";
-    inline_number_root: "inline-compose", &["--set", "1"], "command/invalid-type", "expected a JSON object", "number";
-    inline_empty_setter_name: "inline-compose", &["=x"], "command/invalid-value", "setter key must not be empty";
-    sequence_trailing_json: "sequence", &["--set", "{} tail"], "command/malformed", "Invalid JSON/JSON5";
-    sequence_array_root: "sequence", &["--set", "[]"], "command/invalid-type", "expected a JSON object", "array";
-    sequence_boolean_root: "sequence", &["--set", "false"], "command/invalid-type", "expected a JSON object", "boolean";
-    sequence_string_root: "sequence", &["--set", "'text'"], "command/invalid-type", "expected a JSON object", "string";
-    sequence_empty_setter_name: "sequence", &["=x"], "command/invalid-value", "setter key must not be empty";
+    compose_malformed: "compose", &["--set", "nope"], "command/malformed", "set_malformed", "is not valid JSON or JSON5";
+    compose_null_root: "compose", &["--set", "null"], "command/invalid-type", "set_not_object", "takes an object", "null";
+    compose_empty_setter_name: "compose", &["=x"], "command/invalid-value", "empty_setter_key", "A setter has an empty key";
+    inline_empty_json: "inline-compose", &["--set="], "command/malformed", "set_malformed", "is not valid JSON or JSON5";
+    inline_number_root: "inline-compose", &["--set", "1"], "command/invalid-type", "set_not_object", "takes an object", "number";
+    inline_empty_setter_name: "inline-compose", &["=x"], "command/invalid-value", "empty_setter_key", "A setter has an empty key";
+    sequence_trailing_json: "sequence", &["--set", "{} tail"], "command/malformed", "set_malformed", "is not valid JSON or JSON5";
+    sequence_array_root: "sequence", &["--set", "[]"], "command/invalid-type", "set_not_object", "takes an object", "array";
+    sequence_boolean_root: "sequence", &["--set", "false"], "command/invalid-type", "set_not_object", "takes an object", "boolean";
+    sequence_string_root: "sequence", &["--set", "'text'"], "command/invalid-type", "set_not_object", "takes an object", "string";
+    sequence_empty_setter_name: "sequence", &["=x"], "command/invalid-value", "empty_setter_key", "A setter has an empty key";
 }
 
 macro_rules! admitted_set_overrides {
@@ -70,7 +72,8 @@ macro_rules! admitted_set_overrides {
             let codes: Vec<_> = data["diagnostics"].as_array().unwrap().iter()
                 .map(|row| row["code"].as_str().unwrap()).collect();
             assert_eq!(codes, ["command/invalid-value", "dm.check.not_checked"], "{data}");
-            assert!(data["diagnostics"][0]["detail"]["reason"].as_str().unwrap().contains("--model conflicts"), "{data}");
+            assert_eq!(data["diagnostics"][0]["detail"]["reason"], "flag_setter_conflict", "{data}");
+            assert_eq!(data["diagnostics"][0]["detail"]["option"], "--model", "{data}");
         }
     )+};
 }
@@ -91,7 +94,7 @@ macro_rules! no_source {
             let text = strip_ansi(&String::from_utf8_lossy(&result.stderr));
             assert_eq!(result.status.code(), Some(1), "{text}");
             assert!(text.contains("(command/invalid-value)"), "{text}");
-            assert!(text.contains("missing file reference"), "{text}");
+            assert!(crate::common::report_words(&text).contains("No file was named."), "{text}");
             assert!(!text.contains("(internal/bug)"), "{text}");
         }
     )+};

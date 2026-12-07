@@ -1031,7 +1031,7 @@ mod stages {
         let emitted = recorder.events();
         assert_eq!(emitted.len(), 1, "{emitted:?}");
         assert!(
-            emitted[0].contains("exited with code 3"),
+            emitted[0].replace('\\', "").contains("The shell command `primary-command` ran and exited with status 3."),
             "teardown must see the primary error in `err`: {emitted:?}",
         );
     }
@@ -3028,11 +3028,14 @@ mod task_stack_diagnostics {
         assert_eq!(snapshot.detail["property"], json!(expected_property));
         assert_eq!(err_value["detail"]["property"], snapshot.detail["property"], "{err_value:#}");
         assert_eq!(err_value["code"], expected_code);
-        if expected_code == "expression/unknown" {
-            assert_eq!(err_value["detail"]["reason"], "unknown_function");
-            assert_eq!(err_value["detail"]["name"], "unknown_root");
-        } else {
-            assert_eq!(err_value["detail"]["reason"], snapshot.message);
+        match expected_code {
+            "expression/unknown" => {
+                assert_eq!(err_value["detail"]["reason"], "unknown_function");
+                assert_eq!(err_value["detail"]["name"], "unknown_root");
+            }
+            "lifecycle/invalid-type" => assert_eq!(err_value["detail"]["reason"], "set_not_mapping", "{err_value:#}"),
+            "lifecycle/removed" => assert_eq!(err_value["detail"]["reason"], "set_positional_removed", "{err_value:#}"),
+            _ => assert_eq!(err_value["detail"]["reason"], snapshot.message),
         }
         assert!(snapshot.message.contains(&source), "{}", snapshot.message);
 
@@ -5994,7 +5997,7 @@ mod document_environment {
             }) => {
                 assert_eq!(command, format!("echo run={{{{ env.{PROBE} }}}}"));
                 assert_eq!((approved.as_str(), resolved.as_str()), ("echo run=one", "echo run=two"));
-                assert_eq!(changed, format!("changed: {PROBE}"));
+                assert_eq!(changed, [PROBE]);
             }
             other => panic!("expected SequenceShellApprovalChanged, got {other:?}"),
         }

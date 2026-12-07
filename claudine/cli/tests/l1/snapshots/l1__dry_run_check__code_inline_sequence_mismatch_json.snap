@@ -23,13 +23,14 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "`inline-compose` cannot run a document configured as a sequence",
-        "file": "/work/doc.md",
-        "certain": true,
-        "hint": "run the document with `claudine sequence <file>`"
+        "reason": "inline_compose_sequence",
+        "command": "inline-compose",
+        "kind": "inline_sequence",
+        "key": "sequence",
+        "certain": true
       },
-      "title": "Invalid Command Argument",
-      "message": "A command argument does not satisfy its accepted values.\n\n\\`inline-compose\\` cannot run a document configured as a sequence\n\nCorrect the argument and run the command again."
+      "title": "Document Is a Sequence",
+      "message": "`claudine inline-compose` cannot run this document: its `sequence` key makes it an inline sequence, which runs its prompt once for each state. Run it with `claudine sequence` instead."
     },
     {
       "code": "dm.check.not_checked",
@@ -42,7 +43,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "`inline-compose` cannot run a document configured as a sequence",
+          "message": "`claudine inline-compose` cannot run this document: its `sequence` key makes it an inline sequence, which runs its prompt once for each state. Run it with `claudine sequence` instead.",
           "source": {
             "file": "/work/doc.md",
             "line": 4,

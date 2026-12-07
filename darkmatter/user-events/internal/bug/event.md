@@ -1,88 +1,36 @@
 ---
-title: Internal Error
+title: 'Internal Error: {{ err.detail.invariant }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string(required)
-        name: string
-        property: string
-        expected_type: string
-        actual_type: string
-        file: string
-        via: string
-        expression: string
-        option: string
-        reference: string
-        failure: string
-        position: string | number
-        certain: boolean
-        consequence: string
-        suggestions: string[]
-        limit: number
-        what: string
-        key: string
-        row: number
-        id: string
-        document: string
-        trail: string[]
-        schema_path: string
-        directive: string
-        value: any
-        host: string
-        permission: string
-        site: string
-        used: number
-        requested: number
-        chain: string[]
-        targets: string[]
-        signatures: string[]
-        argument_count: number
-        minimum: number
-        maximum: number
-        target: number
-        count: number
-        would_become: number
-        data_location:
-            $constraints: {closed: true}
-            file: string(required)
-            pointer: string
-            line: number
-            column: number
-            byte_offset: number
-        grants_needed: "{ kind: string(required), target: string(required), scope: string(required) }[]"
-        schema_default:
-            $constraints: {closed: true}
-            path: string(required)
-            schema_location: string(required)
-            schema_file: string
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
-        resolution: >-
-            { kind: string, effective_kind: string, base_dir: string, repository_root: string,
-            candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
-        event: string
+        invariant: string(required) -> the internal check that failed, as a snake_case token to quote in a report
+        operation: string -> what the tool was doing, as a snake_case token
+        name: string -> the function, variable, or code the check concerns
+        expression: string -> the expression being evaluated
+        command: string -> the shell command as authored
+        property: string -> the property being processed
+        group: string -> the context group the check concerns
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: internal/bug
     origin: internal
     disposition: unrecoverable
     at: '2026-11-30T09:37:00Z'
     detail:
-        reason: an expected producer classification was unavailable
+        invariant: schema_failure_without_problems
+        operation: schema_validation
+        certain: true
 ---
 
-The tool encountered an unexpected internal failure: {{ err.detail.reason }}.
+{{ err.app == "claudine" ? "Claudine" : err.app == "dmls" ? "The Darkmatter language server" : "Darkmatter" }} reached a state it should never reach: its `{{ err.detail.invariant }}` check failed{{ err.detail.operation ? " during `" + err.detail.operation + "`" : "" }}. This is a defect in the tool, not in your document.
 
-Keep the command and input that produced this failure and report them to
-the tool's maintainers. Retrying with the same input may produce the same
-failure.
+::block when="err.detail.name || err.detail.expression || err.detail.command || err.detail.property || err.detail.group"
+It concerns{{ err.detail.name ? " `" + err.detail.name + "`" : "" }}{{ err.detail.expression ? " the expression `" + err.detail.expression + "`" : "" }}{{ err.detail.command ? " the command `" + err.detail.command + "`" : "" }}{{ err.detail.property ? " the property `" + err.detail.property + "`" : "" }}{{ err.detail.group ? " the `" + err.detail.group + "` context group" : "" }}.
+::end-block
+
+Report it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way.
+
+::code {{ err.location }}

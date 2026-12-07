@@ -211,6 +211,24 @@ pub enum ConfigWriteError {
     },
 }
 
+impl ConfigWriteError {
+    /// The snake_case token a user event carries as `detail.write_failure`.
+    #[must_use]
+    pub const fn token(&self) -> &'static str {
+        match self {
+            Self::PathResolution { .. } => "path_resolution",
+            Self::LockTimeout { .. } => "lock_timeout",
+            Self::Io { .. } => "io",
+            Self::Changed { .. } => "changed",
+            Self::UnsupportedEdit { .. } => "unsupported_edit",
+            Self::ValidationFailed { .. } => "validation_failed",
+            Self::ReplacementFailed { .. } => "replacement_failed",
+            Self::Layout { .. } => "layout",
+            Self::ConflictingChanges { .. } => "conflicting_changes",
+        }
+    }
+}
+
 /// What the caller expects an existing target to hold when it is re-read
 /// under the lock.
 #[derive(Debug, Clone, PartialEq, Eq)]

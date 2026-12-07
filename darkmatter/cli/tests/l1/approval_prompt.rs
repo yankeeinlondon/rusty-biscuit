@@ -316,7 +316,7 @@ fn without_a_terminal_a_command_shape_is_not_prompted_for() {
         .arg(&md_path)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("Approval required for"))
+        .stderr(predicate::str::contains("needs approval, and this run could not ask for it"))
         .stderr(predicate::str::contains("Shell Approval Required").not());
     assert_eq!(
         std::fs::read_to_string(fixture.home().join(".darkmatter.yaml")).unwrap(),

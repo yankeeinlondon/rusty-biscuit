@@ -187,8 +187,7 @@ fn selected_reread_refuses_a_new_shell() {
     let output = run(&fixture, "root.yaml");
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     let diagnostic = stderr(&output);
-    assert!(diagnostic.contains("introduced a command after sequence approval closed"), "{diagnostic}");
-    assert!(diagnostic.contains("new shell"), "{diagnostic}");
+    assert!(diagnostic.replace("┃ ", "").contains("The shell command `echo new shell` first appeared after sequence approval closed"), "{diagnostic}");
     assert!(!fixture.cwd().join("ran.trace").exists());
 }
 

@@ -5,16 +5,14 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
-  ┃ An agent or required model has not been selected.
+  ■ Error: Model Selection Is Missing (agent/missing)            [TIME]
+  ┃ OpenCode needs a model in a non-interactive run, and none was given. Pass `-
+  ┃ m <model>`, add `model:` to the prompt's frontmatter, or configure a
+  ┃ default model in the provider's own settings.
   ┃
-  ┃ OpenCode needs a model in a non-interactive run, and none was found
+  ┃ These environment variables can also name the model:
   ┃
-  ┃ Select an available agent and any model it requires before running the
-  ┃ document.
-  ┃
-  ┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
-  ┃ frontmatter
+  ┃ - `OPENCODE_MODEL`
   ┃
   ┃ doc.md:2:1
   ┃

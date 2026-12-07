@@ -591,8 +591,9 @@ sites (`SelectionSite.consulted` lists every enclosing document, so the trace
 names one with no `agent`) and `wrap/composition/target.rs::decide_target`
 (`TargetDecision::{Chosen, Picker, Refused}`) for compose; each pushes a
 `wrap/selection_trace.rs` link in the branch that consults a source, and the
-check renders `SelectionTrace::lines()` (values through `mask_secrets`) as the
-finding's notes. The check's own codes (`composition.provider_*`,
+check sends `SelectionTrace::facts()` (values through `mask_secrets`) as the
+`agent/*` event's typed `consulted` list, which the template renders;
+`lines()` remains the legacy record's notes. The check's own codes (`composition.provider_*`,
 `no_executable`, `model_required`, …) are rows of
 `lib/src/diagnostics/registry.rs`. The forwarded provider tail is judged by
 the launch's own `provider_tail_report::SwitchContext::check`
@@ -2429,6 +2430,17 @@ producers, indexed in `producer_contracts.rs`:
   CLAUDINE_MAX_ITERATIONS`, masked `value`); when the record has no file,
   `LoopMaxIterationsEnvInvalid::source_path` (the looping document) becomes
   its location.
+
+The runtime families (`agent/*`, `session/*`, `shell/*`, `system/*`,
+`internal/bug`) send typed facts too, never prose:
+`diagnostics/user_events/runtime_facts.rs` (`owns`, `admitted`) keeps only the
+members of a run summary's or snapshot's bag that an `agent/*`, `session/*`,
+or `system/*` template declares, and the composition fact modules
+`agent_facts` and `system_facts` (hooked in `attach_classified`) answer each
+`CompositionError` wrapper. `reason` is the signal kind, runtime label,
+persisted code, or variant token (`invariant` on `internal/bug`), and outside
+text travels only as a named quotation such as `provider_message` or
+`os_error`.
 
 
 ## Classified lifecycle delivery

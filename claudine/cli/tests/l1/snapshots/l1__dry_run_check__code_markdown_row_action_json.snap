@@ -47,18 +47,16 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "Markdown sequence declares a `shell` action on row 2 (test)",
-        "property": "shell",
-        "file": "/work/review.md",
+        "reason": "markdown_row_action",
         "document": "/work/review.md",
         "source": "/work/review.md",
+        "property": "shell",
         "row": 2,
         "name": "test",
-        "certain": true,
-        "hint": "Move the action to a YAML sequence task and use a prompt task to call this Markdown document."
+        "certain": true
       },
       "title": "Sequence Option Is Not Allowed Here",
-      "message": "The sequence uses an option or target form its executable does not support.\n\nMarkdown sequence declares a \\`shell\\` action on row 2 (test)\n\nRemove the option or use a supported executable and target form."
+      "message": "Row 2 (test) of this Markdown sequence declares the `shell` action.\n\nMarkdown sequence rows supply state fields only. Move the action to a YAML sequence task, and call this Markdown document from a prompt task."
     },
     {
       "code": "dm.check.not_checked",
@@ -71,7 +69,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Markdown sequence declares a `shell` action on row 2 (test)",
+          "message": "Row 2 (test) of this Markdown sequence declares the `shell` action.",
           "source": {
             "file": "/work/review.md",
             "line": 6,

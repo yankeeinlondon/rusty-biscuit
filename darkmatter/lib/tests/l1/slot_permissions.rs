@@ -321,6 +321,15 @@ fn an_excluded_files_always_allow_applies_for_the_run_but_is_not_saved() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0].code.as_deref(), Some("dm.config.not_saved"));
     assert!(warnings[0].message.contains("!~/data/os.yaml"), "{}", warnings[0].message);
+    let record = darkmatter::markdown::compose::report_diagnostics::warning_diagnostic(&warnings[0]);
+    let occurrence = record.event.occurrence().expect("a classified warning");
+    darkmatter::user_events::producer_contracts::check_occurrence("darkmatter.grant_not_saved", occurrence).unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-writable");
+    assert_eq!(occurrence.facts().detail()["save_failure"], "excluded");
+    let event = occurrence.finished();
+    assert_eq!(event.title(), "Approval Was Not Saved");
+    assert!(event.message().contains("entry still excludes the approved item"), "{}", event.message());
+    assert!(!event.message().contains("always allowing"), "the warning's sentence is not quoted: {}", event.message());
 }
 
 #[test]

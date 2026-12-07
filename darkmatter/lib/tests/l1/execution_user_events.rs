@@ -115,7 +115,9 @@ fn lifecycle_edit_keeps_known_file_io_as_its_immediate_cause() {
         assert_eq!(report["code"], "lifecycle/failed", "{report}");
         assert_eq!(report["cause"]["code"], code, "{report}");
         assert_eq!(report["cause"]["detail"]["operation"], operation, "{report}");
-        assert_eq!(report["cause"]["detail"]["file"], biscuit_file::to_forward_slash_string(&path), "{report}");
+        assert_eq!(report["cause"]["detail"]["path"], biscuit_file::to_forward_slash_string(&path), "{report}");
+        assert_eq!(report["cause"]["detail"]["reason"], "edit_io", "{report}");
+        assert_eq!(report["cause"]["detail"]["os_error"], "fixture I/O failure", "{report}");
         assert!(report["cause"].get("cause").is_none());
     }
 }

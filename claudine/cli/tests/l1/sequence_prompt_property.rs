@@ -174,7 +174,7 @@ fn sequence_rejects_interactive_true_frontmatter_via_cli() {
         "error should quote the rejected `interactive: true` key; stderr:\n{plain}"
     );
     assert!(
-        collapsed.contains("remove`interactive`fromthesequencedocument") && collapsed.contains("foronetask"),
+        collapsed.contains("Removethekey") && collapsed.contains("foreachrunoreachtask"),
         "error should explain how to remove the key and choose the mode per run or task; stderr:\n{plain}"
     );
     assert!(

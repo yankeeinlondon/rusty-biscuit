@@ -6,14 +6,9 @@ Dry run of seq.yaml (no commands run)
 
 task both (sequence[0])
   ■ Error: Conflicting Sequence Executables (sequence/conflict)  [TIME]
-  ┃ A sequence step declares conflicting executable actions.
-  ┃
-  ┃ this task names more than one executable: `prompt`, `sequence`
-  ┃
-  ┃ Keep the intended executable action for this step.
-  ┃
-  ┃ keep exactly one executable per task, and move the others into their own
-  ┃ tasks
+  ┃ This task declares more than one executable: prompt, sequence. A task runs
+  ┃ exactly one executable, or the document's body when it declares none. Keep
+  ┃ one, and move each of the others into a task of its own.
   ┃
   ┃ seq.yaml:4:5
   ┃ 4 │   - name: both

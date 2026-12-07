@@ -230,8 +230,10 @@ impl LifecycleErrorInfo {
         let mut record = crate::markdown::compose::expression::Diagnostic::projected(
             "dm.lifecycle.failure", crate::findings::Severity::Error, msg.clone(), None,
         );
+        // No classified cause exists, so the action's own account of the
+        // failure is quoted.
         crate::user_events::document::attach(&mut record, "lifecycle/failed",
-            serde_json::json!({"reason": msg, "action": variant}), true);
+            serde_json::json!({"reason": "action_failed", "action": variant, "description": msg}), true);
         Self {
             kind: "LifecycleAction",
             variant,
@@ -242,6 +244,23 @@ impl LifecycleErrorInfo {
             cause: None,
             event: record.event,
         }
+    }
+
+    /// Capture an authored `error` directive raised from `event`'s stack, as
+    /// the host names it (`None` where no single event owns the stack).
+    /// `reason` is the directive's own text, published (folded onto one line,
+    /// like [`Self::msg`]) as `authored_message`; a reasonless `error`
+    /// publishes none, and [`Self::msg`] takes `fallback`'s host wording.
+    pub fn from_explicit_error_with(
+        catalog: &dyn DiagnosticCatalog,
+        event: Option<&str>,
+        reason: Option<&str>,
+        fallback: impl FnOnce() -> String,
+    ) -> Self {
+        let mut info = Self::from_action_failure_with(catalog, "error", reason.map_or_else(fallback, str::to_string));
+        let authored = reason.map(|_| info.msg.clone());
+        crate::user_events::execution::authored_error(&mut info, event, authored.as_deref());
+        info
     }
 
     /// Retain an already-projected internal snapshot. Hosts attach their typed

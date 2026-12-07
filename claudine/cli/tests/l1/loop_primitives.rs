@@ -287,7 +287,7 @@ fn check_outcome(primitive: &str, until: &str, max: usize, succeeds: bool, passe
         assert!(output.status.success(), "stderr:\n{stderr}");
     } else {
         assert_eq!(output.status.code(), Some(1), "exhaustion exits 1; stderr:\n{stderr}");
-        assert!(stderr.contains("loop limit exceeded"), "typed exhaustion:\n{stderr}");
+        assert!(stderr.contains("(loop/never-ends)"), "typed exhaustion:\n{stderr}");
     }
 }
 

@@ -133,9 +133,10 @@ fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
         "the entry header must carry its classification.\nplain:\n{}",
         frame.plain,
     );
+    let flat = frame.plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(
-        frame.plain.contains("both `prompt` and `sequence`"),
-        "the entry must name the conflicting properties.\nplain:\n{}",
+        flat.contains("its sequence key makes it an inline sequence"),
+        "the entry must name the authored `sequence` key.\nplain:\n{}",
         frame.plain,
     );
     assert!(

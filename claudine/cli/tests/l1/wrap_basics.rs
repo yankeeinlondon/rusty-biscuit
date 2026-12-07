@@ -121,7 +121,7 @@ fn wrapper_accepts_edit_with_interactive_and_requires_a_terminal() {
             .args(argv)
             .assert()
             .failure()
-            .stderr(contains("--edit requires an interactive terminal"));
+            .stderr(contains("`--edit` needs an interactive terminal"));
 
         let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
         assert!(
@@ -148,12 +148,12 @@ fn wrapper_rejects_interactive_timeouts_before_the_editor_opens() {
         (
             "timeout",
             &["codex", "--timeout", "5m", "seed", "--edit", "-i"][..],
-            "--timeout cannot be used with --interactive mode",
+            "`--timeout` cannot be combined with `--interactive`",
         ),
         (
             "step-timeout",
             &["codex", "--step-timeout", "5m", "seed", "--edit", "--interactive"][..],
-            "--step-timeout cannot be used with --interactive mode",
+            "`--step-timeout` cannot be combined with `--interactive`",
         ),
     ] {
         let fixture = CliProcessFixture::named(&format!("wrap-basics-edit-{label}"));
@@ -209,7 +209,7 @@ fn getting_started_edit_interactive_form_is_accepted() {
         .args(["codex", "--edit", "-i"])
         .assert()
         .failure()
-        .stderr(contains("--edit requires an interactive terminal"));
+        .stderr(contains("`--edit` needs an interactive terminal"));
 
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     assert!(
@@ -339,7 +339,7 @@ exit 0
         .args(["codex", "summarize repo", "--edit"])
         .assert()
         .failure()
-        .stderr(contains("--edit requires an interactive terminal"));
+        .stderr(contains("`--edit` needs an interactive terminal"));
 
     assert!(
         !args_path.exists(),
@@ -594,15 +594,15 @@ exit 0
         .assert()
         .code(1)
         .stderr(contains("Error:"))
-        .stderr(contains("do not pass"))
+        .stderr(contains("Do not pass"))
         .stderr(contains("--dangerously-skip-permissions"))
         .stderr(contains("command/invalid-value"))
         .stderr(contains("--yolo"))
         .stderr(contains("-y"))
-        .stderr(contains("switches instead"));
+        .stderr(contains("which works the same way for every agent"));
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let flat = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("use Claudine's"), "{stderr}");
+    assert!(flat.contains("Use Claudine's"), "{stderr}");
     assert!(!stderr.contains("internal/bug") && !stderr.contains("<blue>"), "{stderr}");
 }
 
@@ -953,9 +953,7 @@ exit 0
         .args(["codex", "--timeout", "30s"])
         .assert()
         .code(1)
-        .stderr(contains(
-            "--timeout can only be used in non-interactive mode",
-        ));
+        .stderr(contains("`--timeout` applies only to a non-interactive run"));
 
     // --interactive + --timeout → explicit conflict
     fixture
@@ -963,7 +961,7 @@ exit 0
         .args(["codex", "--timeout", "30s", "-i", "--", "hello"])
         .assert()
         .code(1)
-        .stderr(contains("--timeout cannot be used with --interactive mode"));
+        .stderr(contains("`--timeout` cannot be combined with `--interactive`"));
 }
 
 // ---------------------------------------------------------------------------

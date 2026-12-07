@@ -80,6 +80,7 @@ pub(super) fn run_target_initialize(
                 source_path: source_path.to_path_buf(),
                 reason,
             }
+            .capture_user_event_from(setup_error.event.clone())
             .into(),
         );
     }

@@ -6,13 +6,11 @@ Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
   ■ Error: Invalid Sequence Value Type (sequence/invalid-type)   [TIME]
-  ┃ A sequence declaration or target has the wrong shape or kind.
+  ┃ `compose:` cannot run `./notes.md`: it is a document of the inline-compose
+  ┃ class.
   ┃
-  ┃ `compose:` cannot run `./notes.md`: it is an inline-compose document
-  ┃
-  ┃ Correct the sequence list, step, or referenced document kind.
-  ┃
-  ┃ Run it with `inline-compose:`, or `prompt:` to dispatch by class.
+  ┃ Run it with `inline-compose:`, or with `prompt:` to choose the operation
+  ┃ from the document's class.
   ┃
   ┃ seq.yaml:4:14
   ┃ 4 │     compose: ./notes.md

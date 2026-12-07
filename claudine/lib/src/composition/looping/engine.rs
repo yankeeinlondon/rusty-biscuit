@@ -270,6 +270,7 @@ where
                     ));
                 }
                 if let Some(StackControl::Error { reason }) = finalize.control {
+                    let authored = <LifecycleErrorInfo as crate::composition::LifecycleErrorInfoExt>::from_explicit_error(Some("finalize"), reason.as_deref(), "lifecycle finalize error");
                     return Ok(LoopExecutionResult::failure(
                         initial_frontmatter,
                         0,
@@ -277,8 +278,8 @@ where
                         1,
                         CompositionError::LifecycleInitializeFailed {
                             source_path: prompt_path.to_path_buf(),
-                            reason: reason.unwrap_or_else(|| "lifecycle finalize error".to_string()),
-                        },
+                            reason: authored.msg,
+                        }.capture_user_event_from(authored.event),
                     ));
                 }
                 return Ok(LoopExecutionResult::success(initial_frontmatter, 0, String::new(), 0)
@@ -629,7 +630,7 @@ pub(crate) fn run_loop_gate(
         return LoopGateOutcome::Fail(CompositionError::LifecycleLoopGateFailed {
             source_path: source_path.to_path_buf(),
             iteration,
-            reason: reason.clone().unwrap_or_else(|| "lifecycle loop gate error".to_string()),
+            reason: reason.clone(),
         });
     }
     match recovery_verdict(SubjectKind::Document, LifecycleSignal::Loop, control) {

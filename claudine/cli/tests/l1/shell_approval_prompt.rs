@@ -56,7 +56,7 @@ fn without_a_terminal_a_command_shape_is_not_prompted_for_and_nothing_runs() {
     .join(" ");
     assert!(!output.status.success(), "{text}");
     assert!(
-        text.contains("'just clean --out dist/build'") && text.contains("no approval handler is available"),
+        text.contains("The shell command `just clean --out dist/build` needs approval, and this run could not ask for it"),
         "{text}"
     );
     assert!(!text.contains("Shell Approval Required"), "no prompt without a terminal: {text}");

@@ -29,23 +29,16 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "the prompt file does not exist",
+        "reason": "missing_document",
         "reference": "./missing.md",
         "property": "prompt:",
         "failure": "no-match",
-        "certain": false,
-        "hint": "create missing.md before a real run, or correct the `prompt:` reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "prompt:",
-          "reference": "./missing.md",
-          "failure": "no-match",
-          "base": "/work",
-          "resolved": "/work/missing.md"
-        }
+        "base": "/work",
+        "resolved": "/work/missing.md",
+        "certain": false
       },
-      "title": "Sequence Target Is Missing",
-      "message": "A sequence target document could not be found.\n\nthe prompt file does not exist\n\nCheck the written target and make sure the referenced file exists."
+      "title": "Sequence Target Is Missing: ./missing.md",
+      "message": "The `prompt:` reference `./missing.md` names no document. Create the document before a real run, or correct the reference."
     },
     {
       "code": "dm.check.not_checked",
@@ -58,7 +51,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./missing.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 5,
@@ -87,7 +80,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./missing.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 5,

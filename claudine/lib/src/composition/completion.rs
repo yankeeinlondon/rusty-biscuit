@@ -19,7 +19,7 @@ use std::path::Path;
 use chrono::{DateTime, Utc};
 
 use darkmatter::markdown::hash::{FrontmatterDelta, FrontmatterDeltaEntry};
-use simplified_schema::{SchemaPhase, ValidationProblem, ValidationProblemKind};
+use simplified_schema::{SchemaPhase, ValidationEvidence, ValidationProblem, ValidationProblemCode, ValidationProblemKind};
 
 use super::closure::{
     BodyRejection, CLOSURE_OWNED_PROPERTIES, InlineArtifact, InlineReconciliation,
@@ -66,6 +66,10 @@ pub struct CompletionProblem {
     pub message: String,
     /// Whether the property was absent or present-but-wrong.
     pub kind: CompletionProblemKind,
+    /// The validator's fine-grained category.
+    pub code: ValidationProblemCode,
+    /// The validator's operands for the broken rule, when it established them.
+    pub evidence: Option<ValidationEvidence>,
 }
 
 /// Coarse classification of a [`CompletionProblem`].
@@ -369,6 +373,8 @@ fn declaration_ordered_problems(
                     CompletionProblemKind::Invalid
                 }
             },
+            code: problem.code,
+            evidence: problem.evidence.clone(),
         })
         .collect();
     collected.dedup_by(|a, b| a.property == b.property && a.message == b.message);

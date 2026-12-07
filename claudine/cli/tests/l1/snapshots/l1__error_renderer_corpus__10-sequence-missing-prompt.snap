@@ -6,14 +6,11 @@ dry report:
 Dry run of seq.yaml (no commands run)
 
 task build (sequence[1])
-  ■ Error: Sequence Target Is Missing (sequence/missing-file)    [TIME]
-  ┃ A sequence target document could not be found.
+  ■ Error: Sequence Target Is Missing: ./missing-step.md (sequence/missing-file)
+    [TIME]
+  ┃ The `prompt:` reference `./missing-step.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
   ┃
-  ┃ the prompt file does not exist
-  ┃
-  ┃ Check the written target and make sure the referenced file exists.
-  ┃
-  ┃ create missing-step.md before a real run, or correct the `prompt:` reference
   ┃ prompt: ./missing-step.md
   ┃ resolved to missing-step.md (relative to seq.yaml)
   ┃ failure: no-match
@@ -61,23 +58,16 @@ dry JSON:
       ],
       "related": [],
       "detail": {
-        "reason": "the prompt file does not exist",
+        "reason": "missing_document",
         "reference": "./missing-step.md",
         "property": "prompt:",
         "failure": "no-match",
-        "certain": false,
-        "hint": "create missing-step.md before a real run, or correct the `prompt:` reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "prompt:",
-          "reference": "./missing-step.md",
-          "failure": "no-match",
-          "base": "[ROOT]/cwd",
-          "resolved": "[ROOT]/cwd/missing-step.md"
-        }
+        "base": "[ROOT]/cwd",
+        "resolved": "[ROOT]/cwd/missing-step.md",
+        "certain": false
       },
-      "title": "Sequence Target Is Missing",
-      "message": "A sequence target document could not be found.\n\nthe prompt file does not exist\n\nCheck the written target and make sure the referenced file exists."
+      "title": "Sequence Target Is Missing: ./missing-step.md",
+      "message": "The `prompt:` reference `./missing-step.md` names no document. Create the document before a real run, or correct the reference."
     },
     {
       "code": "dm.check.not_checked",
@@ -90,7 +80,7 @@ dry JSON:
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./missing-step.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
             "file": "[ROOT]/cwd/seq.yaml",
             "line": 6,
@@ -119,7 +109,7 @@ dry JSON:
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./missing-step.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
             "file": "[ROOT]/cwd/seq.yaml",
             "line": 6,

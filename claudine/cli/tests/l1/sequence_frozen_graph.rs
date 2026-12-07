@@ -268,8 +268,7 @@ fn a_failed_inline_check_never_reopens_command_approval() {
     assert_ne!(code, 0, "{stderr}\n{stdout}");
     let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
     assert!(stdout.contains("refused:") && stdout.contains("The schema requires `/reviewer`, but no value was given for it"), "{stdout}");
-    assert!(flat.contains("shell command `echo forbidden`"), "{flat}");
-    assert!(flat.contains("introduced an unapproved command after sequence approval closed"), "{flat}");
+    assert!(flat.contains("The shell command `echo forbidden` first appeared after sequence approval closed"), "{flat}");
     assert!(!stdout.lines().any(|line| line.trim() == "forbidden"), "{stdout}");
 }
 
@@ -443,7 +442,8 @@ fn a_deferred_sequence_checks_known_agents_before_its_initializer() {
     )).unwrap();
     fs::write(fixture.cwd().join("leaf.md"), "Prompt body.\n").unwrap();
     let output = fixture.command().args(["sequence", "./run.yaml"]).assert().failure().get_output().clone();
-    assert!(String::from_utf8_lossy(&output.stderr).contains("leaf.md"));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(stderr.contains("(agent/missing)") && stderr.contains("step 1 (`missing`) has no agent"), "{stderr}");
     assert!(!fixture.cwd().join("child-started.log").exists());
 }
 
@@ -463,7 +463,7 @@ fn deferred_sequence_detects_a_mixed_prompt_and_sequence_cycle() {
 }
 
 #[rstest::rstest]
-#[case::missing("Prompt.\n", "it names no provider")]
+#[case::missing("Prompt.\n", "has no agent")]
 #[case::invalid("---\nagent: unrecognized-provider\n---\nPrompt.\n", "unrecognized-provider")]
 fn known_agent_refusal_blocks_root_initialize_and_earlier_tasks(#[case] prompt: &str, #[case] reason: &str) {
     let fixture = CliProcessFixture::named("sequence-missing-descendant");
@@ -477,7 +477,7 @@ fn known_agent_refusal_blocks_root_initialize_and_earlier_tasks(#[case] prompt: 
     let output = fixture.command().args(["sequence", "--silent", "./run.yaml"]).assert().failure().get_output().clone();
     assert!(output.stdout.is_empty(), "{:?}", output.stdout);
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("descend") && stderr.contains("leaf.md") && stderr.contains(reason), "{stderr}");
+    assert!(stderr.contains("inside descend") && stderr.contains("task `missing`") && stderr.contains(reason), "{stderr}");
 }
 
 #[test]

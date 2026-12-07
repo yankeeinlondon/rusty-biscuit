@@ -155,7 +155,7 @@ pub(crate) fn run_unprepared(mode: Mode, shared: &SharedComposeArgs, error: &(dy
             Severity::Error,
             error.to_string(),
             "run the command from a directory that exists and can be read",
-        ), "system/file/not-readable", serde_json::json!({"operation":"capture launch directory"})),
+        ), "system/file/not-readable", serde_json::json!({"reason":"launch_directory_unreadable", "operation":"capture launch directory"})),
     );
     emit(check, format, stderr_is_tty)
 }
@@ -895,20 +895,24 @@ impl Check {
     /// check as `not checked`, since each one reads the caller's values.
     fn invalid_arguments(&mut self, error: &color_eyre::eyre::Report, hint: &str) {
         let mut finding = Diagnostic::actionable(INVALID_ARGUMENTS, Severity::Error, error.to_string(), hint);
-        if let Some(error) = error.downcast_ref::<super::compose::CallerSetterError>() {
-            let (code, detail) = error.event_detail();
+        let typed = error.downcast_ref::<super::compose::CallerSetterError>().map(super::compose::CallerSetterError::event_detail)
+            .or_else(|| error.downcast_ref::<claudine::composition::OwnershipError>()
+                .map(|error| ("command/invalid-value", crate::output::error_walker::ownership_detail(error))));
+        if let Some((code, detail)) = typed {
             // The template gives both readers the same remedy.
             finding.hint = None;
             darkmatter::user_events::document::attach_with_origin(&mut finding, code, detail, true,
                 Some(darkmatter::user_events::EventOrigin::Caller));
+        } else if let Some(occurrence) = claudine::diagnostics::user_events::selected(error.as_ref()) {
+            finding.event = occurrence.into();
+            darkmatter::user_events::document::refresh(&mut finding);
         }
         self.refuse_arguments(finding);
     }
 
-    fn refuse_arguments(&mut self, mut finding: Diagnostic) {
-        let detail = serde_json::json!({"reason":finding.message});
-        darkmatter::user_events::document::attach_with_origin(&mut finding, "command/invalid-value", detail, true,
-            Some(darkmatter::user_events::EventOrigin::Caller));
+    /// Reports `finding`, which its producer has classified, as the blocker
+    /// of every document check.
+    fn refuse_arguments(&mut self, finding: Diagnostic) {
         let subject = self.root_subject();
         let blocker = self.sink.push(subject, finding);
         self.not_checked(subject, "document", "the caller's arguments could not be read", Some(blocker));
@@ -931,7 +935,7 @@ impl Check {
                     Severity::Error,
                     "no file reference was given",
                     "name the document to check, such as `claudine sequence plan.md --dry-run`",
-                ), "command/invalid-value", serde_json::json!({})),
+                ), "command/invalid-value", serde_json::json!({"reason":"missing_file"})),
             );
             return;
         };

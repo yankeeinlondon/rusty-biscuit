@@ -3,8 +3,8 @@
 //! sequence). Such a document must run with `claudine sequence`, not
 //! `inline-compose`.
 //!
-//! Piped stderr keeps the entry plain, retains the conflicting properties and
-//! guidance, and omits the legacy YAML appendix. The companion L1 PTY module
+//! Piped stderr keeps the entry plain, names the `sequence` key and the
+//! `claudine sequence` remedy, and omits the legacy YAML appendix. The companion L1 PTY module
 //! proves styling and the document link. Source excerpts require a proven
 //! primary position on either stream.
 
@@ -17,7 +17,7 @@ use common::write_executable;
 /// The unique marker the mismatch diagnostic always emits, regardless of TTY
 /// state. Negative-path tests assert its **absence** to prove the document
 /// took the ordinary code path instead.
-const MISMATCH_MARKER: &str = "configured as a sequence";
+const MISMATCH_MARKER: &str = "cannot run this document: its `sequence` key makes it an inline sequence";
 
 /// Collapse every run of whitespace (including the diagnostic's word-wrap
 /// newlines and the bordered-block `┃ ` prefixes) to a single space so
@@ -53,8 +53,8 @@ fn run_inline_compose(fixture: &CliProcessFixture, md_file: &std::path::Path) ->
     (normalize_ws(&String::from_utf8_lossy(&raw)), failed)
 }
 
-/// Assert that `plain` is the mismatch diagnostic: it names `prompt`,
-/// `sequence`, and the `claudine sequence` directive.
+/// Assert that `plain` is the mismatch diagnostic: it names the prompt, the
+/// `sequence` key, and the `claudine sequence` directive.
 fn assert_is_mismatch_diagnostic(plain: &str) {
     assert!(
         plain.contains(MISMATCH_MARKER),
@@ -209,8 +209,8 @@ fn piped_entry_keeps_guidance_without_the_yaml_appendix() {
     let plain = normalize_ws(&String::from_utf8_lossy(&raw));
     assert_is_mismatch_diagnostic(&plain);
     assert!(
-        plain.contains("sections"),
-        "non-TTY output should keep the `sections` guidance; stderr:\n{plain}"
+        !plain.contains("sections"),
+        "the speculative `sections` advice is gone; stderr:\n{plain}"
     );
     assert!(
         !plain.contains("secret-frontmatter-token"),

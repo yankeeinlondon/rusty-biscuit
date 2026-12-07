@@ -305,7 +305,7 @@ pub fn schema_error_records(error: &SchemaError, base: &Diagnostic, certain: boo
         SchemaError::Aggregate { errors } if errors.is_empty() => {
             let mut record = base.clone();
             record.event = Default::default();
-            attach(&mut record, "internal/bug", json!({"reason": "schema validation reported a failure without any problems"}), certain);
+            attach(&mut record, "internal/bug", json!({"invariant": "schema_failure_without_problems", "operation": "schema_validation"}), certain);
             vec![record]
         }
         SchemaError::Aggregate { errors } => errors.iter().flat_map(|error| schema_error_records(error, base, certain)).collect(),
@@ -371,10 +371,9 @@ pub fn list_error(record: &mut Diagnostic, error: &ListError, certain: bool) {
                     return;
                 }
             }
-            let mut detail = json!({});
-            list_detail(error, &mut detail);
-            detail["reason"] = format!("the list template failure has no typed expression cause: {}", error.message()).into();
-            attach(record, "internal/bug", detail, certain);
+            attach(record, "internal/bug", json!({
+                "invariant": "list_template_without_cause", "operation": "list_template", "property": error.property(),
+            }), certain);
             return;
         }
         ListErrorCode::Cycle => "list/cycle",
@@ -455,7 +454,7 @@ pub fn normalization_records(error: &NormalizationError, base: &Diagnostic) -> V
         NormalizationError::ValidationFailed(issues) if issues.is_empty() => {
             let mut record = base.clone();
             record.event = Default::default();
-            attach(&mut record, "internal/bug", json!({"reason": "heading validation reported a failure without any problems"}), true);
+            attach(&mut record, "internal/bug", json!({"invariant": "heading_failure_without_problems", "operation": "heading_validation"}), true);
             vec![record]
         }
         NormalizationError::ValidationFailed(issues) => issues.iter().map(|issue| {
@@ -897,12 +896,12 @@ pub fn slot_resolution_record(
             } else if let Some(schema) = failure.downcast_ref::<SchemaError>() {
                 schema_error(record, schema, certain);
             } else {
-                attach(record, "internal/bug", json!({ "reason": format!("the slot failure has no typed document cause: {failure}"), "expression": slot.expression }), certain);
+                attach(record, "internal/bug", json!({ "invariant": "slot_failure_without_cause", "operation": "slot_resolution", "expression": slot.expression }), certain);
             }
         }
         SlotResolutionError::Schema(schema) => schema_error(record, schema, certain),
         SlotResolutionError::Canceled => {}
-        _ => attach(record, "internal/bug", json!({ "reason": "the slot resolution returned an unclassified outcome" }), certain),
+        _ => attach(record, "internal/bug", json!({ "invariant": "slot_resolution_unclassified", "operation": "slot_resolution" }), certain),
     }
 }
 

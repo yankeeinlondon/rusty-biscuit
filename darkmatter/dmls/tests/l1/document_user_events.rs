@@ -379,3 +379,40 @@ fn style_key_warnings_send_the_key_and_its_replacement() {
     crate::common::assert_claimed("dmls.style_keys", row);
     assert_eq!(row["data"]["user_event"]["detail"]["via"], "frontmatter");
 }
+
+/// A refused or malformed shell command is published with a token and its
+/// operands; the editor's own sentence is not a fact.
+#[test]
+fn shell_verdicts_send_tokens_and_the_command() {
+    let (_, found) = published("doc.md", "---\nbuild: \"$(git status)::bogus\"\n---\n\n::shell rm -rf /tmp/danger\n", |_| {});
+
+    let suffix = event(&found, "dm.shell.invalid_suffix", "shell/malformed");
+    let detail = &suffix["data"]["user_event"]["detail"];
+    assert_eq!(detail["reason"], "invalid_suffix", "{suffix:#?}");
+    assert!(detail["parser_message"].as_str().is_some_and(|text| !text.is_empty()), "{suffix:#?}");
+    assert_eq!(suffix["data"]["user_event"]["title"], "Invalid Shell Suffix");
+    crate::common::assert_claimed("dmls.shell_directives", suffix);
+
+    let blocked = event(&found, "dm.security.disallowed_command", "shell/not-approved/rejected");
+    let detail = &blocked["data"]["user_event"]["detail"];
+    assert_eq!((detail["reason"].as_str(), detail["command"].as_str()), (Some("blacklisted"), Some("rm -rf /tmp/danger")), "{blocked:#?}");
+    let message = blocked["data"]["user_event"]["message"].as_str().unwrap();
+    assert!(message.contains("built-in list of dangerous commands"), "{message}");
+    assert!(!message.contains("disallowed command:"), "the editor's sentence is not quoted: {message}");
+    crate::common::assert_claimed("dmls.shell_directives", blocked);
+}
+
+/// A link whose target the file system refuses to resolve is a read failure,
+/// not a missing file.
+#[cfg(unix)]
+#[test]
+fn a_link_target_that_cannot_be_probed_is_an_unreadable_file() {
+    let (_, found) = published("doc.md", "[Loop](./loop.md)\n", |root| {
+        std::os::unix::fs::symlink("loop.md", root.join("loop.md")).unwrap();
+    });
+    let record = event(&found, "dm.links.broken_path", "system/file/not-readable");
+    let detail = &record["data"]["user_event"]["detail"];
+    assert_eq!((detail["reason"].as_str(), detail["reference"].as_str(), detail["failure"].as_str()), (Some("broken_path"), Some("./loop.md"), Some("io")), "{record:#?}");
+    assert_eq!(record["data"]["user_event"]["title"], "File Could Not Be Read: ./loop.md");
+    crate::common::assert_claimed("dmls.system_links", record);
+}

@@ -32,7 +32,7 @@ initialize:
         carried: "ready"
 {ending}failure:
     message: "phase {{{{phase}}}} in {{{{parent_dir(plan)}}}}: {{{{err.message}}}}"
-    stderr: "plan={{{{plan}}}}; carried={{{{carried}}}}; cause={{{{err.detail.reason}}}}"
+    stderr: "plan={{{{plan}}}}; carried={{{{carried}}}}; cause={{{{err.detail.authored_message}}}}"
 loop:
     until: "phase >= total_phases"
     action: "increment(phase)"

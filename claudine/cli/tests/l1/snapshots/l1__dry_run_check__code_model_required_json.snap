@@ -30,20 +30,22 @@ expression: envelope
         }
       ],
       "detail": {
-        "reason": "OpenCode needs a model in a non-interactive run, and none was found",
+        "reason": "model_required",
         "provider": "OpenCode",
-        "file": "/work/doc.md",
+        "property": "model",
+        "env_vars": [
+          "OPENCODE_MODEL"
+        ],
         "provider_origin": {
           "file": "/work/doc.md",
           "key": "agent",
           "line": 2,
           "column": 1
         },
-        "certain": true,
-        "hint": "pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's frontmatter"
+        "certain": true
       },
-      "title": "Agent Selection Is Missing",
-      "message": "An agent or required model has not been selected.\n\nOpenCode needs a model in a non-interactive run, and none was found\n\nSelect an available agent and any model it requires before running the document."
+      "title": "Model Selection Is Missing",
+      "message": "OpenCode needs a model in a non-interactive run, and none was given. Pass `-m <model>`, add `model:` to the prompt's frontmatter, or configure a default model in the provider's own settings.\n\nThese environment variables can also name the model:\n\n- `OPENCODE_MODEL`"
     }
   ],
   "summary": {

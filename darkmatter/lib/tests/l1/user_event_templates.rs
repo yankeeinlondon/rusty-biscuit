@@ -281,7 +281,7 @@ fn title_result_and_expression_syntax_fail_only_on_their_own_boundary() {
 fn example_cause_uses_own_classification_and_rejects_nested_cause_and_unknown_fields() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
-    data["example"]["cause"] = json!({"code":"internal/bug","severity":"error","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"reason":"missing classification"}});
+    data["example"]["cause"] = json!({"code":"internal/bug","severity":"error","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"invariant":"missing_classification"}});
     let text = format!("---\n{}---\nCause: {{{{ err.cause.code }}}}", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     assert!(template.render_value(template.example()).unwrap().message.contains("internal/bug"));
@@ -299,12 +299,12 @@ fn passive_authoring_uses_the_cause_templates_detail_contract() {
     let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
     data["example"]["cause"] = json!({
         "code":"internal/bug", "origin":"internal", "disposition":"unrecoverable",
-        "at":"2026-11-30T09:34:00Z", "detail":{"reason":"missing classification"}
+        "at":"2026-11-30T09:34:00Z", "detail":{"invariant":"missing_classification"}
     });
     let control = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &control).unwrap();
     assert_eq!(template.example()["cause"]["severity"], "error");
-    data["example"]["cause"]["detail"]["reason"] = json!(123);
+    data["example"]["cause"]["detail"]["invariant"] = json!(123);
     let invalid = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
     let Err(error) = PreparedTemplate::parse("interpolate/undefined-untyped", &invalid) else {
         panic!("invalid cause detail must fail passive authoring");
@@ -477,15 +477,24 @@ fn detail_usage_metadata_matrix_fails_whole_and_keeps_absent_distinct() {
 }
 
 #[test]
-fn legacy_templates_report_unread_declarations_and_strict_ones_fail() {
+fn no_shipped_template_is_legacy_and_an_unread_declaration_fails_strictly() {
+    assert!(darkmatter::user_events::catalog::LEGACY_DETAIL_USAGE.is_empty(), "no template is exempt from declaration accounting");
+    let catalog = darkmatter::user_events::catalog::embedded_catalog().unwrap();
+    for template in catalog.templates() {
+        assert!(template.migration_findings().is_empty(), "{} reports migration findings", template.prefix());
+    }
     let source = include_str!("../../../user-events/session/runaway/event.md");
-    let legacy = PreparedTemplate::parse("session/runaway", source).unwrap();
-    let unread = legacy.migration_findings().iter().map(|finding| finding.problem.as_ref().unwrap().subject.clone().unwrap()).collect::<Vec<_>>();
-    assert!(unread.contains(&"hint".to_string()) && unread.contains(&"reference_details.searched".to_string()), "{unread:?}");
-    assert!(!unread.contains(&"reason".to_string()));
-    assert!(legacy.migration_findings().iter().all(|finding| finding.classification.as_str() == "schema/not-allowed" && finding.offset > 0));
-    assert!(PreparedTemplate::parse_declaration("session/runaway", source).unwrap().migration_findings().is_empty());
-    let invalid_usage = source.replacen("severity: error", "severity: error\ndetail-usage:\n    reason: report", 1);
+    assert!(PreparedTemplate::parse("session/runaway", source).unwrap().migration_findings().is_empty());
+    let undeclared_reader = source.replacen("        certain: boolean", "        hint: string -> a declared fact no line reads\n        certain: boolean", 1);
+    assert_ne!(undeclared_reader, source, "the edit must add a declaration");
+    let error = PreparedTemplate::parse("session/runaway", &undeclared_reader).unwrap_err();
+    assert_eq!((error.classification.as_str(), reason_of(&error)), ("schema/not-allowed", "unread_detail"));
+    assert_eq!(error.problem.as_ref().unwrap().subject.as_deref(), Some("hint"));
+    assert!(error.offset > 0);
+    assert!(PreparedTemplate::parse_declaration("session/runaway", &undeclared_reader).unwrap().migration_findings().is_empty());
+    let justified = undeclared_reader.replacen("detail-usage:\n", "detail-usage:\n    hint: lifecycle\n", 1);
+    assert_eq!(reason_of(&PreparedTemplate::parse("session/runaway", &justified).unwrap_err()), "unproven_usage_entry");
+    let invalid_usage = source.replacen("detail-usage:\n", "detail-usage:\n    provider: lifecycle\n", 1);
     assert_eq!(reason_of(&PreparedTemplate::parse("session/runaway", &invalid_usage).unwrap_err()), "read_usage_entry");
     let strict = include_str!("../../../user-events/interpolate/undefined-untyped/event.md").replace("{{ err.detail.declared_type }}", "the type");
     assert_eq!(reason_of(&PreparedTemplate::parse("interpolate/undefined-untyped", &strict).unwrap_err()), "unread_detail");
@@ -651,19 +660,19 @@ fn cause_detail_reads_need_an_exact_code_guard() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let _cause = include_str!("../../../user-events/internal/bug/event.md");
     let mut data = title_facts_only(serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap());
-    data["example"]["cause"] = json!({"code":"internal/bug","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"reason":"missing classification"}});
+    data["example"]["cause"] = json!({"code":"internal/bug","origin":"internal","disposition":"unrecoverable","at":"2026-11-30T09:34:00Z","detail":{"invariant":"missing_classification"}});
     let with = |body: &str| PreparedTemplate::parse("interpolate/undefined-untyped", &format!("---\n{}---\n{body}", serde_yaml_ng::to_string(&data).unwrap()));
-    let guarded = with("{{ err.cause.code == 'internal/bug' ? err.cause.detail.reason : '' }}\n::block when=\"('internal/bug' == err.cause.code)\"\nBlock: {{ err.cause.detail.reason }}\n::end-block").unwrap();
+    let guarded = with("{{ err.cause.code == 'internal/bug' ? err.cause.detail.invariant : '' }}\n::block when=\"('internal/bug' == err.cause.code)\"\nBlock: {{ err.cause.detail.invariant }}\n::end-block").unwrap();
     let message = guarded.render_value(guarded.example()).unwrap().message;
-    assert!(message.matches("missing classification").count() == 2 && message.contains("Block: missing classification"), "{message}");
+    assert!(message.matches("missing_classification").count() == 2 && message.contains("Block: missing_classification"), "{message}");
     with("{{ err.cause.code }} {{ err.cause.severity }} {{ err.cause.detail ? 'detail' : '' }}").unwrap();
     for body in [
-        "{{ err.cause.detail.reason }}",
-        "{{ err.cause.code == 'internal/bug' ? '' : err.cause.detail.reason }}",
-        "{{ err.cause.code != 'internal/bug' ? err.cause.detail.reason : '' }}",
+        "{{ err.cause.detail.invariant }}",
+        "{{ err.cause.code == 'internal/bug' ? '' : err.cause.detail.invariant }}",
+        "{{ err.cause.code != 'internal/bug' ? err.cause.detail.invariant : '' }}",
         "{{ err.cause.code == 'internal/bug' ? err.cause.detail.bogus : '' }}",
-        "{{ err.cause.code == 'not/a-code' ? err.cause.detail.reason : '' }}",
-        "::block when=\"err.cause.type == 'internal'\"\n{{ err.cause.detail.reason }}\n::end-block",
+        "{{ err.cause.code == 'not/a-code' ? err.cause.detail.invariant : '' }}",
+        "::block when=\"err.cause.type == 'internal'\"\n{{ err.cause.detail.invariant }}\n::end-block",
     ] {
         let error = with(body).unwrap_err();
         assert_eq!((error.classification.as_str(), reason_of(&error)), ("expression/unknown", "undeclared_member"), "{body}: {error}");

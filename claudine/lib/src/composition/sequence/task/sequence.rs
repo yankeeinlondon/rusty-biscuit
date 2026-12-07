@@ -640,7 +640,7 @@ impl TaskExecution<'_> {
         if let Some(command) = unapproved {
             return Err(CompositionError::SequenceShellResolution {
                 command: command.command.clone(), task: self.label(),
-                message: "nested source introduced a command after sequence approval closed".into(), source: None,
+                approval_closed: true, message: "nested source introduced a command after sequence approval closed".into(), source: None,
                 site: Box::new(self.task.error_site()),
             });
         }
@@ -649,7 +649,7 @@ impl TaskExecution<'_> {
                 || self.graph.shell_authorization().is_some_and(|(approved, _)| !candidate.authorized_by(&approved)) {
                 return Err(CompositionError::SequenceShellResolution {
                     command: candidate.authored().unwrap_or("").into(), task: self.label(),
-                    message: "nested source introduced a template after sequence approval closed".into(), source: None,
+                    approval_closed: true, message: "nested source introduced a template after sequence approval closed".into(), source: None,
                     site: Box::new(self.task.error_site()),
                 });
             }

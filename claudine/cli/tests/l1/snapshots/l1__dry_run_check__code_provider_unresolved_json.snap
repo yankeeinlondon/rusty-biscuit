@@ -18,16 +18,19 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "no provider for this document; a non-interactive run fails here",
-        "consequence": "a non-interactive run fails here",
-        "certain": false,
-        "hint": "add `agent: <provider>` to doc.md, or run with `--provider <provider>`",
-        "notes": [
-          "1. doc.md agent  not set"
-        ]
+        "document": "doc.md",
+        "reason": "no_provider",
+        "real_run": "fails_non_interactive",
+        "consulted": [
+          {
+            "source": "doc.md agent",
+            "state": "not_set"
+          }
+        ],
+        "certain": false
       },
       "title": "Agent Selection Is Missing",
-      "message": "An agent or required model has not been selected.\n\nno provider for this document; a non-interactive run fails here\n\nSelect an available agent and any model it requires before running the document."
+      "message": "Nothing selects a provider here.\n\nAdd `agent: <provider>` to `doc.md`, or run with `--provider <provider>`.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not set\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

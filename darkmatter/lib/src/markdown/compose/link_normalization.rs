@@ -295,13 +295,19 @@ fn normalization_failure_warning(destination: &str, reason: String, error: &Port
         "reason": reason, "reference": destination, "consequence": "preserved",
     });
     let code = match error {
-        ProbeFailed { error, .. } | CwdUnavailable(error) => {
-            detail["operation"] = "probe".into();
-            detail["file"] = biscuit_file::to_forward_slash_string(&error.path).into();
-            detail["failure"] = format!("{:?}", error.kind).into();
+        // The probe's message is the operating system's.
+        ProbeFailed { error: probe, .. } | CwdUnavailable(probe) => {
+            detail = serde_json::json!({
+                "reason": if matches!(error, ProbeFailed { .. }) { "probe_failed" } else { "cwd_unavailable" },
+                "reference": destination, "operation": "probe", "path": biscuit_file::to_forward_slash_string(&probe.path),
+                "io_kind": crate::user_events::execution::io_kind_token(probe.kind), "os_error": probe.message,
+            });
             Classification::System(System::File(SystemFile::NotReadable))
         }
-        RepositoryDiscoveryFailed { .. } => Classification::System(System::File(SystemFile::NotReadable)),
+        RepositoryDiscoveryFailed { .. } => {
+            detail = serde_json::json!({"reason": "repository_discovery_failed", "reference": destination, "operation": "probe"});
+            Classification::System(System::File(SystemFile::NotReadable))
+        }
         InvalidConfiguration(problem) => {
             let detail = serde_json::json!({
                 "reason": configuration_problem_token(problem), "reference": destination, "consequence": "preserved",
@@ -956,9 +962,15 @@ mod tests {
         assert!(warnings[0].contains(&destination), "{warnings:?}");
         let event = link_event(&report, "system/file/not-readable");
         assert_eq!(event.facts().detail()["reference"], destination);
-        assert_eq!(event.facts().detail()["operation"], "probe");
-        assert_eq!(event.facts().detail()["failure"], "NotADirectory");
-        assert_eq!(event.facts().detail()["consequence"], "preserved");
+        let detail = event.facts().detail();
+        assert_eq!((detail["reason"].as_str(), detail["operation"].as_str()), (Some("probe_failed"), Some("probe")));
+        assert_eq!(detail["io_kind"], "not_a_directory");
+        assert!(detail["os_error"].as_str().is_some_and(|text| !text.is_empty()), "{detail:#?}");
+        assert!(detail.get("consequence").is_none(), "{detail:#?}");
+        crate::user_events::producer_contracts::check_occurrence("darkmatter.link_normalization.system",
+            &crate::user_events::catalog::EventOccurrence::new(event.facts().clone()).unwrap()).unwrap();
+        assert!(event.message().contains("left exactly as written"), "{}", event.message());
+        assert!(!event.message().contains("left exactly as authored"), "the native sentence is not quoted: {}", event.message());
     }
 
     /// A canonical destination (`/private/var/…` on macOS) still routes from a

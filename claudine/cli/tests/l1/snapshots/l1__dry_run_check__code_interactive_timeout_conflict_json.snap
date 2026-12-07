@@ -25,8 +25,8 @@ expression: envelope
         }
       ],
       "detail": {
-        "reason": "interactive mode (from frontmatter) cannot be used with --timeout",
-        "source": "frontmatter",
+        "reason": "interactive_timeout_conflict",
+        "interactive_source": "frontmatter",
         "option": "--timeout",
         "interactive_origin": {
           "file": "/work/doc.md",
@@ -37,11 +37,10 @@ expression: envelope
         "timeout_origin": {
           "supplier": "the command line (`--timeout 30s`)"
         },
-        "certain": true,
-        "hint": "drop the timeout, or run it non-interactively (`--no-interactive`, or `interactive: false`)"
+        "certain": true
       },
       "title": "Conflicting Session Settings",
-      "message": "The selected session settings cannot be used together.\n\ninteractive mode (from frontmatter) cannot be used with --timeout\n\nChoose compatible settings before starting the session."
+      "message": "`--timeout` cannot apply to an interactive session, which never ends on a timer.\n\nDrop the timeout, or run it non-interactively (`--no-interactive`, or `interactive: false`).\n\nThe timeout was supplied by the command line (\\`--timeout 30s\\`)."
     }
   ],
   "summary": {

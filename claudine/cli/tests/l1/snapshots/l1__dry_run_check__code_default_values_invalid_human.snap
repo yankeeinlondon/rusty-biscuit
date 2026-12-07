@@ -6,13 +6,8 @@ Dry run of seq.yaml (no commands run)
 
 task review (sequence[0])
   ■ Error: Invalid Sequence Value Type (sequence/invalid-type)   [TIME]
-  ┃ A sequence declaration or target has the wrong shape or kind.
-  ┃
-  ┃ invalid `default-values`: `default-values` must be a mapping, got number
-  ┃
-  ┃ Correct the sequence list, step, or referenced document kind.
-  ┃
-  ┃ Write `default-values` as a mapping of property names to values.
+  ┃ `default-values` is not a mapping. Write it as a mapping of property names
+  ┃ to their fallback values.
   ┃
   ┃ seq.yaml:6:21
   ┃ 6 │     default-values: 5

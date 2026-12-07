@@ -2108,17 +2108,7 @@ fn prepare_inline_on(
         warning
     }));
     if let Some(path) = retired_guardrails {
-        let mut warning = darkmatter::markdown::compose::ComposeWarning::new(
-            super::guardrails::RETIRED_GUARDRAILS_STAGE,
-            format!(
-                "{} still contains retired response-harvesting instructions. Migrate it to tell the agent to edit {{document_path}} directly; Claudine preserved the customization and continued this run.",
-                biscuit_file::to_forward_slash_string(&path)
-            ),
-        );
-        // The repository's guardrails file, not the prompt, is what the
-        // warning is about: every inline prompt there meets it.
-        warning.path = Some(path);
-        warnings.push(warning);
+        warnings.push(super::guardrails::retired_guardrails_warning(path));
     }
 
     Ok(PreparedComposition {

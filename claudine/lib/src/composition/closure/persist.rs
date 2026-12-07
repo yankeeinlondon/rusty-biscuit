@@ -19,7 +19,7 @@ use biscuit_file::serde_yaml_ng;
 use darkmatter::markdown::extract_frontmatter_block;
 use darkmatter::markdown::hash::{
     FrontmatterDelta, FrontmatterDeltaEntry, FrontmatterPathSegment, LeafLocateError,
-    locate_frontmatter_leaves,
+    UnlocatedLeafReason, locate_frontmatter_leaves,
 };
 use darkmatter::markdown::literal_token::{encode, encode_yaml_scalar};
 use serde_json::Value;
@@ -35,9 +35,33 @@ pub struct AgentFrontmatterRejection {
     pub property: Option<String>,
     /// What is wrong, in the reader's terms.
     pub reason: String,
+    /// What is wrong, as the typed facts a user event carries.
+    pub fault: AgentFrontmatterFault,
     /// Whether the pre-run document shows the agent wrote the line at fault.
     /// `false` means the comparison cannot tell, not that the author did.
     pub agent_edit: bool,
+}
+
+/// The typed kind of an [`AgentFrontmatterRejection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AgentFrontmatterFault {
+    /// The frontmatter opens but never closes.
+    MissingClosingFence,
+    /// An agent-written value starts a YAML `form` it does not complete.
+    MalformedStructure {
+        /// The token of the YAML form the value starts.
+        form: &'static str,
+    },
+    /// A value that must become a literal token has no exact span.
+    UnlocatedLiteral(UnlocatedLeafReason),
+    /// Encoding the agent's values as literal tokens would change others.
+    LiteralChangesValues,
+    /// A top-level key appears more than once.
+    DuplicateKey(String),
+    /// The frontmatter is not a mapping.
+    NotAMapping,
+    /// The YAML parser refused the frontmatter; its own message.
+    InvalidYaml(String),
 }
 
 impl std::fmt::Display for AgentFrontmatterRejection {
@@ -107,6 +131,7 @@ pub fn repair_agent_frontmatter(
                 line: Some(1),
                 property: None,
                 reason: "the frontmatter has no closing `---` line".to_string(),
+                fault: AgentFrontmatterFault::MissingClosingFence,
                 agent_edit: original_lines.is_some(),
             });
         }
@@ -131,12 +156,13 @@ pub fn repair_agent_frontmatter(
             continue;
         }
         let value = &extraction.yaml[node.value.clone()];
-        if let Some(reason) = malformed_structure(value) {
+        if let Some((form, reason)) = malformed_structure(value) {
             let line = document_line(candidate, yaml_start + node.value.start);
             return Err(AgentFrontmatterRejection {
                 line: Some(line),
                 property: Some(semantic_key(&node.key)),
                 reason,
+                fault: AgentFrontmatterFault::MalformedStructure { form },
                 agent_edit: true,
             });
         }
@@ -201,6 +227,7 @@ pub fn encode_agent_values(
                 "an agent-written value holding `{{{{` or `$(` must be stored as a literal token, but {}",
                 unlocated.reason
             ),
+            fault: AgentFrontmatterFault::UnlocatedLiteral(unlocated.reason),
             agent_edit: true,
         }),
         LeafLocateError::Document(error) => EncodeError::Frontmatter(error),
@@ -222,6 +249,7 @@ pub fn encode_agent_values(
             property: None,
             reason: "storing the agent's values as literal tokens would change other values"
                 .to_string(),
+            fault: AgentFrontmatterFault::LiteralChangesValues,
             agent_edit: false,
         }));
     }
@@ -463,30 +491,30 @@ fn opens_structure(value: &str) -> bool {
 /// alone, as the closure's reparse would read it, so the rejection names its
 /// own line rather than wherever the parser gave up. An alias is not judged:
 /// its anchor lives elsewhere in the document, and the reparse reports it.
-fn malformed_structure(value: &str) -> Option<String> {
+fn malformed_structure(value: &str) -> Option<(&'static str, String)> {
     if !opens_structure(value) || value.starts_with('*') {
         return None;
     }
     let parsed = serde_yaml_ng::from_str::<serde_yaml_ng::Value>(&format!("k: {value}"))
         .and_then(serde_yaml_ng::from_value::<Value>);
     parsed.is_err().then(|| {
-        let form = match value.chars().next() {
-            Some('"') => "a double-quoted string",
-            Some('\'') => "a single-quoted string",
-            Some('[') => "a flow sequence",
-            Some('{') => "a flow mapping",
-            Some('|' | '>') => "a block scalar",
-            Some('&') => "an anchor",
-            Some('!') => "a tag",
-            Some('-') => "a sequence entry",
-            Some('?') => "a complex key",
-            Some(':') => "a mapping value",
-            _ => "a YAML structure",
+        let (token, form) = match value.chars().next() {
+            Some('"') => ("double_quoted", "a double-quoted string"),
+            Some('\'') => ("single_quoted", "a single-quoted string"),
+            Some('[') => ("flow_sequence", "a flow sequence"),
+            Some('{') => ("flow_mapping", "a flow mapping"),
+            Some('|' | '>') => ("block_scalar", "a block scalar"),
+            Some('&') => ("anchor", "an anchor"),
+            Some('!') => ("tag", "a tag"),
+            Some('-') => ("sequence_entry", "a sequence entry"),
+            Some('?') => ("complex_key", "a complex key"),
+            Some(':') => ("mapping_value", "a mapping value"),
+            _ => ("structure", "a YAML structure"),
         };
-        format!(
+        (token, format!(
             "the value starts {form} that is not valid YAML, so it is not saved as text; \
              complete it, or quote the whole value if it is text"
-        )
+        ))
     })
 }
 
@@ -565,7 +593,7 @@ fn reparse(document: &str, original_yaml: Option<&str>) -> Result<(), AgentFront
         return Ok(());
     };
     let yaml_first_line = document[..extraction.yaml_span.start].matches('\n').count() + 1;
-    let reject = |line: Option<usize>, reason: String| {
+    let reject = |line: Option<usize>, reason: String, fault: AgentFrontmatterFault| {
         let written_by_agent = line.and_then(|line| {
             let text = document.lines().nth(line - 1)?.trim_end_matches('\r');
             let original = original_yaml?;
@@ -575,6 +603,7 @@ fn reparse(document: &str, original_yaml: Option<&str>) -> Result<(), AgentFront
             line,
             property: None,
             reason,
+            fault,
             agent_edit: written_by_agent.unwrap_or(false),
         }
     };
@@ -598,6 +627,7 @@ fn reparse(document: &str, original_yaml: Option<&str>) -> Result<(), AgentFront
             return Err(reject(
                 Some(line),
                 format!("the key `{}` appears more than once", semantic_key(raw[..colon].trim())),
+                AgentFrontmatterFault::DuplicateKey(semantic_key(raw[..colon].trim())),
             ));
         }
     }
@@ -609,12 +639,13 @@ fn reparse(document: &str, original_yaml: Option<&str>) -> Result<(), AgentFront
         Ok(_) => Err(reject(
             Some(yaml_first_line),
             "the frontmatter is not a mapping of `key: value` properties".to_string(),
+            AgentFrontmatterFault::NotAMapping,
         )),
         Err(error) => {
             let line = error
                 .location()
                 .map(|location| yaml_first_line + location.line().saturating_sub(1));
-            Err(reject(line, format!("the frontmatter is not valid YAML: {error}")))
+            Err(reject(line, format!("the frontmatter is not valid YAML: {error}"), AgentFrontmatterFault::InvalidYaml(error.to_string())))
         }
     }
 }

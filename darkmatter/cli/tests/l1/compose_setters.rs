@@ -277,7 +277,8 @@ mod failing {
     fn an_inadmissible_container_never_becomes_text() {
         let fixture = with_document("setters-inadmissible", AUTHOR);
         let message = assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:1,a:2}"]), "meta={a:1,a:2}", "meta", "command/malformed");
-        assert!(message.contains("duplicate key `a`"), "{message}");
+        assert!(message.starts_with("duplicate_key "), "{message}");
+        assert!(message.contains("writes the key `a` twice"), "{message}");
         assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:NaN}"]), "meta={a:NaN}", "meta", "parameters/invalid-value");
         assert_setter_failure(&failure(&fixture, &["doc.md", "meta={a:9007199254740993}"]), "meta={a:9007199254740993}", "meta", "parameters/invalid-value");
     }

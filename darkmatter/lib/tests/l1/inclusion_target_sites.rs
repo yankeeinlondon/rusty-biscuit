@@ -23,6 +23,34 @@ const MISSING_TRANSCLUSION: &str = "dm.reference.missing_transclusion";
 
 #[cfg(unix)]
 #[test]
+fn a_symlinked_repository_reports_a_failed_inclusion_once() {
+    use darkmatter::findings::{FindingSink, Subject};
+    use darkmatter::markdown::compose::report_diagnostics::{error_diagnostics, reference_issue_diagnostics};
+
+    let repo = repository();
+    document(&repo, "doc.md", "::file ./gone.md\n");
+    let launch = TempDir::new().unwrap();
+    let alias = launch.path().join("workspace");
+    std::os::unix::fs::symlink(repo.path(), &alias).unwrap();
+    let root = Markdown::try_from(alias.join("doc.md").as_path()).unwrap();
+    let request = request(&alias);
+    let check = request.clone().map_options(ComposeOptions::for_reference_check);
+    let checked = root.validate_references(ReferenceValidationOptions::with_graph(
+        ReferenceGraphOptions::with_compose(&check),
+    )).unwrap();
+    let failure = root.compose_with(&request).expect_err("the missing file fails the run");
+
+    let [issue] = reference_issue_diagnostics(&checked.issues).try_into().unwrap();
+    let [failed] = error_diagnostics(&failure).try_into().unwrap();
+    let mut sink = FindingSink::new();
+    let subject = sink.register_subject(Subject::document("doc.md", None));
+    let id = sink.push(subject, issue);
+    assert_eq!(sink.push(subject, failed), id);
+    assert_eq!(sink.finish().diagnostics().len(), 1);
+}
+
+#[cfg(unix)]
+#[test]
 fn a_symlinked_repository_keeps_one_finding_per_inclusion_occurrence() {
     use darkmatter::findings::{FindingSink, Subject};
     use darkmatter::markdown::compose::report_diagnostics::{reference_issue_diagnostics, warning_diagnostics};

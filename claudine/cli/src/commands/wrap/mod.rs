@@ -153,13 +153,20 @@ fn binary_missing_error(profile: &dyn WrapperProfile) -> color_eyre::eyre::Error
     let url = provider.docs_url();
     let occurrence = crate::output::error_walker::capture_cli_error(
         "agent/not-installed",
-        serde_json::json!({
-            "reason": format!("cannot run wrapped {provider} session because '{binary}' is not installed or not on PATH (docs: {url})"),
-            "provider":provider.as_slug(), "executable":binary, "url":url,
-        }),
+        serde_json::json!({"reason":"binary_missing", "provider":provider.as_slug(), "executable":binary, "url":url}),
         darkmatter::user_events::EventOrigin::Environment,
     );
-    claudine::diagnostics::user_events::CapturedOccurrence::new(occurrence).into()
+    claudine::diagnostics::user_events::CapturedOccurrence::new(occurrence)
+        .with_source(BinaryMissing { provider, binary, url }).into()
+}
+
+/// The native message of a wrapped provider whose executable is absent.
+#[derive(Debug, thiserror::Error)]
+#[error("cannot run wrapped {provider} session because '{binary}' is not installed or not on PATH (docs: {url})")]
+struct BinaryMissing {
+    provider: claudine::provider::Provider,
+    binary: &'static str,
+    url: &'static str,
 }
 
 fn bootstrap_mcp_state(repo_root: Option<&std::path::Path>) -> Result<bool> {

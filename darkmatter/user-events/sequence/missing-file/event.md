@@ -1,120 +1,76 @@
 ---
-title: Sequence Target Is Missing
+title: 'Sequence Target Is Missing{{ err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
+detail-usage:
+    event: lifecycle
+    base: lifecycle
+    resolved: lifecycle
+    searched: report
+    suggestions: report
+    failure: report
+    resolution.kind: report
+    resolution.effective_kind: report
+    resolution.base_dir: report
+    resolution.repository_root: report
+    resolution.resolved: report
+    resolution.candidates[].path: report
+    resolution.candidates[].provenance: report
+    resolution.candidates[].disposition: report
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(missing_document, reference_not_found, invalid_file_reference, declaration_load; required) -> what was not found, as a token a lifecycle handler can match
+        property: string -> the authored path, or the field, that names the file
+        executable: string -> the executable key whose reference names the file
+        reference: string -> the reference as written
+        event: string -> the lifecycle event holding the reference
+        failure: string -> the resolver's class of failure
+        resolved: string -> the file the reference was looked for at
+        base: string -> the directory a relative reference resolves from
+        searched: string[] -> every location the reference was looked for in, in order, when there was more than one
+        suggestions: string[] -> files nearby with a similar name
         resolution: >-
             { kind: string, effective_kind: string, base_dir: string, repository_root: string,
             candidates: { path: string(required), provenance: string(required), disposition: string(required) }[], resolved: string }
+            -> the resolver's probe: where it looked, in order
+        literal_glob: boolean -> the reference holds a glob character, which a file reference reads literally
+        certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: sequence/missing-file
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
+    location:
+        file: seq.yaml
+        line: 3
     detail:
-        reason: The operation reported this problem.
+        reason: reference_not_found
+        property: sequence[0].prompt
+        executable: prompt
+        reference: ./steps/draft.md
+        resolved: /work/steps/draft.md
+        certain: true
 ---
 
-A sequence target document could not be found.
+::block when="err.detail.reason == 'missing_document'"
+The `{{ err.detail.property }}` reference `{{ err.detail.reference }}` names no document. Create the document before a real run, or correct the reference.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.reason == 'reference_not_found'"
+The `{{ err.detail.executable }}:` reference `{{ err.detail.reference }}` names no file. Create the file, or correct the reference.
+::end-block
 
-Check the written target and make sure the referenced file exists.
+::block when="err.detail.reason == 'invalid_file_reference'"
+`{{ err.detail.property }}` names `{{ err.detail.reference }}`, and no file exists there. Create the file, or correct the path.
+::end-block
+
+::block when="err.detail.reason == 'declaration_load'"
+The schema that the sequence declaration `{{ err.detail.property }}` names references a file that does not exist. Create the file, or correct the reference.
+::end-block
+
+::block when="err.detail.literal_glob"
+A file reference reads `*`, `?`, and `[` literally. Name one file; to match a set of files, use a form that accepts a glob reference.
+::end-block
+
+::code {{ err.location }}

@@ -69,7 +69,7 @@ pub fn load_opened_document(
 pub fn read_markdown_text(resolved: &Path) -> Result<(String, Markdown)> {
     let source = std::fs::read_to_string(resolved)
         .wrap_err_with(|| format!("Failed to read file: {:?}", resolved))
-        .map_err(DocumentInputFailure::wrap)?;
+        .map_err(|error| DocumentInputFailure::wrap(error, Some(resolved)))?;
     let captured = simplified_schema::resolve::buffers::ReadSource {
         bytes: source.as_bytes().into(), modified: None,
     };
@@ -84,24 +84,32 @@ pub fn read_markdown_text(resolved: &Path) -> Result<(String, Markdown)> {
 #[derive(Debug)]
 pub(crate) struct DocumentInputFailure {
     error: Report,
+    /// The file that was read; `None` is standard input.
+    path: Option<PathBuf>,
     diagnostics: std::sync::OnceLock<Vec<darkmatter::findings::Diagnostic>>,
 }
 
 impl DocumentInputFailure {
-    pub(crate) fn wrap(error: Report) -> Report {
-        Self { error, diagnostics: std::sync::OnceLock::new() }.into()
+    pub(crate) fn wrap(error: Report, path: Option<&Path>) -> Report {
+        Self { error, path: path.map(Path::to_path_buf), diagnostics: std::sync::OnceLock::new() }.into()
     }
 
     pub(crate) fn diagnostics(&self, message: &str) -> Vec<darkmatter::findings::Diagnostic> {
         self.diagnostics.get_or_init(|| {
             let mut records = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(self.error.as_ref());
-            if self.error.chain().any(|cause| cause.downcast_ref::<std::io::Error>().is_some()) {
+            if let Some(io) = self.error.chain().find_map(|cause| cause.downcast_ref::<std::io::Error>()) {
                 for record in &mut records {
                     if record.event.occurrence().is_none() {
                         record.message = message.to_owned();
-                        darkmatter::user_events::document::attach(record, "system/file/not-readable", serde_json::json!({
-                            "reason": message, "operation": "read",
-                        }), true);
+                        let mut detail = serde_json::json!({
+                            "reason": "document_input_read", "operation": "read",
+                            "io_kind": darkmatter::user_events::execution::io_kind_token(io.kind()), "os_error": io.to_string(),
+                        });
+                        match &self.path {
+                            Some(path) => detail["path"] = biscuit_file::to_forward_slash_string(path).into(),
+                            None => detail["stream"] = "stdin".into(),
+                        }
+                        darkmatter::user_events::document::attach(record, "system/file/not-readable", detail, true);
                     }
                 }
             }
@@ -306,7 +314,9 @@ impl DocumentArgumentError {
                 "reason": "document_argument", "reference": self.argument,
                 "failure": resolution_failure_name(self.failure), "via": "caller",
             });
-            if let Some(setter) = &self.setter_hint {
+            // An unreadable file's template words no spelling advice.
+            if code == "system/file/not-readable" {
+            } else if let Some(setter) = &self.setter_hint {
                 detail["setter"] = setter.clone().into();
             } else if self.failure.glob_hint(&self.argument).is_some() {
                 detail["literal_glob"] = true.into();
@@ -420,7 +430,7 @@ pub(crate) fn read_stdin_text() -> Result<String> {
     io::stdin()
         .read_to_string(&mut buffer)
         .wrap_err("Failed to read from stdin")
-        .map_err(DocumentInputFailure::wrap)?;
+        .map_err(|error| DocumentInputFailure::wrap(error, None))?;
     Ok(buffer)
 }
 

@@ -88,20 +88,35 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "no provider for this task; a non-interactive run fails here",
-        "consequence": "a non-interactive run fails here",
-        "certain": false,
-        "hint": "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`",
-        "notes": [
-          "1. agent= setter                not given",
-          "2. with.agent                   not set (see `agent:` above)",
-          "3. _find.md frontmatter agent   not set",
-          "4. enclosing frontmatter agent  not set",
-          "5. _fleet.yaml agent            not set"
-        ]
+        "step_agent": "unusable",
+        "reason": "no_provider",
+        "real_run": "fails_non_interactive",
+        "consulted": [
+          {
+            "source": "agent= setter",
+            "state": "not_given"
+          },
+          {
+            "source": "with.agent",
+            "state": "not_set"
+          },
+          {
+            "source": "_find.md frontmatter agent",
+            "state": "not_set"
+          },
+          {
+            "source": "enclosing frontmatter agent",
+            "state": "not_set"
+          },
+          {
+            "source": "_fleet.yaml agent",
+            "state": "not_set"
+          }
+        ],
+        "certain": false
       },
       "title": "Agent Selection Is Missing",
-      "message": "An agent or required model has not been selected.\n\nno provider for this task; a non-interactive run fails here\n\nSelect an available agent and any model it requires before running the document."
+      "message": "Nothing selects a provider here.\n\nThe step's own `agent:` is not read by the prompt it runs.\n\nSet `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`.\n\nThe places read for a provider, in order:\n\n- agent= setter: not given\n- with.agent: not set\n- \\_find.md frontmatter agent: not set\n- enclosing frontmatter agent: not set\n- \\_fleet.yaml agent: not set\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",
@@ -144,23 +159,16 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "the prompt file does not exist",
+        "reason": "missing_document",
         "reference": "./_frontmatter.md",
         "property": "prompt:",
         "failure": "no-match",
-        "certain": false,
-        "hint": "create renderers/_frontmatter.md before a real run, or correct the `prompt:` reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "prompt:",
-          "reference": "./_frontmatter.md",
-          "failure": "no-match",
-          "base": "/work/renderers",
-          "resolved": "/work/renderers/_frontmatter.md"
-        }
+        "base": "/work/renderers",
+        "resolved": "/work/renderers/_frontmatter.md",
+        "certain": false
       },
-      "title": "Sequence Target Is Missing",
-      "message": "A sequence target document could not be found.\n\nthe prompt file does not exist\n\nCheck the written target and make sure the referenced file exists."
+      "title": "Sequence Target Is Missing: ./_frontmatter.md",
+      "message": "The `prompt:` reference `./_frontmatter.md` names no document. Create the document before a real run, or correct the reference."
     },
     {
       "code": "dm.check.not_checked",
@@ -173,7 +181,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./_frontmatter.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
             "file": "/work/renderers/_fleet.yaml",
             "line": 12,
@@ -202,7 +210,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the prompt file does not exist",
+          "message": "The `prompt:` reference `./_frontmatter.md` names no document. Create the document before a real run, or correct the reference.",
           "source": {
             "file": "/work/renderers/_fleet.yaml",
             "line": 12,

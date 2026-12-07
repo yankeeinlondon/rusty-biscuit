@@ -112,7 +112,15 @@ const COLLISION_HINT: &str = "Give the parallel legs distinct inline-compose tar
 
 fn assert_collision_guidance(stderr: &[u8]) {
     let text = String::from_utf8_lossy(stderr);
-    let words = text.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
+    // The renderer may wrap at a hyphen (`inline-` / `compose`), and where it
+    // wraps depends on the path length, so a line ending in `-` joins the next.
+    let words = text.lines()
+        .map(|line| line.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" "))
+        .fold(String::new(), |mut joined, line| {
+            if !joined.is_empty() && !joined.ends_with('-') { joined.push(' '); }
+            joined.push_str(&line);
+            joined
+        });
     assert!(words.contains(COLLISION_HINT), "{text}");
     assert!(!words.contains("run the group sequentially"), "{text}");
 }
@@ -414,8 +422,7 @@ fn collision(name: &str, rows: &str) {
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_trail(errors[0], &["box"]);
     let message = errors[0]["message"].as_str().unwrap();
-    assert!(message.contains("write back") && message.contains("left") && message.contains("right"), "{report:#}");
-    assert_eq!(errors[0]["detail"]["hint"], COLLISION_HINT, "{report:#}");
+    assert!(message.contains("write back") && message.contains("left, right") && message.contains(COLLISION_HINT), "{report:#}");
     assert_live_refusal(&fixture, "write back");
 }
 
@@ -545,11 +552,10 @@ fn assert_collisions(fixture: &CliProcessFixture, expected: &[(&[&str], &str, &s
     assert_eq!(errors.len(), expected.len(), "{report:#}");
     for (row, &(trail, file, first, second)) in errors.into_iter().zip(expected) {
         assert_trail(row, trail);
-        let message = row["detail"]["reason"].as_str().unwrap();
-        for part in ["write back", file, first, second] {
+        let message = row["message"].as_str().unwrap();
+        for part in ["write back", file, first, second, COLLISION_HINT] {
             assert!(message.contains(part), "expected {part} in {message}");
         }
-        assert_eq!(row["detail"]["hint"], COLLISION_HINT, "{row:#}");
     }
 }
 
@@ -605,9 +611,9 @@ fn retired_serial_group_guidance_identifies_nested_sequence() {
     assert_eq!(removed["code"], "lifecycle/removed", "{removed:#}");
     assert_eq!(removed["location"]["line"], 6, "{removed:#}");
     assert_trail(removed, &["second"]);
-    let hint = removed["detail"]["hint"].as_str().unwrap();
-    assert!(hint.contains("use a nested sequence for ordered work"), "{removed:#}");
-    assert_primary_code(&fixture, "lifecycle/removed", "removed `execution` grammar");
+    let replacement = removed["detail"]["replacement"].as_str().unwrap();
+    assert!(replacement.contains("use a nested sequence for ordered work"), "{removed:#}");
+    assert_primary_code(&fixture, "lifecycle/removed", "`execution` has been removed from the lifecycle grammar");
 }
 
 #[test]
@@ -713,7 +719,7 @@ fn indent(lines: &str, spaces: usize) -> String {
 
 fn discovery_refusal(name: &str, rows: &str) {
     let fixture = competing_writers(name, rows, true, &[]);
-    assert_primary_code(&fixture, "sequence/missing-file", "prompt file `./absent.md` could not be resolved");
+    assert_primary_code(&fixture, "sequence/missing-file", "The `prompt:` reference `./absent.md` names no file");
     let report = report(&fixture, 2);
     let errors = errors(&report);
     assert_eq!(errors.len(), 2, "{report:#}");
@@ -750,7 +756,7 @@ fn assert_graph_rows(fixture: &CliProcessFixture, trails: &[&[&str]]) {
     assert_eq!(errors.len(), trails.len(), "{report:#}");
     for (row, trail) in errors.into_iter().zip(trails) {
         assert_trail(row, trail);
-        let message = row["detail"]["reason"].as_str().unwrap();
+        let message = row["message"].as_str().unwrap().replace("\\`", "`");
         if *trail == ["broken"] {
             assert!(message.contains(BROKEN_GROUP_CAUSE), "{message}");
         } else {
@@ -801,7 +807,7 @@ fn overlapping_nested_groups_report_their_own_cross_leg_collisions() {
     let foreign_leg = "  - {name: outsider, sequence: './child.md -> rows'}\n";
     let rows = format!("  - name: enclosing\n    group:\n      tasks:\n{}{REGISTER}", indent(&format!("{PARALLEL}{foreign_leg}"), 6));
     let fixture = competing_writers("inner-and-outer-collisions", &rows, true, &[]);
-    assert_primary(&fixture, "(`left` and `right`)");
+    assert_primary(&fixture, "left, right");
     assert_collisions(&fixture, &[
         (&["enclosing"], "child.md", "box", "outsider"),
         (&["enclosing", "box"], "child.md", "left", "right"),
@@ -858,7 +864,10 @@ fn assert_registration_report(fixture: &CliProcessFixture, refusal: &str, has_fi
         }
     }
     if !refusal.is_empty() {
-        assert!(messages.iter().any(|message| message.contains(refusal)), "{report:#}");
+        // A lifecycle template names the refused key only in its typed
+        // `property`, which the title carries.
+        assert!(rows.iter().zip(&messages).any(|(row, message)| message.contains(refusal)
+            || row["detail"]["property"].as_str().is_some_and(|property| property.contains(refusal))), "{report:#}");
     }
     report
 }
@@ -1073,7 +1082,7 @@ fn inline_sequence_state_rejects_only_the_invalid_rows_registration() {
 fn inline_lifecycle_shape_is_refused_before_the_graph() {
     let registering = REGISTER_GROUP.replace("max_parallel: 0", "start: 5");
     let fixture = competing_writers("early-lifecycle-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "invalid lifecycle stack item");
+    assert_live_refusal(&fixture, "dictionary of verbs, got number");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "start", false);
 }
@@ -1093,7 +1102,7 @@ fn removed_external_group_grammar_does_not_register() {
     let rows = format!("{PARALLEL}  - {{name: registering, group: ./register.yaml}}\n{SECOND_PARALLEL}");
     let file = "kind: group\nname: writer\nexecution: parallel\ntasks: [{name: writer, prompt: ./child.md}]\n";
     let fixture = competing_writers("removed-group-grammar-collision", &rows, true, &[("register.yaml", file.into())]);
-    assert_primary_code(&fixture, "lifecycle/removed", "removed `execution` grammar");
+    assert_primary_code(&fixture, "lifecycle/removed", "`execution` has been removed from the lifecycle grammar");
     let report = assert_registration_report(&fixture, "execution", false);
     let removed = errors(&report).into_iter().find(|row| row["code"] == "parameters/removed").unwrap();
     assert_trail(removed, &["registering"]);
@@ -1130,7 +1139,7 @@ registration_admission_cases! {
 fn inline_sequences_with_invalid_lifecycle_shapes_cannot_register() {
     let registering = "  - {name: registering, start: 5, sequence: [{name: writer, prompt: ./child.md}]}\n";
     let fixture = competing_writers("early-sequence-lifecycle-collision", &format!("{PARALLEL}{registering}{SECOND_PARALLEL}"), true, &[]);
-    assert_live_refusal(&fixture, "invalid lifecycle stack item");
+    assert_live_refusal(&fixture, "dictionary of verbs, got number");
     assert!(!fixture.cwd().join("cause.log").exists());
     assert_registration_report(&fixture, "start", false);
 }
@@ -1272,7 +1281,8 @@ fn selection_data_on_body_points_to_its_document() {
         ]);
         let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
         assert_eq!(unresolved.len(), 1, "{value:#}");
-        assert!(unresolved[0]["detail"]["hint"].as_str().unwrap().contains("`agent: <provider>` to seq.md"), "{unresolved:?}");
+        assert_eq!(unresolved[0]["detail"]["document"], "seq.md", "{unresolved:?}");
+        assert!(unresolved[0]["message"].as_str().unwrap().contains("Add `agent: <provider>` to `seq.md`"), "{unresolved:?}");
     }
     fs::write(fixture.cwd().join("seq.md"), doc("agent: goose\nmodel: 'custom'\nsequence: [{name: body}]\n", BODY)).unwrap();
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
@@ -1370,7 +1380,12 @@ fn a_referenced_prompt_uses_the_terminal_task_file_in_all_reports() {
     assert_eq!(step_remedy(rows[1]), format!("to choose the model, set `model:` in {location}"));
     let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(unresolved.len(), 1, "{value:#}");
-    assert_eq!(unresolved[0]["detail"]["hint"], format!("move `agent:` and its value into {location}, or run with `--provider goose`"));
+    assert_eq!(unresolved[0]["detail"]["step_agent"], "movable");
+    assert_eq!(unresolved[0]["detail"]["inputs_file"], "terminal.yaml");
+    assert!(
+        unresolved[0]["message"].as_str().unwrap().contains(&format!("Move `agent:` and its value into {location}, or run with `--provider goose`")),
+        "{unresolved:?}"
+    );
     let human = dry(&fixture, &[], 2);
     let human = String::from_utf8_lossy(&human.stderr).split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(human.contains(location), "{human}");
@@ -1436,7 +1451,7 @@ fn a_prompt_file_accepts_the_suggested_provider_flag_or_its_own_mapping() {
     let value = report(&fixture, 2);
     let unresolved = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(unresolved.len(), 1, "{value:#}");
-    assert!(unresolved[0]["detail"]["hint"].as_str().unwrap().ends_with("`--provider goose`"), "{value:#}");
+    assert_eq!(unresolved[0]["detail"]["suggestion"], "goose", "{value:#}");
     let explicit = dry(&fixture, &["--json", "--provider", "goose"], 1);
     let explicit: Value = serde_json::from_slice(&explicit.stdout).unwrap();
     assert!(errors(&explicit).is_empty(), "{explicit:#}");
@@ -1471,12 +1486,20 @@ fn a_provider_repair_does_not_recommend_moving_an_invalid_value() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["detail"]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
+    assert_eq!(rows[0]["detail"]["step_agent"], "unusable");
+    assert!(
+        rows[0]["message"].as_str().unwrap().contains("Set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`"),
+        "{rows:?}"
+    );
     fs::write(fixture.cwd().join("seq.yaml"), source("goose")).unwrap();
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["detail"]["hint"], "move `agent:` and its value into the task's `with:`, or run with `--provider goose`");
+    assert_eq!((&rows[0]["detail"]["step_agent"], &rows[0]["detail"]["suggestion"]), (&Value::from("movable"), &Value::from("goose")));
+    assert!(
+        rows[0]["message"].as_str().unwrap().contains("Move `agent:` and its value into the task's `with:`, or run with `--provider goose`"),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -1489,7 +1512,8 @@ fn an_ambiguous_task_provider_list_must_be_resolved_at_its_source() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["detail"]["hint"], "set with.agent to one installed provider");
+    assert_eq!(rows[0]["detail"]["reason"], "multiple_installed");
+    assert_eq!(rows[0]["detail"]["installed"], serde_json::json!(["goose", "opencode"]));
     let output = dry(&fixture, &["--json", "--provider", "goose"], 2);
     let with_fallback: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(findings_with_code(&with_fallback, UNRESOLVED_PROVIDER).len(), 1);
@@ -1550,7 +1574,11 @@ fn a_step_provider_hint_only_names_a_runnable_provider() {
     let value = report(&fixture, 2);
     let rows = findings_with_code(&value, UNRESOLVED_PROVIDER);
     assert_eq!(rows.len(), 1, "{value:#}");
-    assert_eq!(rows[0]["detail"]["hint"], "set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`");
+    assert_eq!(rows[0]["detail"]["step_agent"], "unusable");
+    assert!(
+        rows[0]["message"].as_str().unwrap().contains("Set `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`"),
+        "{rows:?}"
+    );
     let output = dry(&fixture, &["--json", "--provider", "goose"], 1);
     let fixed: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert!(errors(&fixed).is_empty(), "{fixed:#}");

@@ -101,7 +101,7 @@ mod validate;
 
 use action_shape::*;
 #[doc(hidden)]
-pub use action_shape::{action_value_to_expr, closest_spelling};
+pub use action_shape::{action_value_to_expr, closest_spelling, did_you_mean_verb};
 pub(crate) use action_shape::{edit_flag_problem, edit_target_problem};
 pub use authored_order::AuthoredOrder;
 pub use created_files::{CreatedFile, created_files, file_change};

@@ -56,15 +56,17 @@ fn event_templates_require_closed_completion_problem_items() {
     let completion = catalog.select("output/invalid-value".parse().unwrap()).unwrap();
     let mut example = completion.example().clone();
     example["detail"]["problems"] = json!([{
-        "property": "/status", "message": "Status is required.", "kind": "missing"
+        "property": "/status", "kind": "missing", "reason": "missing_required"
     }]);
     completion.validate_facts(&example).unwrap();
     for invalid in [
         json!(null),
         json!({}),
-        json!([{"property": "/status", "message": "Status is required.", "kind": "missing"}, null]),
-        json!([{"property": "/status", "message": "Status is required."}]),
-        json!([{"property": "/status", "message": "Status is required.", "kind": "missing", "extra": true}]),
+        json!([{"property": "/status", "kind": "missing", "reason": "missing_required"}, null]),
+        json!([{"property": "/status", "kind": "missing"}]),
+        json!([{"property": "/status", "kind": "missing", "reason": "missing_required", "extra": true}]),
+        // A generated sentence is not a fact the template accepts.
+        json!([{"property": "/status", "kind": "missing", "reason": "missing_required", "message": "Status is required."}]),
     ] {
         example["detail"]["problems"] = invalid;
         assert!(completion.validate_facts(&example).is_err(), "{example}");
@@ -127,12 +129,12 @@ fn five_hour_gallery_child_inherits_and_weekly_overrides_the_parent_template() {
     let catalog = embedded_catalog().unwrap();
     let selected = catalog.select("agent/plan-capped/5-hour".parse().unwrap()).unwrap();
     assert_eq!(selected.prefix(), "agent/plan-capped");
-    let inherited = selected.render(&facts("agent/plan-capped/5-hour", json!({"provider":"example-provider"}))).unwrap();
+    let inherited = selected.render(&facts("agent/plan-capped/5-hour", json!({"reason":"usage_capped", "provider":"example-provider"}))).unwrap();
     assert_eq!(inherited.title, "Agent Plan Limit Reached");
     assert!(inherited.message.contains("example-provider"));
     let weekly = catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap();
     assert_eq!(weekly.prefix(), "agent/plan-capped/weekly");
-    assert_eq!(weekly.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider"}))).unwrap().title, "Weekly Agent Allowance Reached");
+    assert_eq!(weekly.render(&facts("agent/plan-capped/weekly", json!({"reason":"usage_capped", "provider":"example-provider"}))).unwrap().title, "Weekly Agent Allowance Reached");
     assert!(!embedded_sources().iter().any(|(prefix, _)| *prefix == "agent/plan-capped/5-hour"));
 }
 
@@ -168,8 +170,8 @@ fn coverage_check_rejects_an_active_code_without_a_template() {
 fn child_preserves_inherited_detail_types_and_presence() {
     let parent = include_str!("../../../user-events/agent/plan-capped/event.md");
     let child = parent.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n");
-    for (from, to) in [("plan: string", "plan: number"), ("provider: string", "provider: string(required)")] {
-        let changed = child.replace(from, to).replace("        plan: standard\n", "");
+    for (from, to) in [("scope: string", "scope: number"), ("provider: string", "provider: string(required)")] {
+        let changed = child.replace(from, to).replace("        scope: all\n", "");
         let error = PreparedCatalog::parse([("agent/plan-capped", parent), ("agent/plan-capped/weekly", changed.as_str())]).err().unwrap();
         assert!(!error.problems.is_empty(), "{from} -> {to}");
         assert!(error.to_string().contains("agent/plan-capped/weekly"));
@@ -335,10 +337,11 @@ fn example_must_select_its_own_deepest_template() {
 fn child_can_add_facts_while_preserving_the_parent_contract() {
     let source = include_str!("../../../user-events/agent/plan-capped/event.md");
     let child = source.replace("code: agent/plan-capped\n", "code: agent/plan-capped/weekly\n")
-        .replace("        plan: string\n", "        plan: string\n        request_label: string\n");
+        .replace("        scope: string", "        request_label: string\n        scope: string")
+        + "\n{{ err.detail.request_label }}\n";
     let catalog = PreparedCatalog::parse([("agent/plan-capped", source), ("agent/plan-capped/weekly", child.as_str())]).unwrap();
     let selected = catalog.select("agent/plan-capped/weekly".parse().unwrap()).unwrap();
-    let rendered = selected.render(&facts("agent/plan-capped/weekly", json!({"provider":"example-provider", "request_label":"weekly"}))).unwrap();
+    let rendered = selected.render(&facts("agent/plan-capped/weekly", json!({"reason":"usage_capped", "provider":"example-provider", "request_label":"weekly"}))).unwrap();
     assert_eq!(rendered.title, "Agent Plan Limit Reached");
 }
 
@@ -388,9 +391,9 @@ fn parent_message_can_read_the_independently_finished_cause_facts() {
 #[test]
 fn template_expressions_see_the_finished_severity() {
     let source = include_str!("../../../user-events/internal/bug/event.md");
-    let source = source.replace("title: Internal Error", "title: 'Severity {{ err.severity }}'");
+    let source = source.replace("title: 'Internal Error: {{ err.detail.invariant }}'", "title: 'Severity {{ err.severity }}'");
     let catalog = PreparedCatalog::parse([("internal/bug", source.as_str())]).unwrap();
-    let original = facts("internal/bug", json!({"reason":"classification unavailable"}));
+    let original = facts("internal/bug", json!({"invariant":"classification_unavailable"}));
     let event = catalog.finish(&original, None).unwrap();
     assert_eq!(event.severity(), EventSeverity::Error);
     assert_eq!(event.title(), "Severity error");
@@ -458,12 +461,12 @@ fn explicit_preparation_checks_the_supplied_cause_detail() {
 
 #[test]
 fn cold_runtime_templates_match_full_catalog_inheritance_and_cause_validation() {
-    let cause = EventOccurrence::new(facts("shell/failed", json!({"command":"tool", "reason":"stopped"}))).unwrap();
+    let cause = EventOccurrence::new(facts("shell/failed", json!({"command":"tool", "reason":"execution_failed"}))).unwrap();
     let events = [
         EventOccurrence::new(facts("interpolate/undefined-untyped", json!({"name":"nmae"}))).unwrap(),
-        EventOccurrence::new(facts("agent/plan-capped/5-hour", json!({"provider":"example"}))).unwrap(),
-        EventOccurrence::new(facts("agent/plan-capped/weekly", json!({"provider":"example"}))).unwrap(),
-        EventOccurrence::new(facts("lifecycle/failed", json!({"action":"shell", "reason":"stopped"}))).unwrap().with_cause(cause),
+        EventOccurrence::new(facts("agent/plan-capped/5-hour", json!({"reason":"usage_capped", "provider":"example"}))).unwrap(),
+        EventOccurrence::new(facts("agent/plan-capped/weekly", json!({"reason":"usage_capped", "provider":"example"}))).unwrap(),
+        EventOccurrence::new(facts("lifecycle/failed", json!({"action":"shell", "reason":"action_failed"}))).unwrap().with_cause(cause),
     ];
     let observed: Vec<_> = events.iter().map(EventOccurrence::finished).collect();
     let catalog = embedded_catalog().unwrap();

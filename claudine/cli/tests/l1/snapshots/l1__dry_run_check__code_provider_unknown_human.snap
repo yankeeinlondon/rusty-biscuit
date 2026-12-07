@@ -1,21 +1,21 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Unknown Agent Selection (agent/unknown)               [TIME]
-  ┃ The requested agent or model is not recognized.
+  ■ Error: Unknown Agent: nosuch (agent/unknown)                 [TIME]
+  ┃ `nosuch` is not a provider Claudine knows.
   ┃
-  ┃ `nosuch` (doc.md agent) is not a known provider; a non-interactive run
-  ┃ fails here
+  ┃ Check the spelling against the provider names Claudine accepts, such as
+  ┃ `claude` or `codex`.
   ┃
-  ┃ Check its spelling against the available provider selections.
+  ┃ The places read for a provider, in order:
   ┃
-  ┃ use one of: claude, codex, gemini, goose, kimi, opencode, qwen, kilo, pi,
-  ┃ antigravity
-  ┃ 1. doc.md agent  `nosuch`: not a known provider
+  ┃ - doc.md agent: not usable (nosuch)
+  ┃
+  ┃ A non-interactive run fails here.
 
   ℹ not checked: model requirement (no provider)
 

@@ -81,7 +81,7 @@ fn a_shell_audit_denial_runs_failed_then_finalize() {
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
     assert_eq!(events(&ran.stderr), ["initialize", "failed", "finalize"], "{}", ran.stderr);
-    assert!(ran.stderr.contains("Approval required for 'echo lifecycle-only'"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("The shell command `echo lifecycle-only` needs approval"), "{}", ran.stderr);
     assert!(!ran.stdout.contains("lifecycle-only"), "the refused command never ran");
     assert!(!ran.stdout.contains("body"), "no document is written");
 }
@@ -263,14 +263,14 @@ fn a_composed_error_runs_finalize_without_failed_and_exits_nonzero() {
 }
 
 #[test]
-fn a_long_composed_error_reaches_the_diagnostic_and_err_reason_whole() {
+fn a_long_composed_error_reaches_the_diagnostic_and_err_authored_message_whole() {
     let fixture = CliProcessFixture::named("lifecycle-long-composed-error");
     let text = format!("{}TAIL-MARKER", "long reason ".repeat(49));
     assert!(text.chars().count() > 590, "the error must exceed the old 240-character limit");
     let doc = fixture.write_file(
         "cwd/doc.md",
         &format!(
-            "---\ncomposed:\n  - error: \"{text}\"\nfinalize:\n  - info: \"event:finalize {{{{ err.detail.reason }}}}\"\n---\nbody\n"
+            "---\ncomposed:\n  - error: \"{text}\"\nfinalize:\n  - info: \"event:finalize {{{{ err.detail.authored_message }}}}\"\n---\nbody\n"
         ),
     );
     let ran = compose(&fixture, &doc, &[]);
@@ -282,7 +282,7 @@ fn a_long_composed_error_reaches_the_diagnostic_and_err_reason_whole() {
         .lines()
         .find(|line| line.contains("event:finalize"))
         .expect("finalize ran");
-    assert!(finalize.contains(&text), "err.detail.reason was shortened: {finalize}");
+    assert!(finalize.contains(&text), "err.detail.authored_message was shortened: {finalize}");
     assert!(!finalize.contains('…'), "{finalize}");
     assert!(
         ran.stderr
@@ -302,8 +302,9 @@ fn a_bare_error_in_composed_names_the_md_event() {
     );
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.stderr.contains("lifecycle composed error"), "{}", ran.stderr);
-    assert!(!ran.stderr.contains("lifecycle start error"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("event:finalize authored_error"), "{}", ran.stderr);
+    assert!(ran.stderr.contains("composed event raised"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("start event"), "{}", ran.stderr);
 }
 
 #[test]
@@ -420,7 +421,7 @@ fn an_ignored_actions_operand_and_payload_cause_no_effect() {
     let ran = compose(&fixture, &doc, &[]);
     assert_eq!(ran.status, Some(0), "{}", ran.stderr);
     assert!(ran.stderr.contains("after-ignored"));
-    assert!(!ran.stderr.contains("Approval required"), "an ignored payload is never audited: {}", ran.stderr);
+    assert!(!ran.stderr.contains("needs approval"), "an ignored payload is never audited: {}", ran.stderr);
     assert!(!fixture.cwd().join("say-marker").exists());
     assert!(!fixture.cwd().join("notify-marker").exists());
 }
@@ -662,15 +663,12 @@ fn a_prompt_outside_the_launch_scope_cannot_write_beside_itself() {
     let ran = compose(&fixture, &doc, &["--output", "json"]);
     assert_eq!(ran.status, Some(1), "{}", ran.stdout);
     let envelope: serde_json::Value = serde_json::from_str(&ran.stdout).expect("one JSON envelope");
-    let message = envelope["diagnostics"][0]["detail"]["reason"].as_str().expect("a failure diagnostic");
+    let refusal = &envelope["diagnostics"][0];
+    assert_eq!((refusal["code"].as_str(), refusal["detail"]["reason"].as_str()), (Some("system/file/not-allowed"), Some("outside_mutation_root")), "{refusal:#}");
     let target = fixture.workspace_path().join("shared").join("beside.md");
-    let (named_target, named_root) = message
-        .strip_prefix("refusing to write outside the mutation root: ")
-        .and_then(|rest| rest.split_once(" (root: "))
-        .unwrap_or_else(|| panic!("a containment refusal: {message}"));
-    assert_eq!(named_target, target.display().to_string());
+    assert_eq!(refusal["detail"]["path"], biscuit_file::to_forward_slash_string(&target), "{refusal:#}");
     let root = biscuit_file::canonicalize_simplified(fixture.cwd()).expect("the launch directory exists");
-    assert_eq!(named_root, format!("{})", root.display()), "{message}");
+    assert_eq!(refusal["detail"]["root"], biscuit_file::to_forward_slash_string(&root), "{refusal:#}");
     assert!(envelope["document"].is_null(), "no document was written: {envelope}");
     assert!(!fixture.workspace_path().join("shared/beside.md").exists());
     assert!(!fixture.cwd().join("beside.md").exists());
@@ -736,7 +734,7 @@ fn assert_writes(ran: &Ran, ended: Ended, written: &[(&Path, &str)], absent: &[&
         Ended::Succeeded => assert_eq!(ran.status, Some(0), "{}", ran.stderr),
         Ended::Refused => {
             assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-            assert!(ran.stderr.contains("outside the mutation root"), "{}", ran.stderr);
+            assert!(ran.stderr.contains("(system/file/not-allowed)") && ran.stderr.contains("is outside the folder this run may change"), "{}", ran.stderr);
         }
     }
     for (path, text) in written {

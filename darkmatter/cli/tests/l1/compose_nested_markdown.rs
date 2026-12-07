@@ -120,7 +120,7 @@ fn compose_rejects_dynamic_nested_content_before_execution() {
         .arg(&document)
         .assert()
         .failure()
-        .stderr(predicate::str::contains("dynamic command shape").and(predicate::str::contains("frontmatter.part")));
+        .stderr(predicate::str::contains("Shape Is Not Known Before the Run (shell/malformed)").and(predicate::str::contains("depends on `frontmatter.part`")));
 
     assert!(!sentinel.exists(), "no command may run before the rejection");
 }

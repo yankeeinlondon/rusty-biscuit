@@ -38,9 +38,82 @@ Each classification declares the fields that handlers can read in `err.detail`.
 For example, `agent/unsupported` can report the redacted forwarded `argument`,
 and `session/conflict` declares `interactive_origin` and `timeout_origin`.
 Each origin has either a `supplier` string or the document's `file`, `key`,
-`line`, and `column`. When a selected provider event includes a native excerpt,
-its declared `native_line` contains the redacted text. See the
+`line`, and `column`.
+
+An `agent/*`, `session/*`, `shell/*`, or `system/*` event carries typed facts
+only, and its template writes the whole message from them.
+`err.detail.reason` is a snake_case token
+that says which condition was met (`model_required`, `single_not_installed`,
+`provider_tail_mismatch`, `step_silence`, `spawn_failed`, `file_load`, …), so a
+handler can tell two causes
+of one code apart without reading the message. An `internal/bug` event has no
+`reason`: `err.detail.invariant` names the check that failed. The only free
+text is a quotation from outside Claudine under a name that says whose words
+they are: `provider_message` (the provider), `os_error` (the operating
+system), `stderr` (a command), `parser_message`, `git_error`, and `prompt` (a
+question the provider asked a person). Claudine's producers mask secrets in
+every quotation they send:
+
+```yaml
+failure:
+  - when: "err.code == 'agent/missing' && err.detail.reason == 'model_required'"
+    then:
+      - warn: "{{ err.detail.provider }} needs a model; set one of {{ err.detail.env_vars }}"
+  - when: "err.type == 'agent' && err.detail.provider_message"
+    then:
+      - warn: "the provider said: {{ err.detail.provider_message }}"
+```
+ See the
 [user-event catalog](darkmatter/docs/errors/user-events.md) for more examples.
+
+### Where the facts of a runtime event come from
+
+Claudine learns of a runtime failure in five ways. Each one has a producer
+that names the failure with a token and sends only the facts the selected
+template declares. None of them sends a sentence: a provider's message, a
+snapshot's rendered text, and Claudine's own error text never become
+`detail.reason`.
+
+| Producer | What it reads | `detail.reason` | Facts it sends |
+| --- | --- | --- | --- |
+| `diagnostics::user_events::from_signal` | a provider signal, captured once in `ObservedSignal` | the signal's kind, such as `usage_capped`, `rate_limited`, `step_timeout`, or `permission_denied_read` | `provider` and the signal's typed fields (`status_code`, `reset_at`, `retry_after_ms`, `limit_ms`, `cycle_len`, `repeats`, `lines`, `bytes`, …); the signal's message as `provider_message` |
+| `diagnostics::user_events::from_runtime_kind` | the error-kind label of a run summary or a failed lifecycle action | the label in lowercase, such as `step_silence`, `agent_failure`, or `capacity_limit` | the members of the summary that the template declares, each with its declared type, and `provider_message`; a `reason` sentence in the summary is dropped |
+| `diagnostics::user_events::from_snapshot` | a persisted `DiagnosticSnapshot`, after the live error is gone | the persisted code with `.` written as `_`, such as `cap_plan_limit`, `io_read_failed`, or `provider_exited` | the members of the snapshot's detail that the template declares; a persisted `limit_kind` of `weekly` or `5-hour` becomes `limit_ms` and selects the matching `agent/plan-capped` child |
+| `diagnostics::user_events::from_claudine_error` and `from_harness_error` | a typed `ClaudineError` or `HarnessError` | a token naming the variant, such as `provider_overlay_failed`, `config_write`, or `command_not_found` | the variant's operands (`path`, `command`, `timeout_ms`, …) and the operating system's message as `os_error` |
+| `CompositionError::attach_classified` | a typed `CompositionError` wrapper | a token naming the variant, such as `loop_rate_limited`, `sequence_task_prompt_failed`, or `approval_changed` | the variant's operands, from the `agent_facts` and `system_facts` modules under `composition/error/user_events/` |
+
+The `agent/*`, `session/*`, and `system/*` templates are closed: a fact one of
+them does not declare, or a value of the wrong type, would cost the event its
+message. `diagnostics/user_events/runtime_facts.rs` therefore filters every
+loosely typed bag (a run summary's detail or a snapshot's) before capture.
+`owns(code)` says whether a code belongs to those three families, and
+`admitted(code)` lists the facts its template declares; anything else in the
+bag is dropped.
+
+For example, a run summary with the kind `rate_limit`, the provider's text
+`"429 Too Many Requests"`, and a five-second retry delay produces:
+
+```json
+{
+  "code": "agent/rate-limited",
+  "detail": {
+    "reason": "rate_limit",
+    "provider": "claude",
+    "provider_message": "429 Too Many Requests",
+    "retry_after_ms": 5000
+  }
+}
+```
+
+A snapshot is restored only when its code and detail still prove a specific
+verdict. For example, a persisted `io.read_failed` is restored as
+`system/file/not-readable` only when its detail records `operation: read`;
+otherwise the native record is reported as it was saved.
+
+An error that no producer classified is reported as `internal/bug` with
+`invariant: unclassified_error` and `operation: command`. The error's own text
+follows as a second entry that carries no classification, because that text
+is not a fact and nothing else says what went wrong.
 
 `DiagnosticSnapshot` remains the internal persistence and existing wire
 boundary. Its legacy fields do not define public handler aliases. Typed
@@ -278,9 +351,10 @@ sections describe the internal selection and persistence machinery.
 code because every reason resolves the same way (change the document or the
 approval configuration), which keeps the disposition stable while
 declared facts identify the reason. For example, a wrapper that refuses a
-blacklisted command reports `err.detail.failure == 'blacklisted'`.
+blacklisted command reports `err.detail.reason == 'blacklisted'`.
 
-`CompositionError::PreFlightFailed` keeps the the typed cause classification catch-all,
+`CompositionError::PreFlightFailed` stays on `internal/bug`, naming its check
+as `invariant: preflight_failure_untyped`,
 because it is **prose** covering unrelated failures. Giving it the approval code
 would mean parsing its own `Display` to discover which failure it is — the exact
 defect this architecture removes. The fix for a prose error that deserves a code
@@ -407,12 +481,12 @@ The refusals a launch makes before it spawns the provider
 `ProviderTailMismatch`, `ModelRequired`) are not listed either: each renders
 through `render/launch.rs` with a heading of its own, a row naming who
 supplied the setting (`SettingOrigin`: the document key at its line and
-column, or the caller), and `CompositionError::launch_remedy` as its hint,
-the same hint the dry run's row carries. A new refusal on that path joins
-the launch renderer. The two examples below show this native library
-renderer's output. CLI entries use the prepared classification, such as
-`agent/unsupported` for the Claude argument and `agent/missing` for the
-OpenCode model.
+column, or the caller), and `CompositionError::launch_remedy` as its hint.
+A new refusal on that path joins the launch renderer. The two examples below
+show this native library renderer's output. CLI entries and dry-run rows use
+the prepared classification, such as `agent/unsupported` for the Claude
+argument and `agent/missing` for the OpenCode model; its template words the
+same remedy from the refusal's typed facts.
 
 ```text
 ⤫ CompositionError: provider argument does not fit Claude

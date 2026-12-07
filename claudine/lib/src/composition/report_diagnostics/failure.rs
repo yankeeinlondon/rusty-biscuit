@@ -94,7 +94,9 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
             }
         }
     }
-    if let Some(CompositionError::CompletionSchemaFailed { problems, status, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
+    // The authored property table is display evidence; the problems
+    // themselves are typed facts the `output/invalid-value` template lists.
+    if let Some(CompositionError::CompletionSchemaFailed { status, .. }) = error.downcast_ref::<CompositionError>().map(CompositionError::presented) {
         let mut notes = Vec::new();
         if !status.raw_json_schema {
             notes.push("Authored schema:".to_string());
@@ -109,10 +111,6 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
                 let description = property.description.as_ref().map(|text| format!(" — {text}")).unwrap_or_default();
                 notes.push(format!("{}: {} ({state}){description}", property.name, property.type_label));
             }
-        }
-        if !problems.is_empty() {
-            notes.push("Problems:".to_string());
-            notes.extend(problems.iter().map(|problem| format!("{}: {}", problem.property, problem.message)));
         }
         for record in &mut records {
             for note in &notes {
@@ -614,9 +612,7 @@ pub fn prompt_property_diagnostic(error: &CompositionError, source: DiagnosticSo
             Severity::Error,
             error.presented().to_string(),
             "run the document with `claudine sequence <file>`",
-        )
-        .with_display_note("the document defines both `prompt` and `sequence`; run it with `claudine sequence` so each state invokes its inline prompt")
-        .with_display_note("the upcoming `sections` feature may suit operations that update a particular section; it is not available yet"),
+        ),
         _ => return None,
     };
     let mut record = record.with_source(source);

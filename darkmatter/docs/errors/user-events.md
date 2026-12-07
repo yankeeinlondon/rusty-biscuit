@@ -107,13 +107,12 @@ written is `detail.reference` and the failure class is `detail.failure`.
 type, or a reason token such as `action_placement`; the code's template turns
 them into the explanation and the remedy. Text quoted
 from outside, such as an operating-system error or a provider's message, is a
-fact too, under a name that says what it is. Templates whose family has not
-been rewritten yet still receive producer-written `hint`, `notes`,
-`explanation`, or prose `reason` fields; those fields are being removed family
-by family, so do not add new ones or build handlers on them.
+fact too, under a name that says what it is. No shipped template declares a
+producer-written `hint`, `notes`, `explanation`, or prose `reason`, so do not
+add one or build a handler on one.
 
-These families are rewritten: `lifecycle/not-allowed`, `parameters/*`,
-`schema/*`, `list/*`, `frontmatter/malformed`, `config/*`, and
+The document and configuration families show the rule: `lifecycle/not-allowed`,
+`parameters/*`, `schema/*`, `list/*`, `frontmatter/malformed`, `config/*`, and
 `integration/*`. On them `detail.reason` is always a snake_case token that
 names what went wrong, the template's `detail` declaration lists every token
 it accepts, and the only free text is outside text quoted under
@@ -386,19 +385,216 @@ An established operation uses `system/file/not-readable` or
 `system/file/not-writable`. Unavailable provider identities remain omitted.
 
 For example, `set_frontmatter` on a missing file reports a read failure with
-`detail.operation: read`, `detail.failure: NotFound`, and the file path.
-`append_line` on a directory reports a write failure. If an editor cannot
+`detail.reason: effect_read`, `detail.operation: read`, `detail.io_kind:
+not_found`, the file in `detail.path`, and the operating system's own message
+in `detail.os_error`. `append_line` on a directory reports a write failure. If an editor cannot
 create a file, its lifecycle failure carries the write error in `err.cause`.
 If a schema read cannot be approved because its prompt fails, the
 `schema/not-approved` event has a cause with `detail.stream` set to `stdin`
 for an answer read or `stderr` for a prompt write. Its cause identifies the
 stream without assigning the failure to a file.
 
+### Match shell, file, network, and internal failures
+
+These codes describe what happened while a run executed something: a shell
+command, a file read or write, a network request, an editor, or a check inside
+the tool itself. Each record names the failure with a `detail.reason` token and
+puts every value the failure involved in its own typed fact, so a `failure`
+handler never has to read the message.
+
+| Code | `detail.reason` tokens | Other facts in `err.detail` |
+| --- | --- | --- |
+| `shell/failed` | `execution_failed`, `command_not_found`, `spawn_failed`, `wait_failed`, `isolation_failed`, `resolution_failed`, `approval_closed` | `command`, `exit_code`, `stderr`, `os_error`, `property`, `via` |
+| `shell/timed-out` | `timeout` | `command`, `timeout_ms`, `recovery` (`empty_string` when the timeout was tolerated), `property`, `via` |
+| `shell/malformed` | `parse_directive`, `shell_block_parse`, `template_grammar`, `template_target`, `dynamic_command_shape`, `unevaluated_dependency_shape`, `invalid_suffix` | `command`, `parser_message`, `grammar`, `target_failure`, `program`, `path`, `extension`, `os_error`, `name`, `dependency`, `property`, `via` |
+| `shell/not-approved/rejected` | `denied`, `blacklisted` | `command`, `property`, `via` |
+| `shell/not-approved/non-interactive` | `approval_required`, `skipped_in_dry_run`, `approval_changed` | `command`, `property`, `via`, `suggested_rules[].rules`, `save_target`, `exclusion.{entry,file,revision}`, and for `approval_changed`: `approved`, `resolved`, `changed[]` |
+| `shell/allowlist/malformed` | `empty_shell_rule`, `invalid_shell_rule`, `no_command`, `schema_violation`, `unknown_setting`, `unknown_nested_setting` | `property`, `value`, `name`, `target`, `revision`, `validator_message` |
+| `system/file/not-readable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `git_error`, `reference`, `construct`, `failure`, `consequence`, `via`, `property`, `name`, `revision`, `target`, `directive`, `validation_problems[]` |
+| `system/file/not-writable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `save_failure`, `write_failure` |
+| `system/file/not-allowed` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path`, `root`, `io_kind`, `os_error` |
+| `system/network/error-response` | `http_status`, `redirect_blocked`, `invalid_header`; from a provider signal: `provider_overloaded`, `retries_exhausted` | `url`, `host`, `status_code`, `redirect_location`, `header`, `operation`, `construct`, `attempts` |
+| `system/network/slow` | `timeout` | `url`, `host`, `timeout_ms`, `operation`, `construct`, `attempts` |
+| `system/network/unreachable` | `connect_failed`, `remote_unreachable` | `url`, `host`, `operation`, `construct`, `via`, `attempts` |
+| `system/network/failed` | `request_failed`, `body_read_failed`, `client_build`; from a provider signal that carried no HTTP status: `provider_overloaded`, `retries_exhausted`; from a provider run's error label: `capacity_limit`, `api_failure` | `url`, `host`, `operation`, `construct`, `status_code`, `attempts`, `exit_code`, `line_shown` |
+| `system/program/launch-failed` | `no_editor_found`, `configured_editor_missing`, `configured_editor_cannot_wait`, `no_matching_editor`, `editor_non_zero_exit`, `editor_launch_failed`, `editor_io` | `operation`, `step`, `variable`, `command`, `editor`, `requested`, `exit_code`, `path`, `io_kind`, `os_error` |
+| `session/interrupted` | `user_interrupt`, `editor_cancelled`, `autocomplete_cancelled`; from a provider: `interrupted` (a signal or a run's error label), `provider_interrupted` (a restored snapshot) | `operation`, `path`, `signal`, `exit_code`, `line_shown` |
+| `internal/bug` | none: `detail.invariant` names the check that failed, as a snake_case token such as `shell_not_pre_approved` or `unclassified_error` | `operation`, `name`, `expression`, `command`, `property`, `group` |
+
+Every code above also declares `certain`, which says whether the failure is
+proven rather than inferred. Every code except `shell/allowlist/malformed`
+and `internal/bug` declares `provider` and `provider_message` for a failure
+that an agent provider reported. Every `shell/*` code always carries a
+`reason`, and `internal/bug` always carries an `invariant`. On the
+`system/*` codes and `session/interrupted` the token can be absent, so name
+the code in the condition as well as the token.
+
+The only free text in these records is quoted from outside the tool and has a
+name that says so: `stderr` (what the command wrote), `os_error` (the
+operating system's message), `git_error` (Git's message about a repository it
+could not read), `parser_message`, `validator_message`, and
+`provider_message`. Match on the token and the typed facts, and print a
+quotation only to show it to a person.
+
+#### Reason tokens of the file codes
+
+A file failure can be raised by Darkmatter itself, by the `md` command, by
+Claudine, by a signal an agent provider sent, or by a snapshot Claudine saved
+and restored after the live error was gone. The token says which, so a
+handler can match exactly the failure it knows how to recover from. Each
+code's template (`darkmatter/user-events/system/file/<name>/event.md`)
+declares the complete list.
+
+| Raised by | `system/file/not-readable` | `system/file/not-writable` | `system/file/not-allowed` |
+| --- | --- | --- | --- |
+| Darkmatter (composition, lifecycle actions, configuration, links) | `effect_read`, `edit_io`, `edited_file_missing`, `file_load`, `file_links_tree`, `policy_io`, `unreadable`, `committed_tree_unreadable`, `committed_entry_not_a_file`, `no_home_directory`, `not_in_repository`, `target_unreadable`, `manifest_unreadable`, `invalid_reference`, `unreadable_target`, `broken_path`, `invalid_file_reference`, `document_argument`, `probe_failed`, `cwd_unavailable`, `repository_discovery_failed` | `effect_write`, `edit_io`, `policy_io`, `approval_not_saved`, `remote_cache_io` | `outside_mutation_root`, `edit_io` |
+| the `md` command | `style_file_read`, `document_input_read`, `document_unopened`, `config_init_read` | `config_write` | |
+| Claudine | `file_load`, `invalid_file_reference`, `not_in_repository`, `io_error`, `config_read`, `database_failed`, `launch_directory_unreadable`, `launch_repository_unreadable`, `system_prompt_file` | `config_write`, `policy_io`, `atomic_write`, `inline_rollback`, `inline_baseline`, `linking_failed`, `system_prompt_file` | `io_error`, `insufficient_permissions`, `system_prompt_file` |
+| a provider signal | `permission_denied_read` | `permission_denied_write` | |
+| a restored snapshot | `io_read_failed`, `io_permission_denied` | `io_write_failed`, `io_permission_denied` | `io_permission_denied` |
+
+The handlers a document most often needs match `effect_read` and
+`effect_write` (a lifecycle file action), `edit_io` (an `edit` action),
+`file_load` (a document or transcluded file), and `outside_mutation_root`.
+
+```yaml
+failure:
+    # A command that ran and exited with a failure status.
+    - when: "err.code == 'shell/failed' && err.detail.reason == 'execution_failed'"
+      warn: "`{{ err.detail.command }}` exited with status {{ err.detail.exit_code }}"
+    # A command that needs approval this run could not ask for.
+    - when: "err.code == 'shell/not-approved/non-interactive' && err.detail.reason == 'approval_required'"
+      warn: "Approve `{{ err.detail.command }}` in permissions.shell-commands, then run again."
+    # A file action that could not read its file.
+    - when: "err.code == 'system/file/not-readable' && err.detail.reason == 'effect_read'"
+      warn: "Could not read {{ err.detail.path }} ({{ err.detail.io_kind }})"
+    # A write outside the folder the run may change.
+    - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
+      warn: "{{ err.detail.path }} is outside {{ err.detail.root }}"
+    # A server that answered with an error status.
+    - when: "err.code == 'system/network/error-response' && err.detail.status_code == 429"
+      warn: "{{ err.detail.url }} is rate limiting requests"
+    # A defect in the tool: report the check's name.
+    - when: "err.code == 'internal/bug'"
+      error: "Internal check failed: {{ err.detail.invariant }}"
+```
+
+A failed lifecycle `edit` or `shell` action reports `lifecycle/failed` and
+keeps one of these records as `err.cause`, so the same facts are read as
+`err.cause.detail.reason`, `err.cause.detail.exit_code`, and so on.
+
+### Match provider and session failures
+
+These codes describe what an agent provider did during a run that Claudine
+started: it throttled a request, ran out of plan allowance or credit, refused
+to authorize, exited, went silent, repeated itself, or stopped short. `md`
+never raises them. Each record names the verdict with a `detail.reason` token
+and carries the provider's own words, when there are any, in
+`detail.provider_message`.
+
+The token says what evidence produced the verdict, which is why one code has
+several:
+
+- **a provider signal**: the kind of signal Claudine observed while the
+  provider ran, such as `rate_limited` or `usage_capped`
+- **a run's error label**: the label the finished run reported, such as
+  `rate_limit_exceeded` or `step_silence`
+- **a restored snapshot**: the code Claudine saved with an earlier failure,
+  such as `cap_plan_limit` or `provider_exited`
+- **Claudine itself**: the sequence task, loop pass, or launch step that met
+  the failure, such as `loop_rate_limited` or `sequence_task_prompt_failed`
+
+| Code | `detail.reason` tokens | Key facts in `err.detail` |
+| --- | --- | --- |
+| `agent/rate-limited` | signal: `rate_limited`; label: `rate_limit`, `rate_limit_error`, `rate_limit_exceeded`, `too_many_requests`, `resource_exhausted`; snapshot: `cap_rate_limit`; Claudine: `loop_rate_limited` | `status_code`, `reset_at`, `retry_after_ms`, `iteration` |
+| `agent/plan-capped`, `agent/plan-capped/5-hour`, `agent/plan-capped/weekly` | signal: `usage_capped`; label: `usage_capped`, `quota_exceeded`, `usage_limit_reached`, `plan_limit`, `insufficient_quota`; snapshot: `cap_plan_limit` | `scope` (`all` or one model), `reset_at`, `limit_ms`, `retry_after_ms` |
+| `agent/out-of-credit` | signal: `no_funds`; label: `no_funds`, `billing_error`, `payment_required`, `credit_balance_too_low`; snapshot: `cap_billing` | `url` (where to add credit) |
+| `agent/not-authorized` and its children `forbidden`, `invalid-key`, `missing-key`, `logged-out` | signal: `auth_invalid`; label: `unauthorized`, `authentication_error`, `authentication_failed`, `auth_error`, `account_suspended`, `forbidden`, `permission_denied`, `permission_error`, `forbidden_error`, `access_denied`, `invalid_api_key`, `missing_api_key`, `logged_out`; snapshot: `auth_invalid`, `auth_permission` | `auth_kind`, `expired`, `line_shown` |
+| `agent/exited` | label: `agent_failure`; snapshot: `provider_exited`; Claudine: `sequence_task_prompt_failed`, `loop_iteration_failed` | `exit_code`, `task`, `target`, `iteration`, `exit_reason`, `line_shown` |
+| `agent/launch-failed` | label: `launch_failed`; snapshot: `provider_launch_failed`, `provider_overlay_failed`; Claudine: `provider_overlay_failed`, `sequence_task_prompt_launch` | `operation`, `activation`, `os_error`, `task`, `target` |
+| `agent/malformed` | signal or label: `repeated_stream_error`; snapshot: `provider_stream_error`; Claudine: `adapter` | `count` |
+| `session/timed-out/silence` | signal: `step_timeout`, `stalled_generation`; label: `step_timeout`, `step_silence`, `stalled_generation`; snapshot: `timeout_step_silence` | `line_shown` |
+| `session/timed-out/wall-clock` | signal: `timeout`, `session_time_limit_reached`; label: `timeout`; snapshot: `timeout_wall_clock` | `limit_ms`, `line_shown` |
+| `session/runaway/exit-pattern` | signal or label: `exit_expression`; snapshot: `runaway_exit_expression` | `pattern`, `scope` |
+| `session/runaway/repeating` | `runaway_repetition` | `cycle_len`, `repeats` |
+| `session/runaway/too-much-output` | `runaway_volume` | `lines`, `bytes` |
+| `session/runaway` | Claudine: `sequence_task_shell_runaway` | `task`, `command`, `trip` (`lines` or `bytes`), `observed`, `limit` |
+| `session/incomplete` | signal: `turn_limit_reached`, `session_tainted`, `human_input_requested`; label: `incomplete_subagents`; snapshot: `provider_incomplete_subagents` | `limit`, `prompt`, `incomplete_count` |
+| `session/context/low` | label: `context_pressure`; snapshot: `provider_context_pressure` | none beyond the run identity; its severity is `warn` |
+| `session/conflict` | Claudine: `interactive_timeout_conflict` | `option`, `interactive_source`, `interactive_origin`, `timeout_origin` |
+
+Every code in the table except `session/conflict` also declares the run
+identity: `provider`, `model`, `session_id`, `exit_code`, and
+`provider_message`. `line_shown` is `true` when the
+provider's output already showed its message, so a handler need not print
+`provider_message` again.
+
+The codes that report a provider or model that could not be selected
+(`agent/missing`, `agent/not-installed`, `agent/unknown`, and
+`agent/unsupported`) follow the same rule with their own tokens, such as
+`model_required`, `binary_missing`, `single_invalid`, and
+`provider_tail_mismatch`. Each template under `darkmatter/user-events/agent/`
+declares its complete list.
+
+Timing is typed. `reset_at` is the time the provider says the limit lifts,
+`retry_after_ms` is the delay it asks for, and `limit_ms` is the length of a
+plan window (`18000000` for five hours, `604800000` for a week) or of a
+session's time limit. When either timing fact is usable, `err.retry_at` holds
+the earliest time a retry can succeed.
+
+```yaml
+failure:
+    # A short throttle: wait as long as the provider asks.
+    - when: "err.code == 'agent/rate-limited'"
+      warn: "{{ err.detail.provider }} is throttling requests ({{ err.detail.reason }}); retry after {{ err.detail.retry_after_ms }} ms"
+    # Any plan window, including the 5-hour and weekly children.
+    - when: "err.type == 'agent' && err.subtype == 'plan-capped'"
+      warn: "The plan allowance is used up until {{ err.detail.reset_at }}"
+    # The agent repeated itself until the guard stopped it.
+    - when: "err.code == 'session/runaway/repeating'"
+      warn: "Stopped after {{ err.detail.repeats }} repeats of a cycle of length {{ err.detail.cycle_len }}"
+    # Show what the provider said, unless its output already did.
+    - when: "err.type == 'agent' && err.detail.provider_message && !err.detail.line_shown"
+      warn: "{{ err.detail.provider }} reported: {{ err.detail.provider_message }}"
+```
+
 `user_events::migration::CROSSWALK` lists exact selector expansions from the
 legacy inventories. For example, the retired undeclared-property selector expands
 to both `interpolate/undefined-untyped` and `condition/undefined-untyped`.
 Routine notices and command results keep their existing contracts. The CLI,
 handler selectors, editor and public reports all use the classified contract.
+
+## Tell refused arguments and agent results apart
+
+Three families report a refused command line or a result the run cannot use.
+Each record carries a `detail.reason` token that names exactly what went
+wrong, so a handler matches the token instead of the message text:
+
+| Code | Example `detail.reason` tokens | Typed facts beside the token |
+| --- | --- | --- |
+| `command/invalid-value` | `index_out_of_range`, `missing_file`, `invalid_duration`, `inline_compose_sequence`, `ambiguous_switch`, `tail_mismatch` | `option`, `value`, `property`, `count`, `maximum`, `provider`, `readings[]`, … |
+| `command/invalid-type`, `command/malformed`, `command/malformed-url` | `not_markdown`, `set_not_object`, `duplicate_key`, `set_malformed`, `invalid_url`, `unsupported_scheme` | `reference`, `key`, `property`, `scheme`, `url`, `parser_message` |
+| `output/*`, `changes/*` | `completion_schema`, `agent_frontmatter_rejected`, `body_empty`, `body_unchanged`, `output_missing`, `changes_unexpected` | `problems[]`, `cause`, `provider`, `model`, `exit_code`, `provider_message` |
+
+Free text appears only as a named quotation: `parser_message` (a parser's
+words), `provider_message` (what the agent CLI reported), `validator_message`
+(a schema rule with no typed operand), or `description`. An empty body and an
+unchanged body are separate codes, `output/empty` and `output/unchanged`, and a
+completion-schema failure lists its problems in order under `problems[]`, each
+with its `property`, `kind` (`missing` or `invalid`), and problem `reason`.
+
+For example, a document can stop quietly when the agent leaves its body as it
+was, and name each property a completion schema still needs:
+
+```yaml
+failure:
+    - when: "err.code == 'output/unchanged' && err.detail.reason == 'body_unchanged'"
+      then:
+          - warn: "The agent made no change; nothing was saved."
+    - when: "err.detail.reason == 'completion_schema'"
+      then:
+          - warn: "Still missing: {{ as_csv(map(filter(err.detail.problems, p => p.kind == 'missing'), p => p.property)) }}"
+```
 
 ## Handle a remote check failure
 
@@ -409,7 +605,7 @@ example, a document can handle a missing remote page by its status code:
 failed:
     - when: "err.code == 'system/network/error-response' && err.detail.status_code == 404"
       then:
-          - warn: "Check the published URL: {{ err.detail.reference }}"
+          - warn: "Check the published URL: {{ err.detail.url }}"
     - when: "err.code == 'system/network/slow'"
       then:
           - warn: "The check exceeded {{ err.detail.timeout_ms }} ms; retry when the service responds."
@@ -776,13 +972,53 @@ refuses a shell in `initialize` while parsing the document, before any
 handler can run. A classification prefix (`ClassificationPrefix`) on
 `lifecycle/not-allowed` still matches both children.
 
+### Lifecycle grammar and action failures
+
+Every other lifecycle code, and `loop/never-ends`, also names what went wrong
+with a `detail.reason` token. A handler matches the token, never the message:
+
+| Code | `detail.reason` tokens | Other facts in `err.detail` |
+| --- | --- | --- |
+| `lifecycle/conflict` | `say_conflict`, `multiple_flow_controls` | `property` |
+| `lifecycle/unknown` | `unknown_field`, `unknown_verb`, `unknown_effect`, `host_not_identified` (DMLS) | `property`, `name`, `action`, `suggestion`, `expected`, `event`, `host` |
+| `lifecycle/invalid-type` | `stack_invalid_shape`, `action_invalid_long_form`, `object_data_positional`, `object_data_parameter`, `set_not_mapping`, `with_not_mapping`, `invalid_property`, `empty_action` | `property`, `action`, `name`, `actual_type`, `description` |
+| `lifecycle/invalid-value` | `invalid_property`, `empty_action`, `set_empty_key`, `set_dynamic_key`, `with_whole_mapping`, `with_dynamic_key`, `lifecycle_expression`, `evaluation_failed`, `with_evaluation_failed`, `cancellation_recovery`, `loop_invalid`, `rate_limit_policy_not_accepted`, `invalid_loop_action` | `property`, `name`, `expression`, `event`, `target`, `action`, `owner`, `iteration`, `action_index`, `total_actions`, `description` |
+| `lifecycle/removed` | `removed_grammar`, `set_positional_removed`, `short_form_removed`, `renamed_event` | `property`, `name`, `replacement`, `authored`, `suggestion` |
+| `lifecycle/failed` | `authored_error`, `action_failed`, `prep_failed`, `edit_failed`, `proxy_bootstrap_failed`, `initialize_failed`, `loop_gate_failed`, `requeue_failed` | `property`, `action`, `target`, `edit_failure`, `editor`, `iteration`, `event`, `authored_message`, `description` |
+| `loop/never-ends` | `loop_limit_exceeded` | `limit`, `iteration` |
+
+Some tokens carry quoted text beside them. `authored_message` is the text an
+`error` action gave; a reasonless `error` has none. An `authored_error` also
+names the `event` whose stack raised it, as the host spells it (`composed` in
+`md`, `start` in Claudine), except during cancellation cleanup, where no
+single event owns the stack. `description` is the
+runtime's or grammar's own wording of a rule or a failure that has no
+classified cause, and `replacement` is the grammar's wording of what
+replaces a removed spelling. A failure that has a classified cause, such as a
+failed `edit`, keeps it as `err.cause` instead of copying its message; an
+`edit` refused before anything ran names why in `edit_failure` (for example
+`occupied` or `stdout_not_terminal`):
+
+```yaml
+failure:
+    - when: "err.code == 'lifecycle/failed' && err.detail.reason == 'authored_error'"
+      warn: "Stopped on purpose: {{ err.detail.authored_message }}"
+    - when: "err.code == 'lifecycle/failed' && err.detail.reason == 'edit_failed'"
+      warn: "Could not edit {{ err.detail.target }}: {{ err.cause.message }}"
+    - when: "err.code == 'loop/never-ends'"
+      warn: "The loop stopped after {{ err.detail.iteration }} of {{ err.detail.limit }} passes."
+```
+
+`md` reads unknown and other hosts' actions as inert, so it raises
+`unknown_verb` only where a host parses its actions strictly.
+
 ### Supporting context added by a host
 
 A host can add a published supporting note to a captured diagnostic with
 `Diagnostic::with_note`. The resulting entry keeps its original observation
 time, classification, cause and terminal delivery identity, and includes the
-new context in `detail.notes` when the code's template declares `notes`; the
-rewritten families above declare none, so their events carry no notes.
+new context in `detail.notes` when the code's template declares `notes`; no
+shipped template declares it, so a shipped event carries no notes.
 `with_display_note` adds presentation evidence
 for human entries only. Neither operation re-reads the source document. A
 note is evidence, such as a neutral label or quoted outside text; an
@@ -813,10 +1049,14 @@ Claudine's launch failures declare separate `interactive_origin`,
 either identifies the authored key with `file`, `key`, `line`, and `column`,
 or names a caller or environment `supplier`. For an invalid forwarded option,
 `detail.argument` contains its redacted spelling and `detail.failure` gives
-the mismatch kind. A native provider failure can retain its redacted
-`detail.native_line` even when presentation already showed that line. A
+the mismatch kind. A `parameters/missing` or `parameters/invalid-value`
+failure that a provider reported can retain the provider's redacted line as
+`detail.native_line` even when presentation already showed that line. The
+`agent/*`, `session/*`, and `system/*` codes have no `native_line`: the
+provider's words are `detail.provider_message`, and `detail.line_shown` says
+that its output already showed them. A
 completion failure lists its property findings as `detail.problems` with a
-typed `property`, `message`, and `kind` per item.
+typed `property`, `kind`, and `reason` per item.
 
 When an unresolved reference retains the resolver's probe, `detail.resolution`
 records the authored and effective reference kinds, the available directory

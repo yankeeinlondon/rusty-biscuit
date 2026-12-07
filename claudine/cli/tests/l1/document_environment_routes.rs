@@ -396,7 +396,7 @@ mod a_step_runs_approved_text_only_while_its_map_leaves_it_unchanged {
         assert_ne!(changed.code, Some(0), "{}", changed.output);
         assert!(fixture.events().is_empty(), "the changed command never ran: {:?}", fixture.events());
         let collapsed = changed.collapsed();
-        for expected in ["echo ran-{{ env.DOC_STABLE }}", "was approved at sequence preflight"] {
+        for expected in ["The shell command `echo ran-{{ env.DOC_STABLE }}>>events.log` was approved before the run as `echo ran-stable>>events.log`, but it now reads"] {
             assert!(collapsed.contains(expected), "`{expected}` missing from:\n{}", changed.output);
         }
     }

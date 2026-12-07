@@ -98,21 +98,21 @@ fn a_terminal_editor_needs_an_interactive_terminal_the_host_can_lend() {
                     facts: EditorHostFacts { output: EditorOutput::Terminal, stdin_reserved: true },
                     probe: INTERACTIVE,
                 },
-                |error| matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.contains("stdin carries")),
+                |error| matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.text().contains("stdin carries")),
             ),
             ("stdin not a tty", service(EditorOutput::Terminal, no(|probe| probe.stdin_tty = false)), |error| {
-                matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.contains("stdin"))
+                matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.text().contains("stdin"))
             }),
             ("stdout not a tty", service(EditorOutput::MarkdownDocument, no(|probe| probe.stdout_tty = false)), |error| {
-                matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.contains("stdout"))
+                matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.text().contains("stdout"))
             }),
             (
                 "markdown stderr not a tty",
                 service(EditorOutput::MarkdownDocument, no(|probe| probe.stderr_tty = false)),
-                |error| matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.contains("stderr")),
+                |error| matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.text().contains("stderr")),
             ),
             ("background process", service(EditorOutput::Terminal, no(|probe| probe.foreground = false)), |error| {
-                matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.contains("foreground"))
+                matches!(error, EditError::NoInteractiveTerminal { reason, .. } if reason.text().contains("foreground"))
             }),
         ];
         for (label, service, expected) in cells {

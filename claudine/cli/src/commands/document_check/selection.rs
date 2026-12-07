@@ -78,6 +78,37 @@ enum Selected {
     None,
 }
 
+/// What a real run does where the dry run found no provider.
+#[derive(Clone, Copy)]
+enum RealRun {
+    /// An interactive run opens the picker, on `favorite` when one is configured.
+    AsksToChoose { favorite: Option<Provider> },
+    FailsNonInteractive,
+    FailsBeforeTasks,
+}
+
+impl RealRun {
+    /// The `detail.real_run` token of the finding's event.
+    fn token(self) -> &'static str {
+        match self {
+            Self::AsksToChoose { .. } => "asks_to_choose",
+            Self::FailsNonInteractive => "fails_non_interactive",
+            Self::FailsBeforeTasks => "fails_before_tasks",
+        }
+    }
+
+    fn phrase(self) -> String {
+        match self {
+            Self::AsksToChoose { favorite: Some(favorite) } => {
+                format!("an interactive run asks you to choose; the picker defaults to the configured `preferred_agent` ({favorite})")
+            }
+            Self::AsksToChoose { favorite: None } => "an interactive run asks you to choose".to_string(),
+            Self::FailsNonInteractive => "a non-interactive run fails here".to_string(),
+            Self::FailsBeforeTasks => "the run fails before any task starts".to_string(),
+        }
+    }
+}
+
 impl Check {
     /// The provider check of one task, decided as its real run would decide
     /// it. A provider known only at launch leaves the model requirement
@@ -129,16 +160,12 @@ impl Check {
         match decision {
             TargetDecision::Chosen(target) => self.installed(task, target, &trace),
             TargetDecision::Picker(state) => {
-                let picker = match favorite {
-                    Some(favorite) => format!("; the picker defaults to the configured `preferred_agent` ({favorite})"),
-                    None => String::new(),
-                };
-                self.push_unresolved(task, &state, &trace, Severity::Warning, &format!("an interactive run asks you to choose{picker}"), None);
+                self.push_unresolved(task, &state, &trace, Severity::Warning, RealRun::AsksToChoose { favorite }, None);
                 Selected::None
             }
             TargetDecision::Refused(_) => {
                 let state = classify_after_trace(&hints, &self.selection_env().snapshot);
-                self.push_unresolved(task, &state, &trace, Severity::Error, "a non-interactive run fails here", None);
+                self.push_unresolved(task, &state, &trace, Severity::Error, RealRun::FailsNonInteractive, None);
                 Selected::None
             }
         }
@@ -205,9 +232,9 @@ impl Check {
                 // A sequence reviews every unresolved task on a terminal
                 // (`review::needs_review`) and fails without one.
                 if self.stderr_is_tty && !self.shared.silent {
-                    self.push_unresolved(task, &state, &trace, Severity::Warning, "an interactive run asks you to choose", None);
+                    self.push_unresolved(task, &state, &trace, Severity::Warning, RealRun::AsksToChoose { favorite: None }, None);
                 } else {
-                    self.push_unresolved(task, &state, &trace, Severity::Error, "a non-interactive run fails here", None);
+                    self.push_unresolved(task, &state, &trace, Severity::Error, RealRun::FailsNonInteractive, None);
                 }
                 Selected::None
             }
@@ -230,7 +257,7 @@ impl Check {
                     && let SequenceTaskProviderProblem::Unresolvable { state, .. } = problem.as_ref()
                 {
                     let source = self.provider_hint_source(task, hint_path, property);
-                    self.push_unresolved(task, state, &trace, Severity::Error, "the run fails before any task starts", source);
+                    self.push_unresolved(task, state, &trace, Severity::Error, RealRun::FailsBeforeTasks, source);
                 } else {
                     let code = claudine::diagnostics::as_diagnostic(&error).map_or(INTERNAL_BUG, |known| known.code());
                     let (message, remedy, source) = match &error {
@@ -338,7 +365,8 @@ impl Check {
         for line in trace.lines() {
             finding = finding.with_note(line);
         }
-        let detail = serde_json::json!({"provider":provider.as_slug(), "reason":finding.message});
+        let detail = serde_json::json!({"reason":"binary_missing", "provider":provider.as_slug(), "executable":binary,
+            "real_run":"fails_at_launch", "consulted":trace.facts()});
         darkmatter::user_events::document::attach(&mut finding, "agent/not-installed", detail, false);
         self.sink.push(task.subject, finding);
         Selected::None
@@ -352,9 +380,11 @@ impl Check {
         state: &AgentResolutionState,
         trace: &SelectionTrace,
         severity: Severity,
-        consequence: &str,
+        real_run: RealRun,
         source: Option<DiagnosticSource>,
     ) {
+        let consequence = real_run.phrase();
+        let slugs = |providers: &[Provider]| providers.iter().map(|provider| provider.as_slug()).collect::<Vec<_>>();
         // A run that fails here never reads the composed `agent`.
         if severity == Severity::Error {
             self.hint_refused.insert((task.subject, "agent"));
@@ -365,9 +395,10 @@ impl Check {
             _ => None,
         });
         let prompt_name = file_name(&task.prompt.resolved_path);
-        let (code, event_code, message, hint) = match (state, &decisive) {
+        let (code, event_code, message, hint, mut detail) = match (state, &decisive) {
             (AgentResolutionState::SingleInvalid { hint: name }, Some((source, _))) => {
-                let hint = match Provider::fuzzy_match_cli_name(name) {
+                let near = Provider::fuzzy_match_cli_name(name);
+                let hint = match near {
                     Some(near) => format!("did you mean `{near}`?"),
                     None => format!(
                         "use one of: {}",
@@ -378,7 +409,8 @@ impl Check {
                             .join(", ")
                     ),
                 };
-                (PROVIDER_UNKNOWN, "agent/unknown", format!("`{name}` ({source}) is not a known provider; {consequence}"), hint)
+                (PROVIDER_UNKNOWN, "agent/unknown", format!("`{name}` ({source}) is not a known provider; {consequence}"), hint,
+                    serde_json::json!({"reason":"single_invalid", "value":name, "suggestion":near.map(|near| near.as_slug())}))
             }
             (AgentResolutionState::SingleNotInstalled { provider }, Some((source, _))) => {
                 let binary = provider_info(*provider).binary;
@@ -386,40 +418,61 @@ impl Check {
                     PROVIDER_NOT_INSTALLED, "agent/not-installed",
                     format!("the {provider} provider ({source}) is not installed: `{binary}` is not on PATH; {consequence}"),
                     format!("install {provider}, or choose another provider"),
+                    serde_json::json!({"reason":"single_not_installed", "provider":provider.as_slug(), "executable":binary}),
                 )
             }
-            (AgentResolutionState::ZeroInstalledList { .. }, Some((source, _))) => (
+            (AgentResolutionState::ZeroInstalledList { not_installed, invalid }, Some((source, _))) => (
                 PROVIDER_NOT_INSTALLED, "agent/not-installed",
                 format!("no provider listed in {source} is installed; {consequence}"),
                 "install one of the listed providers, or choose another provider".to_string(),
+                serde_json::json!({"reason":"zero_installed_list",
+                    "providers":(!not_installed.is_empty()).then(|| slugs(not_installed)),
+                    "unrecognized":(!invalid.is_empty()).then_some(invalid)}),
             ),
-            (AgentResolutionState::ListMultipleInstalled { .. }, Some((source, _))) => (
+            (AgentResolutionState::ListMultipleInstalled { installed, .. }, Some((source, _))) => (
                 PROVIDER_UNRESOLVED, "agent/missing",
                 format!("more than one provider listed in {source} is installed; {consequence}"),
                 format!("set {source} to one installed provider"),
+                serde_json::json!({"reason":"multiple_installed", "installed":slugs(installed)}),
             ),
             _ => {
-                let hint = match task.step_agent {
-                    Some(value) => {
-                        let provider = match value {
-                            Value::Array(names) if names.len() == 1 => names[0].as_str(),
-                            other => other.as_str(),
-                        }.and_then(Provider::parse_cli_name)
-                            .filter(|provider| self.selection_env().snapshot.runnable.contains(provider));
-                        let location = super::inputs::prompt_inputs_location(task.referenced_prompt, self.launch_dir.as_deref());
-                        match provider {
-                            Some(provider) => format!(
-                                "move `agent:` and its value into {location}, or run with `--provider {}`",
-                                provider.as_slug(),
-                            ),
-                            None => format!("set `agent:` to an installed provider in {location}, or run with `--provider <provider>`"),
-                        }
-                    }
-                    None => format!("add `agent: <provider>` to {prompt_name}, or run with `--provider <provider>`"),
+                // A step's own `agent:` is not read by the prompt it runs:
+                // the facts say where the prompt does read one, and whether
+                // the step's value can simply move there.
+                let runnable = task.step_agent.and_then(|value| match value {
+                    Value::Array(names) if names.len() == 1 => names[0].as_str(),
+                    other => other.as_str(),
+                }).and_then(Provider::parse_cli_name)
+                    .filter(|provider| self.selection_env().snapshot.runnable.contains(provider));
+                let location = super::inputs::prompt_inputs_location(task.referenced_prompt, self.launch_dir.as_deref());
+                let (hint, facts) = match (task.step_agent, runnable) {
+                    (Some(_), Some(provider)) => (
+                        format!("move `agent:` and its value into {location}, or run with `--provider {}`", provider.as_slug()),
+                        serde_json::json!({"step_agent":"movable", "suggestion":provider.as_slug()}),
+                    ),
+                    (Some(_), None) => (
+                        format!("set `agent:` to an installed provider in {location}, or run with `--provider <provider>`"),
+                        serde_json::json!({"step_agent":"unusable"}),
+                    ),
+                    (None, _) => (
+                        format!("add `agent: <provider>` to {prompt_name}, or run with `--provider <provider>`"),
+                        serde_json::json!({"document":prompt_name}),
+                    ),
                 };
-                (PROVIDER_UNRESOLVED, "agent/missing", format!("no provider for this {noun}; {consequence}"), hint)
+                let mut detail = facts;
+                detail["reason"] = "no_provider".into();
+                if task.step_agent.is_some() && let Some(file) = task.referenced_prompt {
+                    detail["inputs_file"] = shown(file, self.launch_dir.as_deref()).into();
+                }
+                (PROVIDER_UNRESOLVED, "agent/missing", format!("no provider for this {noun}; {consequence}"), hint, detail)
             }
         };
+        detail["real_run"] = real_run.token().into();
+        let consulted = trace.facts();
+        if !consulted.is_empty() {
+            detail["consulted"] = consulted.into();
+        }
+        detail.as_object_mut().expect("typed selection facts").retain(|_, value| !value.is_null());
         let mut finding = Diagnostic::actionable(code, severity, message, hint).with_trail(task.trail.clone());
         if let Some(source) = source {
             finding = finding.with_source(source);
@@ -427,7 +480,6 @@ impl Check {
         for line in trace.lines() {
             finding = finding.with_note(line);
         }
-        let detail = serde_json::json!({"reason":finding.message, "consequence":consequence});
         darkmatter::user_events::document::attach(&mut finding, event_code, detail, false);
         self.sink.push(task.subject, finding);
     }

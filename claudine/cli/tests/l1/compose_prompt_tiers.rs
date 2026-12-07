@@ -446,7 +446,7 @@ fn absolute_and_bare_misses_keep_their_existing_reports() {
 
     // A bare miss still reaches the non-interactive autocomplete gate.
     let stderr = compose_failure(&fixture, &launch, "missing.md");
-    assert!(stderr.contains("(command/invalid-value)") && stderr.contains("autocomplete requires an interactive terminal"), "{stderr}");
+    assert!(stderr.contains("(command/invalid-value)") && stderr.contains("Choosing a file from a partial name needs an interactive terminal"), "{stderr}");
     assert!(!stderr.contains("an `@` reference searches"), "{stderr}");
 }
 

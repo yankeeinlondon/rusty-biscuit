@@ -1,118 +1,112 @@
 ---
-title: Agent Output Does Not Satisfy Its Contract
+title: '{{ err.detail.reason == "completion_schema" ? "Document Does Not Satisfy Its Schema" : err.detail.reason == "agent_frontmatter_rejected" ? "Agent Frontmatter Edit Cannot Be Saved" : err.detail.reason == "output_invalid" ? "Agent Output Does Not Satisfy Its Contract" : "Output Cannot Be Rendered" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    model: lifecycle
+    session_id: lifecycle
+    exit_code: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        problems: "{ property: string(required), message: string(required), kind: enum(missing, invalid; required) }[]"
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(output_invalid, completion_schema, agent_frontmatter_rejected, render_unsupported, render_lossy, feature_unresolved, feature_head_required; required) -> what failed, as a token a lifecycle handler can match
+        problems: "{ property: string(required), kind: enum(missing, invalid; required), reason: enum(missing_required, type_mismatch, constraint_violation, kind_check, unknown_key, near_miss_key, removed_key, invalid_file_reference; required), minimum: number, minimum_items: number, pattern: string, validator_message: string }[] -> each property the completed document fails, in schema declaration order"
+        cause: enum(missing_closing_fence, malformed_structure, unlocated_literal, literal_changes_values, duplicate_key, not_a_mapping, invalid_yaml) -> why the agent's frontmatter cannot be saved
+        property: string -> the frontmatter property at fault
+        key: string -> the key the agent wrote twice
+        form: enum(double_quoted, single_quoted, flow_sequence, flow_mapping, block_scalar, anchor, tag, sequence_entry, complex_key, mapping_value, structure) -> the YAML form an agent-written value starts but does not complete
+        failure: enum(missing, not_a_scalar, node_properties, unsupported_shape) -> why an agent-written value cannot be stored as a literal token
+        agent_edit: boolean -> whether the agent wrote the line at fault during this run
+        parser_message: string -> the YAML parser's own message, quoted
+        label: string -> the renderer's label for the content it cannot render
+        renderer_message: string -> the renderer's own account of the information a conversion would lose, quoted
+        feature: string -> the page feature that could not be placed
+        target: string -> the render target
+        provider: string -> the provider that ran
+        model: string -> the model that ran
+        session_id: string -> the provider session
+        exit_code: number -> the provider's exit code
+        provider_message: string -> the provider's own message, quoted
+        certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: output/invalid-value
     origin: provider
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
+    app: claudine
+    location: {file: notes/plan.md}
     detail:
-        reason: The operation reported this problem.
+        reason: completion_schema
+        problems:
+            - {property: researched_by, kind: missing, reason: missing_required}
+            - {property: price, kind: invalid, reason: constraint_violation, minimum: 0}
+        certain: true
 ---
 
-The agent output did not satisfy the required document or completion contract.
+::block when="err.detail.reason == 'output_invalid'"
+The agent's output does not satisfy the document or completion contract the task requires. Revise the output before accepting it.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.reason == 'completion_schema'"
+When the run finished, `{{ err.location.file }}` did not satisfy the schema it is checked against:
 
-Inspect the failed properties and revise the agent output before accepting it.
+::map err.detail.problems
+- `{{ i.property }}` {{ i.kind == "missing" ? "is required but missing" : i.reason == "type_mismatch" ? "has the wrong type" : i.reason == "unknown_key" || i.reason == "near_miss_key" ? "is not declared by the schema" : i.reason == "removed_key" ? "has been removed from the schema" : i.reason == "invalid_file_reference" ? "names a file that cannot be used" : "breaks a rule of its declaration" }}{{ i.pattern ? "; it must match the pattern " + i.pattern : "" }}{{ is_number(i.minimum) ? "; the least value allowed is " : "" }}{{ i.minimum }}{{ is_number(i.minimum_items) ? "; the fewest items allowed is " : "" }}{{ i.minimum_items }}{{ i.validator_message ? "; the validator reported: " + i.validator_message : "" }}
+::end-map
+
+Ask the agent to supply the missing and corrected values, or relax the schema.
+::end-block
+
+::block when="err.detail.reason == 'agent_frontmatter_rejected'"
+The agent's edit to the frontmatter of `{{ err.location.file }}` cannot be saved, so the document was rolled back to its content before the run.
+::end-block
+
+::block when="err.detail.cause == 'missing_closing_fence'"
+The frontmatter has no closing `---` line. Ask the agent to keep the frontmatter fences intact.
+::end-block
+
+::block when="err.detail.cause == 'malformed_structure'"
+The value of `{{ err.detail.property }}` starts {{ err.detail.form == "double_quoted" ? "a double-quoted string" : err.detail.form == "single_quoted" ? "a single-quoted string" : err.detail.form == "flow_sequence" ? "a flow sequence" : err.detail.form == "flow_mapping" ? "a flow mapping" : err.detail.form == "block_scalar" ? "a block scalar" : err.detail.form == "anchor" ? "an anchor" : err.detail.form == "tag" ? "a tag" : err.detail.form == "sequence_entry" ? "a sequence entry" : err.detail.form == "complex_key" ? "a complex key" : err.detail.form == "mapping_value" ? "a mapping value" : "a YAML structure" }} that is not valid YAML, so it is not saved as text. Complete it, or quote the whole value if it is text.
+::end-block
+
+::block when="err.detail.cause == 'unlocated_literal'"
+The value of `{{ err.detail.property }}` holds a template or command expansion, so it must be stored as a literal token, but {{ err.detail.failure == "missing" ? "no value exists at that path" : err.detail.failure == "not_a_scalar" ? "it is a mapping or sequence, not a string" : err.detail.failure == "node_properties" ? "it uses an anchor, alias, tag, or merge" : "its YAML layout cannot be edited in place" }}. Write it as a plain string.
+::end-block
+
+::block when="err.detail.cause == 'literal_changes_values'"
+Storing the agent's values as literal tokens would change other values in the frontmatter. Ask the agent to write those values as plain strings.
+::end-block
+
+::block when="err.detail.cause == 'duplicate_key'"
+The key `{{ err.detail.key }}` appears more than once. Keep one of them.
+::end-block
+
+::block when="err.detail.cause == 'not_a_mapping'"
+The frontmatter is not a mapping of `key: value` properties. Ask the agent to keep each property on its own `key: value` line.
+::end-block
+
+::block when="err.detail.cause == 'invalid_yaml'"
+The frontmatter is not valid YAML. The YAML parser reported: `{{ err.detail.parser_message }}`.
+::end-block
+
+::block when="err.detail.agent_edit"
+The agent wrote the line at fault during this run.
+::end-block
+
+::block when="err.detail.reason == 'render_unsupported'"
+The document holds content the strict renderer cannot show: {{ err.detail.label }}. Remove that content, or render without strict mode.
+::end-block
+
+::block when="err.detail.reason == 'render_lossy'"
+A conversion would lose information, which strict rendering refuses. The renderer reported: `{{ err.detail.renderer_message }}`. Render without strict mode, or remove the content it names.
+::end-block
+
+::block when="err.detail.reason == 'feature_unresolved' || err.detail.reason == 'feature_head_required'"
+The page feature `{{ err.detail.feature }}` cannot be placed in the {{ err.detail.target }} output: {{ err.detail.reason == "feature_unresolved" ? "nothing produced its assets" : "it needs a document head, and this render produces only a body" }}. Render a full page, or remove the content that needs the feature.
+::end-block
+
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: `{{ err.detail.provider_message }}`.
+::end-block
+
+::code {{ err.location }}

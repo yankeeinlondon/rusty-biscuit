@@ -266,7 +266,7 @@ Classification-specific facts live in `detail`: for example `reference`,
 and `grants_needed`. Checked candidates and spelling suggestions remain in
 `detail.reference_details` for codes whose template declares it, such as
 `link/*` and `transclude/*`. The `parameters/*`, `schema/*`, `list/*`,
-`frontmatter/malformed`, `config/*`, and `integration/*` codes declare no
+`sequence/*`, `frontmatter/malformed`, `config/*`, and `integration/*` codes declare no
 `reference_details`, `hint`, or `notes`: they carry the reference as written
 in `detail.reference`, its failure class in `detail.failure` and the
 checked candidates in `detail.resolution` where the code declares them, and a
@@ -465,7 +465,7 @@ takes it.
 
 | Code | Severity | Meaning |
 |---|---|---|
-| `sequence/missing-file` | `error` | a document-valued reference, such as a Claudine task's `prompt:`, names a file that does not exist; carries the [reference details](#reference-details) including `base`, `resolved`, `searched`, and `suggestions` |
+| `sequence/missing-file` | `error` | a document-valued reference, such as a Claudine task's `prompt:`, names a file that does not exist; `detail.reason` is `missing_document`, `detail.property` names the host field, `detail.reference` is the reference as written, and `detail` also carries `base`, `resolved`, `searched`, and `suggestions` when the resolver proved them |
 | `body/empty` | `warn` in `md`; `error` for a Claudine provider prompt | a document composed (or would compose) to an empty body. `detail.reason` says why: `authored_empty` (nothing after the frontmatter), `whitespace`, `excluded_blocks` (every block left out by a false condition, each listed in `detail.blocks` with its `line` and `condition`), or `empty_rendered` (the body rendered to nothing). `detail.certain` is `false` when a passive check predicts it; the message gives the next step, and `location` is the first excluded block when blocks account for it. A Claudine inline prompt adds `detail.input`, what supplied the prompt (`frontmatter`, `caller`, `overlay`, `lifecycle_overlay`, or `task_with`) |
 | `dm.check.not_checked` | `info` | a check could not run, and why, as `"not checked: provider (no executable)"` or, in `md compose`, `"not checked: empty body (…)"` with the reason the body could not be judged; `related` names the finding that stopped it, when it has a location |
 
@@ -475,7 +475,7 @@ takes it.
   "severity": "info",
   "message": "not checked: provider (the prompt file could not be read)",
   "source": null,
-  "related": [{ "message": "the prompt file does not exist",
+  "related": [{ "message": "The `prompt:` reference `./_frontmatter.md` names no document. Create the document before a real run, or correct the reference.",
                 "source": { "file": "/work/renderers/_fleet.yaml", "line": 12, "column": 15, "inserted": false } }]
 }
 ```

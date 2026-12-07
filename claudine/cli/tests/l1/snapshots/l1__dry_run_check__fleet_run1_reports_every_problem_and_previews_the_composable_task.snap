@@ -36,35 +36,30 @@ task find (sequence[0])
   ┃   │       ^
 
   ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
-  ┃ An agent or required model has not been selected.
+  ┃ Nothing selects a provider here.
   ┃
-  ┃ no provider for this task; a non-interactive run fails here
+  ┃ The step's own `agent:` is not read by the prompt it runs.
   ┃
-  ┃ Select an available agent and any model it requires before running the
-  ┃ document.
+  ┃ Set `agent:` to an installed provider in the task's `with:`, or run with `--
+  ┃ provider <provider>`.
   ┃
-  ┃ set `agent:` to an installed provider in the task's `with:`, or run with `--
-  ┃ provider <provider>`
-  ┃ 1. agent= setter                not given
-  ┃ 2. with.agent                   not set (see `agent:` above)
-  ┃ 3. _find.md frontmatter agent   not set
-  ┃ 4. enclosing frontmatter agent  not set
-  ┃ 5. _fleet.yaml agent            not set
+  ┃ The places read for a provider, in order:
+  ┃
+  ┃ - agent= setter: not given
+  ┃ - with.agent: not set
+  ┃ - _find.md frontmatter agent: not set
+  ┃ - enclosing frontmatter agent: not set
+  ┃ - _fleet.yaml agent: not set
+  ┃
+  ┃ A non-interactive run fails here.
 
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
   ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
-  ┃ A required sequence declaration, name, or executable is missing.
-  ┃
-  ┃ this task has no executable, so it would compose the body of
-  ┃ renderers/_fleet.yaml, and a YAML file has no body
-  ┃
-  ┃ Supply the indicated key before running the sequence.
-  ┃
-  ┃ add an executable that names a document: a compose file (`compose:
-  ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),
-  ┃ or a prompt file (`prompt: ./metadata.md`)
+  ┃ This task declares no executable, so it would compose the body of
+  ┃ `renderers/_fleet.yaml`, and a YAML file has no body. Add an executable
+  ┃ that names a document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
   ┃ renderers/_fleet.yaml:10:7
   ┃ 10 │     - name: metadata

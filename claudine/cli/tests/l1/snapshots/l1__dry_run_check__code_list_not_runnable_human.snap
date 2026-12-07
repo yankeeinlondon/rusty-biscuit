@@ -7,14 +7,9 @@ Dry run of rows.yaml (no commands run)
 rows.yaml
   ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
     [TIME]
-  ┃ The sequence uses an option or target form its executable does not support.
-  ┃
-  ┃ a whole `kind: list` document cannot run as an executable
-  ┃
-  ┃ Remove the option or use a supported executable and target form.
-  ┃
-  ┃ Read the list as states with `sequence: ./list.yaml` in a Markdown document
-  ┃ with a prompt source.
+  ┃ A whole `kind: list` document cannot run as an executable: a list supplies
+  ┃ data. Read its rows as states with `sequence:` in a Markdown document that
+  ┃ has a prompt source.
   ┃
   ┃ rows.yaml:1:1
 

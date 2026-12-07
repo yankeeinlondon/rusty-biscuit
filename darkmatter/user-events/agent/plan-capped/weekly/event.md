@@ -1,119 +1,50 @@
 ---
 title: Weekly Agent Allowance Reached
 severity: error
+detail-usage:
+    reason: lifecycle
+    model: lifecycle
+    session_id: lifecycle
+    exit_code: lifecycle
+    limit_ms: lifecycle
+    retry_after_ms: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(usage_capped, quota_exceeded, usage_limit_reached, plan_limit, insufficient_quota, cap_plan_limit; required) -> the provider's usage verdict, as a token a lifecycle handler can match
+        provider: string -> the provider that ran
+        model: string -> the model that ran
+        session_id: string -> the provider session
+        exit_code: number -> the provider's exit code
+        provider_message: string -> the provider's own message, quoted
+        scope: string -> what the limit covers, either `all` or the one model it applies to
+        reset_at: string -> when the provider says the allowance resets
+        limit_ms: number -> the length of the usage window, in milliseconds
+        retry_after_ms: number -> how long the provider asks the caller to wait, in milliseconds
 example:
     code: agent/plan-capped/weekly
     origin: provider
     disposition: throttled
     at: '2026-11-30T09:34:00Z'
+    app: claudine
     detail:
-        reason: The operation reported this problem.
+        reason: usage_capped
         provider: example-provider
-        plan: standard
+        scope: all
+        limit_ms: 604800000
+        reset_at: '2026-12-04T09:00:00+00:00'
 ---
 
-The provider reported that the weekly usage allowance has been reached.
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported that the plan's weekly usage allowance is used up. The allowance returns only when the week resets, so a short wait does not help: use another provider or plan until then.
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.scope && err.detail.scope != 'all'"
+The limit applies to the `{{ err.detail.scope }}` model; another model may still be available.
+::end-block
 
-Wait for the weekly allowance to reset, or choose another available provider or plan.
+::block when="err.detail.reset_at"
+The provider says the allowance resets at {{ err.detail.reset_at }}.
+::end-block
+
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: `{{ err.detail.provider_message }}`.
+::end-block

@@ -1478,7 +1478,8 @@ fn shell_diagnostics(ctx: &DocumentContext, out: &mut Vec<Diagnostic>) {
             && let Some(range) = ctx.source_map.byte_range_to_lsp(error.span)
         {
             let found = diagnostic(range, DiagnosticSeverity::ERROR, code::SHELL_INVALID_SUFFIX, source::COMPOSE, error.message.clone());
-            out.push(crate::diagnostics::document_events::attach(ctx, found, "shell/malformed", serde_json::json!({"reason": error.message})));
+            out.push(crate::diagnostics::document_events::attach(ctx, found, "shell/malformed",
+                serde_json::json!({"reason": "invalid_suffix", "parser_message": error.message})));
         }
         let command = &ctx.text[shift_span(&parsed.inner_span, value_span.start)];
         if let Some(parsed_command) = shell::parse_command(command)
@@ -1506,7 +1507,7 @@ fn blocked_shell_diagnostic(ctx: &DocumentContext, range: Range, command: &str, 
     let found = diagnostic(range, DiagnosticSeverity::ERROR, code::SECURITY_DISALLOWED_COMMAND, source::SECURITY,
         format!("disallowed command: {reason}"));
     crate::diagnostics::document_events::attach(ctx, found, "shell/not-approved/rejected", serde_json::json!({
-        "reason": reason, "command": command,
+        "reason": "blacklisted", "command": command,
     }))
 }
 

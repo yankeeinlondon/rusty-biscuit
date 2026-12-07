@@ -22,7 +22,7 @@ use crate::composition::types::InlineClosurePlan;
 mod persist;
 
 pub use persist::{
-    AgentFrontmatterRejection, EncodeError, encode_agent_values, repair_agent_frontmatter,
+    AgentFrontmatterFault, AgentFrontmatterRejection, EncodeError, encode_agent_values, repair_agent_frontmatter,
 };
 pub(crate) use persist::{opens_stored_token, persisted_data, stored_text};
 

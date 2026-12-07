@@ -503,9 +503,11 @@ provider. The failure is a Claudine error before the spawn, never a native-exit
 report:
 
 ```text
-Error: provider argument `-c` takes no further value for Claude (at its root command), but
-`model_reasoning_effort=low` was forwarded as its value because another candidate agent reads
-it as one. Name the provider (for example `--codex`), or pass provider arguments after `--`.
+■ Error: Agent Does Not Support This Request (agent/unsupported)
+┃ The forwarded argument `-c model_reasoning_effort=low`, supplied on the
+┃ command line before `--`, does not fit claude: the switch takes no value, but
+┃ one was forwarded with it. Pass the provider arguments after `--` to forward
+┃ them as written.
 ```
 
 A value shown in that message is hidden behind a secret-named switch, has
@@ -518,10 +520,16 @@ outcome. With `phase` declared, `--codex -c phase=2 x=y` fails the same way:
 `x=y` never moves up to become `-c`'s value.
 
 ```text
-Error: provider argument `-c` takes a value for Codex (at its `exec` command), but none was
-forwarded with it: the `phase` setter after it is a parameter the document declares, so it
-stays Claudine's and is never the switch's value.
-Give `-c` a separate provider value, or put intentional provider arguments after `--`.
+■ Error: Agent Does Not Support This Request (agent/unsupported)
+┃ The forwarded argument `-c`, supplied on the command line before `--`, does
+┃ not fit codex: the switch takes a value, and none was forwarded with it. Pass
+┃ the provider arguments after `--` to forward them as written.
+┃
+┃ The `phase` setter written after the switch is a parameter the document
+┃ declares, so it stays Claudine's and is never the switch's value. Give the
+┃ switch a separate provider value.
+┃
+┃ The switch belongs to the provider's `exec` command.
 ```
 
 Ownership is fixed once per invocation: a retry, proxy target, or step may run

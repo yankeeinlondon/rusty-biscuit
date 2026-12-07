@@ -1,117 +1,49 @@
 ---
 title: Shell Command Timed Out
 severity: error
+detail-usage:
+    certain: lifecycle
+    reason: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(timeout; required) -> the limit the command exceeded, as a token a lifecycle handler can match
+        command: string -> the command as authored, never with filled values
+        timeout_ms: number -> the time limit, in milliseconds
+        recovery: enum(empty_string) -> what the run used in place of the output when the timeout was tolerated
+        property: string -> the frontmatter key or lifecycle action that holds the command
+        via: string -> where the command was written, such as `frontmatter`
+        provider: string -> the provider whose tool ran the command
+        provider_message: string -> the provider's own account of the timeout, quoted
+        certain: boolean -> whether the timeout is proven rather than inferred
 example:
     code: shell/timed-out
     origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     detail:
-        reason: The operation reported this problem.
+        reason: timeout
+        command: npm test
+        timeout_ms: 30000
+        certain: true
 ---
 
-The shell command exceeded its time limit.
+The shell command{{ err.detail.command ? " `" + err.detail.command + "`" : "" }} was still running {{ is_number(err.detail.timeout_ms) ? "after its time limit of " : "when its time limit ran out" }}{{ err.detail.timeout_ms }}{{ is_number(err.detail.timeout_ms) ? " ms" : "" }}, so it was stopped and its output was not used.
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: {{ err.detail.provider_message }}
+::end-block
 
-{{ err.detail.consequence ? "The command output was " + err.detail.consequence + "." : "Inspect the command and time limit." }}
+::block when="err.detail.property"
+The command is {{ err.detail.via == "frontmatter" ? "written in the frontmatter key" : "the value of" }} `{{ err.detail.property }}`.
+::end-block
+
+::block when="err.detail.recovery == 'empty_string'"
+Its value was replaced with an empty string and the run continued. To let the command finish, raise its time limit: a `::timeout:<seconds>` suffix on a `::shell` line or `$(…)` value, `timeout=<seconds>` on a `::shell-block`, or the request's shell timeout.
+::end-block
+
+::block when="!err.detail.recovery"
+Make the command finish sooner, or raise its time limit.
+::end-block
+
+::code {{ err.location }}

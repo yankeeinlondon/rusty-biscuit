@@ -382,7 +382,7 @@ fn unreadable_clean_file_is_a_document_failure() {
         &["clean", "doc.md"],
         b"",
         "system/file/not-readable",
-        &format!("Failed to read file: {path:?}"),
+        &format!("`{}` could not be read.", biscuit_file::to_forward_slash_string(&path)),
         Value::Null,
     );
 }
@@ -398,7 +398,7 @@ fn unreadable_hash_save_file_is_a_document_failure() {
         &["hash", "doc.md", "--save"],
         b"",
         "system/file/not-readable",
-        &format!("Failed to read file: {path:?}"),
+        &format!("`{}` could not be read.", biscuit_file::to_forward_slash_string(&path)),
         Value::Null,
     );
 }
@@ -410,7 +410,7 @@ fn assert_unreadable_stdin(args: &[&str]) {
         args,
         b"\xff",
         "system/file/not-readable",
-        "Failed to read from stdin",
+        "The document could not be read from stdin.",
         Value::Null,
     );
 }
@@ -451,27 +451,27 @@ fn unreadable_set_stdin_is_a_document_failure() {
 }
 
 #[test]
-fn unreadable_delta_stdin_retains_its_outer_message() {
+fn unreadable_delta_stdin_is_a_document_failure() {
     let fixture = fixture_with("ercdelta", "# Updated\n");
     assert_input_failure(
         &fixture,
         &["delta", "-", "doc.md"],
         b"\xff",
         "system/file/not-readable",
-        "Failed to read base file: \"-\"",
+        "The document could not be read from stdin.",
         Value::Null,
     );
 }
 
 #[test]
-fn unreadable_delta_updated_stdin_retains_its_outer_message() {
+fn unreadable_delta_updated_stdin_is_a_document_failure() {
     let fixture = fixture_with("ercdelta", "# Base\n");
     assert_input_failure(
         &fixture,
         &["delta", "doc.md", "-"],
         b"\xff",
         "system/file/not-readable",
-        "Failed to read updated file: \"-\"",
+        "The document could not be read from stdin.",
         Value::Null,
     );
 }

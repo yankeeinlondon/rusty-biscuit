@@ -241,7 +241,6 @@ impl SystemPromptDeliveryError {
         use darkmatter::user_events::EventOrigin;
         use serde_json::json;
 
-        let reason = claudine::secrets::mask_secrets(&self.to_string()).into_owned();
         let (code, detail, origin) = match self {
             Self::File { path, operation, source } => {
                 let code = if source.kind() == std::io::ErrorKind::PermissionDenied {
@@ -252,13 +251,15 @@ impl SystemPromptDeliveryError {
                     "system/file/not-writable"
                 };
                 (code, json!({
-                    "reason":reason, "path":biscuit_file::to_forward_slash_string(path),
+                    "reason":"system_prompt_file", "path":biscuit_file::to_forward_slash_string(path),
                     "operation":operation.as_str(),
+                    "io_kind":darkmatter::user_events::execution::io_kind_token(source.kind()),
+                    "os_error":claudine::secrets::mask_secrets(&source.to_string()).into_owned(),
                 }), EventOrigin::Environment)
             }
             Self::InlineTooLarge { bytes } => ("command/invalid-value", json!({
-                "reason":reason, "provider":"codex", "option":"--append-system-prompt",
-                "limit_kind":"bytes", "count":bytes, "maximum":CODEX_INLINE_LIMIT_BYTES,
+                "reason":"inline_system_prompt_too_large", "provider":"codex", "option":"--append-system-prompt",
+                "count":bytes, "maximum":CODEX_INLINE_LIMIT_BYTES,
             }), EventOrigin::Caller),
         };
         crate::output::error_walker::capture_cli_error(code, detail, origin)

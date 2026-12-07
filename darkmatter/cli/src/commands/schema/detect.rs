@@ -55,7 +55,12 @@ fn detect_value(files: &[PathBuf], output: SchemaDetectOutput, merge: bool, requ
                     Some(argument) => argument.diagnostic(),
                     None => {
                         let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, &format!("{}: {err:#}", file.display()));
-                        darkmatter::user_events::document::attach(&mut record, "system/file/not-readable", serde_json::json!({"reason": err.to_string(), "file": biscuit_file::to_forward_slash_string(file)}), true);
+                        let mut detail = serde_json::json!({"reason": "document_unopened", "operation": "read", "path": biscuit_file::to_forward_slash_string(file)});
+                        if let Some(io) = err.chain().find_map(|cause| cause.downcast_ref::<std::io::Error>()) {
+                            detail["io_kind"] = darkmatter::user_events::execution::io_kind_token(io.kind()).into();
+                            detail["os_error"] = io.to_string().into();
+                        }
+                        darkmatter::user_events::document::attach(&mut record, "system/file/not-readable", detail, true);
                         record
                     },
                 });

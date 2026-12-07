@@ -70,7 +70,7 @@ fn compose_shell_expansion_failure_renders_rich_block() {
     let plain = strip_ansi(&stderr);
 
     assert!(
-        plain.contains("blacklisted") || plain.contains("Blacklisted"),
+        plain.contains("is on the built-in list of dangerous commands"),
         "expected rich shell-expansion report to mention blacklist; got:\n{plain}"
     );
     assert!(
@@ -183,7 +183,7 @@ fn compose_system_prompt_shell_failure_renders_rich_block() {
     let plain = strip_ansi(&stderr);
 
     assert!(
-        plain.contains("blacklisted") || plain.contains("Blacklisted"),
+        plain.contains("is on the built-in list of dangerous commands"),
         "expected system-prompt shell failure to render blacklist report; got:\n{plain}"
     );
     assert!(

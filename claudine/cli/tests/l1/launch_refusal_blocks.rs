@@ -51,7 +51,7 @@ fn run(name: &str, files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)]) 
 }
 
 /// A refusal: exit 1, no launch, and one classified entry with each of
-/// `facts`, and `hint`, never the generic block.
+/// `facts`, and the template's remedy `hint`, never the generic block.
 fn refused(name: &str, files: &[(&str, &str)], args: &[&str], env: &[(&str, &str)], code: &str, facts: &[&str], hint: &str) {
     let (status, launches, stderr) = run(name, files, args, env);
     assert_eq!((status, launches), (Some(1), 0), "{stderr}");
@@ -72,7 +72,7 @@ fn launches(name: &str, files: &[(&str, &str)], args: &[&str]) {
 
 const INLINE: &[(&str, &str)] = &[("doc.md", "---\nagent: goose\ninteractive: true\nprompt: Say hi.\n---\n")];
 const INLINE_PLAIN: &[(&str, &str)] = &[("doc.md", "---\nagent: goose\nprompt: Say hi.\n---\n")];
-const NON_INTERACTIVE: &str = "run it non-interactively (`--no-interactive`, or `interactive: false`)";
+const NON_INTERACTIVE: &str = "un it non-interactively (`--no-interactive`, or `interactive: false`)";
 
 #[test]
 fn an_interactive_inline_refusal_names_the_documents_key() {
@@ -83,7 +83,7 @@ fn an_interactive_inline_refusal_names_the_documents_key() {
         &[],
         "agent/unsupported",
         &["doc.md:3:1: interactive: from `interactive`", "doc.md:3:1"],
-        &format!("{NON_INTERACTIVE}, or choose another provider"),
+        &format!("R{NON_INTERACTIVE}, or choose another provider"),
     );
 }
 
@@ -100,8 +100,8 @@ fn an_interactive_inline_refusal_from_the_flag_is_the_callers() {
         &["inline-compose", "doc.md", "-i"],
         &[],
         "agent/unsupported",
-        &["interactive: supplied by the command line (`-i`/`--interactive`)"],
-        "run it without `--interactive`, or choose another provider",
+        &["The interactive setting was supplied by the command line (`-i`/"],
+        "Run it without `--interactive`, or choose another provider",
     );
 }
 
@@ -113,8 +113,8 @@ fn an_interactive_inline_refusal_from_a_setter_is_the_callers() {
         &["inline-compose", "doc.md", "interactive=true"],
         &[],
         "agent/unsupported",
-        &["interactive: supplied by the caller (`interactive=…`)"],
-        &format!("{NON_INTERACTIVE}, or choose another provider"),
+        &["The interactive setting was supplied by the caller (`interactive=…`)"],
+        &format!("R{NON_INTERACTIVE}, or choose another provider"),
     );
 }
 
@@ -130,7 +130,7 @@ fn an_interactive_timeout_names_the_documents_keys() {
         &[],
         "session/conflict",
         &["doc.md:3:1: interactive: from `interactive`", "doc.md:3:1", "doc.md:4:1: timeout: from `timeout`", "doc.md:4:1"],
-        &format!("drop the timeout, or {NON_INTERACTIVE}"),
+        &format!("Drop the timeout, or r{NON_INTERACTIVE}"),
     );
 }
 
@@ -147,8 +147,8 @@ fn an_interactive_timeout_from_the_environment_names_the_variable() {
         &["compose", "doc.md"],
         &[("CLAUDINE_STEP_TIMEOUT", "5m")],
         "session/conflict",
-        &["timeout: supplied by the environment variable `CLAUDINE_STEP_TIMEOUT`"],
-        "drop the timeout",
+        &["The timeout was supplied by the environment variable `CLAUDINE_STEP_TIMEOUT`"],
+        "Drop the timeout",
     );
 }
 
@@ -162,8 +162,8 @@ fn a_provider_tail_mismatch_names_the_forwarded_argument() {
         &["compose", "doc.md", "-c", "x=y"],
         &[],
         "agent/unsupported",
-        &["argument: `-c x=y` supplied by the command line, before `--`"],
-        "pass the provider arguments after `--` to forward them as written",
+        &["The forwarded argument `-c x=y`, supplied on the command line before `--`"],
+        "Pass the provider arguments after `--` to forward them as written",
     );
 }
 
@@ -182,8 +182,8 @@ fn a_required_model_names_the_documents_agent() {
         &["compose", "doc.md"],
         &[],
         "agent/missing",
-        &["No model specified!", "doc.md:2:1: provider: from `agent`", "doc.md:2:1"],
-        "pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's frontmatter",
+        &["OpenCode needs a model in a non-interactive run", "`OPENCODE_MODEL`", "doc.md:2:1: provider: from `agent`", "doc.md:2:1"],
+        "Pass `-m <model>`, add `model:` to the prompt's frontmatter",
     );
 }
 
@@ -230,8 +230,8 @@ mod sequence_tasks {
             &["sequence", "seq.yaml"],
             &[],
             "agent/missing",
-            &[STEP_FAILED, "child.md:2:1: provider: from `agent`", "child.md:2:1", IN_TASK, "child.md"],
-            "pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's frontmatter",
+            &[STEP_FAILED, "`OPENCODE_MODEL`", "child.md:2:1: provider: from `agent`", "child.md:2:1", IN_TASK, "child.md"],
+            "Pass `-m <model>`, add `model:` to the prompt's frontmatter",
         );
     }
 
@@ -250,7 +250,7 @@ mod sequence_tasks {
             &["sequence", "seq.yaml"],
             &[],
             "agent/unsupported",
-            &[STEP_FAILED, "interactive: supplied by the sequence that runs this task", IN_TASK],
+            &[STEP_FAILED, "The interactive setting was supplied by the sequence that runs this task", IN_TASK],
             "or choose another provider",
         );
     }
@@ -271,7 +271,7 @@ mod sequence_tasks {
             &[],
             "session/conflict",
             &[STEP_FAILED, "child.md:3:1: interactive: from `interactive`", "child.md:3:1", "child.md:4:1: timeout: from `timeout`", "child.md:4:1", IN_TASK],
-            "drop the timeout",
+            "Drop the timeout",
         );
     }
 
@@ -300,8 +300,8 @@ mod sequence_tasks {
             &["sequence", "seq.yaml", "-c", "x=y"],
             &[],
             "agent/unsupported",
-            &[STEP_FAILED, "argument: `-c x=y` supplied by the command line, before `--`", IN_TASK],
-            "pass the provider arguments after `--` to forward them as written",
+            &[STEP_FAILED, "The forwarded argument `-c x=y`, supplied on the command line before `--`", IN_TASK],
+            "Pass the provider arguments after `--` to forward them as written",
         );
     }
 
@@ -335,7 +335,7 @@ mod sequence_tasks {
             &[],
             "agent/missing",
             &["step 1/1 failed:", "seq.md:2:1: provider: from `agent`", "seq.md:2:1", "in: task one (sequence[0])"],
-            "pass `-m <model>`",
+            "Pass `-m <model>`",
         );
     }
 }

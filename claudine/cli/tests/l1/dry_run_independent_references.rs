@@ -207,10 +207,11 @@ fn a_directive_target_reading_a_command_value_is_the_discovery_refusal() {
     let errors: Vec<&Value> = rows.iter().filter(|row| row["severity"] == "error").collect();
     assert_eq!(errors.len(), 1, "{rows:?}");
     assert_eq!(errors[0]["code"], "shell/malformed", "{rows:?}");
-    assert!(errors[0]["detail"]["reason"].as_str().unwrap().starts_with("dynamic command shape"), "{rows:?}");
+    assert_eq!(errors[0]["detail"]["reason"], "dynamic_command_shape", "{rows:?}");
+    assert_eq!(errors[0]["detail"]["name"], "topic", "{rows:?}");
     let real = fixture.command().args(["compose", "doc.md"]).output().unwrap();
     assert_eq!(real.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&real.stderr).contains("dynamic command shape"));
+    assert!(String::from_utf8_lossy(&real.stderr).contains("Shell Command Shape Is Not Known Before the Run"));
 
     fs::remove_file(fixture.cwd().join("a.md")).unwrap();
     fs::write(fixture.cwd().join("doc.md"), doc("a")).unwrap();

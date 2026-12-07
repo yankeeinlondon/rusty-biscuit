@@ -40,8 +40,8 @@ fn refused(name: &str, path: &str, root: &str, extra: &[&str]) -> String {
 }
 
 fn assert_interactive_conflict_from(words: &str, supplier: &str) {
-    for setting in ["interactive", "timeout"] {
-        assert!(words.contains(&format!("{setting}: supplied by {supplier}")), "{setting}: {words}");
+    for setting in ["interactive setting", "timeout"] {
+        assert!(words.contains(&format!("The {setting} was supplied by {supplier}.")), "{setting}: {words}");
     }
 }
 

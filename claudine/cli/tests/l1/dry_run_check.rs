@@ -164,8 +164,8 @@ fn a_failed_task_does_not_stop_the_tasks_after_it() {
     .unwrap();
     let run = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
-    assert!(run.stderr.contains("`nosuch` (with.agent) is not a known provider"), "stderr:\n{}", run.stderr);
-    assert!(run.stderr.contains("the prompt file does not exist"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("`nosuch` is not a provider Claudine knows"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("reference `./two.md` names no document"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("Previewed 2 of 3 tasks."), "stderr:\n{}", run.stderr);
     assert!(run.stdout.contains("first prompt") && run.stdout.contains("third prompt"), "stdout:\n{}", run.stdout);
 }
@@ -232,7 +232,7 @@ mod compose_checks_the_provider_and_its_model_requirement {
         let fixture = fixture("dry-run-compose-missing");
         let missing = run(&fixture, &["compose", "doc.md", "who=world", "--dry-run"]);
         assert_eq!(missing.status.code(), Some(2), "stderr:\n{}", missing.stderr);
-        assert!(prose(&missing.stderr).contains("is not installed: `claude` is not on PATH"), "stderr:\n{}", missing.stderr);
+        assert!(prose(&missing.stderr).contains("provider is not installed: `claude` is not on `PATH`"), "stderr:\n{}", missing.stderr);
     }
 
     #[test]
@@ -555,9 +555,8 @@ mod a_bad_row_in_a_root_source_leaves_its_siblings_previewed {
         assert_eq!(run.status.code(), Some(2), "{route} stderr:\n{}", run.stderr);
         for expected in [
             format!("task two ({property})"),
-            "this task names more than one executable: `shell`, `prompt`".to_string(),
-            "Keep the intended executable action for this step.".to_string(),
-            "keep exactly one executable per task, and move the others into their own tasks".to_string(),
+            "This task declares more than one executable: shell, prompt.".to_string(),
+            "Keep one, and move each of the others into a task of its own.".to_string(),
             "Previewed 2 of 3 tasks.".to_string(),
         ].into_iter().chain(at.map(str::to_string)) {
             assert!(stderr.contains(&expected), "{route}: {expected:?} in stderr:\n{}", run.stderr);
@@ -626,7 +625,7 @@ fn compose_reports_a_renamed_lifecycle_event() {
     let run = run(&fixture, &["compose", "doc.md", "--dry-run"]);
     let stderr = prose(&run.stderr);
     assert_eq!(run.status.code(), Some(2), "stderr:\n{}", run.stderr);
-    assert!(stderr.contains("lifecycle event `composed` is named `start`"), "stderr:\n{}", run.stderr);
+    assert!(stderr.contains("This host names the `composed` event `start`. Write `start:` instead."), "stderr:\n{}", run.stderr);
 }
 
 /// A setter naming a sequence declaration is refused before the list is
@@ -893,7 +892,7 @@ fn a_compose_task_names_an_inline_compose_document_as_an_error() {
         .filter(|row| row["code"] == "sequence/invalid-type").collect();
     assert_eq!(rows.len(), 1, "{}", refused.stdout);
     assert_eq!(rows[0]["severity"], "error");
-    assert!(rows[0]["message"].as_str().unwrap().contains("an inline-compose document"), "{}", rows[0]);
+    assert!(rows[0]["message"].as_str().unwrap().contains("a document of the inline-compose class"), "{}", rows[0]);
 
     fs::write(fixture.cwd().join("seq.yaml"), sequence("inline-compose")).unwrap();
     let accepted = run(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
@@ -2062,6 +2061,39 @@ fn silent_dry_run_refuses_a_missing_agent_even_when_stderr_is_a_terminal() {
     let envelope: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(envelope["diagnostics"][0]["code"], "agent/missing", "{envelope:#}");
     assert_eq!(envelope["diagnostics"][0]["severity"], "error", "{envelope:#}");
+}
+
+/// The passive check's own task findings send a reason token and only the
+/// facts `claudine_cli.document_check_sequence` claims, and render from their
+/// template rather than the check's own sentence.
+#[test]
+fn document_check_task_findings_send_tokens_their_producer_claims() {
+    let contract = darkmatter::user_events::producer_contracts::PRODUCER_CONTRACTS.iter()
+        .find(|contract| contract.id == "claudine_cli.document_check_sequence").unwrap();
+    for (code, classification, reason, sentence) in [
+        ("multiple_executables", "sequence/conflict", "exclusive_executable", "This task declares more than one executable: shell, prompt"),
+        ("no_executable", "sequence/missing", "no_executable", "compose the body of `seq.yaml`, and a YAML file has no body"),
+    ] {
+        let root = biscuit_test_harness::manifest_dir!().join("tests/fixtures/check/codes").join(code).join("finding");
+        let fixture = CliProcessFixture::named("dry-run-task-producer");
+        copy_tree(&root, fixture.cwd());
+        install_provider_binary(&fixture, "claude");
+        let line = fs::read_to_string(fixture.cwd().join("args.txt")).unwrap();
+        let args: Vec<&str> = line.split_whitespace().chain(["--dry-run", "--json"]).collect();
+        let run = run_without_model_env(&fixture, &args);
+        let envelope: Value = serde_json::from_str(&run.stdout).unwrap_or_else(|_| panic!("{code}: {}", run.stdout));
+        let row = envelope["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == classification)
+            .unwrap_or_else(|| panic!("{code}: no {classification} row:\n{}", run.stdout));
+        assert_eq!(row["detail"]["reason"], reason, "{row:#}");
+        assert!(contract.codes.contains(&classification));
+        for path in darkmatter::user_events::producer_contracts::observed_paths(&row["detail"]) {
+            assert!(contract.supplies.contains(&path.as_str()), "{code}: unclaimed {path}: {row:#}");
+        }
+        assert_ne!(row["title"], classification, "{row:#}");
+        assert_ne!(row["message"], "The message for this event could not be prepared.", "{row:#}");
+        assert!(row["message"].as_str().unwrap().contains(sentence), "{code}: {row:#}");
+        assert!(!row["message"].as_str().unwrap().contains("this task"), "the check's own sentence is not quoted: {row:#}");
+    }
 }
 
 /// The passive check's parameter findings send a reason token and only the

@@ -18,12 +18,11 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "no file reference was given",
-        "certain": false,
-        "hint": "name the document to check, such as `claudine sequence plan.md --dry-run`"
+        "reason": "missing_file",
+        "certain": false
       },
       "title": "Invalid Command Argument",
-      "message": "A command argument does not satisfy its accepted values.\n\nno file reference was given\n\nCorrect the argument and run the command again."
+      "message": "No file was named. Give exactly one file, followed by any `key=value` setters."
     }
   ],
   "summary": {

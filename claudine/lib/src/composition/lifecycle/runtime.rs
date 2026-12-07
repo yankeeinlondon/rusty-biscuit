@@ -76,8 +76,11 @@ impl IterationSummarySignals {
     /// Extract loop-relevant fields from a completed stream summary.
     pub fn from_summary(summary: &StreamExecutionSummary) -> Self {
         let at = chrono::Utc::now();
+        // The summary's message is the provider's own words: a result
+        // verdict reads it as `reason`, an agent or session verdict as
+        // `provider_message`.
         let detail = serde_json::json!({"provider":summary.provider.as_slug(), "reason":summary.error_message,
-            "exit_code":summary.exit_code, "model":summary.model, "session_id":summary.session_id,
+            "provider_message":summary.error_message, "exit_code":summary.exit_code, "model":summary.model, "session_id":summary.session_id,
             "reset_at":summary.rate_limit.as_ref().and_then(|limit| limit.reset_at).map(|time| time.to_rfc3339()),
             "retry_after_ms":summary.rate_limit.as_ref().and_then(|limit| limit.retry_after_ms)});
         let event = summary.error_kind.as_deref()

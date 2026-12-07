@@ -153,7 +153,7 @@ fn an_earlier_candidate_that_cannot_be_probed_fails_with_io() {
     let output = fixture.md("docs", &["hash", "loop.md"]);
     let stderr = strip_escape_codes(String::from_utf8_lossy(&output.stderr).as_ref());
     assert!(!output.status.success(), "{output:?}");
-    assert_eq!(failure_class(&stderr), Some("io"), "stdout {:?} stderr {stderr}", output.stdout);
+    assert!(stderr.contains("(system/file/not-readable)") && failure_class(&stderr).is_none(), "stdout {:?} stderr {stderr}", output.stdout);
 }
 
 /// A symlink named `path` whose target is itself, so reading its metadata

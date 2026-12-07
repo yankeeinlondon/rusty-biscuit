@@ -2029,7 +2029,8 @@ pub(crate) fn save_user_rule(
     use crate::config::permissions::persist::{PersistentApproval, save_user_approval};
     let approval = PersistentApproval::ShellRule { rule: rule.clone(), command };
     save_user_approval(policy, &approval).err().map(|not_saved| {
-        let mut warning = crate::markdown::compose::ComposeWarning::new("shell_approval", not_saved.to_string());
+        let mut warning = crate::markdown::compose::ComposeWarning::new("shell_approval", not_saved.to_string())
+            .with_event_facts("system/file/not-writable".parse().expect("registered classification"), not_saved.event_detail());
         warning.code = Some(not_saved.code().to_string());
         warning.source = Some(NOT_SAVED_SOURCE.to_string());
         warning.path = not_saved.file;

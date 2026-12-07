@@ -1109,7 +1109,7 @@ fn a_repository_argument_error_uses_a_classified_entry_without_document_excerpt(
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert!(output.stdout.is_empty());
     assert!(stderr.starts_with("■ Error: Invalid Command Argument (command/invalid-value)\n"), "{stderr}");
-    assert!(common::unwrapped(&stderr).contains("no repository boundary found"), "{stderr}");
+    assert!(common::unwrapped(&stderr).contains("`md schema triggers` needs a document inside a repository"), "{stderr}");
     assert!(!stderr.contains(" │ "), "{stderr}");
 }
 

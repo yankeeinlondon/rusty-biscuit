@@ -1,120 +1,62 @@
 ---
 title: Agent Exited Unsuccessfully
 severity: error
+detail-usage:
+    reason: lifecycle
+    model: lifecycle
+    session_id: lifecycle
+    exit_reason: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
-        native_line: string
+        reason: enum(agent_failure, provider_exited, sequence_task_prompt_failed, loop_iteration_failed; required) -> what reported the exit, as a token a lifecycle handler can match
+        provider: string -> the provider that ran
+        model: string -> the model that ran
+        session_id: string -> the provider session
+        exit_code: number -> the provider's exit code
+        provider_message: string -> the provider's own message, quoted
+        line_shown: boolean -> the provider's own message was already shown in its output
+        task: string -> the sequence task whose prompt ran
+        target: string -> the prompt document that task ran
+        iteration: number -> the 1-based loop pass that failed
+        exit_reason: string -> the run's own label for the failure, when it is not one Claudine classifies
+        certain: boolean -> whether the verdict is proven rather than inferred
 example:
     code: agent/exited
     origin: provider
-    disposition: correctable
+    disposition: transient
     at: '2026-11-30T09:34:00Z'
+    app: claudine
     detail:
-        reason: The operation reported this problem.
-        provider: example-provider
-        plan: standard
+        reason: agent_failure
+        provider: codex
+        exit_code: 1
+        provider_message: 'stream disconnected before completion'
 ---
 
-The agent process ended with an unsuccessful exit status.
+::block when="err.detail.task"
+The prompt `{{ err.detail.target }}` in {{ err.detail.task }} ran, but the agent exited unsuccessfully.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.iteration"
+Loop pass {{ err.detail.iteration }} ended because the agent exited unsuccessfully.
+::end-block
 
-Check the provider output and command settings. Retry after correcting the reported problem.
+::block when="!err.detail.task && !err.detail.iteration"
+{{ err.detail.provider ? err.detail.provider : "The agent" }} exited unsuccessfully before finishing its work.
+::end-block
+
+::block when="err.detail.exit_code"
+Its exit code was {{ err.detail.exit_code }}.
+::end-block
+
+::block when="err.detail.line_shown"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported the problem in its output above.
+::end-block
+
+::block when="err.detail.provider_message && !err.detail.line_shown"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: `{{ err.detail.provider_message }}`.
+::end-block
+
+Correct what the provider reported, then run again.

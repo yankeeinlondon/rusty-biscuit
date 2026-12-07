@@ -385,11 +385,8 @@ pub(crate) fn explicit_error(
     event: LifecycleSignal,
     reason: Option<&str>,
 ) -> LifecycleErrorInfo {
-    LifecycleErrorInfo::from_action_failure_with(
-        catalog,
-        "error",
-        reason.map_or_else(|| format!("lifecycle {} error", catalog.event_name(event)), str::to_string),
-    )
+    let event = catalog.event_name(event);
+    LifecycleErrorInfo::from_explicit_error_with(catalog, Some(event), reason, || format!("lifecycle {event} error"))
 }
 
 fn setup_catch_error(
@@ -728,10 +725,12 @@ impl<'a, H: LifecycleRunHost> ContainerRunner<'a, H> {
         }
         let raised = outcome.evaluation_error.clone().or_else(|| outcome.action_error.clone());
         let explicit_error = match &outcome.control {
-            Some(StackControl::Error { reason }) => Some(LifecycleErrorInfo::from_action_failure_with(
-                self.guard.host().diagnostics(),
-                "error", reason.clone().unwrap_or_else(|| "container lifecycle error".into()),
-            )),
+            Some(StackControl::Error { reason }) => {
+                let catalog = self.guard.host().diagnostics();
+                Some(LifecycleErrorInfo::from_explicit_error_with(
+                    catalog, Some(catalog.event_name(signal)), reason.as_deref(), || "container lifecycle error".into(),
+                ))
+            }
             _ => None,
         };
         if let Some(error) = raised.or(explicit_error) {

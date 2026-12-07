@@ -158,47 +158,34 @@ pub(crate) fn selected_occurrence(root: &(dyn StdError + 'static)) -> Option<dar
         }
         let captured = if let Some(error) = error.downcast_ref::<crate::argv::PartitionError>() {
             use crate::argv::PartitionError::*;
-            let (code, mut detail, shown) = match error {
-                RemovedSequenceFailFast => ("parameters/removed", serde_json::json!({"reason":"removed_option", "option":"--fail-fast", "via":"caller"}), error.clone()),
-                SwitchBeforeFile { subcommand, switch } => {
-                    let option = switch.split('=').next().unwrap_or(switch);
-                    ("command/invalid-value", serde_json::json!({"command":subcommand, "option":option}),
-                        SwitchBeforeFile { subcommand:subcommand.clone(), switch:option.to_string() })
-                }
-                SeparatorBeforeFile { subcommand } => ("command/invalid-value", serde_json::json!({"command":subcommand}), error.clone()),
-                NonUtf8Argument { position } => ("command/invalid-value", serde_json::json!({"position":position}), error.clone()),
+            let (code, detail) = match error {
+                RemovedSequenceFailFast => ("parameters/removed", serde_json::json!({"reason":"removed_option", "option":"--fail-fast", "via":"caller"})),
+                // The switch is shown without an attached value.
+                SwitchBeforeFile { subcommand, switch } => ("command/invalid-value", serde_json::json!({"reason":"switch_before_file",
+                    "command":subcommand, "option":switch.split('=').next().unwrap_or(switch)})),
+                SeparatorBeforeFile { subcommand } => ("command/invalid-value", serde_json::json!({"reason":"separator_before_file", "command":subcommand})),
+                NonUtf8Argument { position } => ("command/invalid-value", serde_json::json!({"reason":"non_utf8_argument", "position":position})),
             };
-            if detail.get("reason").is_none() {
-                detail["reason"] = claudine::secrets::mask_secrets(&shown.to_string()).into_owned().into();
-            }
             Some((code, detail))
         } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::flags::RetiredCompositionFlag>() {
             Some(("parameters/removed", serde_json::json!({"reason":"removed_option", "option":error.flag, "via":"caller"})))
         } else if let Some(error) = error.downcast_ref::<crate::commands::mcp::RepoScopeRequired>() {
-            Some(("command/invalid-value", serde_json::json!({"reason":error.to_string(), "command":error.command, "option":error.option})))
+            Some(("command/invalid-value", serde_json::json!({"reason":"repo_scope_required", "command":error.command, "option":error.option})))
         } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::flags::WrapperArgumentError>() {
             return Some(error.occurrence());
         } else if let Some(error) = error.downcast_ref::<crate::commands::wrap::wrapper_stages::TimeoutModeRefusal>() {
             use crate::commands::wrap::wrapper_stages::TimeoutModeRefusal;
-            let (TimeoutModeRefusal::Interactive { option } | TimeoutModeRefusal::NonInteractiveRequired { option }) = error;
-            Some(("command/invalid-value", serde_json::json!({"reason":error.to_string(), "option":option})))
+            let (reason, option) = match error {
+                TimeoutModeRefusal::Interactive { option } => ("timeout_with_interactive", option),
+                TimeoutModeRefusal::NonInteractiveRequired { option } => ("timeout_needs_non_interactive", option),
+            };
+            Some(("command/invalid-value", serde_json::json!({"reason":reason, "option":option})))
         } else if let Some(error) = error.downcast_ref::<crate::commands::compose::DurationFlagError>() {
-            Some(("command/invalid-value", serde_json::json!({"reason":claudine::secrets::mask_secrets(&error.to_string()).into_owned(), "option":error.option, "value":claudine::secrets::mask_secrets(&error.value).into_owned()})))
+            Some(("command/invalid-value", error.event_detail()))
         } else if let Some(error) = error.downcast_ref::<crate::commands::compose::CallerSetterError>() {
             Some(error.event_detail())
         } else if let Some(error) = error.downcast_ref::<claudine::composition::ownership::OwnershipError>() {
-            use claudine::composition::ownership::OwnershipError;
-            let mut detail = serde_json::json!({"reason":claudine::secrets::mask_secrets(&error.to_string()).into_owned()});
-            match error {
-                OwnershipError::ReservedArgv => detail["property"] = "argv".into(),
-                OwnershipError::Ambiguous(value) => detail["option"] = value.switch.clone().into(),
-                OwnershipError::ContestedSetter { switch, key } => {
-                    detail["option"] = switch.clone().into();
-                    detail["property"] = key.clone().into();
-                }
-                OwnershipError::Mismatch(_) => {}
-            }
-            Some(("command/invalid-value", detail))
+            Some(("command/invalid-value", ownership_detail(error)))
         } else { error.downcast_ref::<crate::argv::MissingWrapperOptionValue>().map(|error|
             ("parameters/missing", serde_json::json!({"reason":"missing_option_value", "option":error.option, "via":"caller"}))) };
         if let Some((code, detail)) = captured {
@@ -207,6 +194,47 @@ pub(crate) fn selected_occurrence(root: &(dyn StdError + 'static)) -> Option<dar
         current = error.source();
     }
     claudine::diagnostics::user_events::selected(root)
+}
+
+/// The typed facts of an argument-ownership refusal; the template writes the
+/// explanation, and the provider readings are listed in candidate order.
+pub(crate) fn ownership_detail(error: &claudine::composition::ownership::OwnershipError) -> serde_json::Value {
+    use claudine::composition::ownership::OwnershipError;
+    match error {
+        OwnershipError::ReservedArgv => serde_json::json!({"reason":"reserved_argv", "property":claudine::composition::ARGV_KEY}),
+        OwnershipError::Ambiguous(ambiguous) => serde_json::json!({"reason":"ambiguous_switch", "option":ambiguous.switch,
+            "readings":ambiguous.readings.iter().map(|reading| serde_json::json!({
+                "provider":reading.provider.as_slug(), "accepts":switch_accepts(reading.value), "takes_word":reading.takes_word,
+            })).collect::<Vec<_>>()}),
+        OwnershipError::ContestedSetter { switch, key } => serde_json::json!({"reason":"contested_setter", "option":switch, "property":key}),
+        OwnershipError::Mismatch(mismatch) => {
+            let mut detail = serde_json::json!({"reason":"tail_mismatch", "provider":mismatch.provider.as_slug(),
+                "option":mismatch.switch, "failure":mismatch.kind.as_str()});
+            if !mismatch.command_path.is_empty() { detail["provider_command"] = mismatch.command_path.join(" ").into(); }
+            // Already redacted for display by the ownership pass.
+            if let Some(value) = &mismatch.value { detail["value"] = value.clone().into(); }
+            if let claudine::composition::ownership::MismatchKind::TooFewValues { min, given } = mismatch.kind {
+                detail["minimum"] = min.into();
+                detail["count"] = given.into();
+            }
+            if let Some(key) = &mismatch.declared_setter { detail["property"] = key.clone().into(); }
+            detail
+        }
+    }
+}
+
+/// How a provider's researched type for a switch takes values, as the
+/// `readings[].accepts` token.
+fn switch_accepts(value: claudine::provider::SwitchValue) -> &'static str {
+    use claudine::provider::SwitchValue;
+    match value {
+        SwitchValue::None => "none",
+        SwitchValue::String { optional: false } => "one_value",
+        SwitchValue::String { optional: true } => "optional_value",
+        SwitchValue::Number { .. } => "number",
+        SwitchValue::Variadic { .. } => "values",
+        SwitchValue::Unknown => "unknown",
+    }
 }
 
 pub(crate) fn capture_cli_error(

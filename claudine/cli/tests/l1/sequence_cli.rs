@@ -43,7 +43,7 @@ fn sequence_missing_file_with_setter_only() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("missing file reference"),
+        plain.contains("No file was named"),
         "expected missing-file error, got: {plain}"
     );
 }
@@ -99,7 +99,7 @@ fn sequence_malformed_root_frontmatter_fence_surfaces_typed_parse_error() {
         "expected malformed-fence hint or typed fence mismatch; stderr:\n{plain}"
     );
     assert!(
-        !plain.contains("No model specified") && !plain.contains("No runnable providers"),
+        !plain.contains("(agent/missing)"),
         "source-load failures must not degrade into provider/model errors; stderr:\n{plain}"
     );
 }
@@ -260,7 +260,7 @@ exit 0
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("No model specified!"),
+        plain.contains("OpenCode needs a model"),
         "stderr should explain the missing non-interactive OpenCode model; stderr: {plain}"
     );
     assert!(
@@ -998,13 +998,14 @@ fn sequence_rejects_a_reference_cycle_with_the_full_chain() {
     .unwrap();
 
     let (stderr, launched) = run_preflight(&fixture, &md_file, &[]);
-    assert!(stderr.contains("reference cycle"), "stderr: {stderr}");
+    let flat = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("references form a cycle: they return to a file they already left"), "stderr: {stderr}");
     // Long absolute paths are hyphen-wrapped by the terminal renderer, so the
-    // chain is asserted by its arrow count (entry → a → b → a) rather than by
+    // chain is asserted by its item count (entry, a, b, a) rather than by
     // matching path substrings that a line break may have split.
     assert_eq!(
-        stderr.matches('\u{2192}').count(),
-        3,
+        flat.matches("- `").count(),
+        4,
         "the chain must name every hop; stderr: {stderr}"
     );
     assert!(!launched);
@@ -1064,7 +1065,7 @@ fn sequence_rejects_a_parallel_write_back_collision() {
     assert!(
         flat.contains("write back")
             && flat.contains("racers")
-            && flat.contains("(`first` and `second`)"),
+            && flat.contains("first, second"),
         "stderr: {stderr}"
     );
     assert!(!launched);
@@ -1148,10 +1149,11 @@ fn well_formed_graph_passes_preflight() {
 
     let (stderr, _) = run_preflight(&fixture, &md_file, &["--dry-run"]);
     for rejection in [
-        "reference cycle",
+        "form a cycle",
         "not supported",
         "is invalid",
-        "could not be resolved",
+        "names no file",
+        "names no document",
     ] {
         assert!(
             !stderr.contains(rejection),

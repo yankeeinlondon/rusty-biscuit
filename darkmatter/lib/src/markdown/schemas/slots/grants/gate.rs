@@ -445,10 +445,11 @@ pub(crate) fn save_file_approval(
     match save_user_approval(policy, &approval) {
         Ok(saved) => tracing::info!(file = %saved.file.display(), entry = %saved.entry, "schema-slot read approval saved"),
         Err(error) => {
+            let detail = error.event_detail();
             let mut warning = ComposeWarning::new(
                 NOT_SAVED_STAGE,
                 format!("always allowing `{}`: {error}", biscuit_file::to_forward_slash_string(path)),
-            );
+            ).with_event_facts("system/file/not-writable".parse().expect("registered classification"), detail);
             warning.code = Some(CONFIG_NOT_SAVED_CODE.to_string());
             warning.path.clone_from(&error.file);
             not_saved.lock().unwrap_or_else(PoisonError::into_inner).push(warning);

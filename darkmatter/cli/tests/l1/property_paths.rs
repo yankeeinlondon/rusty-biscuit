@@ -143,7 +143,7 @@ fn an_index_that_does_not_exist_is_the_same_case_for_every_command() {
     for path in ["items.2", "items.01", "items.-1", "items.-", "items.1234567890123456789012345678901234567890"] {
         assert_eq!(get(&fixture, path), json!(""), "{path}");
         let stderr = refused(&fixture, &["set", "doc.md", path, "x", "--save"]);
-        assert!(stderr.contains("2 element"), "set {path}: {stderr}");
+        assert!(stderr.contains("holds 2 item(s)"), "set {path}: {stderr}");
         refused(&fixture, &["rm", "doc.md", path]);
         let setter = format!("{path}=x");
         // `items.-1` is not a setter's key, so it reads as a file that does not exist.

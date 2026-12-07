@@ -34,7 +34,7 @@ exit 0
         .args(["opencode", "summarize"])
         .assert()
         .failure()
-        .stderr(contains("No model was specified."))
+        .stderr(contains("needs a model in a non-interactive run"))
         .stderr(contains("OPENCODE_MODEL"));
 
     assert!(

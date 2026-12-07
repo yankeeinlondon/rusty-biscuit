@@ -260,7 +260,7 @@ fn a_proxy_to_a_provider_that_types_the_tail_differently_fails_before_its_spawn(
     assert_eq!(launches.len(), 1, "Claude must never be spawned: {launches:?}");
     assert_eq!(launches[0][0], "codex");
     let flat = flat(&stderr);
-    assert!(flat.contains("`-c` takes no further value for Claude"), "{stderr}");
+    assert!(flat.replace("┃ ", "").contains("does not fit claude: the switch takes no value"), "{stderr}");
     assert!(!flat.contains(CORRELATED), "not a native exit: {stderr}");
 }
 

@@ -53,7 +53,7 @@ fn compose_missing_file_with_setter_only() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("missing file reference"),
+        plain.contains("No file was named"),
         "expected missing-file error, got: {plain}"
     );
 }
@@ -69,7 +69,7 @@ fn compose_empty_key_setter_errors() {
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("setter key must not be empty"),
+        plain.contains("A setter has an empty key"),
         "expected empty-key setter error, got: {plain}"
     );
 }

@@ -39,38 +39,16 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                 use crate::markdown::compose::shell_blocks::ShellBlockError;
                 match shell {
                     ShellBlockError::Command { source, .. } => shell_error(record, source),
-                    ShellBlockError::Parse { .. } => attach(record, "shell/malformed", json!({"reason": shell.to_string()})),
+                    // The shell-block parser's own words are the quotation.
+                    ShellBlockError::Parse { message, .. } => attach(record, "shell/malformed",
+                        json!({"reason": "shell_block_parse", "parser_message": message})),
                     ShellBlockError::Unterminated { opening_text, .. } => attach(record, "directive/unclosed",
                         json!({"reason": "unterminated_block", "directive": "shell-block", "opening": opening_text})),
                 }
                 break;
             }
             if let Some(editor) = error.downcast_ref::<crate::editor::EditorError>() {
-                use crate::editor::EditorError;
-                let code = match editor {
-                    EditorError::Cancelled { .. } => "session/interrupted",
-                    EditorError::Missing { .. } => "system/file/not-readable",
-                    EditorError::NoEditorFound | EditorError::ConfiguredEditorMissing { .. }
-                    | EditorError::ConfiguredEditorCannotWait { .. } | EditorError::NoMatchingEditor { .. }
-                    | EditorError::NonZeroExit { .. } | EditorError::LaunchFailed { .. } | EditorError::Io { .. } => "system/program/launch-failed",
-                };
-                let mut detail = json!({"reason": editor.to_string(), "operation":"edit"});
-                match editor {
-                    EditorError::ConfiguredEditorMissing { variable, value }
-                    | EditorError::ConfiguredEditorCannotWait { variable, value } => {
-                        detail["property"] = (*variable).into(); detail["command"] = value.clone().into();
-                    }
-                    EditorError::NonZeroExit { code, editor, path } => {
-                        detail["exit_code"] = (*code).into(); detail["command"] = editor.clone().into();
-                        detail["file"] = biscuit_file::to_forward_slash_string(path).into();
-                    }
-                    EditorError::LaunchFailed { full_command, .. } => detail["command"] = full_command.clone().into(),
-                    EditorError::Io { operation, .. } => detail["operation"] = (*operation).into(),
-                    EditorError::Cancelled { path } | EditorError::Missing { path } => {
-                        detail["file"] = biscuit_file::to_forward_slash_string(path).into();
-                    }
-                    EditorError::NoEditorFound | EditorError::NoMatchingEditor { .. } => {}
-                }
+                let (code, detail) = editor_facts(editor);
                 attach(record, code, detail);
                 break;
             }
@@ -85,16 +63,29 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                     // No initialize event is proven here, so this stays on the raisable parent.
                     ShellRunError::BeforePreflight => attach(record, "lifecycle/not-allowed", json!({"reason": "before_preflight", "action": "shell"})),
                     ShellRunError::Value { source } => shell_error(record, source),
-                    ShellRunError::Spawn { command, source } => attach(record, "shell/failed", json!({"reason": source.to_string(), "command": command})),
-                    ShellRunError::Context { .. } => attach(record, "internal/bug", json!({"reason": shell.to_string()})),
-                    ShellRunError::Target { program, .. } => attach(record, "shell/malformed", json!({"reason": shell.to_string(), "command": program})),
+                    ShellRunError::Spawn { command, source } => attach(record, "shell/failed",
+                        json!({"reason": "spawn_failed", "command": command, "os_error": source.to_string()})),
+                    ShellRunError::Context { .. } => attach(record, "internal/bug", json!({"invariant": "shell_context_invalid", "operation": "shell"})),
+                    ShellRunError::Target { program, reason } => {
+                        let mut detail = json!({"reason": "template_target", "command": program});
+                        template_target_facts(reason, &mut detail);
+                        attach(record, "shell/malformed", detail);
+                    }
                 }
                 break;
             }
             if let Some(expression) = error.downcast_ref::<crate::lifecycle::error::LifecycleExprError>() {
                 match expression {
-                    crate::lifecycle::error::LifecycleExprError::Prose(_) => { attach(record, "lifecycle/invalid-value", json!({"reason": expression.to_string()})); break; }
-                    crate::lifecycle::error::LifecycleExprError::Context(_) => { attach(record, "internal/bug", json!({"reason": expression.to_string()})); break; }
+                    // The expression layer words this failure itself; the template
+                    // quotes it.
+                    crate::lifecycle::error::LifecycleExprError::Prose(message) => {
+                        attach(record, "lifecycle/invalid-value", json!({"reason": "lifecycle_expression", "description": message}));
+                        break;
+                    }
+                    crate::lifecycle::error::LifecycleExprError::Context(_) => {
+                        attach(record, "internal/bug", json!({"invariant": "lifecycle_context_invalid", "operation": "lifecycle_expression"}));
+                        break;
+                    }
                     crate::lifecycle::error::LifecycleExprError::Evaluate(_) | crate::lifecycle::error::LifecycleExprError::Compose(_) => {}
                 }
             }
@@ -119,7 +110,7 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                             "inspect" | "resolve" => "system/file/not-readable",
                             _ => "system/file/not-allowed",
                         };
-                        attach_file_io(record, code, operation, path, source);
+                        attach_file_io(record, code, "edit_io", operation, path, source);
                         break;
                     }
                     EditError::Containment(effect) => {
@@ -163,8 +154,6 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                             FileSystemError::NotADirectory { .. } | FileSystemError::Ignore(_) => "directive/invalid-option",
                             FileSystemError::PermissionDenied { .. } | FileSystemError::IoError(_) => "system/file/not-readable",
                         };
-                        // The missing directory's own verdict; other codes keep
-                        // their family's current detail until it migrates.
                         let detail = match source.as_ref() {
                             FileSystemError::PathNotFound { path } => {
                                 json!({"reason": "path_not_found", "directive": "file-links", "reference": biscuit_file::to_forward_slash_string(path)})
@@ -174,32 +163,47 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
                             // The ignore-file reader's words are external to Darkmatter.
                             FileSystemError::Ignore(error) => json!({"reason": "ignore_rules", "directive": "file-links",
                                 "parser_message": error.to_string()}),
-                            _ => json!({"reason": markdown.to_string(), "directive": "file-links", "operation": "read"}),
+                            FileSystemError::PermissionDenied { path } => json!({"reason": "file_links_tree", "directive": "file-links",
+                                "operation": "read", "path": biscuit_file::to_forward_slash_string(path), "io_kind": "permission_denied"}),
+                            FileSystemError::IoError(error) => json!({"reason": "file_links_tree", "directive": "file-links",
+                                "operation": "read", "io_kind": io_kind_token(error.kind()), "os_error": error.to_string()}),
                         };
                         attach(record, code, detail);
                         break;
                     }
-                    MarkdownError::FileLoad(_) => {
-                        attach(record, "system/file/not-readable", json!({"reason": markdown.to_string(), "operation": "read"}));
+                    MarkdownError::FileLoad(source) => {
+                        attach(record, "system/file/not-readable", json!({"reason": "file_load", "operation": "read",
+                            "io_kind": io_kind_token(source.kind()), "os_error": source.to_string()}));
                         break;
                     }
                     MarkdownError::UrlFetch(error) => {
-                        let mut detail = json!({"reason": error.to_string(), "operation": "fetch"});
+                        let mut detail = json!({"operation": "fetch"});
+                        if let Some(url) = error.url() { detail["url"] = url.as_str().into(); }
                         let code = request_failure(error, &mut detail);
                         attach(record, code, detail);
                         break;
                     }
                     MarkdownError::RenderTree(error) => {
-                        let code = match error {
-                            renderable::tree::RenderError::InvalidTree { .. } => "internal/bug",
-                            renderable::tree::RenderError::Unsupported { .. } | renderable::tree::RenderError::LossyRejected { .. }
-                            | renderable::tree::RenderError::FeatureResolution(_) => "output/invalid-value",
+                        use renderable::browser::FeatureResolveError;
+                        use renderable::tree::RenderError;
+                        // The output template writes the explanation; the
+                        // renderer's label and loss account are its own words.
+                        let (code, detail) = match error {
+                            RenderError::InvalidTree { .. } => ("internal/bug", json!({"invariant": "render_tree_invalid", "operation": "render"})),
+                            RenderError::Unsupported { label } => ("output/invalid-value", json!({"reason": "render_unsupported", "label": label})),
+                            RenderError::LossyRejected { message } => ("output/invalid-value",
+                                json!({"reason": "render_lossy", "renderer_message": message})),
+                            RenderError::FeatureResolution(FeatureResolveError::UnresolvedFeature { feature, target }) => ("output/invalid-value",
+                                json!({"reason": "feature_unresolved", "feature": feature.name(), "target": format!("{target:?}").to_lowercase()})),
+                            RenderError::FeatureResolution(FeatureResolveError::HeadRequired { feature, target }) => ("output/invalid-value",
+                                json!({"reason": "feature_head_required", "feature": feature.name(), "target": format!("{target:?}").to_lowercase()})),
                         };
-                        attach(record, code, json!({"reason": markdown.to_string()}));
+                        attach(record, code, detail);
                         break;
                     }
                     MarkdownError::Serialization(_) | MarkdownError::Transform(_) => {
-                        attach(record, "internal/bug", json!({"reason": markdown.to_string()}));
+                        let invariant = if matches!(markdown.without_iteration(), MarkdownError::Serialization(_)) { "serialization_failed" } else { "transform_failed" };
+                        attach(record, "internal/bug", json!({"invariant": invariant, "operation": "compose"}));
                         break;
                     }
                     _ => {}
@@ -210,17 +214,87 @@ pub fn attach_error(error: &(dyn Error + 'static), records: &mut [Diagnostic]) {
     }
 }
 
-fn attach_file_io(record: &mut Diagnostic, code: &str, operation: &str, path: &Path, source: &std::io::Error) {
+/// A failed file operation: `reason` names the native variant and `path`
+/// the file it worked on; the operating system's message is quoted as
+/// `os_error` beside its kind token.
+fn attach_file_io(record: &mut Diagnostic, code: &str, reason: &str, operation: &str, path: &Path, source: &std::io::Error) {
     record.source.get_or_insert_with(|| DiagnosticSource::file_only(Some(path.to_path_buf())));
     attach(record, code, json!({
-        "reason": record.message, "operation": operation,
-        "file": biscuit_file::to_forward_slash_string(path), "failure": format!("{:?}", source.kind()),
+        "reason": reason, "operation": operation, "path": biscuit_file::to_forward_slash_string(path),
+        "io_kind": io_kind_token(source.kind()), "os_error": source.to_string(),
     }));
+}
+
+/// The snake_case token of an I/O error kind (`permission_denied`), sent as
+/// `detail.io_kind`.
+pub fn io_kind_token(kind: std::io::ErrorKind) -> String {
+    let name = format!("{kind:?}");
+    let mut token = String::with_capacity(name.len() + 4);
+    for (index, character) in name.chars().enumerate() {
+        if character.is_ascii_uppercase() && index > 0 { token.push('_'); }
+        token.push(character.to_ascii_lowercase());
+    }
+    token
+}
+
+/// The code and typed facts of an editor workflow failure. `reason` names
+/// the variant; a spawn or I/O failure quotes the operating system.
+fn editor_facts(editor: &crate::editor::EditorError) -> (&'static str, Value) {
+    use crate::editor::{EditorError, SurfaceRequest};
+    const LAUNCH: &str = "system/program/launch-failed";
+    let shown = |path: &Path| biscuit_file::to_forward_slash_string(path);
+    match editor {
+        EditorError::Cancelled { path } => ("session/interrupted", json!({"reason": "editor_cancelled", "operation": "edit", "path": shown(path)})),
+        EditorError::Missing { path } => ("system/file/not-readable", json!({"reason": "edited_file_missing", "operation": "edit", "path": shown(path)})),
+        EditorError::NoEditorFound => (LAUNCH, json!({"reason": "no_editor_found", "operation": "edit"})),
+        EditorError::ConfiguredEditorMissing { variable, value } => (LAUNCH,
+            json!({"reason": "configured_editor_missing", "operation": "edit", "variable": variable, "command": value})),
+        EditorError::ConfiguredEditorCannotWait { variable, value } => (LAUNCH,
+            json!({"reason": "configured_editor_cannot_wait", "operation": "edit", "variable": variable, "command": value})),
+        EditorError::NoMatchingEditor { requested, .. } => (LAUNCH, json!({"reason": "no_matching_editor", "operation": "edit",
+            "requested": match requested { SurfaceRequest::Any => "any", SurfaceRequest::Terminal => "terminal", SurfaceRequest::Gui => "gui" }})),
+        EditorError::NonZeroExit { code, editor, path } => (LAUNCH,
+            json!({"reason": "editor_non_zero_exit", "operation": "edit", "exit_code": code, "editor": editor, "path": shown(path)})),
+        EditorError::LaunchFailed { editor, full_command, source } => (LAUNCH, json!({"reason": "editor_launch_failed", "operation": "edit",
+            "editor": editor, "command": full_command, "io_kind": io_kind_token(source.kind()), "os_error": source.to_string()})),
+        EditorError::Io { operation, source } => (LAUNCH, json!({"reason": "editor_io", "operation": "edit", "step": step_token(operation),
+            "io_kind": io_kind_token(source.kind()), "os_error": source.to_string()})),
+    }
+}
+
+/// An editor workflow step's name as a snake_case token.
+fn step_token(step: &str) -> String {
+    let mut token = String::with_capacity(step.len());
+    for character in step.chars() {
+        if character.is_ascii_alphanumeric() { token.push(character.to_ascii_lowercase()); }
+        else if !token.ends_with('_') { token.push('_'); }
+    }
+    token.trim_matches('_').to_owned()
+}
+
+/// Why a template-mode program cannot run directly, as `target_failure`
+/// with the program or file it concerns.
+fn template_target_facts(error: &crate::markdown::compose::shell_expansion::template::TemplateTargetError, detail: &mut Value) {
+    use crate::markdown::compose::shell_expansion::template::TemplateTargetError;
+    detail["target_failure"] = error.token().into();
+    match error {
+        TemplateTargetError::NotFound { program } => detail["program"] = program.clone().into(),
+        TemplateTargetError::Interpreter { path, extension } => {
+            detail["path"] = biscuit_file::to_forward_slash_string(path).into();
+            detail["extension"] = extension.clone().into();
+        }
+        TemplateTargetError::NotNative { path } => detail["path"] = biscuit_file::to_forward_slash_string(path).into(),
+        // The file reader's message is the operating system's.
+        TemplateTargetError::Unreadable { path, message } => {
+            detail["path"] = biscuit_file::to_forward_slash_string(path).into();
+            detail["os_error"] = message.clone().into();
+        }
+    }
 }
 
 fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
     use crate::effects::EffectError;
-    let mut detail = json!({"reason": error.to_string()});
+    let mut detail = json!({});
     let code = match error {
         EffectError::InvalidFilePath(path) => {
             detail = json!({"reason": "effect_invalid_file_path", "reference": path});
@@ -230,16 +304,18 @@ fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
             detail = json!({"reason": "effect_invalid_key", "property": key});
             "parameters/invalid-value"
         }
-        EffectError::OutsideMutationRoot { path, .. } => {
-            detail["file"] = biscuit_file::to_forward_slash_string(path).into();
+        EffectError::OutsideMutationRoot { path, root } => {
+            detail = json!({"reason": "outside_mutation_root", "operation": "write",
+                "path": biscuit_file::to_forward_slash_string(path), "root": biscuit_file::to_forward_slash_string(root)});
             "system/file/not-allowed"
         }
         EffectError::HostNotAllowed(host) => {
             detail = json!({"reason": "host_not_allowed", "host": host, "operation": "post"});
             "transclude/not-approved/rejected"
         }
-        EffectError::InvalidUrl(_) => {
-            detail["operation"] = "post".into();
+        // The URL parser's words are the only account of what is wrong.
+        EffectError::InvalidUrl(source) => {
+            detail = json!({"reason": "invalid_url", "operation": "post", "parser_message": source.to_string()});
             "command/malformed-url"
         }
         EffectError::Network { url, source: biscuit_file::FetchError::PolicyDenied { host } } => {
@@ -247,8 +323,7 @@ fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
             "transclude/not-approved/rejected"
         }
         EffectError::Network { url, source } => {
-            detail["url"] = url.clone().into();
-            detail["operation"] = "post".into();
+            detail = json!({"url": url, "operation": "post"});
             post_failure(source, &mut detail)
         }
         EffectError::PropertyType { op, prop } => {
@@ -256,58 +331,75 @@ fn effect_error(record: &mut Diagnostic, error: &crate::effects::EffectError) {
             "parameters/invalid-type"
         }
         EffectError::Read { path, source } => {
-            attach_file_io(record, "system/file/not-readable", "read", path, source);
+            attach_file_io(record, "system/file/not-readable", "effect_read", "read", path, source);
             return;
         }
         EffectError::Write { path, source } => {
-            attach_file_io(record, "system/file/not-writable", "write", path, source);
+            attach_file_io(record, "system/file/not-writable", "effect_write", "write", path, source);
             return;
         }
-        EffectError::SerializeJson(_) => "internal/bug",
+        EffectError::SerializeJson(_) => {
+            detail = json!({"invariant": "effect_json_serialization", "operation": "append"});
+            "internal/bug"
+        }
         EffectError::Markdown { .. } => return,
     };
     attach(record, code, detail);
 }
 
+/// The code of a failed `post` request, with the facts its template words.
+/// `detail` arrives holding the request's `url` and `operation`.
 fn post_failure(error: &biscuit_file::FetchError, detail: &mut Value) -> &'static str {
     use biscuit_file::FetchError;
-    let (code, failure) = match error {
+    match error {
         FetchError::UnsupportedScheme(scheme) => {
-            detail["scheme"] = scheme.clone().into();
-            ("command/malformed-url", "unsupported-scheme")
+            *detail = json!({"reason": "unsupported_scheme", "scheme": scheme, "url": detail["url"], "operation": "post"});
+            "command/malformed-url"
         }
         FetchError::HttpError { status, .. } => {
+            detail["reason"] = "http_status".into();
             detail["status_code"] = (*status).into();
-            ("system/network/error-response", "http-status")
+            "system/network/error-response"
         }
         FetchError::RedirectBlocked { status, location } => {
+            detail["reason"] = "redirect_blocked".into();
             detail["status_code"] = (*status).into();
-            detail["reference"] = location.clone().into();
-            ("system/network/error-response", "redirect-blocked")
+            detail["redirect_location"] = location.clone().into();
+            "system/network/error-response"
         }
-        FetchError::RequestFailed(error) => (request_failure(error, detail), "request"),
-        FetchError::BodyReadFailed(error) => (request_failure(error, detail), "read-body"),
-        FetchError::ClientBuild(_) => ("system/network/failed", "client-build"),
+        FetchError::RequestFailed(error) => request_failure(error, detail),
+        FetchError::BodyReadFailed(error) => {
+            let code = request_failure(error, detail);
+            if code == "system/network/failed" { detail["reason"] = "body_read_failed".into(); }
+            code
+        }
+        FetchError::ClientBuild(_) => {
+            detail["reason"] = "client_build".into();
+            "system/network/failed"
+        }
         FetchError::InvalidHeader { header, .. } => {
-            detail["property"] = header.clone().into();
-            ("system/network/error-response", "invalid-header")
+            detail["reason"] = "invalid_header".into();
+            detail["header"] = header.clone().into();
+            "system/network/error-response"
         }
         FetchError::PolicyDenied { host } => {
-            detail["host"] = host.clone().into();
-            ("transclude/not-approved/rejected", "host-not-allowed")
+            *detail = json!({"reason": "host_not_allowed", "host": host, "reference": detail["url"], "operation": "post"});
+            "transclude/not-approved/rejected"
         }
-    };
-    detail["failure"] = failure.into();
-    code
+    }
 }
 
+/// Classify a transport failure by what the HTTP client proves and name it
+/// in `detail.reason`; a status the response carried is kept.
 fn request_failure(error: &reqwest::Error, detail: &mut Value) -> &'static str {
     let status = error.status();
     if let Some(status) = status { detail["status_code"] = status.as_u16().into(); }
-    if error.is_timeout() { "system/network/slow" }
-    else if status.is_some() { "system/network/error-response" }
-    else if error.is_connect() { "system/network/unreachable" }
-    else { "system/network/failed" }
+    let (code, reason) = if error.is_timeout() { ("system/network/slow", "timeout") }
+        else if status.is_some() { ("system/network/error-response", "http_status") }
+        else if error.is_connect() { ("system/network/unreachable", "connect_failed") }
+        else { ("system/network/failed", "request_failed") };
+    detail["reason"] = reason.into();
+    code
 }
 
 fn attach(record: &mut Diagnostic, code: &str, detail: Value) {
@@ -324,23 +416,22 @@ pub fn config_error(record: &mut Diagnostic, error: &crate::config::load::Config
 }
 
 /// Preserve the exact verdict of a problem even when configuration layers combine.
+/// Every code takes the problem's [`ConfigReason`](crate::config::load::ConfigReason)
+/// token and operands; `internal/bug` names it as the broken invariant.
 pub fn config_problem(record: &mut Diagnostic, error: &crate::config::load::ConfigError, index: usize) {
     let code = error.event_classification(index);
-    let problem = error.problems().get(index);
-    if code.starts_with("config/") && let Some(problem) = problem {
-        let mut detail = json!({"reason": problem.reason.token(), "revision": problem.revision.token()});
-        if !problem.pointer.is_empty() { detail["property"] = problem.pointer.clone().into(); }
-        if let Some(target) = &problem.reference_target { detail["target"] = biscuit_file::to_forward_slash_string(target).into(); }
-        for (name, value) in problem.reason.facts() { detail[name] = value.into(); }
-        attach(record, code, detail);
+    let Some(problem) = error.problems().get(index) else {
+        attach(record, "internal/bug", json!({"invariant": "config_error_without_problem", "operation": "config_load"}));
+        return;
+    };
+    if code == "internal/bug" {
+        attach(record, code, json!({"invariant": format!("config_{}", problem.reason.token()), "operation": "config_load"}));
         return;
     }
-    let mut detail = json!({"reason": record.message});
-    if let Some(problem) = problem {
-        detail["property"] = problem.pointer.clone().into();
-        detail["file"] = biscuit_file::to_forward_slash_string(&problem.file).into();
-        if let Some(target) = &problem.reference_target { detail["reference"] = biscuit_file::to_forward_slash_string(target).into(); }
-    }
+    let mut detail = json!({"reason": problem.reason.token(), "revision": problem.revision.token()});
+    if !problem.pointer.is_empty() { detail["property"] = problem.pointer.clone().into(); }
+    if let Some(target) = &problem.reference_target { detail["target"] = biscuit_file::to_forward_slash_string(target).into(); }
+    for (name, value) in problem.reason.facts() { detail[name] = value.into(); }
     if code == "system/file/not-readable" { detail["operation"] = "read".into(); }
     attach(record, code, detail);
 }
@@ -358,7 +449,10 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
         ShellExpansionError::CommandNotFound { .. } | ShellExpansionError::ExecutionFailed { .. } => "shell/failed",
         ShellExpansionError::Blacklisted { .. } | ShellExpansionError::Denied { .. } => "shell/not-approved/rejected",
         ShellExpansionError::ApprovalRequired { .. } | ShellExpansionError::SkippedInDryRun { .. } => "shell/not-approved/non-interactive",
-        ShellExpansionError::NotPreApproved { .. } => "internal/bug",
+        ShellExpansionError::NotPreApproved { command, .. } => {
+            attach(record, "internal/bug", json!({"invariant": "shell_not_pre_approved", "operation": "shell", "command": command}));
+            return;
+        }
         ShellExpansionError::MissingValue { .. } => "parameters/missing",
         ShellExpansionError::TemplateValueRejected { reason, .. } => match reason {
             crate::markdown::compose::shell_expansion::template::RejectReason::NotScalar
@@ -377,17 +471,31 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
         }
     };
     use crate::markdown::compose::shell_expansion::template::RejectReason;
-    // A refused placeholder value names its native rejection; the template
-    // writes the explanation.
+    // Every variant names itself; the selected template writes the
+    // explanation.
     let reason = match error {
-        ShellExpansionError::MissingValue { .. } => Value::from("shell_value_missing"),
-        ShellExpansionError::TemplateValueRejected { reason, .. } => Value::from(match reason {
+        ShellExpansionError::MissingValue { .. } => "shell_value_missing",
+        ShellExpansionError::TemplateValueRejected { reason, .. } => match reason {
             RejectReason::NotScalar => "shell_value_not_scalar",
             RejectReason::DeclaredType => "shell_value_declared_type",
             RejectReason::EmbeddedNul => "shell_value_embedded_nul",
             RejectReason::GuardRefinement => "shell_value_guard_refinement",
-        }),
-        _ => error.to_string().into(),
+        },
+        ShellExpansionError::ParseDirective { .. } => "parse_directive",
+        ShellExpansionError::TemplateGrammar { .. } => "template_grammar",
+        ShellExpansionError::TemplateTarget { .. } => "template_target",
+        ShellExpansionError::DynamicCommandShape { .. } => "dynamic_command_shape",
+        ShellExpansionError::UnevaluatedDependencyShape { .. } => "unevaluated_dependency_shape",
+        ShellExpansionError::CommandNotFound { .. } => "command_not_found",
+        ShellExpansionError::ExecutionFailed { .. } => "execution_failed",
+        ShellExpansionError::Blacklisted { .. } => "blacklisted",
+        ShellExpansionError::Denied { .. } => "denied",
+        ShellExpansionError::ApprovalRequired { .. } => "approval_required",
+        ShellExpansionError::SkippedInDryRun { .. } => "skipped_in_dry_run",
+        ShellExpansionError::Timeout { .. } => "timeout",
+        ShellExpansionError::PolicyIo { .. } => "policy_io",
+        ShellExpansionError::ExpressionEvaluation { .. } | ShellExpansionError::NotPreApproved { .. }
+        | ShellExpansionError::Config(_) | ShellExpansionError::Preflight(_) => unreachable!("projected above"),
     };
     let mut detail = json!({"reason": reason});
     if let Some(command) = error.command() { detail["command"] = command.into(); }
@@ -421,9 +529,20 @@ pub fn shell_error(record: &mut Diagnostic, error: &ShellExpansionError) {
         }
         ShellExpansionError::PolicyIo { target, source } => {
             detail["operation"] = target.operation().into();
-            detail["failure"] = format!("{:?}", source.kind()).into();
-            if let Some(path) = target.file() { detail["file"] = biscuit_file::to_forward_slash_string(path).into(); }
+            detail["io_kind"] = io_kind_token(source.kind()).into();
+            detail["os_error"] = source.to_string().into();
+            if let Some(path) = target.file() { detail["path"] = biscuit_file::to_forward_slash_string(path).into(); }
             if let Some(stream) = target.stream() { detail["stream"] = stream.into(); }
+        }
+        // The shell directive parser's own words are the quotation.
+        ShellExpansionError::ParseDirective { message, .. } => detail["parser_message"] = message.clone().into(),
+        ShellExpansionError::TemplateGrammar { reason, .. } => detail["grammar"] = reason.token().into(),
+        ShellExpansionError::TemplateTarget { reason, .. } => template_target_facts(reason, &mut detail),
+        ShellExpansionError::DynamicCommandShape { key, .. } => detail["name"] = key.clone().into(),
+        // The dependency is a call or a root; discovery's remark after the
+        // comma is not a fact.
+        ShellExpansionError::UnevaluatedDependencyShape { dependency, .. } => {
+            detail["dependency"] = dependency.split(',').next().unwrap_or(dependency).into();
         }
         _ => {}
     }
@@ -476,9 +595,9 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleCallRejected { .. } => unreachable!("rejected calls keep their classified record"),
     };
     if record.source.is_none() { record.source = file.map(|file| DiagnosticSource::file_only(Some(file.to_path_buf()))); }
-    // The refusal family carries a typed reason token; its template writes
-    // the explanation. Other families still carry native text until migrated.
-    let refusal = match error {
+    // Every variant carries a typed reason token naming it; its template
+    // writes the explanation.
+    let reason = match error {
         LifecycleActionPlacement { action, event, .. } if action == "shell" && event == "initialize" => Some("initialize_shell"),
         LifecycleActionPlacement { .. } => Some("action_placement"),
         LifecycleActionOrder { .. } => Some("action_order"),
@@ -489,15 +608,75 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleActionInvalidLongForm { source: Some(crate::lifecycle::error::ActionExprError::Parse(_) | crate::lifecycle::error::ActionExprError::SpanParse(_)), .. } => Some("action_expression"),
         LifecycleWrongArity { .. } => Some("wrong_arity"),
         LifecycleInvalidArgs { .. } => Some("invalid_args"),
-        _ => None,
+        LifecycleInvalid { unknown_field: Some(_), .. } => Some("unknown_field"),
+        LifecycleInvalid { .. } => Some("invalid_property"),
+        LifecycleSayConflict(_) => Some("say_conflict"),
+        LifecycleMultipleLifecycleActions { .. } => Some("multiple_flow_controls"),
+        LifecycleUnknownEffect(..) => Some("unknown_effect"),
+        LifecycleUnknownVerb { .. } => Some("unknown_verb"),
+        RemovedGrammar { .. } => Some("removed_grammar"),
+        LifecycleSetPositionalRemoved { .. } => Some("set_positional_removed"),
+        LifecycleShortFormRemoved { .. } => Some("short_form_removed"),
+        LifecycleRenamedEvent { .. } => Some("renamed_event"),
+        LifecycleStackInvalidShape { .. } => Some("stack_invalid_shape"),
+        LifecycleActionInvalidShortForm { .. } => Some("empty_action"),
+        LifecycleActionInvalidLongForm { .. } => Some("action_invalid_long_form"),
+        LifecycleObjectDataThroughInterpolationPositional { .. } => Some("object_data_positional"),
+        LifecycleObjectDataThroughInterpolationParameter { .. } => Some("object_data_parameter"),
+        LifecycleSetNotMapping { .. } => Some("set_not_mapping"),
+        LifecycleWithNotMapping { .. } => Some("with_not_mapping"),
+        LifecycleSetInvalidKey { key, .. } if key.is_empty() => Some("set_empty_key"),
+        LifecycleSetInvalidKey { .. } => Some("set_dynamic_key"),
+        LifecycleWithWholeMapping { .. } => Some("with_whole_mapping"),
+        LifecycleWithDynamicKey { .. } => Some("with_dynamic_key"),
+        LifecycleCallRejected { .. } => None,
     };
-    let mut detail = json!({"reason": refusal.map_or_else(|| error.to_string(), str::to_string), "property": property});
+    let reason = reason.expect("rejected calls keep their classified record");
+    let property = match error {
+        LifecycleSetPositionalRemoved { property, path, .. } | LifecycleSetNotMapping { property, path, .. }
+        | LifecycleSetInvalidKey { property, path, .. } => format!("{property}.{path}"),
+        LifecycleWithNotMapping { property, path, .. } | LifecycleWithWholeMapping { property, path, .. }
+        | LifecycleWithDynamicKey { property, path, .. } => crate::lifecycle::error::with_property_path(property, path),
+        _ => property.to_string(),
+    };
+    let mut detail = json!({"reason": reason, "property": property});
     match error {
         LifecycleWithUnsupported { verb, .. } | LifecycleExpressionFunctionKeyValueUnsupported { verb, .. } => detail["action"] = verb.clone().into(),
-        LifecycleUnknownVerb { verb, .. } => detail["action"] = verb.clone().into(),
+        LifecycleUnknownVerb { verb, .. } => {
+            detail["action"] = verb.clone().into();
+            if let Some(suggestion) = crate::lifecycle::did_you_mean_verb(verb) { detail["suggestion"] = suggestion.into(); }
+        }
         LifecycleUnknownEffect(_, name) => detail["name"] = name.clone().into(),
+        LifecycleInvalid { unknown_field: Some(field), expected_fields, .. } => {
+            detail["name"] = field.clone().into();
+            if !expected_fields.is_empty() { detail["expected"] = json!(expected_fields); }
+        }
+        // The lifecycle grammar words these shape rules as untyped text,
+        // which the template quotes.
+        LifecycleInvalid { message, .. } | LifecycleStackInvalidShape { message, .. } => detail["description"] = message.clone().into(),
+        LifecycleActionInvalidLongForm { action, message, source: None | Some(crate::lifecycle::error::ActionExprError::Invalid(_)), .. } => {
+            detail["action"] = action.clone().into();
+            detail["description"] = message.clone().into();
+        }
+        LifecycleObjectDataThroughInterpolationPositional { verb, .. } => detail["action"] = verb.clone().into(),
+        LifecycleObjectDataThroughInterpolationParameter { verb, param, .. } => {
+            detail["action"] = verb.clone().into();
+            detail["name"] = param.clone().into();
+        }
+        LifecycleSetInvalidKey { key, .. } if !key.is_empty() => detail["name"] = key.clone().into(),
+        LifecycleWithDynamicKey { key, .. } => detail["name"] = key.clone().into(),
+        LifecycleWithWholeMapping { raw, .. } => detail["expression"] = raw.clone().into(),
+        LifecycleShortFormRemoved { raw, rewrite, .. } => {
+            detail["authored"] = raw.clone().into();
+            detail["suggestion"] = rewrite.clone().into();
+        }
+        LifecycleRenamedEvent { authored, replacement, .. } => {
+            detail["name"] = authored.clone().into();
+            detail["replacement"] = replacement.clone().into();
+        }
         LifecycleSetNotMapping { actual, .. } | LifecycleWithNotMapping { actual, .. } => detail["actual_type"] = actual.clone().into(),
         LifecycleActionPlacement { action, event, .. } => { detail["action"] = action.clone().into(); detail["event"] = event.clone().into(); }
+        // The replacement is the grammar's own words on what to write instead.
         RemovedGrammar { removed, replacement, .. } => { detail["name"] = removed.clone().into(); detail["replacement"] = replacement.clone().into(); }
         LifecycleNestedSpanInLiteral { literal, nested, suggestion, .. } => {
             detail["literal"] = literal.clone().into();
@@ -554,7 +733,7 @@ fn attachment_from_report(error: &(dyn Error + 'static)) -> EventAttachment {
 /// Runtime shell exits carry the authored command and observed status.
 pub fn shell_exit(command: &str, code: i32, info: &mut LifecycleErrorInfo) {
     let mut record = record(info.msg.clone(), None);
-    attach(&mut record, "shell/failed", json!({"reason": info.msg, "command": command, "exit_code": code}));
+    attach(&mut record, "shell/failed", json!({"reason": "execution_failed", "command": command, "exit_code": code}));
     info.event = record.event;
 }
 
@@ -574,26 +753,41 @@ pub fn attach_run_failure(failure: &LifecycleRunFailure, info: &mut LifecycleErr
                 let attachment = error_attachment(cause);
                 if attachment.occurrence().is_some() { info.event = attachment; return; }
             }
-            let property = match failure { EvaluationFailed { property, .. } => property.as_deref(), WithEvaluationFailed { property, .. } => Some(property.as_str()), _ => unreachable!() };
-            ("lifecycle/invalid-value", Some(source_path.as_path()), property, json!({"reason": info.msg}))
+            // No typed cause was classified, so the runtime's own wording of
+            // the failure is quoted.
+            match failure {
+                EvaluationFailed { property, event, message, .. } => ("lifecycle/invalid-value", Some(source_path.as_path()), property.clone(),
+                    json!({"reason": "evaluation_failed", "event": event, "description": message})),
+                WithEvaluationFailed { property, path, target, message, .. } => ("lifecycle/invalid-value", Some(source_path.as_path()),
+                    Some(crate::lifecycle::error::with_property_path(property, path)),
+                    json!({"reason": "with_evaluation_failed", "target": target, "description": message})),
+                _ => unreachable!(),
+            }
         }
-        UnknownEffect { event, name } => ("lifecycle/unknown", None, Some(event.as_str()), json!({"reason": info.msg, "name": name})),
-        BreakWithoutLoop { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.as_str()), json!({"reason": "break_outside_loop"})),
-        PrepUnavailable { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.as_str()), json!({"reason": "prep_unavailable"})),
-        PrepFailed { source_path, property, target, event, .. } => {
+        UnknownEffect { event, name } => ("lifecycle/unknown", None, None, json!({"reason": "unknown_effect", "event": event, "name": name})),
+        BreakWithoutLoop { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.clone()), json!({"reason": "break_outside_loop"})),
+        PrepUnavailable { source_path, property } => ("lifecycle/not-allowed", Some(source_path.as_path()), Some(property.clone()), json!({"reason": "prep_unavailable"})),
+        PrepFailed { source_path, property, target, message, event, .. } => {
             if event.occurrence().is_some() { info.event = event.clone(); return; }
-            ("lifecycle/failed", Some(source_path.as_path()), Some(property.as_str()), json!({"reason": info.msg, "target": target}))
+            // The target reported no classified occurrence, so its own
+            // wording is quoted.
+            ("lifecycle/failed", Some(source_path.as_path()), Some(property.clone()),
+                json!({"reason": "prep_failed", "action": "prep", "target": target, "description": message}))
         },
         EditFailed { source_path, property, target, error } => {
             use crate::editor::EditError;
-            let code = match error.as_ref() {
-                EditError::Unsupported => "lifecycle/not-allowed",
-                _ => "lifecycle/failed",
+            // A failed edit keeps its typed failure as the immediate cause
+            // (below) rather than copying the cause's message.
+            let (code, detail) = match error.as_ref() {
+                EditError::Unsupported => ("lifecycle/not-allowed", json!({"reason": "edit_unsupported"})),
+                _ => {
+                    let mut detail = json!({"reason": "edit_failed", "action": "edit",
+                        "target": biscuit_file::to_forward_slash_string(target)});
+                    edit_failure_facts(error, &mut detail);
+                    ("lifecycle/failed", detail)
+                }
             };
-            let reason = if code == "lifecycle/not-allowed" { "edit_unsupported".to_string() } else { info.msg.clone() };
-            let mut detail = json!({"reason": reason});
-            if code != "lifecycle/not-allowed" { detail["target"] = biscuit_file::to_forward_slash_string(target).into(); }
-            (code, Some(source_path.as_path()), Some(property.as_str()), detail)
+            (code, Some(source_path.as_path()), Some(property.clone()), detail)
         }
         CancellationRecovery { source_path, action } => ("lifecycle/not-allowed", Some(source_path.as_path()), None, json!({"reason": "cancellation_recovery", "action": action})),
     };
@@ -609,18 +803,48 @@ pub fn attach_run_failure(failure: &LifecycleRunFailure, info: &mut LifecycleErr
     info.event = record.event;
 }
 
-/// Classify a warning whose producer raises an event. An unclassified producer
-/// at this boundary is an invariant failure.
+/// Name an `edit` refusal that has no classified cause of its own:
+/// `edit_failure` is its token and `editor` the editor it concerns. The
+/// `lifecycle/failed` template words it.
+pub fn edit_failure_facts(error: &crate::editor::EditError, detail: &mut Value) {
+    use crate::editor::EditError;
+    let (failure, editor) = match error {
+        EditError::Occupied { .. } => ("occupied", None),
+        EditError::NotRegularFile { .. } => ("not_regular_file", None),
+        EditError::UrlRefused { .. } => ("url_refused", None),
+        EditError::NoLocalTarget { .. } => ("no_local_target", None),
+        EditError::StructuredOutputRefusesTerminalEditor { editor } => ("structured_output", Some(editor)),
+        EditError::NoInteractiveSurface { editor, .. } => ("parallel_group_member", Some(editor)),
+        EditError::NoInteractiveTerminal { editor, reason } => (reason.token(), Some(editor)),
+        EditError::NoDisplaySession { editor } => ("no_display_session", Some(editor)),
+        EditError::SurfaceBusy { editor } => ("surface_busy", Some(editor)),
+        _ => return,
+    };
+    detail["edit_failure"] = failure.into();
+    if let Some(editor) = editor { detail["editor"] = editor.clone().into(); }
+}
+
+/// Classify a warning whose producer raises an event and deferred no facts of
+/// its own: `reason` names the warning's code, and a save that failed names
+/// the file it would have written. An unclassified producer at this boundary
+/// is an invariant failure that names the warning's code.
 pub fn attach_warning(warning: &crate::markdown::compose::ComposeWarning, record: &mut Diagnostic) {
     if warning.routine { return; }
-    let code = match warning.code.as_deref() {
-        Some(crate::config::load::CONFIG_NOT_SAVED_CODE) => "system/file/not-writable",
-        Some(crate::markdown::compose::remote_fetch::RemoteFetchStats::CACHE_WARNING_CODE) => "system/file/not-writable",
-        _ => "internal/bug",
+    let (code, mut detail) = match warning.code.as_deref() {
+        Some(crate::config::load::CONFIG_NOT_SAVED_CODE) => ("system/file/not-writable", json!({"reason": "approval_not_saved", "operation": "write"})),
+        Some(crate::markdown::compose::remote_fetch::RemoteFetchStats::CACHE_WARNING_CODE) => {
+            ("system/file/not-writable", json!({"reason": "remote_cache_io", "operation": "write"}))
+        }
+        other => {
+            let mut detail = json!({"invariant": "unclassified_warning", "operation": "compose"});
+            if let Some(code) = other { detail["name"] = code.into(); }
+            ("internal/bug", detail)
+        }
     };
-    let mut detail = json!({"reason": warning.message});
-    if let Some(file) = &record.source.as_ref().and_then(|source| source.file.as_ref()) {
-        detail["file"] = biscuit_file::to_forward_slash_string(file).into();
+    if warning.code.as_deref() == Some(crate::config::load::CONFIG_NOT_SAVED_CODE)
+        && let Some(file) = record.source.as_ref().and_then(|source| source.file.as_ref())
+    {
+        detail["path"] = biscuit_file::to_forward_slash_string(file).into();
     }
     let occurrence = warning.event.get_or_init(|| {
         let mut placed = record.clone();
@@ -641,9 +865,15 @@ pub fn place(info: &mut LifecycleErrorInfo, file: &Path) {
     info.event = record.event;
 }
 
-/// An authored `error` directive deliberately selects a failed lifecycle outcome.
-pub fn authored_error(info: &mut LifecycleErrorInfo) {
+/// An authored `error` directive deliberately selects a failed lifecycle
+/// outcome. `event` is the host's name for the event whose stack raised it;
+/// `authored` is the directive's own text; a reasonless `error` has none, and
+/// `info.msg` keeps the host's default wording.
+pub fn authored_error(info: &mut LifecycleErrorInfo, event: Option<&str>, authored: Option<&str>) {
     let mut record = record(info.msg.clone(), None);
-    attach(&mut record, "lifecycle/failed", json!({"reason": info.msg, "action": "error"}));
+    let mut detail = json!({"reason": "authored_error", "action": "error"});
+    if let Some(event) = event { detail["event"] = event.into(); }
+    if let Some(authored) = authored { detail["authored_message"] = authored.into(); }
+    attach(&mut record, "lifecycle/failed", detail);
     info.event = record.event;
 }

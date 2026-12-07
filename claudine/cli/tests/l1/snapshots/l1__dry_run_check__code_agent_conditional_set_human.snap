@@ -1,6 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
@@ -9,14 +9,9 @@ task choose (sequence[0])
 
 task run (sequence[1])
   ■ Warning: Agent Selection Is Missing (agent/missing)          [TIME]
-  ┃ An agent or required model has not been selected.
-  ┃
-  ┃ This task relies on a runtime set to supply its agent.
-  ┃
-  ┃ Select an available agent and any model it requires before running the
-  ┃ document.
-  ┃
-  ┃ Supply an agent in the caller or target document.
+  ┃ This task relies on a `set` that runs later to supply `sequence[1]`, so its
+  ┃ agent is unknown until then. Supply an agent in the caller or in the task's
+  ┃ target document.
 
   ℹ not checked: provider, model requirement (known only at launch: the task's
     `agent` reads a value a lifecycle `set` may write before it runs)

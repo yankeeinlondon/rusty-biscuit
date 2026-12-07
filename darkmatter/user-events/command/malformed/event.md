@@ -1,117 +1,40 @@
 ---
-title: Malformed Command Argument
+title: '{{ err.detail.reason == "duplicate_key" ? "Duplicate Key in Setter: " + err.detail.key : "Malformed Command Argument: " + err.detail.option }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    via: lifecycle
+    file: report
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(duplicate_key, set_malformed; required) -> which argument could not be read, as a token a lifecycle handler can match
+        key: string -> the key written twice in the setter's value
+        property: string -> the property the setter writes
+        value: string -> the setter as written
+        via: string -> how the value was supplied
+        file: string -> the document the setter applies to
+        option: string -> the command-line option whose value could not be read
+        parser_message: string -> the JSON5 parser's own message, quoted
+        certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: command/malformed
-    origin: author
+    origin: caller
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
     detail:
-        reason: The operation reported this problem.
+        reason: duplicate_key
+        key: width
+        property: style
+        value: 'style={ width: 4, width: 6 }'
+        via: setter
+        certain: true
 ---
 
-The command arguments could not be parsed.
+::block when="err.detail.reason == 'duplicate_key'"
+The setter `{{ err.detail.value }}` writes the key `{{ err.detail.key }}` twice in the value it gives `{{ err.detail.property }}`. Keep one of them.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
-
-Check the argument syntax and quoting.
+::block when="err.detail.reason == 'set_malformed'"
+The value of `{{ err.detail.option }}` is not valid JSON or JSON5. The parser reported: `{{ err.detail.parser_message }}`. Correct the value and check its shell quoting.
+::end-block

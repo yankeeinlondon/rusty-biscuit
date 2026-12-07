@@ -38,6 +38,7 @@ fn inline_agent_frontmatter_reports_known_line_without_requiring_property() {
                 line: Some(4),
                 property: property.map(str::to_owned),
                 reason: "duplicate key".into(),
+                fault: crate::composition::AgentFrontmatterFault::DuplicateKey("title".into()),
                 agent_edit: true,
             }),
         };
@@ -47,11 +48,12 @@ fn inline_agent_frontmatter_reports_known_line_without_requiring_property() {
         assert_eq!(report["code"], "output/invalid-value");
         assert_eq!(report["location"], json!({"file": biscuit_file::to_forward_slash_string(&file), "line": 4}));
         assert_eq!(report["origin"], "provider");
-        assert_eq!(report["detail"]["source"], "agent");
+        assert_eq!((report["detail"]["reason"].as_str(), report["detail"]["cause"].as_str()), (Some("agent_frontmatter_rejected"), Some("duplicate_key")));
         assert_eq!(report["detail"].get("property").and_then(serde_json::Value::as_str), property);
         assert_eq!(report["detail"].get("property").is_some(), property.is_some());
-        assert!(event.message().contains("line 4:"), "{}", event.message());
-        assert!(event.message().contains("duplicate key (written by the agent during this run)"), "{}", event.message());
+        assert!(event.message().contains("The key `title` appears more than once"), "{}", event.message());
+        assert!(event.message().contains("The agent wrote the line at fault during this run."), "{}", event.message());
+        assert!(!event.message().contains("duplicate key"), "the native reason is not quoted: {}", event.message());
         let lifecycle = LifecycleErrorInfo::from_composition_error(&error).to_value();
         assert_eq!(lifecycle["detail"], report["detail"]);
         assert_eq!(lifecycle["location"], report["location"]);
@@ -80,11 +82,11 @@ fn sequence_inputs_keep_typed_classifications() {
     let site = || Box::new(SequenceSite::at(&file, "sequence[0]"));
     let error = CompositionError::SequenceStepNameMissing { index: 0, site: site() };
     assert_code(&error, "sequence/missing");
-    assert_eq!(error.user_event_occurrence().unwrap().facts().detail()["key"], "name");
+    assert_eq!(error.user_event_occurrence().unwrap().facts().detail()["reason"], "step_name_missing");
     assert_code(&CompositionError::SequenceStepNameWrongType { index: 0, found: "null".into(), site: site() }, "sequence/invalid-type");
     let error = CompositionError::SequenceStepNotExecutable { step: 1, name: "check".into(), path: file.clone(), site: site() };
     assert_code(&error, "sequence/missing");
-    assert_eq!(error.user_event_occurrence().unwrap().facts().detail()["key"], "executable");
+    assert_eq!(error.user_event_occurrence().unwrap().facts().detail()["reason"], "step_not_executable");
     assert_code(&CompositionError::SequenceDefaultValuesInvalid { key: None, problem: "expected mapping".into(), site: site() }, "sequence/invalid-type");
     assert_code(&CompositionError::SequenceDefaultValuesInvalid { key: Some("seq".into()), problem: "reserved key".into(), site: site() }, "sequence/not-allowed");
     assert_code(&CompositionError::SequenceReferenceResolution {
@@ -193,8 +195,8 @@ fn a_forwarded_argument_reports_its_redacted_spelling_and_mismatch_kind() {
     assert_eq!(public["detail"]["argument"], "-c token=****");
     assert_eq!(public["detail"]["failure"], "extra_value");
     assert_eq!(public["detail"]["option"], "-c");
-    assert_eq!(public["detail"]["provider"], "Claude");
-    assert!(record.display.notes.iter().any(|note| note.contains("`-c token=****`")));
+    assert_eq!(public["detail"]["provider"], "claude");
+    assert!(public["message"].as_str().unwrap().contains("`-c token=****`"), "{public:#}");
     assert!(!public.to_string().contains(secret));
     assert!(record.display.notes.iter().all(|note| !note.contains(secret)));
     assert_eq!(public, LifecycleErrorInfo::from_composition_error(&error).to_value());

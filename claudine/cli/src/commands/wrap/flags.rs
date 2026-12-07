@@ -184,23 +184,16 @@ pub(crate) enum WrapperArgumentError {
 
 impl WrapperArgumentError {
     pub(crate) fn occurrence(&self) -> darkmatter::user_events::catalog::EventOccurrence {
-        let mut detail = serde_json::json!({"reason":claudine::secrets::mask_secrets(&self.to_string()).into_owned()});
-        match self {
-            Self::InteractiveTerminalRequired { option } => detail["option"] = (*option).into(),
-            Self::DirectYolo { provider, argument } => {
-                detail["provider"] = provider.as_slug().into();
-                detail["option"] = argument.clone().into();
-            }
-            Self::InteractivePromptConflict { provider, option } => {
-                detail["provider"] = provider.as_slug().into();
-                detail["option"] = (*option).into();
-            }
-            Self::ApprovalModeConflict { provider, value } => {
-                detail["provider"] = provider.as_slug().into();
-                detail["option"] = "--approval-mode".into();
-                detail["value"] = claudine::secrets::mask_secrets(value).into_owned().into();
-            }
-        }
+        // The template writes the explanation from these typed facts.
+        let detail = match self {
+            Self::InteractiveTerminalRequired { option } => serde_json::json!({"reason":"interactive_terminal_required", "option":option}),
+            Self::DirectYolo { provider, argument } => serde_json::json!({"reason":"direct_yolo", "provider":provider.as_slug(),
+                "option":claudine::secrets::mask_secrets(argument).into_owned()}),
+            Self::InteractivePromptConflict { provider, option } => serde_json::json!({"reason":"interactive_prompt_conflict",
+                "provider":provider.as_slug(), "option":option}),
+            Self::ApprovalModeConflict { provider, value } => serde_json::json!({"reason":"approval_mode_conflict",
+                "provider":provider.as_slug(), "option":"--approval-mode", "value":claudine::secrets::mask_secrets(value).into_owned()}),
+        };
         crate::output::error_walker::capture_cli_error(
             "command/invalid-value", detail, darkmatter::user_events::EventOrigin::Caller,
         )

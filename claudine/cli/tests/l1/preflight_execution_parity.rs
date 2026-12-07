@@ -313,7 +313,7 @@ fn an_untaken_branch_is_discovered_without_executing() {
         .expect("the table carries an untaken-branch row");
     let result = run(&fixture, untaken.files, &[], untaken.args);
     assert_ne!(result.code, Some(0), "{}", result.output);
-    assert!(result.collapsed().contains("requires approval"), "{}", result.output);
+    assert!(result.collapsed().contains("needs approval, and this run could not ask for it"), "{}", result.output);
     assert!(result.collapsed().contains("ran/skipped"), "{}", result.output);
 }
 
@@ -344,7 +344,7 @@ fn assert_loop_refused_beyond_first_iteration(name: &str, document: &'static str
     let refused = fixture("preflight-parity-loop-refused");
     let result = run(&refused, &loop_files(document), &[command_for("0")], &["compose", "--claude", "loop.md"]);
     assert_ne!(result.code, Some(0), "{name}: {}", result.output);
-    assert!(result.collapsed().contains("requires approval"), "{name}: {}", result.output);
+    assert!(result.collapsed().contains("needs approval, and this run could not ask for it"), "{name}: {}", result.output);
     assert!(result.collapsed().contains("ran/1"), "{name}: {}", result.output);
     assert!(!result.output.contains("pre-approved"), "{name}: {}", result.output);
 }
@@ -382,7 +382,7 @@ fn an_unknowable_command_fails_preparation_despite_when_error_and_no_error() {
         &["compose", "--claude", "target.md"],
     );
     assert_ne!(result.code, Some(0), "{}", result.output);
-    assert!(result.collapsed().contains("does not observe"), "{}", result.output);
+    assert!(result.collapsed().contains("is not evaluated when shell commands are approved before the run"), "{}", result.output);
     assert!(!result.output.contains("Could not transclude"), "{}", result.output);
     assert!(
         !result.output.contains("ran/false") && !result.output.contains("ran/true"),
@@ -415,7 +415,7 @@ fn a_lifecycle_no_error_shell_does_not_absorb_an_unapproved_command() {
     assert!(!fixture.cwd().join("made-1").exists(), "{}", result.output);
     assert_ne!(result.code, Some(0), "{}", result.output);
     let collapsed = result.collapsed();
-    assert!(collapsed.contains("requires approval"), "{}", result.output);
+    assert!(collapsed.contains("needs approval, and this run could not ask for it"), "{}", result.output);
     // The terminal may break the command after its hyphen, so the refused
     // bytes are matched with every space removed.
     assert!(collapsed.replace(' ', "").contains("made-1"), "{}", result.output);

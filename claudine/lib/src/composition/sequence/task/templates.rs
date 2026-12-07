@@ -14,7 +14,7 @@ impl TaskExecution<'_> {
         CompositionError::SequenceShellResolution {
             command: site.authored.clone(),
             task: self.label(),
-            message: error.to_string(),
+            approval_closed: false, message: error.to_string(),
             source: Some(Box::new(MarkdownError::ShellExpansion(Box::new(error)))),
             site: Box::new(self.task.error_site()),
         }
@@ -25,7 +25,7 @@ impl TaskExecution<'_> {
         if self.graph.template_authorization(template).is_none() {
             return Err(CompositionError::SequenceShellResolution {
                 command: site.authored.clone(), task: self.label(),
-                message: "the authored template was not approved at sequence preflight".to_string(), source: None,
+                approval_closed: false, message: "the authored template was not approved at sequence preflight".to_string(), source: None,
                 site: Box::new(self.task.error_site()),
             });
         }
@@ -48,7 +48,7 @@ impl TaskExecution<'_> {
         let state = EffectiveStateBuilder::new().with_shared_frontmatter(data)
             .with_context(self.state.context().clone()).with_allow_ctx_override(true).build()
             .map_err(|error| CompositionError::SequenceShellResolution {
-                command: site.authored.clone(), task: self.label(), message: error.to_string(), source: Some(Box::new(MarkdownError::CtxMerge(error))),
+                command: site.authored.clone(), task: self.label(), approval_closed: false, message: error.to_string(), source: Some(Box::new(MarkdownError::CtxMerge(error))),
                 site: Box::new(self.task.error_site()),
             })?;
         let resolution = super::super::super::document_expression_resolution_context(

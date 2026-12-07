@@ -6,15 +6,8 @@ Dry run of prompt.md (no commands run)
 
 prompt.md
   ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
-  ┃ A required sequence declaration, name, or executable is missing.
-  ┃
-  ┃ the file does not define a `sequence` property, so it is not a sequence
-  ┃ document
-  ┃
-  ┃ Supply the indicated key before running the sequence.
-  ┃
-  ┃ Add a `sequence:` list of tasks, or run the document with `claudine
-  ┃ compose`.
+  ┃ This file has no `sequence` property, so it is not a sequence document. Add
+  ┃ a `sequence:` list of tasks, or run the document with `claudine compose`.
   ┃
   ┃ prompt.md
 

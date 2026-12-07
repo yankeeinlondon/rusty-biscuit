@@ -95,13 +95,22 @@ pub trait LifecycleErrorInfoExt: Sized {
     ///
     /// A recognized runtime `error_kind` supplies the classification. The
     /// label-only fallback keeps its recorded severity until the caller has a
-    /// captured provider occurrence. `msg` passes through
+    /// captured provider occurrence. An `agent/*` or `session/*` verdict
+    /// names the label as its `reason`; `msg` stays the native message and is
+    /// not one of that event's facts. `msg` passes through
     /// [`concise_message`](crate::harness::concise_message), the same hygiene
     /// [`failure_message`](crate::harness::failure_message) applies on the
     /// provider-attempt path: normalized to one escape-free line, not
     /// shortened. The pass is idempotent, so the provider cascade's
     /// `(attempt N)` suffix survives it intact.
     fn from_action_failure(verb: impl Into<String>, msg: impl Into<String>) -> Self;
+
+    /// Capture an authored `error` directive raised from `event`'s stack
+    /// (`None` where no single event owns the stack). `reason` is the
+    /// directive's own text, published (folded onto one line, like `msg`) as
+    /// `authored_message`; a reasonless `error` publishes none, and `msg`
+    /// takes `fallback`'s host wording.
+    fn from_explicit_error(event: Option<&str>, reason: Option<&str>, fallback: impl Into<String>) -> Self;
 }
 
 impl LifecycleErrorInfoExt for LifecycleErrorInfo {
@@ -181,13 +190,34 @@ impl LifecycleErrorInfoExt for LifecycleErrorInfo {
         }
         info
     }
+
+    fn from_explicit_error(event: Option<&str>, reason: Option<&str>, fallback: impl Into<String>) -> Self {
+        let fallback = fallback.into();
+        let mut info = Self::from_explicit_error_with(&ClaudineDiagnostics, event, reason, || fallback);
+        let mut detail = serde_json::json!({"reason": "authored_error", "action": "error"});
+        if let Some(event) = event { detail["event"] = event.into(); }
+        if reason.is_some() { detail["authored_message"] = info.msg.clone().into(); }
+        let occurrence = failure_occurrence(detail);
+        info.event = if info.snapshot.as_deref().is_some_and(|snapshot| snapshot.severity == crate::diagnostics::Severity::Warning.as_str()) {
+            occurrence.with_severity(darkmatter::user_events::EventSeverity::Warn)
+        } else {
+            occurrence
+        }.into();
+        info
+    }
 }
 
+/// An action failure with no classified cause quotes the action's own
+/// account of it.
 fn action_occurrence(verb: &str, message: &str) -> darkmatter::user_events::catalog::EventOccurrence {
+    failure_occurrence(serde_json::json!({"reason": "action_failed", "action": verb, "description": message}))
+}
+
+fn failure_occurrence(detail: serde_json::Value) -> darkmatter::user_events::catalog::EventOccurrence {
     use darkmatter::user_events::{EventDisposition, EventFacts, EventOrigin, EventSeverity};
+    let serde_json::Value::Object(detail) = detail else { unreachable!("lifecycle failure facts are an object") };
     let mut facts = EventFacts::new("lifecycle/failed".parse().expect("registered action failure"),
-        serde_json::json!({"action":verb, "reason":message}).as_object().unwrap().clone(),
-        EventSeverity::Error, chrono::Utc::now()).expect("typed action failure");
+        detail, EventSeverity::Error, chrono::Utc::now()).expect("typed action failure");
     facts.origin = Some(EventOrigin::Author);
     facts.disposition = Some(EventDisposition::Correctable);
     facts.app = darkmatter::user_events::EventApp::Claudine;

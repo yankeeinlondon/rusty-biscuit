@@ -48,7 +48,7 @@ fn compose_non_tty_unapproved_shell_is_gated_and_the_dry_run_runs_nothing() {
     let collapsed = collapse(&run.stderr);
     assert!(!run.status.success(), "the unapproved command must stop the run; stderr was:\n{collapsed}");
     assert!(
-        collapsed.contains("requires approval but no approval handler is available"),
+        collapsed.contains("needs approval, and this run could not ask for it, so the command did not run."),
         "expected the gate message; stderr was:\n{collapsed}"
     );
     assert!(

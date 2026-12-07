@@ -80,10 +80,11 @@ fn a_refused_gate_write_warns_once_naming_target_and_root_and_the_loop_completes
     let event: Value = serde_json::from_str(line.strip_prefix("event: ").expect("a classified warning")).unwrap();
     assert_eq!(event["code"], "system/file/not-allowed");
     assert_eq!(event["severity"], "warn");
-    let reason = event["detail"]["reason"].as_str().unwrap();
-    assert!(reason.starts_with("refusing to write outside the mutation root"), "{event:#}");
-    assert!(reason.contains(&*target.to_string_lossy()), "names the target: {event:#}");
-    assert!(reason.contains("(root: "), "names the root: {event:#}");
+    assert_eq!(event["detail"]["reason"], "outside_mutation_root", "{event:#}");
+    assert_eq!(event["detail"]["path"], biscuit_file::to_forward_slash_string(&target), "names the target: {event:#}");
+    assert_eq!(event["detail"]["root"], biscuit_file::to_forward_slash_string(&root), "names the root: {event:#}");
+    let message = event["message"].as_str().unwrap();
+    assert!(message.contains("is outside the folder this run may change") && message.contains(&biscuit_file::to_forward_slash_string(&target)), "{event:#}");
     assert!(!target.exists());
 }
 

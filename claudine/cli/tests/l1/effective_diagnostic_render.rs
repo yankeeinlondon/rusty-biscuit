@@ -152,7 +152,7 @@ Body
         "the authoring document must be named; stderr:\n{stderr}"
     );
     assert!(
-        stderr.contains("does not exist"),
+        stderr.contains("no file exists there"),
         "the resolution failure must be stated; stderr:\n{stderr}"
     );
 
@@ -269,12 +269,12 @@ fn status_block_is_plain_and_informative_when_piped() {
     );
 }
 
-/// A reserved positional-argument name is a command argument failure, with
-/// the original correction guidance retained in the classified entry.
+/// A reserved positional-argument name is a command argument failure, and
+/// the classified entry says how to pass the values instead.
 #[test]
 fn reserved_positional_setter_renders_a_command_argument_entry() {
     let stderr = compose_stderr("---\ntitle: t\n---\nBody\n", &["argv=x"]);
-    assert!(stderr.contains("reserved for positional arguments"), "stderr:\n{stderr}");
+    assert!(stderr.contains("is reserved for the words after the file"), "stderr:\n{stderr}");
     assert!(stderr.contains("(command/invalid-value)"), "stderr:\n{stderr}");
     assert!(has_status_block(&stderr), "stderr:\n{stderr}");
     assert!(!has_generic_error_line(&stderr), "stderr:\n{stderr}");

@@ -140,7 +140,8 @@ fn the_one_level_cause_survives_restoration() {
     assert!(std::sync::Arc::ptr_eq(&finished, &public.finished()));
     let public_wire = serde_json::to_value(&*finished).unwrap();
     assert_eq!(public_wire["cause"]["code"], "system/file/not-readable");
-    assert_eq!(public_wire["cause"]["detail"]["reason"], "I/O error: read the inner input");
+    assert_eq!(public_wire["cause"]["detail"]["reason"], "io_error");
+    assert_eq!(public_wire["cause"]["detail"]["os_error"], "read the inner input");
     assert!(public_wire["cause"].get("cause").is_none());
 }
 

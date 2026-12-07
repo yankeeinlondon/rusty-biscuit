@@ -23,15 +23,13 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "a whole `kind: list` document cannot run as an executable",
-        "property": "kind",
-        "file": "/work/rows.yaml",
+        "reason": "list_not_runnable",
         "source": "/work/rows.yaml",
-        "certain": true,
-        "hint": "Read the list as states with `sequence: ./list.yaml` in a Markdown document with a prompt source."
+        "property": "kind",
+        "certain": true
       },
       "title": "Sequence Option Is Not Allowed Here",
-      "message": "The sequence uses an option or target form its executable does not support.\n\na whole \\`kind: list\\` document cannot run as an executable\n\nRemove the option or use a supported executable and target form."
+      "message": "A whole `kind: list` document cannot run as an executable: a list supplies data. Read its rows as states with `sequence:` in a Markdown document that has a prompt source."
     },
     {
       "code": "dm.check.not_checked",
@@ -44,7 +42,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "a whole `kind: list` document cannot run as an executable",
+          "message": "A whole `kind: list` document cannot run as an executable: a list supplies data. Read its rows as states with `sequence:` in a Markdown document that has a prompt source.",
           "source": {
             "file": "/work/rows.yaml",
             "line": 1,

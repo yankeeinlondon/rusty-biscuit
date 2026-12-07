@@ -429,7 +429,7 @@ fn loop_gate_explicit_error_fails_and_exits_without_mutation() {
     );
 
     match result.error.as_ref().map(CompositionError::presented) {
-        Some(CompositionError::LifecycleLoopGateFailed { reason, .. }) => {
+        Some(CompositionError::LifecycleLoopGateFailed { reason: Some(reason), .. }) => {
             assert!(
                 reason.contains("gate rejected final state"),
                 "the authored reason must survive: {reason}"

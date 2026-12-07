@@ -322,10 +322,12 @@ finalize:
 This run still exits `0`, and prints:
 
 ```text
-⚠ `finalize` action failed: refusing to write outside the mutation root: /etc/notes.md (root: /work/project)
+■ Warning: File Operation Is Not Allowed: /etc/notes.md (system/file/not-allowed)
+┃ `/etc/notes.md` is outside the folder this run may change (`/work/project`),
+┃ so nothing was written. Name a file inside that folder.
 ```
 
-The report is the whole message, however long the target and root paths
+The report names the whole target and root, however long the paths
 are, and `err.message` carries the same complete text (see [`err.message`](#errmsg)).
 
 `no_error: true` on the action silences both the failure and its report.
@@ -2255,8 +2257,13 @@ that ran it, the root sequence's own as `sequence failed: …`. When a
 failures are reported, and the child's is not repeated.
 
 ```text
-⤫ step 1/1 failed: refusing to write outside the mutation root: /work/other/a.md (root: /work/project)
-⤫ sequence failed: refusing to write outside the mutation root: /work/other/b.md (root: /work/project)
+⤫ step 1/1 failed
+■ Error: File Operation Is Not Allowed: /work/other/a.md (system/file/not-allowed)
+┃ `/work/other/a.md` is outside the folder this run may change
+┃ (`/work/project`), so nothing was written. Name a file inside that folder.
+■ Error: File Operation Is Not Allowed: /work/other/b.md (system/file/not-allowed)
+┃ `/work/other/b.md` is outside the folder this run may change
+┃ (`/work/project`), so nothing was written. Name a file inside that folder.
 ```
 
 A `proxy` transfers the container's place to a target without any remaining

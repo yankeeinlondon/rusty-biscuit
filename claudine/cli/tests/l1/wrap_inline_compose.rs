@@ -102,7 +102,7 @@ fn inline_compose_rejects_a_document_the_agent_never_updated() {
 
     let plain = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(
-        plain.contains("did not update"),
+        plain.contains("(output/unchanged)") && plain.contains("The agent did not change the body"),
         "should report the untouched document; stderr was: {plain}"
     );
     assert_eq!(
@@ -689,15 +689,14 @@ exit 0
         let stderr = String::from_utf8_lossy(&assert.get_output().stderr).to_string();
         let plain = strip_ansi(&stderr);
 
-        assert!(plain.contains("No model was specified."));
+        assert!(plain.contains("needs a model in a non-interactive run"), "{plain}");
         assert!(plain.contains("OPENCODE_MODEL"));
-        assert!(plain.contains("--model"));
-        assert!(plain.contains("opencode models"));
+        assert!(plain.contains("`model:`"));
 
         let block_quote_start = plain.find("┃").unwrap();
         let before_block = &plain[..block_quote_start];
         let trimmed_before = before_block.trim();
-        assert!(trimmed_before.contains("Agent Selection Is Missing (agent/missing)"), "{plain}");
+        assert!(trimmed_before.contains("Model Selection Is Missing (agent/missing)"), "{plain}");
         assert_eq!(plain.matches("(agent/missing)").count(), 1, "{plain}");
     }
 
@@ -999,7 +998,7 @@ fn inline_compose_refuses_an_explicit_write_deny_before_spawn() {
         .failure();
     let stderr = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(stderr.contains("GOOSE_MODE=chat"), "must name the denial: {stderr}");
-    assert!(stderr.contains("explicitly denies file edits"), "{stderr}");
+    assert!(stderr.replace("\n┃ ", " ").contains("explicitly denies file edits"), "{stderr}");
     assert!(
         !fixture.cwd().join("captured_args.txt").exists(),
         "the provider must not launch under a denied posture"

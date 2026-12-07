@@ -115,7 +115,7 @@ fn malformed_root_list_keeps_root_lifecycle_and_links_task_deferral() {
     );
     let tasks = rows.iter().find(|row| row["code"] == "dm.check.not_checked").unwrap();
     assert_eq!(tasks["related"][0]["source"]["line"], 4);
-    assert_eq!(tasks["related"][0]["message"], rows[1]["detail"]["reason"]);
+    assert!(relates(&tasks["related"][0]["message"], &rows[1]), "{rows:#?}");
 }
 
 fn malformed_root(
@@ -157,7 +157,9 @@ macro_rules! unread_shape_cases {
             let unchecked: Vec<_> = rows.iter().filter(|row| row["code"] == "dm.check.not_checked").collect();
             assert_eq!(unchecked.len(), 1, "{rows:#?}");
             for coordinate in ["file", "line", "column"] { assert_eq!(unchecked[0]["related"][0]["source"][coordinate], shape["location"][coordinate]); }
-            assert_eq!(unchecked[0]["related"][0]["message"], shape["detail"]["reason"]);
+            // A templated cause relates its message's lead paragraph.
+            let cause = unchecked[0]["related"][0]["message"].as_str().unwrap();
+            assert!(!cause.is_empty() && shape["message"].as_str().unwrap().starts_with(cause), "{rows:#?}");
         }
     )*};
 }
@@ -215,7 +217,7 @@ macro_rules! other_list_cases {
             assert_eq!(tasks.len(), if $unchecked { 1 } else { 0 }, "{rows:#?}");
             if let Some(code) = $blocking_code {
                 let blocker = errors.iter().find(|row| row["code"] == code).unwrap();
-                assert_eq!(tasks[0]["related"][0]["message"], blocker["detail"]["reason"]);
+                assert!(relates(&tasks[0]["related"][0]["message"], blocker), "{blocker:#}");
             }
         }
     )*};
@@ -266,7 +268,14 @@ fn assert_referenced_list_refusal(report: &Value) {
     let unchecked = rows.iter().find(|row| row["code"] == "dm.check.not_checked"
         && row["message"].as_str().unwrap().starts_with("not checked: tasks (")).unwrap();
     for coordinate in ["file", "line", "column"] { assert_eq!(unchecked["related"][0]["source"][coordinate], errors[1]["location"][coordinate]); }
-    assert_eq!(unchecked["related"][0]["message"], errors[1]["detail"]["reason"]);
+    assert!(relates(&unchecked["related"][0]["message"], errors[1]), "{rows:#?}");
+}
+
+/// Whether `related` names `row`'s cause: a templated row relates its
+/// message's lead paragraph, a legacy one its reason.
+fn relates(related: &Value, row: &Value) -> bool {
+    related == &row["detail"]["reason"]
+        || related.as_str().is_some_and(|cause| !cause.is_empty() && row["message"].as_str().unwrap_or_default().starts_with(cause))
 }
 
 #[test]
@@ -589,11 +598,11 @@ fn authored_identity_root_grammar_survives_an_independent_guard() {
     assert_eq!(errors[0]["code"], "lifecycle/not-allowed", "{rows:#?}");
     assert_eq!(errors[0]["detail"]["reason"], "misplaced_when", "{rows:#?}");
     for (key, line) in [("template", 5), ("$state", 6)] {
-        assert!(errors.iter().any(|row| row["location"]["line"] == line
-            && said(row).contains(&format!("`{key}` declares the document's own inline"))), "{rows:#?}");
+        assert!(errors.iter().any(|row| row["location"]["line"] == line && row["detail"]["property"] == key
+            && row["detail"]["description"].as_str().is_some_and(|text| text.contains(&format!("`{key}` declares the document's own inline")))), "{rows:#?}");
     }
     assert_eq!(errors[3]["location"]["line"], 7, "{rows:#?}");
-    assert!(said(&errors[3]).contains("invalid loop definition"));
+    assert_eq!(errors[3]["detail"]["reason"], "loop_invalid", "{rows:#?}");
     assert_eq!(errors[4]["code"], "sequence/invalid-type");
     assert_eq!(errors[4]["location"]["line"], 3);
 }
@@ -802,7 +811,7 @@ fn invocation_inclusion(name: &str, case: InvocationInclusion, target_present: b
             // A templated cause relates its message's lead paragraph; a
             // legacy one relates its reason.
             let cause = task["related"][0]["message"].as_str().unwrap();
-            if code == "frontmatter/malformed" {
+            if code == "frontmatter/malformed" || code.starts_with("sequence/") {
                 assert!(!cause.is_empty() && error["message"].as_str().unwrap().starts_with(cause), "{report:#}");
             } else {
                 assert_eq!(task["related"][0]["message"], error["detail"]["reason"], "{report:#}");
@@ -1018,7 +1027,7 @@ mod mixed_owner {
             $(#[test]
             fn $name() {
                 check(stringify!($name), &[("seq.yaml", root($mode, $plan)), (PROMPT.0, PROMPT.1.into())],
-                    "is null", $items, $owners);
+                    "is `null`", $items, $owners);
             })*
         };
     }
@@ -1053,7 +1062,7 @@ mod mixed_owner {
         check("mixed-whole-reference", &[
             ("seq.yaml", root("append", " ./owner.yaml")), ("owner.yaml", child("true", "null")),
             (PROMPT.0, PROMPT.1.into()),
-        ], "is null", &[Site { file: "owner.yaml", line: Some(4), task: Some("step-1") }],
+        ], "is `null`", &[Site { file: "owner.yaml", line: Some(4), task: Some("step-1") }],
             &[Site { file: "owner.yaml", line: Some(2), task: None }]);
     }
 
@@ -1062,7 +1071,7 @@ mod mixed_owner {
         check("clean-referenced-mode", &[
             ("seq.yaml", root("append", " ./owner.yaml")), ("owner.yaml", child("append", "null")),
             (PROMPT.0, PROMPT.1.into()),
-        ], "is null", &[Site { file: "owner.yaml", line: Some(4), task: Some("step-1") }], &[]);
+        ], "is `null`", &[Site { file: "owner.yaml", line: Some(4), task: Some("step-1") }], &[]);
     }
 
     #[test]
@@ -1070,7 +1079,7 @@ mod mixed_owner {
         check("mixed-repeated-nested", &[
             ("seq.yaml", root("append", "\n  - {name: first, sequence: ./owner.yaml}\n  - {name: second, sequence: ./owner.yaml}")),
             ("owner.yaml", child("true", "null")), (PROMPT.0, PROMPT.1.into()),
-        ], "is null", &[
+        ], "is `null`", &[
             Site { file: "owner.yaml", line: Some(4), task: Some("first") },
             Site { file: "owner.yaml", line: Some(4), task: Some("second") },
         ], &[
@@ -1094,12 +1103,12 @@ mod mixed_owner {
     sourced_cases! {
         plain_data: root("true", " ./steps.yaml"),
             [("steps.yaml", "- null\n- {name: good, prompt: ./child.md}\n".into())],
-            "is null", Site { file: "steps.yaml", line: Some(1), task: Some("step-1") };
+            "is `null`", Site { file: "steps.yaml", line: Some(1), task: Some("step-1") };
         offset_data: root("true", " './steps.yaml -> rows'"),
             [("steps.yaml", "rows:\n  - null\n  - {name: good, prompt: ./child.md}\n".into())],
-            "is null", Site { file: "steps.yaml", line: Some(2), task: Some("step-1") };
+            "is `null`", Site { file: "steps.yaml", line: Some(2), task: Some("step-1") };
         list_expression: root("true", " '{{ rows }}'").replace("sequence:", "rows: [null, {name: good, prompt: ./child.md}]\nsequence:"),
-            [], "is null", Site { file: "seq.yaml", line: None, task: Some("step-1") };
+            [], "is `null`", Site { file: "seq.yaml", line: None, task: Some("step-1") };
         external_task: root("true", "\n  - {name: outside, task: ./task.yaml}"),
             [("task.yaml", "kind: task\nprompt: null\n".into())],
             "must be a non-empty file reference", Site { file: "task.yaml", line: Some(2), task: Some("outside") };
@@ -1114,7 +1123,7 @@ mod mixed_owner {
         malformed_prompt: root("true", "\n  - name: bad\n    prompt: null\n  - {name: good, prompt: ./child.md}"),
             [], "must be a non-empty file reference", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
         malformed_overlay: root("true", "\n  - name: bad\n    prompt: ./child.md\n    with: 5\n  - {name: good, prompt: ./child.md}"),
-            [], "must be a mapping, got number", Site { file: "seq.yaml", line: Some(7), task: Some("bad") };
+            [], "but this one was written as number", Site { file: "seq.yaml", line: Some(7), task: Some("bad") };
         malformed_nested_list: root("true", "\n  - name: bad\n    sequence: null\n  - {name: good, prompt: ./child.md}"),
             [], "must be a list or file reference", Site { file: "seq.yaml", line: Some(6), task: Some("bad") };
     }
@@ -1136,7 +1145,7 @@ mod mixed_owner {
             ("seq.yaml", root("append", " './steps.yaml -> rows'")),
             ("steps.yaml", "rows:\n  - null\n  - {name: good, prompt: ./child.md}\n".into()),
             (PROMPT.0, PROMPT.1.into()),
-        ], "is null", &[Site { file: "steps.yaml", line: Some(2), task: Some("step-1") }], &[]);
+        ], "is `null`", &[Site { file: "steps.yaml", line: Some(2), task: Some("step-1") }], &[]);
     }
 
 
@@ -1199,7 +1208,7 @@ mod mixed_owner {
         let errors: Vec<_> = diagnostics.iter().filter(|row| row["severity"] == "error").collect();
         assert_eq!(exit, Some(2), "{report:#}");
         assert_eq!(errors.len(), 2, "{report:#}");
-        let bad_item = errors.iter().find(|error| said(error).contains("is null")).unwrap();
+        let bad_item = errors.iter().find(|error| said(error).contains("is `null`")).unwrap();
         assert_eq!(file_name(bad_item), owner, "{report:#}");
         assert_eq!(bad_item["location"]["line"], row, "{report:#}");
         let inclusion = errors.iter().find(|error| error["code"] == MISSING).unwrap();

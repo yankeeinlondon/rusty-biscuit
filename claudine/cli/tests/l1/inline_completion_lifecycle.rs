@@ -142,7 +142,7 @@ fn a_missing_completion_property_fails_the_run_and_keeps_the_written_artifact() 
         .collect::<Vec<_>>()
         .join(" ");
     assert!(
-        prose.contains("does not satisfy its schema at completion"),
+        prose.contains("did not satisfy the schema it is checked against"),
         "the completion-schema block must render:\n{stderr}"
     );
     let written = fixture.document_text();
@@ -337,7 +337,7 @@ fn an_empty_candidate_body_is_refused_and_rolled_back() {
 
     let stderr = stderr_of(&assert);
     assert!(
-        stderr.contains("did not update"),
+        stderr.contains("(output/empty)") && stderr.contains("The agent left the body of"),
         "an empty body is reported as a body rejection:\n{stderr}"
     );
     assert_eq!(fixture.document_text(), RESEARCH_DOC);
@@ -369,7 +369,7 @@ fn a_duplicate_owned_key_is_refused_and_rolled_back() {
     let stderr = stderr_of(&assert);
     let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(
-        flat.contains("cannot be saved: line 3:") && flat.contains("`prompt` appears more than once"),
+        flat.contains("cannot be saved") && flat.contains("docs/doc.md:3") && flat.contains("The key `prompt` appears more than once"),
         "a duplicate owned key is refused and names the agent's line:\n{stderr}"
     );
     assert_eq!(
@@ -407,7 +407,7 @@ fn a_failed_rollback_reports_the_typed_cause_and_keeps_the_initiating_error() {
     assert!(stderr.contains("(system/file/not-writable)"), "{stderr}");
     assert!(!stderr.contains("CompositionError:"), "{stderr}");
     assert!(
-        stderr.contains("could not restore"),
+        stderr.replace('\n', " ").contains("could not be restored to what it held before the run"),
         "a failed rollback must be reported with its own typed cause:\n{stderr}"
     );
     assert!(
@@ -694,9 +694,9 @@ fn a_sequence_applies_the_verdict_per_step_and_fail_fast_stops_at_step_two() {
     );
     let stderr = stderr_of(&assert);
     // The step summary is word-wrapped, so compare on collapsed whitespace.
-    let normalized = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    let normalized = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(
-        normalized.contains("does not satisfy its schema at completion"),
+        normalized.contains("did not satisfy the schema it is checked against"),
         "step 2 must fail on the completion verdict, not on launch:\n{stderr}"
     );
 }

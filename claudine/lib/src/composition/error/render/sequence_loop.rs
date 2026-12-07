@@ -76,9 +76,9 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
 /// Render the diagnostic block for
 /// [`CompositionError::InlineComposeSequenceMismatch`].
 ///
-/// Builds the blank-line-separated paragraph sequence: the opening statement;
-/// the explanation (document link, both property names, what `sequence` does,
-/// and the `claudine sequence` directive); and the upcoming-`sections` note.
+/// Builds the blank-line-separated paragraph sequence: the opening statement
+/// and the explanation (document link, both property names, what `sequence`
+/// does, and the `claudine sequence` directive).
 /// The authored frontmatter YAML block is appended after this diagnostic by the
 /// CLI error walker when the error is enriched with a [`FrontmatterExcerpt`].
 ///
@@ -95,18 +95,12 @@ fn render_inline_sequence_mismatch_block(source_path: &std::path::Path) -> Statu
          <cyan>`prompt`</cyan>, so run it with <cyan>`claudine sequence`</cyan> instead."
     ));
 
-    let sections_note = Prose::new(
-        "Note: the upcoming <cyan>`sections`</cyan> feature may be a better fit when each \
-         operation should update a particular section of the document. It may not suit every \
-         sequence workflow and is not available yet.",
-    );
-
     StatusBlock::new(StatusState::Error)
         .error_header(ErrorHeader::new(
             "CompositionError",
             "inline-compose on a sequence",
         ))
-        .body(vec![opening, explanation, sections_note])
+        .body(vec![opening, explanation])
         .hint("Run the document with `claudine sequence <file>`.")
 }
 

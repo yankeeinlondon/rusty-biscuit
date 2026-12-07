@@ -176,7 +176,7 @@ const UNAVAILABLE_NOTICE: &str = "cannot send automatic steering to this session
 /// Where the repetition stop is reported, at the default limit's exact count
 /// (so the stop's schedule is shown unchanged).
 fn repetition_stop(stderr: &str) -> Option<usize> {
-    stderr.find("runaway repetition detected (cycle length 1, 30 repeats)")
+    stderr.replace("┃ ", "").find("a cycle of length 1 repeated 30 times")
 }
 
 #[test]

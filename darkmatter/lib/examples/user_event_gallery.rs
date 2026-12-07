@@ -60,8 +60,8 @@ pub fn entries() -> Vec<(String, EventOccurrence)> {
     }
 
     for (index, (property, reason)) in [
-        ("/name", "The required name is absent."),
-        ("/port", "The port must be a number."),
+        ("/name", "missing_required"),
+        ("/port", "type_mismatch"),
     ].into_iter().enumerate() {
         let code = if index == 0 { "parameters/missing" } else { "parameters/invalid-type" };
         let mut problem = facts(code, json!({"reason": reason, "property": property, "via": "frontmatter", "certain": true}), EventSeverity::Error);
@@ -75,8 +75,8 @@ pub fn entries() -> Vec<(String, EventOccurrence)> {
         entries.push((format!("Document group: problem {} in validation order", index + 1), EventOccurrence::new(problem).unwrap()));
     }
     let reference = facts("transclude/missing-file", json!({
-        "reason": "file not found", "reference": "./guid.md", "property": "::file", "failure": "no-match", "certain": true,
-        "reference_details": {"base": "project", "resolved": "project/guid.md", "suggestions": ["guide.md"]}
+        "reason": "target_not_found", "reference": "./guid.md", "construct": "::file", "failure": "no-match", "certain": true,
+        "base": "project", "resolved": "project/guid.md", "suggestions": ["guide.md"]
     }), EventSeverity::Error);
     entries.push(("Document group: reference candidates captured by the check".into(), EventOccurrence::new(reference).unwrap()));
 
@@ -99,30 +99,30 @@ pub fn entries() -> Vec<(String, EventOccurrence)> {
     supplied.location = Some(EventLocation { file: "supplied.md".into(), line: None, column: None, section: None });
     entries.push(("Supplied source: no authored position".into(), EventOccurrence::new(supplied).unwrap()));
 
-    let mut cap = facts("agent/plan-capped/5-hour", json!({"provider": "example-provider", "plan": "standard"}), EventSeverity::Error);
+    let mut cap = facts("agent/plan-capped/5-hour", json!({"reason": "usage_capped", "provider": "example-provider"}), EventSeverity::Error);
     cap.origin = Some(EventOrigin::Provider);
     cap.disposition = Some(EventDisposition::Throttled);
     cap.retry_at = Some("2026-12-01T09:34:00Z".parse().unwrap());
     entries.push(("Capability child: five-hour uses the parent template".into(), EventOccurrence::new(cap).unwrap()));
 
     let mut preflight = facts("parameters/missing", json!({
-        "reason": "The input may be absent when this task starts.", "property": "/token", "via": "parent", "certain": false
+        "reason": "missing_input", "property": "/token", "via": "parent", "certain": false
     }), EventSeverity::Warn);
     preflight.severity_override = Some(EventSeverity::Warn);
     entries.push(("Execution group: uncertain preflight input".into(), EventOccurrence::new(preflight).unwrap()));
 
     let mut dropped = facts("parameters/invalid-type", json!({
-        "reason": "The optional retries value is a string, but the schema requires a number.",
+        "reason": "type_mismatch",
         "property": "/retries", "expected_type": "number", "actual_type": "string", "via": "with", "consequence": "dropped", "certain": true
     }), EventSeverity::Warn);
     dropped.severity_override = Some(EventSeverity::Warn);
     entries.push(("Execution group: dropped optional input continues as a warning".into(), EventOccurrence::new(dropped).unwrap()));
 
     let cause = EventOccurrence::new(facts("shell/failed", json!({
-        "reason": "The verification command exited unsuccessfully.", "command": "verify", "exit_code": 2
+        "reason": "execution_failed", "command": "verify", "exit_code": 2
     }), EventSeverity::Error)).unwrap();
     let failure = EventOccurrence::new(facts("lifecycle/failed", json!({
-        "reason": "The prepare action could not finish.", "event": "prepare", "action": "shell"
+        "reason": "action_failed", "property": "start[0].shell", "action": "shell"
     }), EventSeverity::Error)).unwrap().with_cause(cause);
     entries.push(("Execution group: selected failure with a typed immediate cause".into(), failure));
 

@@ -67,11 +67,16 @@ fn rows(envelope: &Value) -> Vec<Row> {
         .map(|row| Row {
             code: row["code"].as_str().unwrap().to_string(),
             severity: row["severity"].as_str().unwrap().to_string(),
+            // A `sequence/*` template writes its message from typed facts.
             reason: if row["code"] == "dm.check.not_checked" || row["code"] == "composition.no_executable" {
                 assert_eq!(row["severity"], "info", "{row:#}");
                 row["message"].as_str().unwrap().to_string()
             } else if is_parameters(row) {
                 parameter_reason(row)
+            } else if row["code"].as_str().is_some_and(|code| code.starts_with("sequence/")) {
+                row["message"].as_str().unwrap().replace("\\`", "`")
+            } else if row["code"] == "lifecycle/removed" {
+                format!("{} ({})", row["detail"]["reason"].as_str().unwrap(), row["detail"]["name"].as_str().unwrap())
             } else { row["detail"]["reason"].as_str().unwrap_or_else(|| panic!("a typed key finding reason: {row:#}")).to_string() },
             hint: if is_parameters(row) { parameter_remedy(&row["detail"]) } else { row["detail"]["hint"].as_str().map(ToString::to_string) },
             at: row["location"]["file"].as_str().map(|file| {
@@ -553,7 +558,8 @@ fn a_template_supplied_shell_suppresses_a_competing_prompt_rename() {
     assert_eq!(code, Some(2), "{envelope:#}");
     let rows = findings(&envelope);
     assert_eq!(rows.len(), 1, "{envelope:#}");
-    assert_eq!(rows[0].hint.as_deref(), Some("Keep one of prompt, shell and move the others to steps of their own."));
+    assert_eq!(rows[0].code, "sequence/conflict", "{envelope:#}");
+    assert!(rows[0].reason.contains("declares more than one executable: prompt, shell"), "{envelope:#}");
 }
 
 #[test]
@@ -1522,8 +1528,8 @@ fn missing_reference_in_mapped_group_still_points_to_its_supplier() {
     assert_eq!(found.len(), 1, "{report:#}");
     assert_eq!(found[0].code, "sequence/missing-file");
     assert_eq!(found[0].at, at("rows", 2, 70));
-    assert!(found[0].hint.as_deref().is_some_and(|hint| hint.contains("correct the `prompt:` reference")), "{report:#}");
-    assert!(report["diagnostics"][0]["detail"]["reference_details"]["suggestions"].as_array().is_some_and(|paths| {
+    assert!(found[0].reason.contains("Create the document before a real run, or correct the reference"), "{report:#}");
+    assert!(report["diagnostics"][0]["detail"]["suggestions"].as_array().is_some_and(|paths| {
         paths.iter().any(|path| path.as_str().is_some_and(|path| path.ends_with("/ok.md")))
     }), "{report:#}");
 

@@ -93,9 +93,10 @@ fn level1_pty_mismatch_draws_an_entry_without_an_unproven_yaml_excerpt() {
     let plain = strip_ansi(&transcript).replace('\r', "");
     assert_eq!(plain.matches("(command/invalid-value)").count(), 1, "{transcript:?}");
     assert!(plain.contains("doc.md"), "the proven document: {transcript:?}");
-    assert!(plain.contains("both `prompt` and `sequence`"), "{transcript:?}");
-    assert!(plain.contains("claudine sequence"), "{transcript:?}");
-    assert!(!plain.contains('│'), "multiple focused properties prove no primary excerpt: {transcript:?}");
+    let flat = plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("cannot run this document: its sequence key makes it an inline sequence"), "{transcript:?}");
+    assert!(flat.contains("Run it with claudine sequence instead"), "{transcript:?}");
+    assert!(!plain.contains('│'), "an anchored key with no proven line draws no excerpt: {transcript:?}");
     for fragment in ["leading comment", "name: Hello", "name: Goodbye", "alias:"] {
         assert!(!plain.contains(fragment), "the full YAML appendix is gone: {transcript:?}");
     }

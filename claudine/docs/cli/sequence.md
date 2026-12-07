@@ -101,8 +101,9 @@ options.
 
 A file without a `sequence` key is not a sequence, whatever else it holds.
 `claudine sequence` refuses it after its `initialize` event and before any
-task, with the code `sequence/missing`; `--dry-run` reports the
-same error and checks no tasks. An empty list (`sequence: []`) is a sequence
+task, with the code `sequence/missing` and `err.detail.reason`
+`sequence_undefined`; `--dry-run` reports the same error and checks no
+tasks. An empty list (`sequence: []`) is a sequence
 with no steps and runs nothing successfully. An empty Markdown sequence
 still needs an authored body, document-level `prompt:`, `prologue:`, or
 `epilogue:`. To run a prompt document on its own, use `claudine compose`.
@@ -112,7 +113,7 @@ The refusal happens before `start`, so a `blocked` handler sees it:
 ```yaml
 ---
 blocked:
-    - when: "err.code == 'sequence/missing'"
+    - when: "err.code == 'sequence/missing' && err.detail.reason == 'sequence_undefined'"
       say: "That file is a prompt, not a sequence."
 ---
 ```
@@ -221,10 +222,11 @@ launches, even when its `when:` is false:
 
 ```text
 task later (sequence[1])
-  ■ Error: Agent Is Not Installed (agent/not-installed)
-  ┃ …
-  ┃ the Goose provider (with.agent) is not installed: `goose` is not on PATH;
-  ┃ the run fails before any task starts
+  ■ Error: Agent Is Not Installed: goose (agent/not-installed)
+  ┃ The `goose` provider is not installed: `goose` is not on `PATH`. Install
+  ┃ it, or choose an installed provider.
+  ┃
+  ┃ The run fails before any task starts.
 ```
 
 A hint that reads the provider it selects (`agent: "{{ env.AGENT }}"`, or
@@ -423,16 +425,14 @@ task one (sequence[0])
 
 task two (sequence[1])
   ■ Error (sequence/missing-file)
-  ┃ the prompt file does not exist
+  ┃ The `prompt:` reference `./missing.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
   ┃
   ┃ prompt: ./missing.md
   ┃ resolved to missing.md (relative to seq.yaml)
   ┃ failure: no-match
   ┃
   ┃ seq.yaml:7:13
-  ┃
-  ┃ hint: create missing.md before a real run, or correct the `prompt:`
-  ┃ reference
 
 The run stopped at: prompt file `./missing.md` could not be resolved: file not found
 ```
@@ -605,30 +605,33 @@ task find (sequence[0])
   ┃ hint: to choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`
 
-  ■ Error (agent/missing)
-  ┃ no provider for this task; a non-interactive run fails here
+  ■ Error: Agent Selection Is Missing (agent/missing)
+  ┃ Nothing selects a provider here.
   ┃
-  ┃ 1. agent= setter                not given
-  ┃ 2. with.agent                   not set (see `agent:` above)
-  ┃ 3. _find.md frontmatter agent   not set
-  ┃ 4. enclosing frontmatter agent  not set
-  ┃ 5. _fleet.yaml agent            not set
+  ┃ The step's own `agent:` is not read by the prompt it runs.
   ┃
-  ┃ hint: set `agent:` to an installed provider in the task's `with:`, or run
-  ┃ with `--provider <provider>`
+  ┃ Set `agent:` to an installed provider in the task's `with:`, or run with
+  ┃ `--provider <provider>`.
+  ┃
+  ┃ The places read for a provider, in order:
+  ┃
+  ┃ - agent= setter: not given
+  ┃ - with.agent: not set
+  ┃ - _find.md frontmatter agent: not set
+  ┃ - enclosing frontmatter agent: not set
+  ┃ - _fleet.yaml agent: not set
+  ┃
+  ┃ A non-interactive run fails here.
 
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
   ■ Error (sequence/missing)
-  ┃ this task has no executable, so it would compose the body of
-  ┃ renderers/_fleet.yaml, and a YAML file has no body
+  ┃ This task declares no executable, so it would compose the body of
+  ┃ `renderers/_fleet.yaml`, and a YAML file has no body. Add an executable
+  ┃ that names a document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
   ┃ renderers/_fleet.yaml:10:7
-  ┃
-  ┃ hint: add an executable that names a document: a compose file (`compose:
-  ┃ ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`),
-  ┃ or a prompt file (`prompt: ./metadata.md`)
 
   ℹ not checked: provider, inputs (no executable)
 
@@ -642,16 +645,14 @@ The exit status is `2`, and `find`'s composed prompt follows on stdout. Add
 ```text
 task metadata (sequence[1])
   ■ Error (sequence/missing-file)
-  ┃ the prompt file does not exist
+  ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
   ┃
   ┃ prompt: ./_frontmatter.md
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
   ┃ failure: no-match
   ┃
   ┃ renderers/_fleet.yaml:12:15
-  ┃
-  ┃ hint: create renderers/_frontmatter.md before a real run, or correct the
-  ┃ `prompt:` reference
 
   ℹ not checked: provider, inputs (the prompt file could not be read)
 ```
@@ -763,17 +764,23 @@ What the check does:
 
   ```text
   task find (sequence[0])
-    ■ Error (agent/missing)
-    ┃ no provider for this task; a non-interactive run fails here
+    ■ Error: Agent Selection Is Missing (agent/missing)
+    ┃ Nothing selects a provider here.
     ┃
-    ┃ 1. agent= setter                not given
-    ┃ 2. with.agent                   not set (see `agent:` above)
-    ┃ 3. _find.md frontmatter agent   not set
-    ┃ 4. enclosing frontmatter agent  not set
-    ┃ 5. _fleet.yaml agent            not set
+    ┃ The step's own `agent:` is not read by the prompt it runs.
     ┃
-    ┃ hint: set `agent:` to an installed provider in the task's `with:`, or run
-    ┃ with `--provider <provider>`
+    ┃ Set `agent:` to an installed provider in the task's `with:`, or run with
+    ┃ `--provider <provider>`.
+    ┃
+    ┃ The places read for a provider, in order:
+    ┃
+    ┃ - agent= setter: not given
+    ┃ - with.agent: not set
+    ┃ - _find.md frontmatter agent: not set
+    ┃ - enclosing frontmatter agent: not set
+    ┃ - _fleet.yaml agent: not set
+    ┃
+    ┃ A non-interactive run fails here.
   ```
 
   On a terminal the same finding is a warning, because a real run opens the
@@ -931,7 +938,8 @@ What the check does:
   ```text
   task first → inner (sequence[0])
     ■ Error (sequence/missing-file)
-    ┃ the prompt file does not exist
+    ┃ The `prompt:` reference `./gone.md` names no document. Create the
+    ┃ document before a real run, or correct the reference.
     ┃
     ┃ prompt: ./gone.md
     ┃ resolved to gone.md (relative to child.yaml)
@@ -942,7 +950,7 @@ What the check does:
 
   task again → inner (sequence[0])
     ■ Error (sequence/missing-file)
-    ┃ the prompt file does not exist
+    ┃ The `prompt:` reference `./gone.md` names no document. Create the
     ┃ …
   ```
 

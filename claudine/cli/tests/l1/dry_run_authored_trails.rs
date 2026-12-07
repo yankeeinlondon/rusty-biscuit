@@ -110,11 +110,11 @@ fn a_standalone_prompt_reference_names_the_terminal_field() {
 }
 
 #[rstest::rstest]
-#[case("./rows", "- name: moved\n  prompt: ./ok.md\n  with: 3\n", "lifecycle/invalid-type", 3, 9, "`with`", &["[0].with"])]
-#[case("./rows::map(incoming, with)", "- name: moved\n  prompt: ./ok.md\n  with: {}\n  incoming: 3\n", "lifecycle/invalid-type", 4, 13, "`with`", &["[0].incoming"])]
+#[case("./rows", "- name: moved\n  prompt: ./ok.md\n  with: 3\n", "lifecycle/invalid-type", 3, 9, "with takes a mapping", &["[0].with"])]
+#[case("./rows::map(incoming, with)", "- name: moved\n  prompt: ./ok.md\n  with: {}\n  incoming: 3\n", "lifecycle/invalid-type", 4, 13, "with takes a mapping", &["[0].incoming"])]
 #[case("./rows::map(incoming, when)", "- name: moved\n  prompt: ./ok.md\n  when: 'true'\n  incoming: 3\n", "expression/malformed", 4, 13, "when guard", &["[0].incoming"])]
 #[case("./rows::map(incoming, group)", "- name: outer\n  incoming: {tasks: [{name: leaf, prompt: ./ok.md, when: 3}]}\n", "expression/malformed", 2, 58, "when guard", &["[0]", "[0].incoming.tasks[0].when"])]
-#[case("./rows::map(incoming, sequence)", "- name: outer\n  incoming: [{name: leaf, prompt: ./ok.md, with: 3}]\n", "lifecycle/invalid-type", 2, 50, "`with`", &["[0]", "[0].incoming[0].with"])]
+#[case("./rows::map(incoming, sequence)", "- name: outer\n  incoming: [{name: leaf, prompt: ./ok.md, with: 3}]\n", "lifecycle/invalid-type", 2, 50, "with takes a mapping", &["[0]", "[0].incoming[0].with"])]
 fn a_grammar_report_uses_the_authored_address_and_names_the_construct(
     #[case] selector: &str, #[case] rows: &str, #[case] code: &str, #[case] line: u64,
     #[case] column: u64, #[case] construct: &str, #[case] expected: &[&str],
@@ -260,7 +260,7 @@ fn a_mapped_declaration_failure_uses_the_authored_operand() {
     located(row, "rows", 3, 13);
     assert_eq!(properties(row), ["[0].incoming"], "{row:#}");
     let message = message(row);
-    assert!(message.contains("`template`") && message.contains("must be an object"), "{message}");
+    assert!(message.contains("declaration template has a shape") && message.contains("must be an object"), "{message}");
     assert!(!message.contains("[0].template"), "{message}");
 }
 

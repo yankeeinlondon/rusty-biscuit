@@ -67,7 +67,7 @@ fn a_root_without_read_permission_runs_nothing() {
     // The error box wraps at a width the temp path's length decides, so its
     // continuation lines are joined before matching.
     let joined = stderr.split('\n').map(|line| line.trim_start_matches(['┃', ' '])).collect::<Vec<_>>().join(" ");
-    assert!(joined.contains("failed to load Markdown") && joined.contains("Permission denied"), "{stderr}");
+    assert!(joined.contains("(system/file/not-readable)") && joined.contains("could not be read.") && joined.contains("Permission denied"), "{stderr}");
 }
 
 #[test]
@@ -78,7 +78,7 @@ fn a_root_that_is_not_valid_utf8_runs_no_stack() {
         std::fs::write(fixture.cwd().join("doc.md"), bytes).unwrap();
         "doc.md".into()
     });
-    assert!(stderr.contains("failed to load Markdown") && stderr.contains("valid UTF-8"), "{stderr}");
+    assert!(stderr.contains("(system/file/not-readable)") && stderr.contains("could not be read.") && stderr.contains("valid UTF-8"), "{stderr}");
 }
 
 #[test]
@@ -96,5 +96,5 @@ fn a_malformed_stack_keeps_the_well_formed_cleanup_stacks_beside_it_from_running
         write(&fixture.cwd().join("doc.md"), &format!("---\n{STACKS}start: \"not a list\"\n---\nBody.\n"));
         "doc.md".into()
     });
-    assert!(stderr.contains("■ Error: Invalid Lifecycle Value Type (lifecycle/invalid-type)") && stderr.contains("`start`"), "{stderr}");
+    assert!(stderr.contains("■ Error: Invalid Lifecycle Shape: start (lifecycle/invalid-type)"), "{stderr}");
 }

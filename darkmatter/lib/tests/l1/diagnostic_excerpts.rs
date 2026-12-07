@@ -363,7 +363,9 @@ fn a_transcluded_document_value_is_captured_in_the_document_that_wrote_it() {
     let records = error_diagnostics(&failure.error);
     let record = records.iter().find(|record| record.display.captured.is_some()).unwrap_or_else(|| panic!("{records:#?}"));
     let site = captured_of(record);
-    assert_eq!(site.file(), Some(child.as_path()));
+    // A transcluded file is recorded by its resolved path, which on macOS
+    // differs from the temporary directory's symlinked spelling.
+    assert_eq!(site.file(), Some(biscuit_file::canonicalize_simplified(&child).unwrap().as_path()));
     assert_eq!(marked_lines(site), ["count: hello"]);
     assert!(!site.source().contains("parent"), "the child's own text, never the including document's");
 }

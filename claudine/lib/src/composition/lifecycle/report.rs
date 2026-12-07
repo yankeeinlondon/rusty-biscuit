@@ -98,7 +98,8 @@ mod tests {
         let expected = info.to_value();
         assert_eq!(expected["code"], "session/timed-out/wall-clock");
         assert_eq!(expected["severity"], "error");
-        assert_eq!(expected["detail"]["reason"], reason);
+        assert_eq!(expected["detail"]["reason"], "timeout");
+        assert_eq!(expected["detail"]["provider_message"], reason);
         let emitter = Recorded::default();
         let term = Terminal::new_optimistic(80);
         let outcome = LifecycleEventOutcome { action_error: Some(info.clone()), ..Default::default() };

@@ -39,7 +39,10 @@ fn a_later_attempt_naming_only_unknown_providers_is_refused_before_it_launches()
                 let (success, launches, stderr) = run(&format!("unknown-agent-{name}"), stack);
                 assert!(!success, "{name}: {stderr}");
                 assert_eq!(launches, 1, "{name}: {stderr}");
-                assert!(stderr.contains("agent resolution failed") && stderr.contains("nosuch"), "{name}: {stderr}");
+                // A single unknown name is the unknown-agent refusal; a list of
+                // them leaves nothing installed to run.
+                assert!(stderr.contains("(agent/unknown)") || stderr.contains("(agent/not-installed)"), "{name}: {stderr}");
+                assert!(stderr.contains("`nosuch`"), "{name}: {stderr}");
             });
         }
     });

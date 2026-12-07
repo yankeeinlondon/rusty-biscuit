@@ -1,119 +1,40 @@
 ---
 title: Agent Credit Exhausted
 severity: error
+detail-usage:
+    reason: lifecycle
+    model: lifecycle
+    session_id: lifecycle
+    exit_code: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(no_funds, billing_error, payment_required, credit_balance_too_low, cap_billing; required) -> the provider's billing verdict, as a token a lifecycle handler can match
+        provider: string -> the provider that ran
+        model: string -> the model that ran
+        session_id: string -> the provider session
+        exit_code: number -> the provider's exit code
+        provider_message: string -> the provider's own message, quoted
+        url: string -> where the provider says credit can be added
 example:
     code: agent/out-of-credit
     origin: provider
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
+    app: claudine
     detail:
-        reason: The operation reported this problem.
-        provider: example-provider
-        plan: standard
+        reason: no_funds
+        provider: claude
+        provider_message: 'Credit balance is too low'
+        url: https://console.anthropic.com/settings/billing
 ---
 
-The provider reported that billing credit is exhausted.
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported that the account has no billing credit left. Add credit or fix the account's billing, then run again. Waiting does not help: credit does not return when a usage window resets.
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.url"
+Add credit at {{ err.detail.url }}
+::end-block
 
-Check billing or add credit before retrying. Waiting for a usage window does not replenish billing credit.
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: `{{ err.detail.provider_message }}`.
+::end-block

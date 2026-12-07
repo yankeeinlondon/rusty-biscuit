@@ -383,8 +383,8 @@ fn unrepairable_agent_frontmatter_names_the_line_and_rolls_back() {
         assert_ne!(code, 0, "{label}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
         assert!(flat.contains("(output/invalid-value)"), "{label}: {stderr}");
-        assert!(flat.contains(&format!("line {line}:")), "{label}: names the line:\n{stderr}");
-        assert!(flat.contains("(written by the agent during this run)"), "{label}: names the agent:\n{stderr}");
+        assert!(flat.contains(&format!("doc.md:{line}")), "{label}: names the line:\n{stderr}");
+        assert!(flat.contains("The agent wrote the line at fault during this run."), "{label}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{label}: rolled back");
     }
 }
@@ -439,8 +439,8 @@ mod malformed_structured_agent_values_are_refused_not_saved_as_text {
         assert_ne!(code, 0, "{value}: stderr:\n{stderr}");
         let flat = stderr.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
         assert!(flat.contains("(output/invalid-value)"), "{value}: {stderr}");
-        assert!(flat.contains("line 4: `added`:"), "{value}: names the line:\n{stderr}");
-        assert!(flat.contains("(written by the agent during this run)"), "{value}: names the agent:\n{stderr}");
+        assert!(flat.contains("doc.md:4") && flat.contains("The value of `added` starts"), "{value}: names the line:\n{stderr}");
+        assert!(flat.contains("The agent wrote the line at fault during this run."), "{value}: names the agent:\n{stderr}");
         assert_eq!(fs::read_to_string(&md).unwrap(), original, "{value}: rolled back");
     }
 

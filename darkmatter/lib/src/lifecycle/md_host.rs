@@ -1023,13 +1023,12 @@ fn setup_failure(outcome: &LifecycleEventOutcome) -> Option<LifecycleErrorInfo> 
     }
     match &outcome.control {
         Some(StackControl::Error { reason }) => {
-            let mut info = LifecycleErrorInfo::from_action_failure_with(
+            Some(LifecycleErrorInfo::from_explicit_error_with(
                 &MdDiagnostics,
-                "error",
-                reason.clone().unwrap_or_else(|| "lifecycle initialize error".to_string()),
-            );
-            crate::user_events::execution::authored_error(&mut info);
-            Some(info)
+                Some(MdDiagnostics.event_name(LifecycleSignal::Initialize)),
+                reason.as_deref(),
+                || "lifecycle initialize error".to_string(),
+            ))
         },
         _ => None,
     }

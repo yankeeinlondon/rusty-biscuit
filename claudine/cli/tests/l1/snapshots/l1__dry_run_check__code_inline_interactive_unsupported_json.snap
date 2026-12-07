@@ -30,21 +30,19 @@ expression: envelope
         }
       ],
       "detail": {
-        "reason": "inline-compose in interactive mode (from frontmatter) is not supported for OpenCode; the provider cannot capture the final assistant message",
+        "reason": "inline_interactive_unsupported",
         "provider": "OpenCode",
-        "source": "frontmatter",
-        "file": "/work/doc.md",
+        "interactive_source": "frontmatter",
         "interactive_origin": {
           "file": "/work/doc.md",
           "key": "interactive",
           "line": 4,
           "column": 1
         },
-        "certain": true,
-        "hint": "run it non-interactively (`--no-interactive`, or `interactive: false`), or choose another provider"
+        "certain": true
       },
       "title": "Agent Does Not Support This Request",
-      "message": "The selected provider cannot honor this operation or setting.\n\ninline-compose in interactive mode (from frontmatter) is not supported for OpenCode; the provider cannot capture the final assistant message\n\nChoose a compatible setting or provider."
+      "message": "`inline-compose` cannot run OpenCode interactively: an interactive session of that provider does not return its final message, which `inline-compose` writes into the document.\n\nRun it non-interactively (`--no-interactive`, or `interactive: false`), or choose another provider."
     }
   ],
   "summary": {

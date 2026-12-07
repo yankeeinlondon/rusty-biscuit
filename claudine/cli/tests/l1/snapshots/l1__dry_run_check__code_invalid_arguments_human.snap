@@ -1,17 +1,12 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run (no commands run)
 
 command line
   ■ Error: Invalid Command Argument (command/invalid-value)      [TIME]
-  ┃ A command argument does not satisfy its accepted values.
-  ┃
-  ┃ no file reference was given
-  ┃
-  ┃ Correct the argument and run the command again.
-  ┃
-  ┃ name the document to check, such as `claudine sequence plan.md --dry-run`
+  ┃ No file was named. Give exactly one file, followed by any `key=value`
+  ┃ setters.
 
 Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 0 tasks.

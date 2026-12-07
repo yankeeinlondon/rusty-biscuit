@@ -128,7 +128,8 @@ fn a_failure_without_a_list_error_stays_an_action_failure() {
     let err = LifecycleErrorInfo::from_error_or_action_with(&MdDiagnostics, "write", &plain).to_value();
     assert_eq!(err["code"], "lifecycle/failed", "{err:#}");
     assert_eq!(err["detail"]["action"], "write");
-    assert_eq!(err["detail"]["reason"], "disk full");
+    assert_eq!(err["detail"]["reason"], "action_failed");
+    assert_eq!(err["detail"]["description"], "disk full");
     assert!(err.get("variant").is_none());
 }
 

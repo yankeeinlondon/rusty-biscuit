@@ -6,13 +6,8 @@ Dry run of review.md (no commands run)
 
 review.md
   ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
-  ┃ A required sequence declaration, name, or executable is missing.
-  ┃
-  ┃ Markdown sequence declares no prompt source
-  ┃
-  ┃ Supply the indicated key before running the sequence.
-  ┃
-  ┃ Add a body, prologue, epilogue, or an inline prompt to run for each row.
+  ┃ This Markdown sequence has nothing to run for its rows. Add a body, a
+  ┃ prologue, an epilogue, or an inline prompt to run for each row.
   ┃
   ┃ review.md:3:1
 

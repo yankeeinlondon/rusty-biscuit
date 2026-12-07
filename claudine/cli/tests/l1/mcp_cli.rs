@@ -409,7 +409,7 @@ fn mcp_default_repo_fails_outside_repo() {
     let output = fixture.command().args(["mcp", "default", "--repo", "calendar"]).output().unwrap();
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr).replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(stderr.contains("command/invalid-value") && stderr.contains("repo root"), "{stderr}");
+    assert!(stderr.contains("command/invalid-value") && stderr.contains("works only on a repository"), "{stderr}");
     assert!(!stderr.contains("internal/bug"), "{stderr}");
 }
 

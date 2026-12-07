@@ -11,14 +11,10 @@ task draft (sequence[0])
 task test (sequence[1])
   ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)
     [TIME]
-  ┃ The sequence uses an option or target form its executable does not support.
+  ┃ Row 2 (test) of this Markdown sequence declares the `shell` action.
   ┃
-  ┃ Markdown sequence declares a `shell` action on row 2 (test)
-  ┃
-  ┃ Remove the option or use a supported executable and target form.
-  ┃
-  ┃ Move the action to a YAML sequence task and use a prompt task to call this
-  ┃ Markdown document.
+  ┃ Markdown sequence rows supply state fields only. Move the action to a YAML
+  ┃ sequence task, and call this Markdown document from a prompt task.
   ┃
   ┃ review.md:6:5
 

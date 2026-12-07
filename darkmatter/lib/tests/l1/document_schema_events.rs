@@ -427,8 +427,7 @@ fn a_list_template_without_its_typed_cause_is_an_internal_invariant_failure() {
     let event = record.user_event().unwrap();
     assert_eq!(event.facts().classification.as_str(), "internal/bug");
     assert_eq!(event.facts().detail()["property"], "/template/label");
-    assert_eq!(event.facts().detail()["row"], 2);
-    assert!(event.facts().detail()["reason"].as_str().unwrap().contains("no typed expression cause"));
+    assert_eq!(event.facts().detail()["invariant"], "list_template_without_cause");
     assert_ne!(event.message(), "The message for this event could not be prepared.");
     assert_eq!(record.code, "dm.list.template_expression");
 }
@@ -548,7 +547,8 @@ fn empty_failure_aggregates_keep_the_failure_visible_as_an_invariant() {
         let event = records[0].user_event().unwrap();
         assert_eq!(event.facts().classification.as_str(), "internal/bug");
         assert_eq!(event.facts().origin, Some(darkmatter::user_events::EventOrigin::Internal));
-        assert!(event.message().contains("without any problems"));
+        assert!(event.facts().detail()["invariant"].as_str().unwrap().ends_with("_failure_without_problems"), "{:#?}", event.facts());
+        assert!(event.message().contains("This is a defect in the tool"), "{}", event.message());
     }
 }
 

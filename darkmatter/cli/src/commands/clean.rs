@@ -541,7 +541,7 @@ fn read_source(path: Option<&PathBuf>) -> Result<String> {
     match path {
         Some(path) => std::fs::read_to_string(path)
             .wrap_err_with(|| format!("Failed to read file: {:?}", path))
-            .map_err(DocumentInputFailure::wrap),
+            .map_err(|error| DocumentInputFailure::wrap(error, Some(path))),
         None => {
             if io::stdin().is_terminal() {
                 return Err(eyre!("No input file provided. Use `md --help` for usage."));

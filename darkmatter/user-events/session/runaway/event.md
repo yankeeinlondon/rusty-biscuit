@@ -1,117 +1,66 @@
 ---
 title: Session Stopped by a Runaway Guard
 severity: error
+detail-usage:
+    reason: lifecycle
+    model: lifecycle
+    session_id: lifecycle
+    exit_code: lifecycle
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(exit_expression, runaway_repetition, runaway_volume, runaway_exit_expression, sequence_task_shell_runaway; required) -> which guard stopped the output, as a token a lifecycle handler can match
+        provider: string -> the provider that ran
+        model: string -> the model that ran
+        session_id: string -> the provider session
+        exit_code: number -> the provider's exit code
+        provider_message: string -> the provider's own message, quoted
+        pattern: string -> the exit pattern the output matched
+        scope: string -> the part of the output the pattern was matched against
+        cycle_len: number -> the length of the repeating cycle, in lines
+        repeats: number -> how many times the cycle repeated
+        lines: number -> how many lines of output were produced
+        bytes: number -> how many bytes of output were produced
+        task: string -> the sequence task whose command was stopped
+        command: string -> the command that produced the output
+        trip: enum(lines, bytes) -> which capture limit the command passed
+        observed: number -> how much output the command had produced
+        limit: number -> the capture limit it passed
+        certain: boolean -> whether the verdict is proven rather than inferred
 example:
-    code: session/runaway
+    code: session/runaway/repeating
     origin: provider
-    disposition: correctable
+    disposition: unrecoverable
     at: '2026-11-30T09:34:00Z'
+    app: claudine
     detail:
-        reason: The operation reported this problem.
+        reason: runaway_repetition
+        provider: codex
+        cycle_len: 2
+        repeats: 30
 ---
 
-A session guard stopped output that exceeded its accepted bounds.
+::block when="err.code == 'session/runaway/exit-pattern'"
+The session was stopped because its output matched the exit pattern `{{ err.detail.pattern }}`{{ err.detail.scope ? " in the " + err.detail.scope : "" }}. If the match is not a real stop condition, narrow the pattern.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.code == 'session/runaway/repeating'"
+The session was stopped because the agent kept repeating the same output{{ err.detail.repeats ? ": a cycle of length " + err.detail.cycle_len + " repeated " + err.detail.repeats + " times" : "" }}. Start again with a prompt that gives the agent a way forward.
+::end-block
 
-Inspect the guard and output before retrying.
+::block when="err.code == 'session/runaway/too-much-output'"
+The session was stopped because the agent produced more output than the volume guard allows{{ err.detail.lines ? ": " + err.detail.lines + " lines, " + err.detail.bytes + " bytes" : "" }}. Ask for less output, or raise the guard's limit.
+::end-block
+
+::block when="err.code == 'session/runaway' && err.detail.command"
+The command `{{ err.detail.command }}` in {{ err.detail.task }} was stopped because it produced more output than a task may capture: {{ err.detail.observed }} {{ err.detail.trip }}, over the limit of {{ err.detail.limit }}. Send its output to a file, or make the command quieter.
+::end-block
+
+::block when="err.code == 'session/runaway' && !err.detail.command"
+A guard stopped the session because its output passed the bounds the guard accepts. Check the output and the guard's settings before running again.
+::end-block
+
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: `{{ err.detail.provider_message }}`.
+::end-block

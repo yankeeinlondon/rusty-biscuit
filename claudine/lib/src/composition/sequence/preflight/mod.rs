@@ -3387,7 +3387,7 @@ impl<'a> Loader<'a> {
                     || CompositionError::SequenceShellResolution {
                         command: raw.to_string(),
                         task: label.to_string(),
-                        message: "a `set` value starting with `$(` must be a whole-value `$( … )` \
+                        approval_closed: false, message: "a `set` value starting with `$(` must be a whole-value `$( … )` \
                                   command"
                             .to_string(),
                         source: None,
@@ -3602,7 +3602,7 @@ impl<'a> Loader<'a> {
                     None => CompositionError::SequenceShellResolution {
                         command: raw.to_string(),
                         task: label.to_string(),
-                        message: diagnostic.error.to_string(),
+                        approval_closed: false, message: diagnostic.error.to_string(),
                         source: Some(Box::new(super::super::preflight::approval_failure(
                             raw,
                             diagnostic.error,
@@ -3741,7 +3741,7 @@ impl<'a> Loader<'a> {
         .map_err(|error| CompositionError::SequenceShellResolution {
             command: raw.to_string(),
             task: scope.label.to_string(),
-            message: crate::composition::lifecycle::actions::shell_value_error_message(&error),
+            approval_closed: false, message: crate::composition::lifecycle::actions::shell_value_error_message(&error),
             source: Some(Box::new(darkmatter::markdown::MarkdownError::ShellExpansion(Box::new(error)))),
             site: Box::new(scope.error_site()),
         })?;
@@ -3789,7 +3789,7 @@ impl<'a> Loader<'a> {
         CompositionError::SequenceShellResolution {
             command: raw.to_string(),
             task: scope.label.to_string(),
-            message,
+            approval_closed: false, message,
             source: Some(Box::new(darkmatter::markdown::MarkdownError::ShellExpansion(Box::new(error)))),
             site: Box::new(scope.error_site()),
         }

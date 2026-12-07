@@ -164,8 +164,7 @@ pub fn agent_advisory_diagnostic(
         "property": property,
     }));
     darkmatter::user_events::document::attach(&mut record, "agent/missing", serde_json::json!({
-        "reason": advisory.message(), "property": property,
-        "file": biscuit_file::to_forward_slash_string(document), "certain": false,
+        "reason": advisory.token(), "property": property,
     }), false);
     record
 }

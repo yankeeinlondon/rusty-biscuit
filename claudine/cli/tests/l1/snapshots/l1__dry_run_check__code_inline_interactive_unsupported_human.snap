@@ -7,15 +7,12 @@ Dry run of doc.md (no commands run)
 doc.md
   ■ Error: Agent Does Not Support This Request (agent/unsupported)
     [TIME]
-  ┃ The selected provider cannot honor this operation or setting.
+  ┃ `inline-compose` cannot run OpenCode interactively: an interactive session
+  ┃ of that provider does not return its final message, which `inline-compose`
+  ┃ writes into the document.
   ┃
-  ┃ inline-compose in interactive mode (from frontmatter) is not supported for
-  ┃ OpenCode; the provider cannot capture the final assistant message
-  ┃
-  ┃ Choose a compatible setting or provider.
-  ┃
-  ┃ run it non-interactively (`--no-interactive`, or `interactive: false`), or
-  ┃ choose another provider
+  ┃ Run it non-interactively (`--no-interactive`, or `interactive: false`), or
+  ┃ choose another provider.
   ┃
   ┃ doc.md:4:1
   ┃

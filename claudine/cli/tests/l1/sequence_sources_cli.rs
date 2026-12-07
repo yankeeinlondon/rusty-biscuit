@@ -837,7 +837,7 @@ fn an_actionless_markdown_sequence_is_refused_at_its_declaration() {
     let errors = errors(&report);
     assert_eq!(errors.len(), 1, "{report:#}");
     assert_eq!(errors[0]["code"], "sequence/missing", "{report:#}");
-    assert_eq!(errors[0]["detail"]["reason"], "Markdown sequence declares no prompt source", "{report:#}");
+    assert_eq!(errors[0]["detail"]["reason"], "markdown_sequence_without_action", "{report:#}");
     assert_eq!(errors[0]["location"]["line"], 2, "{report:#}");
 }
 
@@ -1527,14 +1527,14 @@ mod declaration_routes {
     route!(a_markdown_sequences_declarations_compose_its_step, "flow.md", MARKDOWN, composes);
     route!(a_markdown_state_of_the_wrong_shape_is_refused_with_its_file, "flow.md",
         MARKDOWN.replace("$state:\n  rank: number(required)\n", "$state: 42\n"),
-        refuses: ["invalid sequence declaration `$state`", "flow.md", "must be a schema mapping"]);
+        refuses: ["The sequence declaration `$state` has a shape its key does not accept", "flow.md", "must be a schema mapping"]);
     route!(a_markdown_state_written_as_null_is_refused_not_ignored, "flow.md",
         MARKDOWN.replace("$state:\n  rank: number(required)\n", "$state:\n"),
-        refuses: ["invalid sequence declaration `$state`", "flow.md", "must not be null"]);
+        refuses: ["The sequence declaration `$state` has a shape its key does not accept", "flow.md", "must not be null"]);
     route!(a_yaml_sequences_declarations_compose_its_step, "flow.yaml", YAML, composes);
     route!(a_yaml_template_of_the_wrong_shape_is_refused_with_its_file, "flow.yaml",
         YAML.replace("template:\n  desc: \"{{ name }}-{{ rank }}\"\n", "template: [desc]\n"),
-        refuses: ["invalid sequence declaration `template`", "flow.yaml", "must be an object, got array"]);
+        refuses: ["The sequence declaration `template` has a shape its key does not accept", "flow.yaml", "must be an object, got array"]);
     route!(a_yaml_duplicate_declaration_key_is_refused_with_its_file, "flow.yaml",
         YAML.replace("sequence:\n", "$state:\n  rank: string\nsequence:\n"),
         refuses: ["flow.yaml", "duplicate entry with key \"$state\""]);
@@ -1601,7 +1601,7 @@ mod derived_provider_reads {
             &[("reads.md", "---\n$schema: {choice: 'string(isolated)'}\nchoice: claude\nagent: \"{{ choice }}\"\n---\nRead.\n")],
         );
         assert!(!success, "{stderr}");
-        assert!(stderr.contains("the Claude provider (reads.md frontmatter agent) is not installed"), "{stderr}");
+        assert!(stderr.contains("The `claude` provider is not installed") && stderr.contains("reads.md:4:8"), "{stderr}");
         assert!(stderr.contains("no task ran"), "{stderr}");
         assert_eq!(launches, 0, "{stderr}");
     }

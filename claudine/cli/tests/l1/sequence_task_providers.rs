@@ -268,7 +268,7 @@ fn an_unavailable_dynamic_hint_fails_before_its_task_spawns() {
     let run = run(&fixture, &record, &[]);
     assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
     assert_eq!(binaries(&run), ["claude"], "the dynamic task spawned; stderr:\n{}", run.stderr);
-    assert!(run.stderr.contains("Gemini is not installed"), "stderr:\n{}", run.stderr);
+    assert!(run.stderr.contains("The `gemini` provider is not installed"), "stderr:\n{}", run.stderr);
 }
 
 /// Acceptance 8: a retry whose `with` switches the provider reports each

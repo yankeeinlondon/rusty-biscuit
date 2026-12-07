@@ -1101,9 +1101,11 @@ User-facing behavior is in `darkmatter/docs/topics/schemas/schema-slots.md`
 - Sequence predictions capture `sequence_states::Finding.event` at their
   typed verdict. `observed::sequence_diagnostic` reuses that occurrence on the
   primary and referring buffers; authored-only findings reuse the versioned
-  analysis cache. `sequence/missing` marks a missing Markdown action, and
-  `sequence/not-allowed` keeps `detail.what` for row actions, task options or
-  list dispatch. Passive certainty is false; unknown row/name facts are
+  analysis cache. `sequence/missing` sends `detail.reason: markdown_sequence_without_action`,
+  and `sequence/not-allowed` sends `markdown_row_action`,
+  `markdown_row_option`, or `list_not_runnable` (with the `document`,
+  `source`, `property`, `row`, and `name` facts the
+  `dmls.sequence_states` producer contract claims). Passive certainty is false; unknown row/name facts are
   omitted while the native `data.detail` payload remains unchanged.
 - Projection: `diagnostics/observed.rs::property_diagnostics` (destination
   verdicts with `relatedInformation` and

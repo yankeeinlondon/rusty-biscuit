@@ -423,12 +423,10 @@ pub fn run_rm(input: &PathBuf, props: &[String], output: OutputTarget, cli: &Cli
     run.finish(result)
 }
 
-fn frontmatter_argument_failure(error: Report, document: &std::path::Path, mut detail: Value) -> Report {
+fn frontmatter_argument_failure(error: Report, document: &std::path::Path, detail: Value) -> Report {
     use darkmatter::findings::{Diagnostic, DiagnosticSource, Severity};
     let mut record = Diagnostic::projected("dm.compose.failure", Severity::Error, error.to_string(), None);
     record.source = Some(DiagnosticSource { file: Some(document.to_path_buf()), line: None, column: None, section: None, inserted: false });
-    detail["reason"] = format!("{error:#}").into();
-    detail["via"] = "caller".into();
     darkmatter::user_events::document::attach_with_origin(&mut record, "command/invalid-value", detail, true,
         Some(darkmatter::user_events::EventOrigin::Caller));
     crate::output::report::ClassifiedFailure::about_document(crate::output::report::ClassifiedFailure::located(error, vec![record]))
@@ -437,10 +435,11 @@ fn frontmatter_argument_failure(error: Report, document: &std::path::Path, mut d
 fn path_edit_failure(error: simplified_schema::PathEditError, document: &Markdown) -> Report {
     use simplified_schema::PathEditError;
     let detail = match &error {
-        PathEditError::ParentNotContainer { path, found } => serde_json::json!({"property":path,"actual_type":found.to_string()}),
-        PathEditError::IndexOutOfRange { path, len } => serde_json::json!({"property":path,"count":len}),
-        PathEditError::NumberUnderMissingParent { path } | PathEditError::Missing { path } => serde_json::json!({"property":path}),
-        PathEditError::RemovalConflict { first, second } => serde_json::json!({"properties":[first,second]}),
+        PathEditError::ParentNotContainer { path, found } => serde_json::json!({"reason":"parent_not_container","property":path,"actual_type":found.to_string()}),
+        PathEditError::IndexOutOfRange { path, len } => serde_json::json!({"reason":"index_out_of_range","property":path,"count":len}),
+        PathEditError::NumberUnderMissingParent { path } => serde_json::json!({"reason":"number_under_missing_parent","property":path}),
+        PathEditError::Missing { path } => serde_json::json!({"reason":"path_missing","property":path}),
+        PathEditError::RemovalConflict { first, second } => serde_json::json!({"reason":"removal_conflict","properties":[first,second]}),
     };
     frontmatter_argument_failure(error.into(), &document_label(document), detail)
 }
@@ -477,7 +476,7 @@ fn rm_value(
                         .join(", ")
                 )
             }
-        ), &resolved, serde_json::json!({"properties":not_found})));
+        ), &resolved, serde_json::json!({"reason":"properties_not_found","properties":not_found})));
     }
 
     let plan = RemovalPlan::new(md.frontmatter().as_map(), paths).map_err(|error| path_edit_failure(error, &md))?;
@@ -632,9 +631,9 @@ fn edit_in_place(path: &std::path::Path) -> Result<()> {
         let error = eyre!("File is empty after editing: {}", path.display());
         let mut record = Diagnostic::projected("dm.compose.failure", Severity::Error, error.to_string(), None)
             .with_source(darkmatter::findings::DiagnosticSource::file_only(Some(path.to_path_buf())));
-        darkmatter::user_events::document::attach_with_origin(&mut record, "output/empty", serde_json::json!({
-            "reason":error.to_string(), "file":biscuit_file::to_forward_slash_string(path), "operation":"edit",
-        }), true, Some(darkmatter::user_events::EventOrigin::Caller));
+        // The template names the file from the record's location.
+        darkmatter::user_events::document::attach_with_origin(&mut record, "output/empty",
+            serde_json::json!({"reason":"edited_file_empty"}), true, Some(darkmatter::user_events::EventOrigin::Caller));
         return Err(crate::output::report::ClassifiedFailure::located(error, vec![record]));
     }
     Ok(())

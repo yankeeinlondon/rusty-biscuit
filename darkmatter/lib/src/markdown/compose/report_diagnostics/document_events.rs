@@ -32,6 +32,12 @@ impl Placement {
         Self { code, detail: json!({"reason": reason}) }
     }
 
+    /// An `internal/bug` placement: `invariant` names the check that failed
+    /// and `operation` what was running.
+    fn invariant(invariant: &'static str, operation: &'static str) -> Self {
+        Self { code: "internal/bug", detail: json!({"invariant": invariant, "operation": operation}) }
+    }
+
     fn field(mut self, key: &str, value: impl Into<Value>) -> Self {
         self.detail[key] = value.into();
         self
@@ -156,11 +162,12 @@ fn markdown_placement(error: &MarkdownError, record: &Diagnostic) -> Option<Plac
             .field("property", property.clone()).field("value", provided.clone()).field("via", "caller"),
         MarkdownError::CallerFileClassificationChanged { property } => Placement::token("parameters/invalid-type", "caller_file_classification_changed")
             .field("property", property.clone()).field("via", "caller"),
-        MarkdownError::Setter { argument, path, reason, failure, document } => {
+        MarkdownError::Setter { argument, path, failure, document, .. } => {
             use crate::markdown::compose::setters::SetterFailure;
             use simplified_schema::PathEditError;
             let placement = match failure.as_ref() {
-                SetterFailure::Value(simplified_schema::SetterValueError::DuplicateKey { .. }) => Placement::new("command/malformed", reason),
+                SetterFailure::Value(simplified_schema::SetterValueError::DuplicateKey { key }) => Placement::token("command/malformed", "duplicate_key")
+                    .field("key", key.clone()),
                 SetterFailure::Value(simplified_schema::SetterValueError::Number { .. }) => Placement::token("parameters/invalid-value", "setter_number"),
                 SetterFailure::Ancestor => Placement::token("parameters/invalid-type", "ancestor_not_container"),
                 SetterFailure::Path(PathEditError::ParentNotContainer { path, found }) => Placement::token("parameters/invalid-type", "parent_not_container")
@@ -276,7 +283,8 @@ fn expression_placement(error: &ExpressionError, record: &Diagnostic) -> Option<
                 placement
             }
         }
-        ExpressionError::ContextProjectionInvariant { .. } => Placement::new("internal/bug", error),
+        ExpressionError::ContextProjectionInvariant { key, group } => Placement::invariant("context_projection", "context_capture")
+            .field("name", format!("ctx.{key}")).field("group", group_token(*group)),
         ExpressionError::ContextNotCaptured { key, group } => Placement::token("expression/not-allowed", "context_not_captured")
             .field("name", format!("ctx.{key}")).field("group", group_token(*group)),
         ExpressionError::FunctionContextNotCaptured { function, group } => Placement::token("expression/not-allowed", "function_context_not_captured")
@@ -394,7 +402,8 @@ fn binding_placement(error: &CallBindingError) -> Placement {
         }
         CallBindingError::AmbiguousOverload { signatures, exact, .. } => base("expression/arguments/ambiguous", "ambiguous_overload")
             .field("signatures", json!(signatures)).field("exact", *exact),
-        CallBindingError::ImplementationContract(_) => Placement::new("internal/bug", error),
+        CallBindingError::ImplementationContract(_) => Placement::invariant("implementation_contract", "function_call")
+            .field("name", error.function().to_string()),
     }
 }
 
@@ -451,7 +460,7 @@ fn call_placement(check: &CallCheck, record: &Diagnostic, argument: Option<usize
 /// for the same contract or option.
 fn data_problem_placement(problem: &crate::markdown::compose::expression::call_check::DataProblem) -> Placement {
     data_facts(&problem.error)
-        .unwrap_or_else(|| Placement::new("internal/bug", "a static data verdict has no registered classification"))
+        .unwrap_or_else(|| Placement::invariant("data_verdict_unclassified", "data_check"))
 }
 
 fn data_placement(error: &DataError, record: &Diagnostic) -> Option<Placement> {
@@ -927,7 +936,7 @@ pub fn style_problem(record: &mut Diagnostic, problem: &crate::style::StyleProbl
         simplified_schema::SCHEMA_REMOVED_KEY_CODE => "parameters/removed",
         simplified_schema::SCHEMA_INVALID_FILE_REFERENCE_CODE => "parameters/malformed-path",
         simplified_schema::SCHEMA_CONSTRAINT_CODE | simplified_schema::SCHEMA_KIND_CHECK_CODE => "parameters/invalid-value",
-        _ => { Placement::new("internal/bug", "a style validator verdict has no registered classification").apply(record, certain); return; }
+        _ => { Placement::invariant("style_verdict_unclassified", "style_validation").field("name", problem.code).apply(record, certain); return; }
     };
     let property = if problem.path.is_empty() { "style".to_owned() } else { format!("style.{}", problem.path) };
     let mut placement = match problem.code {

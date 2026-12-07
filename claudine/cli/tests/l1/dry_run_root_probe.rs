@@ -476,12 +476,11 @@ macro_rules! interactive_root {
                 let errors: Vec<&Value> = rows.iter().filter(|row| row["severity"] == "error").collect();
                 let [row] = errors.as_slice() else { panic!("one error row: {rows:#?}") };
                 assert_eq!(row["code"], "sequence/not-allowed", "{row:#?}");
-                let hint = row["detail"]["hint"].as_str().unwrap_or_default();
-                assert!(hint.starts_with("remove `interactive` from the sequence document; then"), "{row:#?}");
+                assert_eq!(row["detail"]["reason"], "interactive_rejected", "{row:#?}");
                 assert_eq!((real, launched), (Some(1), 0), "{stderr}");
                 // The block gives the same remedy, whatever the line wraps.
                 let collapsed: String = stderr.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
-                assert!(collapsed.contains("remove`interactive`fromthesequencedocument;then"), "{stderr}");
+                assert!(collapsed.contains("Removethekey,thenchooseasessionmodeforeachrunoreachtask"), "{stderr}");
             }
 
             #[test]

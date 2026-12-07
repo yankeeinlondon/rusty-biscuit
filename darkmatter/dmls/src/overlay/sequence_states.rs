@@ -64,12 +64,13 @@ impl Finding {
         record
     }
 
-    fn classified(mut self, code: &str, what: &str, property: Option<&str>) -> Self {
-        let mut detail = self.detail.as_object().cloned().unwrap_or_default();
+    /// Attach the typed occurrence: `reason` names the refusal and `facts`
+    /// carries its operands. The legacy `detail` and `message` stay as
+    /// published; the template writes the event's message.
+    fn classified(mut self, code: &str, reason: &str, facts: &Value) -> Self {
+        let mut detail = facts.as_object().cloned().unwrap_or_default();
         detail.retain(|_, value| !value.is_null());
-        detail.insert("reason".into(), self.message.clone().into());
-        detail.insert("what".into(), what.into());
-        if let Some(property) = property { detail.insert("property".into(), property.into()); }
+        detail.insert("reason".into(), reason.into());
         let mut record = self.diagnostic();
         darkmatter::user_events::document::attach(&mut record, code, Value::Object(detail), false);
         self.event = record.event;
@@ -128,13 +129,14 @@ fn path_text(path: &Path) -> String {
 }
 
 fn no_action(document: &Document<'_>) -> Finding {
+    let detail = json!({"document": path_text(document.path), "property": "sequence"});
     Finding {
         code: NO_ACTION.into(),
-        detail: json!({"document": path_text(document.path), "property": "sequence"}),
+        detail: detail.clone(),
         message: "A Markdown sequence needs a prompt, body, prologue, or epilogue to run for each state.".into(),
         primary: document.site("/sequence", true),
         reference: None, event: Default::default(),
-    }.classified("sequence/missing", "markdown-sequence-action", None)
+    }.classified("sequence/missing", "markdown_sequence_without_action", &detail)
 }
 
 /// Inline facts, which require only the author's buffer and the installed descriptor.
@@ -214,25 +216,22 @@ impl States<'_, '_> {
             !actions.contains(&key.as_str()) && !options.contains(&key.as_str())
         }).cloned());
         let option_code = if ordinal.is_some() { TASK_OPTION } else { TEMPLATE_OPTION };
-        for (keys, code, what) in [(&actions, ROW_ACTION, "markdown-row-action"), (&options, option_code, "task-option")] {
+        for (keys, code, reason) in [(&actions, ROW_ACTION, "markdown_row_action"), (&options, option_code, "markdown_row_option")] {
             for key in present_keys(row, &order, keys) {
                 let (primary, reference) = match self.projection.as_ref().filter(|_| projected == Some(key)) {
                     Some(suffix) => (suffix.clone(), Some(self.source.site(pointer, false))),
                     None => (self.source.site(&pointer_child(pointer, key), true), self.reference.clone()),
                 };
-                let detail = if code == ROW_ACTION {
-                    json!({
-                        "document": path_text(self.owner.path), "source": path_text(self.source.path),
-                        "property": key, "row": ordinal, "name": ordinal.filter(|_| self.names_available).and_then(|_| row.get("name")?.as_str()),
-                    })
-                } else {
-                    Value::Null
-                };
+                let facts = json!({
+                    "document": path_text(self.owner.path), "source": path_text(self.source.path),
+                    "property": key, "row": ordinal, "name": ordinal.filter(|_| self.names_available).and_then(|_| row.get("name")?.as_str()),
+                });
+                let detail = if code == ROW_ACTION { facts.clone() } else { Value::Null };
                 self.result.findings.push(Finding {
                     code: code.into(), detail,
                     message: format!("Move `{key}` to a YAML sequence task. Markdown sequence rows supply state fields."),
                     primary, reference, event: Default::default(),
-                }.classified("sequence/not-allowed", what, Some(key)));
+                }.classified("sequence/not-allowed", reason, &facts));
             }
         }
     }
@@ -584,13 +583,14 @@ pub(crate) fn observe_dispatch(
             continue;
         }
         let source = Document { path: &target.path, text: &target.text, ast };
+        let detail = json!({"source": path_text(source.path), "document": path_text(path), "property": dotted(&pointer)});
         findings.push(Finding {
             code: LIST_DISPATCH.into(),
-            detail: json!({"source": path_text(source.path), "document": path_text(path), "property": dotted(&pointer)}),
+            detail: detail.clone(),
             message: "A list supplies data. Use a Markdown sequence to run one action for each state.".into(),
             primary: source.site("/kind", true),
             reference: Some(owner.site(&pointer, true)), event: Default::default(),
-        }.classified("sequence/not-allowed", "list-dispatch", None));
+        }.classified("sequence/not-allowed", "list_not_runnable", &detail));
     }
     DispatchObservation { findings, observations, targets: targets.into_iter().flatten().collect() }
 }

@@ -29,17 +29,16 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "`compose:` cannot run `./notes.md`: it is an inline-compose document",
+        "reason": "operation_mismatch",
         "executable": "compose",
+        "reference": "./notes.md",
         "target": "/work/notes.md",
         "class": "inline-compose",
         "property": "sequence[0].compose",
-        "file": "/work/seq.yaml",
-        "certain": true,
-        "hint": "Run it with `inline-compose:`, or `prompt:` to dispatch by class."
+        "certain": true
       },
       "title": "Invalid Sequence Value Type",
-      "message": "A sequence declaration or target has the wrong shape or kind.\n\n\\`compose:\\` cannot run \\`./notes.md\\`: it is an inline-compose document\n\nCorrect the sequence list, step, or referenced document kind."
+      "message": "`compose:` cannot run `./notes.md`: it is a document of the inline-compose class.\n\nRun it with `inline-compose:`, or with `prompt:` to choose the operation from the document's class."
     },
     {
       "code": "dm.check.not_checked",
@@ -52,7 +51,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "`compose:` cannot run `./notes.md`: it is an inline-compose document",
+          "message": "`compose:` cannot run `./notes.md`: it is a document of the inline-compose class.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 4,
@@ -81,7 +80,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "`compose:` cannot run `./notes.md`: it is an inline-compose document",
+          "message": "`compose:` cannot run `./notes.md`: it is a document of the inline-compose class.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 4,

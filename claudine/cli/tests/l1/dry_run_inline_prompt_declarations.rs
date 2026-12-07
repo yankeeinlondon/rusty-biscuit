@@ -128,8 +128,8 @@ fn live_preflight_gives_a_bodyless_root_the_string_edit(#[case] file: &str, #[ca
 #[rstest]
 #[case::formal_yaml("root.yaml", "", "sequence/missing", "a YAML file has no body")]
 #[case::formal_yaml_null("root.yaml", "prompt: null\n", "sequence/missing", "a YAML file has no body")]
-#[case::bodyless_markdown("root.md", "", "sequence/missing", "declares no prompt source")]
-#[case::bodyless_markdown_null("root.md", "prompt: null\n", "sequence/missing", "declares no prompt source")]
+#[case::bodyless_markdown("root.md", "", "sequence/missing", "has nothing to run for its rows")]
+#[case::bodyless_markdown_null("root.md", "prompt: null\n", "sequence/missing", "has nothing to run for its rows")]
 fn a_bodyless_root_still_needs_an_action(#[case] file: &str, #[case] declaration: &str, #[case] code: &str, #[case] cause: &str) {
     let fixture = fixture(file, &bodyless_sequence(file, declaration));
     let report = dry(&fixture, "sequence", file, &[], 2);
@@ -301,8 +301,8 @@ fn direct_inline_sequence_mismatch_takes_priority_over_prompt_type() {
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
     assert_eq!(rows[0]["code"], "command/invalid-value", "{report:#}");
-    assert!(rows[0]["message"].as_str().unwrap().contains("configured as a sequence"), "{report:#}");
-    assert!(rows[0]["detail"]["hint"].as_str().is_some_and(|hint| hint.contains("claudine sequence")), "{report:#}");
+    assert_eq!(rows[0]["detail"]["reason"], "inline_compose_sequence", "{report:#}");
+    assert!(rows[0]["message"].as_str().unwrap().contains("Run it with `claudine sequence` instead"), "{report:#}");
     located(rows[0], "doc.md", Some(4), Some(11));
     live_refused(&fixture, "inline-compose", "doc.md", "(command/invalid-value)");
 }
@@ -313,7 +313,7 @@ fn direct_inline_sequence_mismatch_rejects_a_string_prompt() {
     let report = dry(&fixture, "inline-compose", "doc.md", &[], 2);
     let rows = problems(&report);
     assert_eq!(rows.len(), 1, "{report:#}");
-    assert!(rows[0]["message"].as_str().unwrap().contains("configured as a sequence"), "{report:#}");
+    assert_eq!(rows[0]["detail"]["reason"], "inline_compose_sequence", "{report:#}");
 }
 
 macro_rules! clean_control {

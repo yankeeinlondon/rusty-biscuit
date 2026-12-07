@@ -493,7 +493,7 @@ fn test_compose_unusable_cache_root_warns_and_still_composes() {
         .assert()
         .success()
         .stdout(predicate::str::contains("Remote body"))
-        .stderr(predicate::str::contains("failed to write remote cache entry"));
+        .stderr(predicate::str::contains("could not be stored in the remote cache"));
 
     assert_eq!(server.request_count(), 1);
     assert_eq!(std::fs::read_to_string(&cache_root).unwrap(), "plain\n");

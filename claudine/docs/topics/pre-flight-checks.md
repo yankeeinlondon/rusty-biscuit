@@ -207,7 +207,7 @@ git rev-parse --short {{ base }}
 
 The partial's command is approved as `git rev-parse --short main`, exactly what runs. Commands inside a `when=`-false block or a `::file … when=` that is false are still discovered and approved (discovery is condition-blind), but they do not run.
 
-Some values have no knowable bytes until the command runs: a shell probe such as `has_alias(…)` (discovery never launches the login shell), `as_markdown(…)` content, a lazy `current.*` read, and a frontmatter `$(…)` value that has not been expanded yet. A command built from one of these, directly or through a frontmatter value that reads one (in the same document or inherited by a partial), fails pre-flight with a dynamic command shape error naming the value, instead of being approved in a shape it will not run in. A caller override of such a value makes the command approvable again.
+Some values have no knowable bytes until the command runs: a shell probe such as `has_alias(…)` (discovery never launches the login shell), `as_markdown(…)` content, a lazy `current.*` read, and a frontmatter `$(…)` value that has not been expanded yet. A command built from one of these, directly or through a frontmatter value that reads one (in the same document or inherited by a partial), fails pre-flight with a `shell/malformed` error ("Shell Command Shape Is Not Known Before the Run") naming the value, instead of being approved in a shape it will not run in. A caller override of such a value makes the command approvable again.
 
 Approval discovery also needs the target of a `prologue:` or `epilogue:`
 before it can check the commands in the section. If it reads a frontmatter
@@ -397,7 +397,7 @@ A document command with a placeholder shows each placeholder as `{{ name: type }
 
 Choosing **Allow this command shape** for it saves `template just clean --out {{ string }}/build`. A placeholder whose declared type is not string-like is saved as `string` and the prompt says so: `{{ count: string (validated as number) }}`. A command whose value is produced later in the run has no `Resolved:` line and no exact choice; its unknown value is never shown as an empty string. A number that names no listed choice is refused and the prompt is asked again, and a choice a request did not offer is treated as a denial.
 
-Without a terminal there is no prompt: an unapproved command fails pre-flight as approval unavailable (`Shell command '…' requires approval but no approval handler is available`), and nothing is written or launched.
+Without a terminal there is no prompt: an unapproved command fails pre-flight as `shell/not-approved/non-interactive` ("The shell command `…` needs approval, and this run could not ask for it, so the command did not run."), and nothing is written or launched.
 
 If the user denies any command, Claudine stops. No provider session is started. The error message states exactly which command was denied and confirms that nothing was executed.
 
@@ -430,44 +430,159 @@ This separation ensures that:
 
 ## Error Messages
 
-The pre-flight system produces three categories of error, each designed to identify the problem immediately:
+Every shell failure is a classified event. Its message is written by the
+event's template from typed facts, so the wording below is the same in the
+terminal, in a JSON report, and in `err.message`. A lifecycle `failure`
+handler does not read the message: it matches the code and the
+`err.detail.reason` token, and reads the command from `err.detail.command`
+(the command as authored, never with filled values).
+
+| What happened | Code | `err.detail.reason` |
+| --- | --- | --- |
+| The user denied the command at the prompt | `shell/not-approved/rejected` | `denied` |
+| The command is on the built-in list of dangerous commands | `shell/not-approved/rejected` | `blacklisted` |
+| The command needs approval and there is no terminal to ask on | `shell/not-approved/non-interactive` | `approval_required` |
+| A sequence command's text changed after it was approved | `shell/not-approved/non-interactive` | `approval_changed` |
+| A sequence command first appeared after approval closed | `shell/failed` | `approval_closed` |
+| A command could not be prepared from what was approved | `shell/failed` | `resolution_failed` |
+| The command ran and exited with a failure status | `shell/failed` | `execution_failed` |
+| The command's program was not found, or could not be started | `shell/failed` | `command_not_found`, `spawn_failed` |
+| The command ran past its time limit | `shell/timed-out` | `timeout` |
+| The command cannot be read, or its shape cannot be approved | `shell/malformed` | `parse_directive`, `template_grammar`, `template_target`, … |
+
+The examples below show the message body. The terminal entry also has a title
+(for example "Shell Command Was Denied") and the source line the command was
+written on, which a handler reads as `err.location`. The full list of tokens
+and facts is in
+[Match shell, file, network, and internal failures](darkmatter/docs/errors/user-events.md#match-shell-file-network-and-internal-failures).
 
 ### Command Denied During Pre-Flight
 
-The user chose to deny a command. The session was never started.
+The user chose to deny a command, or the command is one that can never be
+approved. No provider session is started.
 
+A denial (`shell/not-approved/rejected`, `reason: denied`):
+
+```text
+The shell command `git push --force` was denied when approval was asked for, so it did not run. Approve it on the next run, or remove the command.
 ```
-Aborted: shell command 'rm -rf /' was denied during pre-flight approval.
-No provider session was started.
+
+A command on the built-in blacklist (`shell/not-approved/rejected`,
+`reason: blacklisted`):
+
+```text
+The shell command `rm -rf /` is on the built-in list of dangerous commands, so it never runs. No setting or approval overrides that list; remove the command, or do the work another way.
+```
+
+### Command Needs Approval and Nothing Can Ask
+
+Without a terminal there is no prompt, so an unapproved command stops
+pre-flight (`shell/not-approved/non-interactive`, `reason: approval_required`):
+
+```text
+The shell command `sniff repo packages` needs approval, and this run could not ask for it, so the command did not run.
+
+Run interactively to approve the command.
+```
+
+When the rules that would approve the command are known, the message lists
+them instead of the last line, and `err.detail.suggested_rules` holds the same
+alternatives:
+
+```text
+To approve it ahead of the run, add the rules of one of these alternatives to `permissions.shell-commands` in `/home/dev/.darkmatter.yaml`:
+
+- `exact sniff repo packages`
+- `prefix sniff`
 ```
 
 ### Command Not Pre-Approved at Runtime
 
-A shell command encountered during composition or harness execution did not belong to the pre-approved set. This can expose a discovery defect or a source change after approval closed. The run refuses the command rather than granting new approval during execution.
+A shell command met during composition or harness execution did not belong to
+the pre-approved set. The run refuses the command rather than granting new
+approval during execution.
 
 It is always a hard failure of the composition: nothing absorbs it. A `when_error` fallback applies only to a command that ran and failed, a transcluded partial that fails for this reason is not replaced by a "could not transclude" notice, an `as_markdown(…) || fallback` does not fall back, and a lifecycle `no_error` does not suppress it.
 
-```
-Shell command 'sniff repo packages' was not pre-approved and cannot
-be approved during an active session. This is a bug in the pre-flight
-scanner -- please report it.
+There are three cases, and each has its own token.
 
-Source: prompts/commit.md:23
+A sequence command whose text is no longer the text that was approved
+(`shell/not-approved/non-interactive`, `reason: approval_changed`). The
+approved and current text are `err.detail.approved` and `err.detail.resolved`,
+and `err.detail.changed` lists the values that differ:
+
+```text
+The shell command `deploy --env $TARGET` was approved before the run as `deploy --env staging`, but it now reads `deploy --env production`. An approval covers only the exact text that was approved, so the command did not run. Write the command so that its text is fixed before the run.
+
+These values changed since the approval:
+
+- `TARGET`
+```
+
+A sequence command that first appears after approval closed (`shell/failed`,
+`reason: approval_closed`):
+
+```text
+The shell command `sniff repo packages` first appeared after sequence approval closed, so no approval covers it and it did not run. Shell commands are approved once, before the first task; write the command where it can be read before the run.
+```
+
+Any other command that composition reaches without finding it in the
+pre-approved set, because discovery did not see it or its bytes are not the
+bytes that were approved. It is reported as `internal/bug`, which has no
+`reason`: `err.detail.invariant` is `shell_not_pre_approved` and
+`err.detail.command` is the command.
+
+```text
+Claudine reached a state it should never reach: its `shell_not_pre_approved` check failed during `shell`. This is a defect in the tool, not in your document.
+
+It concerns the command `sniff repo packages`.
+
+Report it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way.
 ```
 
 ### Command Execution Failure
 
-A pre-approved command was executed but failed (non-zero exit or timeout).
+A pre-approved command was executed but failed.
 
+A non-zero exit (`shell/failed`, `reason: execution_failed`). The status is
+`err.detail.exit_code`, and what the command wrote to stderr is quoted in
+`err.detail.stderr`:
+
+```text
+The shell command `sniff repo packages` ran and exited with status 2.
+
+The command wrote to stderr: error: not inside a repository
+
+Run the command yourself to see why it fails, then correct it or the values it reads.
 ```
-Shell command 'sniff repo packages' failed after 10s (timeout).
 
-Source: prompts/commit.md:23
-Working directory: /path/to/repo
+A timeout (`shell/timed-out`, `reason: timeout`). The limit is
+`err.detail.timeout_ms`:
 
-This command was approved and executed but did not complete within
-the timeout. If this command normally completes quickly, it may be
-blocked by another process or waiting on a resource.
+```text
+The shell command `sniff repo packages` was still running after its time limit of 10000 ms, so it was stopped and its output was not used.
+
+Make the command finish sooner, or raise its time limit.
+```
+
+A program that is not installed (`shell/failed`, `reason: command_not_found`):
+
+```text
+The shell command `sniff repo packages` names a program that was not found, so nothing ran. Install the program, or correct the command.
+```
+
+### Handling a Shell Failure
+
+Match the code and the token, never the message text:
+
+```yaml
+failure:
+  - when: "err.code == 'shell/failed' && err.detail.reason == 'execution_failed'"
+    warn: "`{{ err.detail.command }}` exited with status {{ err.detail.exit_code }}"
+  - when: "err.code == 'shell/timed-out'"
+    warn: "`{{ err.detail.command }}` ran past {{ err.detail.timeout_ms }} ms"
+  - when: "err.type == 'shell' && err.subtype == 'not-approved'"
+    warn: "`{{ err.detail.command }}` was not approved ({{ err.detail.reason }})"
 ```
 
 ## Interaction with Existing Features
@@ -549,16 +664,14 @@ task one (sequence[0])
 
 task two (sequence[1])
   ■ Error (sequence/missing-file)
-  ┃ the prompt file does not exist
+  ┃ The `prompt:` reference `./missing.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
   ┃
   ┃ prompt: ./missing.md
   ┃ resolved to missing.md (relative to seq.yaml)
   ┃ failure: no-match
   ┃
   ┃ seq.yaml:7:13
-  ┃
-  ┃ hint: create missing.md before a real run, or correct the `prompt:`
-  ┃ reference
 
 The run stopped at: <the message of the error the run returned>
 ```

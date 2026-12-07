@@ -12,19 +12,20 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Exited Unsuccessfully (agent/exited)                      02:34:00 -07:00
-┃ The agent process ended with an unsuccessful exit status.
+┃ codex exited unsuccessfully before finishing its work.
 ┃
-┃ The operation reported this problem.
+┃ Its exit code was 1.
 ┃
-┃ Check the provider output and command settings. Retry after correcting the reported
-┃ problem.
+┃ codex reported: `stream disconnected before completion`.
+┃
+┃ Correct what the provider reported, then run again.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Exited Unsuccessfully (agent/exited) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent process ended with an unsuccessful exit status.</p><p>The operation reported this problem.</p><p>Check the provider output and command settings. Retry after correcting the reported problem.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>codex exited unsuccessfully before finishing its work.</p><p>Its exit code was 1.</p><p>codex reported: <code>stream disconnected before completion</code>.</p><p>Correct what the provider reported, then run again.</p></blockquote></div>
 ````
 
 ### JSON
@@ -35,19 +36,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "exited",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
-  "disposition": "correctable",
+  "disposition": "transient",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "agent_failure",
+    "provider": "codex",
+    "exit_code": 1,
+    "provider_message": "stream disconnected before completion"
   },
   "title": "Agent Exited Unsuccessfully",
-  "message": "The agent process ended with an unsuccessful exit status.\n\nThe operation reported this problem.\n\nCheck the provider output and command settings. Retry after correcting the reported problem."
+  "message": "codex exited unsuccessfully before finishing its work.\n\nIts exit code was 1.\n\ncodex reported: `stream disconnected before completion`.\n\nCorrect what the provider reported, then run again."
 }
 ````
 
@@ -60,19 +62,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "exited",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
-    "disposition": "correctable",
+    "disposition": "transient",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "agent_failure",
+      "provider": "codex",
+      "exit_code": 1,
+      "provider_message": "stream disconnected before completion"
     },
     "title": "Agent Exited Unsuccessfully",
-    "message": "The agent process ended with an unsuccessful exit status.\n\nThe operation reported this problem.\n\nCheck the provider output and command settings. Retry after correcting the reported problem."
+    "message": "codex exited unsuccessfully before finishing its work.\n\nIts exit code was 1.\n\ncodex reported: `stream disconnected before completion`.\n\nCorrect what the provider reported, then run again."
   }
 }
 ````
@@ -83,18 +86,20 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Could Not Start (agent/launch-failed)                     02:34:00 -07:00
-┃ The agent process could not be started.
+┃ Claudine could not prepare the settings overlay codex runs with (write-config), so
+┃ the agent was not started.
 ┃
-┃ The operation reported this problem.
+┃ The operating system reported: `Permission denied (os error 13)`.
 ┃
-┃ Check the selected executable, permissions, and launch arguments.
+┃ Check that the provider's executable runs, that its files can be read and written,
+┃ and that the launch arguments are valid.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Could Not Start (agent/launch-failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent process could not be started.</p><p>The operation reported this problem.</p><p>Check the selected executable, permissions, and launch arguments.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Claudine could not prepare the settings overlay codex runs with (write-config), so the agent was not started.</p><p>The operating system reported: <code>Permission denied (os error 13)</code>.</p><p>Check that the provider's executable runs, that its files can be read and written, and that the launch arguments are valid.</p></blockquote></div>
 ````
 
 ### JSON
@@ -105,19 +110,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "launch-failed",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "provider",
+  "origin": "environment",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "provider_overlay_failed",
+    "provider": "codex",
+    "operation": "write-config",
+    "os_error": "Permission denied (os error 13)"
   },
   "title": "Agent Could Not Start",
-  "message": "The agent process could not be started.\n\nThe operation reported this problem.\n\nCheck the selected executable, permissions, and launch arguments."
+  "message": "Claudine could not prepare the settings overlay codex runs with (write-config), so the agent was not started.\n\nThe operating system reported: `Permission denied (os error 13)`.\n\nCheck that the provider's executable runs, that its files can be read and written, and that the launch arguments are valid."
 }
 ````
 
@@ -130,19 +136,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "launch-failed",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "provider",
+    "origin": "environment",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "provider_overlay_failed",
+      "provider": "codex",
+      "operation": "write-config",
+      "os_error": "Permission denied (os error 13)"
     },
     "title": "Agent Could Not Start",
-    "message": "The agent process could not be started.\n\nThe operation reported this problem.\n\nCheck the selected executable, permissions, and launch arguments."
+    "message": "Claudine could not prepare the settings overlay codex runs with (write-config), so the agent was not started.\n\nThe operating system reported: `Permission denied (os error 13)`.\n\nCheck that the provider's executable runs, that its files can be read and written, and that the launch arguments are valid."
   }
 }
 ````
@@ -153,19 +160,19 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Invalid Agent Response (agent/malformed)                        02:34:00 -07:00
-┃ The agent returned a response that could not be understood.
+┃ gemini kept returning stream errors, so its response could not be understood.
 ┃
-┃ The operation reported this problem.
+┃ The stream failed 4 times in a row.
 ┃
-┃ Check the provider output and version. Retry or report the invalid response to the
-┃ provider.
+┃ Retry. If the response stays invalid, check the provider's version and report the
+┃ response to the provider.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Agent Response (agent/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent returned a response that could not be understood.</p><p>The operation reported this problem.</p><p>Check the provider output and version. Retry or report the invalid response to the provider.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>gemini kept returning stream errors, so its response could not be understood.</p><p>The stream failed 4 times in a row.</p><p>Retry. If the response stays invalid, check the provider's version and report the response to the provider.</p></blockquote></div>
 ````
 
 ### JSON
@@ -176,19 +183,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "malformed",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
-  "disposition": "correctable",
+  "disposition": "transient",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "repeated_stream_error",
+    "provider": "gemini",
+    "count": 4
   },
   "title": "Invalid Agent Response",
-  "message": "The agent returned a response that could not be understood.\n\nThe operation reported this problem.\n\nCheck the provider output and version. Retry or report the invalid response to the provider."
+  "message": "gemini kept returning stream errors, so its response could not be understood.\n\nThe stream failed 4 times in a row.\n\nRetry. If the response stays invalid, check the provider's version and report the response to the provider."
 }
 ````
 
@@ -201,19 +208,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "malformed",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
-    "disposition": "correctable",
+    "disposition": "transient",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "repeated_stream_error",
+      "provider": "gemini",
+      "count": 4
     },
     "title": "Invalid Agent Response",
-    "message": "The agent returned a response that could not be understood.\n\nThe operation reported this problem.\n\nCheck the provider output and version. Retry or report the invalid response to the provider."
+    "message": "gemini kept returning stream errors, so its response could not be understood.\n\nThe stream failed 4 times in a row.\n\nRetry. If the response stays invalid, check the provider's version and report the response to the provider."
   }
 }
 ````
@@ -223,19 +230,21 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Agent Selection Is Missing (agent/missing)                      02:34:00 -07:00
-┃ An agent or required model has not been selected.
+■ Error: Model Selection Is Missing (agent/missing)                      02:34:00 -07:00
+┃ OpenCode needs a model in a non-interactive run, and none was given. Pass `-m
+┃ <model>`, add `model:` to the prompt's frontmatter, or configure a default model in
+┃ the provider's own settings.
 ┃
-┃ The operation reported this problem.
+┃ These environment variables can also name the model:
 ┃
-┃ Select an available agent and any model it requires before running the document.
+┃ - `OPENCODE_MODEL`
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Selection Is Missing (agent/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>An agent or required model has not been selected.</p><p>The operation reported this problem.</p><p>Select an available agent and any model it requires before running the document.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Model Selection Is Missing (agent/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>OpenCode needs a model in a non-interactive run, and none was given. Pass <code>-m &lt;model&gt;</code>, add <code>model:</code> to the prompt's frontmatter, or configure a default model in the provider's own settings.</p><p>These environment variables can also name the model:</p><ul><li><code>OPENCODE_MODEL</code></li></ul></blockquote></div>
 ````
 
 ### JSON
@@ -246,19 +255,22 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "missing",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "provider",
+  "origin": "caller",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "model_required",
+    "provider": "OpenCode",
+    "property": "model",
+    "env_vars": [
+      "OPENCODE_MODEL"
+    ]
   },
-  "title": "Agent Selection Is Missing",
-  "message": "An agent or required model has not been selected.\n\nThe operation reported this problem.\n\nSelect an available agent and any model it requires before running the document."
+  "title": "Model Selection Is Missing",
+  "message": "OpenCode needs a model in a non-interactive run, and none was given. Pass `-m <model>`, add `model:` to the prompt's frontmatter, or configure a default model in the provider's own settings.\n\nThese environment variables can also name the model:\n\n- `OPENCODE_MODEL`"
 }
 ````
 
@@ -271,19 +283,22 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "missing",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "provider",
+    "origin": "caller",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "model_required",
+      "provider": "OpenCode",
+      "property": "model",
+      "env_vars": [
+        "OPENCODE_MODEL"
+      ]
     },
-    "title": "Agent Selection Is Missing",
-    "message": "An agent or required model has not been selected.\n\nThe operation reported this problem.\n\nSelect an available agent and any model it requires before running the document."
+    "title": "Model Selection Is Missing",
+    "message": "OpenCode needs a model in a non-interactive run, and none was given. Pass `-m <model>`, add `model:` to the prompt's frontmatter, or configure a default model in the provider's own settings.\n\nThese environment variables can also name the model:\n\n- `OPENCODE_MODEL`"
   }
 }
 ````
@@ -293,43 +308,43 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Agent Authorization Required (agent/not-authorized)             02:34:00 -07:00
-┃ The provider refused authorization for this request.
+■ Error: Agent Authorization Required (agent/not-authorized/logged-out)  02:34:00 -07:00
+┃ The sign-in for claude has expired or was signed out. Sign in to the provider again,
+┃ then run again.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Check the provider credentials and account permissions. Sign in or correct the
-┃ credentials before retrying.
+┃ The credential in use is `oauth`.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Authorization Required (agent/not-authorized) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The provider refused authorization for this request.</p><p>The operation reported this problem.</p><p>Check the provider credentials and account permissions. Sign in or correct the credentials before retrying.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Authorization Required (agent/not-authorized/logged-out) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The sign-in for claude has expired or was signed out. Sign in to the provider again, then run again.</p><p>The credential in use is <code>oauth</code>.</p></blockquote></div>
 ````
 
 ### JSON
 
 ````json
 {
-  "code": "agent/not-authorized",
+  "code": "agent/not-authorized/logged-out",
   "type": "agent",
   "subtype": "not-authorized",
+  "kind": "logged-out",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "auth_invalid",
+    "provider": "claude",
+    "auth_kind": "oauth",
+    "expired": true
   },
   "title": "Agent Authorization Required",
-  "message": "The provider refused authorization for this request.\n\nThe operation reported this problem.\n\nCheck the provider credentials and account permissions. Sign in or correct the credentials before retrying."
+  "message": "The sign-in for claude has expired or was signed out. Sign in to the provider again, then run again.\n\nThe credential in use is `oauth`."
 }
 ````
 
@@ -338,23 +353,25 @@ The `err` view is the classified record shared by public handlers and machine re
 ````json
 {
   "err": {
-    "code": "agent/not-authorized",
+    "code": "agent/not-authorized/logged-out",
     "type": "agent",
     "subtype": "not-authorized",
+    "kind": "logged-out",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "auth_invalid",
+      "provider": "claude",
+      "auth_kind": "oauth",
+      "expired": true
     },
     "title": "Agent Authorization Required",
-    "message": "The provider refused authorization for this request.\n\nThe operation reported this problem.\n\nCheck the provider credentials and account permissions. Sign in or correct the credentials before retrying."
+    "message": "The sign-in for claude has expired or was signed out. Sign in to the provider again, then run again.\n\nThe credential in use is `oauth`."
   }
 }
 ````
@@ -364,19 +381,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Agent Is Not Installed (agent/not-installed)                    02:34:00 -07:00
-┃ The selected agent executable is unavailable.
+■ Error: Agent Is Not Installed: codex (agent/not-installed)             02:34:00 -07:00
+┃ The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or
+┃ choose an installed provider.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Install the provider CLI or select an installed provider.
+┃ Installation instructions: https://developers.openai.com/codex/cli
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Is Not Installed (agent/not-installed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The selected agent executable is unavailable.</p><p>The operation reported this problem.</p><p>Install the provider CLI or select an installed provider.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Is Not Installed: codex (agent/not-installed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>codex</code> provider is not installed: <code>codex</code> is not on <code>PATH</code>. Install it, or choose an installed provider.</p><p>Installation instructions: https://developers.openai.com/codex/cli</p></blockquote></div>
 ````
 
 ### JSON
@@ -387,19 +403,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "not-installed",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "provider",
+  "origin": "environment",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "binary_missing",
+    "provider": "codex",
+    "executable": "codex",
+    "url": "https://developers.openai.com/codex/cli"
   },
-  "title": "Agent Is Not Installed",
-  "message": "The selected agent executable is unavailable.\n\nThe operation reported this problem.\n\nInstall the provider CLI or select an installed provider."
+  "title": "Agent Is Not Installed: codex",
+  "message": "The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.\n\nInstallation instructions: https://developers.openai.com/codex/cli"
 }
 ````
 
@@ -412,19 +429,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "not-installed",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "provider",
+    "origin": "environment",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "binary_missing",
+      "provider": "codex",
+      "executable": "codex",
+      "url": "https://developers.openai.com/codex/cli"
     },
-    "title": "Agent Is Not Installed",
-    "message": "The selected agent executable is unavailable.\n\nThe operation reported this problem.\n\nInstall the provider CLI or select an installed provider."
+    "title": "Agent Is Not Installed: codex",
+    "message": "The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.\n\nInstallation instructions: https://developers.openai.com/codex/cli"
   }
 }
 ````
@@ -435,19 +453,20 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Credit Exhausted (agent/out-of-credit)                    02:34:00 -07:00
-┃ The provider reported that billing credit is exhausted.
+┃ claude reported that the account has no billing credit left. Add credit or fix the
+┃ account's billing, then run again. Waiting does not help: credit does not return when
+┃ a usage window resets.
 ┃
-┃ The operation reported this problem.
+┃ Add credit at https://console.anthropic.com/settings/billing
 ┃
-┃ Check billing or add credit before retrying. Waiting for a usage window does not
-┃ replenish billing credit.
+┃ claude reported: `Credit balance is too low`.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Credit Exhausted (agent/out-of-credit) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The provider reported that billing credit is exhausted.</p><p>The operation reported this problem.</p><p>Check billing or add credit before retrying. Waiting for a usage window does not replenish billing credit.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude reported that the account has no billing credit left. Add credit or fix the account's billing, then run again. Waiting does not help: credit does not return when a usage window resets.</p><p>Add credit at https://console.anthropic.com/settings/billing</p><p>claude reported: <code>Credit balance is too low</code>.</p></blockquote></div>
 ````
 
 ### JSON
@@ -458,19 +477,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "out-of-credit",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "no_funds",
+    "provider": "claude",
+    "provider_message": "Credit balance is too low",
+    "url": "https://console.anthropic.com/settings/billing"
   },
   "title": "Agent Credit Exhausted",
-  "message": "The provider reported that billing credit is exhausted.\n\nThe operation reported this problem.\n\nCheck billing or add credit before retrying. Waiting for a usage window does not replenish billing credit."
+  "message": "claude reported that the account has no billing credit left. Add credit or fix the account's billing, then run again. Waiting does not help: credit does not return when a usage window resets.\n\nAdd credit at https://console.anthropic.com/settings/billing\n\nclaude reported: `Credit balance is too low`."
 }
 ````
 
@@ -483,19 +503,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "out-of-credit",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "no_funds",
+      "provider": "claude",
+      "provider_message": "Credit balance is too low",
+      "url": "https://console.anthropic.com/settings/billing"
     },
     "title": "Agent Credit Exhausted",
-    "message": "The provider reported that billing credit is exhausted.\n\nThe operation reported this problem.\n\nCheck billing or add credit before retrying. Waiting for a usage window does not replenish billing credit."
+    "message": "claude reported that the account has no billing credit left. Add credit or fix the account's billing, then run again. Waiting does not help: credit does not return when a usage window resets.\n\nAdd credit at https://console.anthropic.com/settings/billing\n\nclaude reported: `Credit balance is too low`."
   }
 }
 ````
@@ -506,21 +527,17 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Plan Limit Reached (agent/plan-capped)                    02:34:00 -07:00
-┃ The agent could not continue because example-provider reported that the current
-┃ plan's usage allowance has been reached.
+┃ claude reported that the plan's usage allowance is used up. Wait for the allowance to
+┃ reset, or use another provider or plan.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Wait for the provider's allowance to reset, or choose another available provider or
-┃ plan. The event's retry time records when a retry may succeed, when that time is
-┃ known.
+┃ The provider says the allowance resets at 2026-11-30T14:00:00+00:00.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Plan Limit Reached (agent/plan-capped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent could not continue because example-provider reported that the current plan's usage allowance has been reached.</p><p>The operation reported this problem.</p><p>Wait for the provider's allowance to reset, or choose another available provider or plan. The event's retry time records when a retry may succeed, when that time is known.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude reported that the plan's usage allowance is used up. Wait for the allowance to reset, or use another provider or plan.</p><p>The provider says the allowance resets at 2026-11-30T14:00:00+00:00.</p></blockquote></div>
 ````
 
 ### JSON
@@ -531,19 +548,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "plan-capped",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "throttled",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "usage_capped",
+    "provider": "claude",
+    "scope": "all",
+    "limit_ms": 18000000,
+    "reset_at": "2026-11-30T14:00:00+00:00"
   },
   "title": "Agent Plan Limit Reached",
-  "message": "The agent could not continue because example-provider reported that the current plan's usage allowance has been reached.\n\nThe operation reported this problem.\n\nWait for the provider's allowance to reset, or choose another available provider or plan. The event's retry time records when a retry may succeed, when that time is known."
+  "message": "claude reported that the plan's usage allowance is used up. Wait for the allowance to reset, or use another provider or plan.\n\nThe provider says the allowance resets at 2026-11-30T14:00:00+00:00."
 }
 ````
 
@@ -556,19 +575,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "plan-capped",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "throttled",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "usage_capped",
+      "provider": "claude",
+      "scope": "all",
+      "limit_ms": 18000000,
+      "reset_at": "2026-11-30T14:00:00+00:00"
     },
     "title": "Agent Plan Limit Reached",
-    "message": "The agent could not continue because example-provider reported that the current plan's usage allowance has been reached.\n\nThe operation reported this problem.\n\nWait for the provider's allowance to reset, or choose another available provider or plan. The event's retry time records when a retry may succeed, when that time is known."
+    "message": "claude reported that the plan's usage allowance is used up. Wait for the allowance to reset, or use another provider or plan.\n\nThe provider says the allowance resets at 2026-11-30T14:00:00+00:00."
   }
 }
 ````
@@ -579,18 +600,18 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Weekly Agent Allowance Reached (agent/plan-capped/weekly)       02:34:00 -07:00
-┃ The provider reported that the weekly usage allowance has been reached.
+┃ example-provider reported that the plan's weekly usage allowance is used up. The
+┃ allowance returns only when the week resets, so a short wait does not help: use
+┃ another provider or plan until then.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Wait for the weekly allowance to reset, or choose another available provider or plan.
+┃ The provider says the allowance resets at 2026-12-04T09:00:00+00:00.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Weekly Agent Allowance Reached (agent/plan-capped/weekly) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The provider reported that the weekly usage allowance has been reached.</p><p>The operation reported this problem.</p><p>Wait for the weekly allowance to reset, or choose another available provider or plan.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>example-provider reported that the plan's weekly usage allowance is used up. The allowance returns only when the week resets, so a short wait does not help: use another provider or plan until then.</p><p>The provider says the allowance resets at 2026-12-04T09:00:00+00:00.</p></blockquote></div>
 ````
 
 ### JSON
@@ -602,19 +623,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "subtype": "plan-capped",
   "kind": "weekly",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "throttled",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
+    "reason": "usage_capped",
     "provider": "example-provider",
-    "plan": "standard"
+    "scope": "all",
+    "limit_ms": 604800000,
+    "reset_at": "2026-12-04T09:00:00+00:00"
   },
   "title": "Weekly Agent Allowance Reached",
-  "message": "The provider reported that the weekly usage allowance has been reached.\n\nThe operation reported this problem.\n\nWait for the weekly allowance to reset, or choose another available provider or plan."
+  "message": "example-provider reported that the plan's weekly usage allowance is used up. The allowance returns only when the week resets, so a short wait does not help: use another provider or plan until then.\n\nThe provider says the allowance resets at 2026-12-04T09:00:00+00:00."
 }
 ````
 
@@ -628,19 +651,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "subtype": "plan-capped",
     "kind": "weekly",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "throttled",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
+      "reason": "usage_capped",
       "provider": "example-provider",
-      "plan": "standard"
+      "scope": "all",
+      "limit_ms": 604800000,
+      "reset_at": "2026-12-04T09:00:00+00:00"
     },
     "title": "Weekly Agent Allowance Reached",
-    "message": "The provider reported that the weekly usage allowance has been reached.\n\nThe operation reported this problem.\n\nWait for the weekly allowance to reset, or choose another available provider or plan."
+    "message": "example-provider reported that the plan's weekly usage allowance is used up. The allowance returns only when the week resets, so a short wait does not help: use another provider or plan until then.\n\nThe provider says the allowance resets at 2026-12-04T09:00:00+00:00."
   }
 }
 ````
@@ -651,19 +676,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Request Throttled (agent/rate-limited)                    02:34:00 -07:00
-┃ The provider temporarily throttled this request.
-┃
-┃ The operation reported this problem.
-┃
-┃ Retry after the reported delay. A short request throttle does not establish that an
-┃ account usage window is exhausted.
+┃ claude is throttling requests for now (HTTP 429). Retry after the delay it asks for.
+┃ A short throttle like this does not mean the plan's usage allowance is used up.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Request Throttled (agent/rate-limited) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The provider temporarily throttled this request.</p><p>The operation reported this problem.</p><p>Retry after the reported delay. A short request throttle does not establish that an account usage window is exhausted.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude is throttling requests for now (HTTP 429). Retry after the delay it asks for. A short throttle like this does not mean the plan's usage allowance is used up.</p></blockquote></div>
 ````
 
 ### JSON
@@ -674,19 +695,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "rate-limited",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "throttled",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "rate_limited",
+    "provider": "claude",
+    "status_code": 429,
+    "retry_after_ms": 5000
   },
   "title": "Agent Request Throttled",
-  "message": "The provider temporarily throttled this request.\n\nThe operation reported this problem.\n\nRetry after the reported delay. A short request throttle does not establish that an account usage window is exhausted."
+  "message": "claude is throttling requests for now (HTTP 429). Retry after the delay it asks for. A short throttle like this does not mean the plan's usage allowance is used up."
 }
 ````
 
@@ -699,19 +721,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "rate-limited",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "throttled",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "rate_limited",
+      "provider": "claude",
+      "status_code": 429,
+      "retry_after_ms": 5000
     },
     "title": "Agent Request Throttled",
-    "message": "The provider temporarily throttled this request.\n\nThe operation reported this problem.\n\nRetry after the reported delay. A short request throttle does not establish that an account usage window is exhausted."
+    "message": "claude is throttling requests for now (HTTP 429). Retry after the delay it asks for. A short throttle like this does not mean the plan's usage allowance is used up."
   }
 }
 ````
@@ -721,19 +744,17 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Agent Selection (agent/unknown)                         02:34:00 -07:00
-┃ The requested agent or model is not recognized.
+■ Error: Unknown Agent: cluade (agent/unknown)                           02:34:00 -07:00
+┃ `cluade`, set by `agent`, is not a provider Claudine knows.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Check its spelling against the available provider selections.
+┃ Did you mean `claude`?
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Agent Selection (agent/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The requested agent or model is not recognized.</p><p>The operation reported this problem.</p><p>Check its spelling against the available provider selections.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Agent: cluade (agent/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>cluade</code>, set by <code>agent</code>, is not a provider Claudine knows.</p><p>Did you mean <code>claude</code>?</p></blockquote></div>
 ````
 
 ### JSON
@@ -744,19 +765,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "unknown",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "provider",
+  "origin": "author",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "single_invalid",
+    "value": "cluade",
+    "property": "agent",
+    "suggestion": "claude"
   },
-  "title": "Unknown Agent Selection",
-  "message": "The requested agent or model is not recognized.\n\nThe operation reported this problem.\n\nCheck its spelling against the available provider selections."
+  "title": "Unknown Agent: cluade",
+  "message": "`cluade`, set by `agent`, is not a provider Claudine knows.\n\nDid you mean `claude`?"
 }
 ````
 
@@ -769,19 +791,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "unknown",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "provider",
+    "origin": "author",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "single_invalid",
+      "value": "cluade",
+      "property": "agent",
+      "suggestion": "claude"
     },
-    "title": "Unknown Agent Selection",
-    "message": "The requested agent or model is not recognized.\n\nThe operation reported this problem.\n\nCheck its spelling against the available provider selections."
+    "title": "Unknown Agent: cluade",
+    "message": "`cluade`, set by `agent`, is not a provider Claudine knows.\n\nDid you mean `claude`?"
   }
 }
 ````
@@ -792,18 +815,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Does Not Support This Request (agent/unsupported)         02:34:00 -07:00
-┃ The selected provider cannot honor this operation or setting.
-┃
-┃ The operation reported this problem.
-┃
-┃ Choose a compatible setting or provider.
+┃ The forwarded argument `--sandbox`, supplied on the command line before `--`, does
+┃ not fit codex: the switch takes a value, and none was forwarded with it. Pass the
+┃ provider arguments after `--` to forward them as written.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Does Not Support This Request (agent/unsupported) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The selected provider cannot honor this operation or setting.</p><p>The operation reported this problem.</p><p>Choose a compatible setting or provider.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The forwarded argument <code>--sandbox</code>, supplied on the command line before <code>--</code>, does not fit codex: the switch takes a value, and none was forwarded with it. Pass the provider arguments after <code>--</code> to forward them as written.</p></blockquote></div>
 ````
 
 ### JSON
@@ -814,19 +835,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "agent",
   "subtype": "unsupported",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "provider",
+  "origin": "caller",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem.",
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "provider_tail_mismatch",
+    "provider": "codex",
+    "option": "--sandbox",
+    "argument": "--sandbox",
+    "failure": "missing_value"
   },
   "title": "Agent Does Not Support This Request",
-  "message": "The selected provider cannot honor this operation or setting.\n\nThe operation reported this problem.\n\nChoose a compatible setting or provider."
+  "message": "The forwarded argument `--sandbox`, supplied on the command line before `--`, does not fit codex: the switch takes a value, and none was forwarded with it. Pass the provider arguments after `--` to forward them as written."
 }
 ````
 
@@ -839,19 +862,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "agent",
     "subtype": "unsupported",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "provider",
+    "origin": "caller",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem.",
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "provider_tail_mismatch",
+      "provider": "codex",
+      "option": "--sandbox",
+      "argument": "--sandbox",
+      "failure": "missing_value"
     },
     "title": "Agent Does Not Support This Request",
-    "message": "The selected provider cannot honor this operation or setting.\n\nThe operation reported this problem.\n\nChoose a compatible setting or provider."
+    "message": "The forwarded argument `--sandbox`, supplied on the command line before `--`, does not fit codex: the switch takes a value, and none was forwarded with it. Pass the provider arguments after `--` to forward them as written."
   }
 }
 ````
@@ -956,18 +981,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Expected Changes Are Missing (changes/missing)                  02:34:00 -07:00
-┃ The run finished without the expected repository changes.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check what the task was expected to change before accepting the result.
+┃ The run finished without the repository changes it was expected to make. Check what
+┃ the task asked for, and run it again or make the changes yourself before accepting
+┃ the result.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Expected Changes Are Missing (changes/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run finished without the expected repository changes.</p><p>The operation reported this problem.</p><p>Check what the task was expected to change before accepting the result.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run finished without the repository changes it was expected to make. Check what the task asked for, and run it again or make the changes yourself before accepting the result.</p></blockquote></div>
 ````
 
 ### JSON
@@ -978,17 +1001,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "changes",
   "subtype": "missing",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "changes_missing",
+    "provider": "claude",
+    "exit_code": 1
   },
   "title": "Expected Changes Are Missing",
-  "message": "The run finished without the expected repository changes.\n\nThe operation reported this problem.\n\nCheck what the task was expected to change before accepting the result."
+  "message": "The run finished without the repository changes it was expected to make. Check what the task asked for, and run it again or make the changes yourself before accepting the result."
 }
 ````
 
@@ -1001,17 +1026,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "changes",
     "subtype": "missing",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "changes_missing",
+      "provider": "claude",
+      "exit_code": 1
     },
     "title": "Expected Changes Are Missing",
-    "message": "The run finished without the expected repository changes.\n\nThe operation reported this problem.\n\nCheck what the task was expected to change before accepting the result."
+    "message": "The run finished without the repository changes it was expected to make. Check what the task asked for, and run it again or make the changes yourself before accepting the result."
   }
 }
 ````
@@ -1022,18 +1049,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Unexpected Repository Changes (changes/unexpected)              02:34:00 -07:00
-┃ The run produced repository changes outside the expected result.
-┃
-┃ The operation reported this problem.
-┃
-┃ Review the listed files or commits before keeping the result.
+┃ The run changed the repository outside what it was expected to change. Review the
+┃ changed files and commits, and undo what does not belong, before keeping the result.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unexpected Repository Changes (changes/unexpected) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run produced repository changes outside the expected result.</p><p>The operation reported this problem.</p><p>Review the listed files or commits before keeping the result.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run changed the repository outside what it was expected to change. Review the changed files and commits, and undo what does not belong, before keeping the result.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1044,17 +1068,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "changes",
   "subtype": "unexpected",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "changes_unexpected",
+    "provider": "claude",
+    "exit_code": 1
   },
   "title": "Unexpected Repository Changes",
-  "message": "The run produced repository changes outside the expected result.\n\nThe operation reported this problem.\n\nReview the listed files or commits before keeping the result."
+  "message": "The run changed the repository outside what it was expected to change. Review the changed files and commits, and undo what does not belong, before keeping the result."
 }
 ````
 
@@ -1067,17 +1093,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "changes",
     "subtype": "unexpected",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "changes_unexpected",
+      "provider": "claude",
+      "exit_code": 1
     },
     "title": "Unexpected Repository Changes",
-    "message": "The run produced repository changes outside the expected result.\n\nThe operation reported this problem.\n\nReview the listed files or commits before keeping the result."
+    "message": "The run changed the repository outside what it was expected to change. Review the changed files and commits, and undo what does not belong, before keeping the result."
   }
 }
 ````
@@ -1421,19 +1449,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Command Argument Type (command/invalid-type)            02:34:00 -07:00
-┃ A command argument has the wrong type.
-┃
-┃ The operation reported this problem.
-┃
-┃ Use the command help to check the accepted argument form.
+■ Error: Invalid Command Argument Type: --set (command/invalid-type)     02:34:00 -07:00
+┃ `--set` takes an object, such as `{"name": "Alice"}`, but it received an array. Pass
+┃ the values as one object, or use `key=value` setters after the file.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Command Argument Type (command/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A command argument has the wrong type.</p><p>The operation reported this problem.</p><p>Use the command help to check the accepted argument form.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Command Argument Type: --set (command/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>--set</code> takes an object, such as <code>{"name": "Alice"}</code>, but it received an array. Pass the values as one object, or use <code>key=value</code> setters after the file.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1444,17 +1469,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "command",
   "subtype": "invalid-type",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "author",
+  "origin": "caller",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "set_not_object",
+    "option": "--set",
+    "expected_type": "object",
+    "actual_type": "array"
   },
-  "title": "Invalid Command Argument Type",
-  "message": "A command argument has the wrong type.\n\nThe operation reported this problem.\n\nUse the command help to check the accepted argument form."
+  "title": "Invalid Command Argument Type: --set",
+  "message": "`--set` takes an object, such as `{\"name\": \"Alice\"}`, but it received an array. Pass the values as one object, or use `key=value` setters after the file."
 }
 ````
 
@@ -1467,17 +1495,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "command",
     "subtype": "invalid-type",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "author",
+    "origin": "caller",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "set_not_object",
+      "option": "--set",
+      "expected_type": "object",
+      "actual_type": "array"
     },
-    "title": "Invalid Command Argument Type",
-    "message": "A command argument has the wrong type.\n\nThe operation reported this problem.\n\nUse the command help to check the accepted argument form."
+    "title": "Invalid Command Argument Type: --set",
+    "message": "`--set` takes an object, such as `{\"name\": \"Alice\"}`, but it received an array. Pass the values as one object, or use `key=value` setters after the file."
   }
 }
 ````
@@ -1487,19 +1518,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Command Argument (command/invalid-value)                02:34:00 -07:00
-┃ A command argument does not satisfy its accepted values.
+■ Error: Document Is a Sequence (command/invalid-value)                  02:34:00 -07:00
+┃ `claudine inline-compose` cannot run this document: its `sequence` key makes it an
+┃ inline sequence, which runs its prompt once for each state. Run it with `claudine
+┃ sequence` instead.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Correct the argument and run the command again.
+┃ plan.md:4:1
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Command Argument (command/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A command argument does not satisfy its accepted values.</p><p>The operation reported this problem.</p><p>Correct the argument and run the command again.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Document Is a Sequence (command/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>claudine inline-compose</code> cannot run this document: its <code>sequence</code> key makes it an inline sequence, which runs its prompt once for each state. Run it with <code>claudine sequence</code> instead.</p><p>plan.md:4:1</p></blockquote></div>
 ````
 
 ### JSON
@@ -1510,17 +1541,26 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "command",
   "subtype": "invalid-value",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "author",
+  "origin": "caller",
   "disposition": "correctable",
+  "location": {
+    "file": "plan.md",
+    "line": 4,
+    "column": 1
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "inline_compose_sequence",
+    "command": "inline-compose",
+    "kind": "inline_sequence",
+    "key": "sequence",
+    "certain": true
   },
-  "title": "Invalid Command Argument",
-  "message": "A command argument does not satisfy its accepted values.\n\nThe operation reported this problem.\n\nCorrect the argument and run the command again."
+  "title": "Document Is a Sequence",
+  "message": "`claudine inline-compose` cannot run this document: its `sequence` key makes it an inline sequence, which runs its prompt once for each state. Run it with `claudine sequence` instead."
 }
 ````
 
@@ -1533,17 +1573,26 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "command",
     "subtype": "invalid-value",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "author",
+    "origin": "caller",
     "disposition": "correctable",
+    "location": {
+      "file": "plan.md",
+      "line": 4,
+      "column": 1
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "inline_compose_sequence",
+      "command": "inline-compose",
+      "kind": "inline_sequence",
+      "key": "sequence",
+      "certain": true
     },
-    "title": "Invalid Command Argument",
-    "message": "A command argument does not satisfy its accepted values.\n\nThe operation reported this problem.\n\nCorrect the argument and run the command again."
+    "title": "Document Is a Sequence",
+    "message": "`claudine inline-compose` cannot run this document: its `sequence` key makes it an inline sequence, which runs its prompt once for each state. Run it with `claudine sequence` instead."
   }
 }
 ````
@@ -1553,19 +1602,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Command Argument (command/malformed)                  02:34:00 -07:00
-┃ The command arguments could not be parsed.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check the argument syntax and quoting.
+■ Error: Duplicate Key in Setter: width (command/malformed)              02:34:00 -07:00
+┃ The setter `style={ width: 4, width: 6 }` writes the key `width` twice in the value
+┃ it gives `style`. Keep one of them.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Command Argument (command/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The command arguments could not be parsed.</p><p>The operation reported this problem.</p><p>Check the argument syntax and quoting.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Duplicate Key in Setter: width (command/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The setter <code>style={ width: 4, width: 6 }</code> writes the key <code>width</code> twice in the value it gives <code>style</code>. Keep one of them.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1578,15 +1624,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "severity": "error",
   "app": "md",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "author",
+  "origin": "caller",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "duplicate_key",
+    "key": "width",
+    "property": "style",
+    "value": "style={ width: 4, width: 6 }",
+    "via": "setter",
+    "certain": true
   },
-  "title": "Malformed Command Argument",
-  "message": "The command arguments could not be parsed.\n\nThe operation reported this problem.\n\nCheck the argument syntax and quoting."
+  "title": "Duplicate Key in Setter: width",
+  "message": "The setter `style={ width: 4, width: 6 }` writes the key `width` twice in the value it gives `style`. Keep one of them."
 }
 ````
 
@@ -1601,15 +1652,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "severity": "error",
     "app": "md",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "author",
+    "origin": "caller",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "duplicate_key",
+      "key": "width",
+      "property": "style",
+      "value": "style={ width: 4, width: 6 }",
+      "via": "setter",
+      "certain": true
     },
-    "title": "Malformed Command Argument",
-    "message": "The command arguments could not be parsed.\n\nThe operation reported this problem.\n\nCheck the argument syntax and quoting."
+    "title": "Duplicate Key in Setter: width",
+    "message": "The setter `style={ width: 4, width: 6 }` writes the key `width` twice in the value it gives `style`. Keep one of them."
   }
 }
 ````
@@ -1619,19 +1675,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Command URL (command/malformed-url)                   02:34:00 -07:00
-┃ The command supplied a URL that could not be parsed.
-┃
-┃ The operation reported this problem.
-┃
-┃ Correct the URL syntax and run the command again.
+■ Error: Unsupported URL Scheme: ftp (command/malformed-url)             02:34:00 -07:00
+┃ A post effect cannot send to `ftp://example.com/hook`: only `http` and `https` URLs
+┃ are supported, not `ftp`. Use an HTTP or HTTPS URL.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Command URL (command/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The command supplied a URL that could not be parsed.</p><p>The operation reported this problem.</p><p>Correct the URL syntax and run the command again.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unsupported URL Scheme: ftp (command/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A post effect cannot send to <code>ftp://example.com/hook</code>: only <code>http</code> and <code>https</code> URLs are supported, not <code>ftp</code>. Use an HTTP or HTTPS URL.</p></blockquote></div>
 ````
 
 ### JSON
@@ -1649,10 +1702,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "unsupported_scheme",
+    "scheme": "ftp",
+    "url": "ftp://example.com/hook",
+    "operation": "post",
+    "certain": true
   },
-  "title": "Malformed Command URL",
-  "message": "The command supplied a URL that could not be parsed.\n\nThe operation reported this problem.\n\nCorrect the URL syntax and run the command again."
+  "title": "Unsupported URL Scheme: ftp",
+  "message": "A post effect cannot send to `ftp://example.com/hook`: only `http` and `https` URLs are supported, not `ftp`. Use an HTTP or HTTPS URL."
 }
 ````
 
@@ -1672,10 +1729,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "unsupported_scheme",
+      "scheme": "ftp",
+      "url": "ftp://example.com/hook",
+      "operation": "post",
+      "certain": true
     },
-    "title": "Malformed Command URL",
-    "message": "The command supplied a URL that could not be parsed.\n\nThe operation reported this problem.\n\nCorrect the URL syntax and run the command again."
+    "title": "Unsupported URL Scheme: ftp",
+    "message": "A post effect cannot send to `ftp://example.com/hook`: only `http` and `https` URLs are supported, not `ftp`. Use an HTTP or HTTPS URL."
   }
 }
 ````
@@ -4988,19 +5049,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Internal Error (internal/bug)                                   02:34:00 -07:00
-┃ The tool encountered an unexpected internal failure: an expected producer
-┃ classification was unavailable.
+■ Error: Internal Error: schema_failure_without_problems (internal/bug)  02:34:00 -07:00
+┃ Darkmatter reached a state it should never reach: its
+┃ `schema_failure_without_problems` check failed during `schema_validation`. This is a
+┃ defect in the tool, not in your document.
 ┃
-┃ Keep the command and input that produced this failure and report them to the tool's
-┃ maintainers. Retrying with the same input may produce the same failure.
+┃ Report it to the maintainers with the command and input that produced it and the name
+┃ of the check above. Running again with the same input is likely to fail the same way.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Internal Error (internal/bug) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The tool encountered an unexpected internal failure: an expected producer classification was unavailable.</p><p>Keep the command and input that produced this failure and report them to the tool's maintainers. Retrying with the same input may produce the same failure.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Internal Error: schema_failure_without_problems (internal/bug) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Darkmatter reached a state it should never reach: its <code>schema_failure_without_problems</code> check failed during `schema_validation`. This is a defect in the tool, not in your document.</p><p>Report it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way.</p></blockquote></div>
 ````
 
 ### JSON
@@ -5018,10 +5080,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "an expected producer classification was unavailable"
+    "invariant": "schema_failure_without_problems",
+    "operation": "schema_validation",
+    "certain": true
   },
-  "title": "Internal Error",
-  "message": "The tool encountered an unexpected internal failure: an expected producer classification was unavailable.\n\nKeep the command and input that produced this failure and report them to\nthe tool's maintainers. Retrying with the same input may produce the same\nfailure."
+  "title": "Internal Error: schema_failure_without_problems",
+  "message": "Darkmatter reached a state it should never reach: its `schema_failure_without_problems` check failed during \\`schema_validation\\`. This is a defect in the tool, not in your document.\n\nReport it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way."
 }
 ````
 
@@ -5041,10 +5105,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "an expected producer classification was unavailable"
+      "invariant": "schema_failure_without_problems",
+      "operation": "schema_validation",
+      "certain": true
     },
-    "title": "Internal Error",
-    "message": "The tool encountered an unexpected internal failure: an expected producer classification was unavailable.\n\nKeep the command and input that produced this failure and report them to\nthe tool's maintainers. Retrying with the same input may produce the same\nfailure."
+    "title": "Internal Error: schema_failure_without_problems",
+    "message": "Darkmatter reached a state it should never reach: its `schema_failure_without_problems` check failed during \\`schema_validation\\`. This is a defect in the tool, not in your document.\n\nReport it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way."
   }
 }
 ````
@@ -5206,19 +5272,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Conflicting Lifecycle Actions (lifecycle/conflict)              02:34:00 -07:00
-┃ Lifecycle actions conflict in this position.
-┃
-┃ The operation reported this problem.
-┃
-┃ Keep one compatible action or correct the action order.
+■ Error: Conflicting Lifecycle Actions: success[0] (lifecycle/conflict)  02:34:00 -07:00
+┃ This lifecycle dictionary holds both `say` and `speak`. They are two names for the
+┃ same action, and a dictionary may hold each action once; keep one of them.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Lifecycle Actions (lifecycle/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Lifecycle actions conflict in this position.</p><p>The operation reported this problem.</p><p>Keep one compatible action or correct the action order.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Lifecycle Actions: success[0] (lifecycle/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This lifecycle dictionary holds both <code>say</code> and <code>speak</code>. They are two names for the same action, and a dictionary may hold each action once; keep one of them.</p></blockquote></div>
 ````
 
 ### JSON
@@ -5236,10 +5299,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "say_conflict",
+    "property": "success[0]",
+    "certain": true
   },
-  "title": "Conflicting Lifecycle Actions",
-  "message": "Lifecycle actions conflict in this position.\n\nThe operation reported this problem.\n\nKeep one compatible action or correct the action order."
+  "title": "Conflicting Lifecycle Actions: success[0]",
+  "message": "This lifecycle dictionary holds both `say` and `speak`. They are two names for the same action, and a dictionary may hold each action once; keep one of them."
 }
 ````
 
@@ -5259,10 +5324,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "say_conflict",
+      "property": "success[0]",
+      "certain": true
     },
-    "title": "Conflicting Lifecycle Actions",
-    "message": "Lifecycle actions conflict in this position.\n\nThe operation reported this problem.\n\nKeep one compatible action or correct the action order."
+    "title": "Conflicting Lifecycle Actions: success[0]",
+    "message": "This lifecycle dictionary holds both `say` and `speak`. They are two names for the same action, and a dictionary may hold each action once; keep one of them."
   }
 }
 ````
@@ -5272,19 +5339,15 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Lifecycle Action Failed (lifecycle/failed)                      02:34:00 -07:00
-┃ A lifecycle action ran and failed.
-┃
-┃ The operation reported this problem.
-┃
-┃ Inspect the action and its immediate cause, then correct the failing operation.
+■ Error: Lifecycle Error Raised (lifecycle/failed)                       02:34:00 -07:00
+┃ The document's start event raised an `error`: the release notes are missing
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Failed (lifecycle/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A lifecycle action ran and failed.</p><p>The operation reported this problem.</p><p>Inspect the action and its immediate cause, then correct the failing operation.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Error Raised (lifecycle/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document's start event raised an <code>error</code>: the release notes are missing</p></blockquote></div>
 ````
 
 ### JSON
@@ -5302,10 +5365,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "authored_error",
+    "action": "error",
+    "event": "start",
+    "authored_message": "the release notes are missing",
+    "certain": true
   },
-  "title": "Lifecycle Action Failed",
-  "message": "A lifecycle action ran and failed.\n\nThe operation reported this problem.\n\nInspect the action and its immediate cause, then correct the failing operation."
+  "title": "Lifecycle Error Raised",
+  "message": "The document's start event raised an `error`: the release notes are missing"
 }
 ````
 
@@ -5325,10 +5392,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "authored_error",
+      "action": "error",
+      "event": "start",
+      "authored_message": "the release notes are missing",
+      "certain": true
     },
-    "title": "Lifecycle Action Failed",
-    "message": "A lifecycle action ran and failed.\n\nThe operation reported this problem.\n\nInspect the action and its immediate cause, then correct the failing operation."
+    "title": "Lifecycle Error Raised",
+    "message": "The document's start event raised an `error`: the release notes are missing"
   }
 }
 ````
@@ -5338,19 +5409,16 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Lifecycle Value Type (lifecycle/invalid-type)           02:34:00 -07:00
-┃ A lifecycle declaration has the wrong shape or value type.
-┃
-┃ The operation reported this problem.
-┃
-┃ Use the accepted lifecycle action form at the indicated property.
+■ Error: Invalid Lifecycle Shape: start[0].set (lifecycle/invalid-type)  02:34:00 -07:00
+┃ `set` takes a mapping of property names to values, but this one was written as
+┃ number. Write it as `set: {property: value}`.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Lifecycle Value Type (lifecycle/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A lifecycle declaration has the wrong shape or value type.</p><p>The operation reported this problem.</p><p>Use the accepted lifecycle action form at the indicated property.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Lifecycle Shape: start[0].set (lifecycle/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>set</code> takes a mapping of property names to values, but this one was written as number. Write it as <code>set: {property: value}</code>.</p></blockquote></div>
 ````
 
 ### JSON
@@ -5368,10 +5436,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "set_not_mapping",
+    "property": "start[0].set",
+    "actual_type": "number",
+    "certain": true
   },
-  "title": "Invalid Lifecycle Value Type",
-  "message": "A lifecycle declaration has the wrong shape or value type.\n\nThe operation reported this problem.\n\nUse the accepted lifecycle action form at the indicated property."
+  "title": "Invalid Lifecycle Shape: start[0].set",
+  "message": "`set` takes a mapping of property names to values, but this one was written as number. Write it as `set: {property: value}`."
 }
 ````
 
@@ -5391,10 +5462,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "set_not_mapping",
+      "property": "start[0].set",
+      "actual_type": "number",
+      "certain": true
     },
-    "title": "Invalid Lifecycle Value Type",
-    "message": "A lifecycle declaration has the wrong shape or value type.\n\nThe operation reported this problem.\n\nUse the accepted lifecycle action form at the indicated property."
+    "title": "Invalid Lifecycle Shape: start[0].set",
+    "message": "`set` takes a mapping of property names to values, but this one was written as number. Write it as `set: {property: value}`."
   }
 }
 ````
@@ -5404,19 +5478,17 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Invalid Lifecycle Value (lifecycle/invalid-value)               02:34:00 -07:00
-┃ A lifecycle value is outside its accepted values.
-┃
-┃ The operation reported this problem.
-┃
-┃ Correct the indicated setting before running the document.
+■ Error: Invalid Lifecycle Value: start[0].set (lifecycle/invalid-value) 02:34:00 -07:00
+┃ `set` has the destination key `{{ key }}`, which is computed rather than written out.
+┃ Destination keys are literal property names; write the key itself, as in `set:
+┃ {property: value}`.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Lifecycle Value (lifecycle/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A lifecycle value is outside its accepted values.</p><p>The operation reported this problem.</p><p>Correct the indicated setting before running the document.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Lifecycle Value: start[0].set (lifecycle/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>set</code> has the destination key <code>{{ key }}</code>, which is computed rather than written out. Destination keys are literal property names; write the key itself, as in <code>set: {property: value}</code>.</p></blockquote></div>
 ````
 
 ### JSON
@@ -5434,10 +5506,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "set_dynamic_key",
+    "property": "start[0].set",
+    "name": "{{ key }}",
+    "certain": true
   },
-  "title": "Invalid Lifecycle Value",
-  "message": "A lifecycle value is outside its accepted values.\n\nThe operation reported this problem.\n\nCorrect the indicated setting before running the document."
+  "title": "Invalid Lifecycle Value: start[0].set",
+  "message": "`set` has the destination key `{{ key }}`, which is computed rather than written out. Destination keys are literal property names; write the key itself, as in `set: {property: value}`."
 }
 ````
 
@@ -5457,10 +5532,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "set_dynamic_key",
+      "property": "start[0].set",
+      "name": "{{ key }}",
+      "certain": true
     },
-    "title": "Invalid Lifecycle Value",
-    "message": "A lifecycle value is outside its accepted values.\n\nThe operation reported this problem.\n\nCorrect the indicated setting before running the document."
+    "title": "Invalid Lifecycle Value: start[0].set",
+    "message": "`set` has the destination key `{{ key }}`, which is computed rather than written out. Destination keys are literal property names; write the key itself, as in `set: {property: value}`."
   }
 }
 ````
@@ -5717,19 +5795,15 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Removed Lifecycle Syntax (lifecycle/removed)                    02:34:00 -07:00
-┃ The document uses lifecycle syntax that has been removed.
-┃
-┃ The operation reported this problem.
-┃
-┃ Use the supported replacement described by the reported reason.
+■ Error: Removed Lifecycle Syntax: composed (lifecycle/removed)          02:34:00 -07:00
+┃ This host names the `composed` event `start`. Write `start:` instead.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Removed Lifecycle Syntax (lifecycle/removed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document uses lifecycle syntax that has been removed.</p><p>The operation reported this problem.</p><p>Use the supported replacement described by the reported reason.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Removed Lifecycle Syntax: composed (lifecycle/removed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This host names the <code>composed</code> event <code>start</code>. Write <code>start:</code> instead.</p></blockquote></div>
 ````
 
 ### JSON
@@ -5747,10 +5821,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "renamed_event",
+    "property": "composed",
+    "name": "composed",
+    "replacement": "start",
+    "certain": true
   },
-  "title": "Removed Lifecycle Syntax",
-  "message": "The document uses lifecycle syntax that has been removed.\n\nThe operation reported this problem.\n\nUse the supported replacement described by the reported reason."
+  "title": "Removed Lifecycle Syntax: composed",
+  "message": "This host names the `composed` event `start`. Write `start:` instead."
 }
 ````
 
@@ -5770,10 +5848,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "renamed_event",
+      "property": "composed",
+      "name": "composed",
+      "replacement": "start",
+      "certain": true
     },
-    "title": "Removed Lifecycle Syntax",
-    "message": "The document uses lifecycle syntax that has been removed.\n\nThe operation reported this problem.\n\nUse the supported replacement described by the reported reason."
+    "title": "Removed Lifecycle Syntax: composed",
+    "message": "This host names the `composed` event `start`. Write `start:` instead."
   }
 }
 ````
@@ -5783,19 +5865,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Unknown Lifecycle Action (lifecycle/unknown)                    02:34:00 -07:00
-┃ A lifecycle event, verb, or effect is not recognized.
+■ Error: Unknown Lifecycle Action: seet (lifecycle/unknown)              02:34:00 -07:00
+┃ `seet` is not a lifecycle action. Check its spelling against the actions the
+┃ document's host supports.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Check its name and which host owns the document.
+┃ Did you mean `set`?
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Lifecycle Action (lifecycle/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A lifecycle event, verb, or effect is not recognized.</p><p>The operation reported this problem.</p><p>Check its name and which host owns the document.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Lifecycle Action: seet (lifecycle/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>seet</code> is not a lifecycle action. Check its spelling against the actions the document's host supports.</p><p>Did you mean <code>set</code>?</p></blockquote></div>
 ````
 
 ### JSON
@@ -5813,10 +5894,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "unknown_verb",
+    "property": "start[0].seet",
+    "action": "seet",
+    "suggestion": "set",
+    "certain": true
   },
-  "title": "Unknown Lifecycle Action",
-  "message": "A lifecycle event, verb, or effect is not recognized.\n\nThe operation reported this problem.\n\nCheck its name and which host owns the document."
+  "title": "Unknown Lifecycle Action: seet",
+  "message": "`seet` is not a lifecycle action. Check its spelling against the actions the document's host supports.\n\nDid you mean `set`?"
 }
 ````
 
@@ -5836,10 +5921,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "unknown_verb",
+      "property": "start[0].seet",
+      "action": "seet",
+      "suggestion": "set",
+      "certain": true
     },
-    "title": "Unknown Lifecycle Action",
-    "message": "A lifecycle event, verb, or effect is not recognized.\n\nThe operation reported this problem.\n\nCheck its name and which host owns the document."
+    "title": "Unknown Lifecycle Action: seet",
+    "message": "`seet` is not a lifecycle action. Check its spelling against the actions the document's host supports.\n\nDid you mean `set`?"
   }
 }
 ````
@@ -7247,19 +7336,17 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Loop Reached Its Iteration Limit (loop/never-ends)              02:34:00 -07:00
-┃ The loop reached its configured iteration limit before it could finish.
-┃
-┃ The operation reported this problem.
-┃
-┃ Inspect the loop state and stopping condition before raising the limit.
+■ Error: Loop Reached Its Iteration Limit: 10 (loop/never-ends)          02:34:00 -07:00
+┃ The loop ran 10 passes, its limit of 10, and its `while` or `until` condition still
+┃ asked for another, so it stopped without finishing. Check that each pass changes the
+┃ values the condition reads; raise `loop.max` only when the work needs more passes.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Loop Reached Its Iteration Limit (loop/never-ends) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The loop reached its configured iteration limit before it could finish.</p><p>The operation reported this problem.</p><p>Inspect the loop state and stopping condition before raising the limit.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Loop Reached Its Iteration Limit: 10 (loop/never-ends) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The loop ran 10 passes, its limit of 10, and its <code>while</code> or <code>until</code> condition still asked for another, so it stopped without finishing. Check that each pass changes the values the condition reads; raise <code>loop.max</code> only when the work needs more passes.</p></blockquote></div>
 ````
 
 ### JSON
@@ -7277,10 +7364,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "loop_limit_exceeded",
+    "limit": 10,
+    "iteration": 10,
+    "certain": true
   },
-  "title": "Loop Reached Its Iteration Limit",
-  "message": "The loop reached its configured iteration limit before it could finish.\n\nThe operation reported this problem.\n\nInspect the loop state and stopping condition before raising the limit."
+  "title": "Loop Reached Its Iteration Limit: 10",
+  "message": "The loop ran 10 passes, its limit of 10, and its `while` or `until` condition still asked for another, so it stopped without finishing. Check that each pass changes the values the condition reads; raise `loop.max` only when the work needs more passes."
 }
 ````
 
@@ -7300,10 +7390,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "loop_limit_exceeded",
+      "limit": 10,
+      "iteration": 10,
+      "certain": true
     },
-    "title": "Loop Reached Its Iteration Limit",
-    "message": "The loop reached its configured iteration limit before it could finish.\n\nThe operation reported this problem.\n\nInspect the loop state and stopping condition before raising the limit."
+    "title": "Loop Reached Its Iteration Limit: 10",
+    "message": "The loop ran 10 passes, its limit of 10, and its `while` or `until` condition still asked for another, so it stopped without finishing. Check that each pass changes the values the condition reads; raise `loop.max` only when the work needs more passes."
   }
 }
 ````
@@ -7314,18 +7407,18 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Output Is Empty (output/empty)                            02:34:00 -07:00
-┃ The agent produced no usable document content.
+┃ The agent left the body of `notes/plan.md` empty, so nothing was saved and the
+┃ document keeps its earlier content. Ask the agent to write the body, or check that
+┃ the prompt asks for it.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Ask the agent to produce the required document before accepting the result.
+┃ notes/plan.md
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Output Is Empty (output/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent produced no usable document content.</p><p>The operation reported this problem.</p><p>Ask the agent to produce the required document before accepting the result.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent left the body of <code>notes/plan.md</code> empty, so nothing was saved and the document keeps its earlier content. Ask the agent to write the body, or check that the prompt asks for it.</p><p>notes/plan.md</p></blockquote></div>
 ````
 
 ### JSON
@@ -7336,17 +7429,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "output",
   "subtype": "empty",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
+  "location": {
+    "file": "notes/plan.md"
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "body_empty"
   },
   "title": "Agent Output Is Empty",
-  "message": "The agent produced no usable document content.\n\nThe operation reported this problem.\n\nAsk the agent to produce the required document before accepting the result."
+  "message": "The agent left the body of `notes/plan.md` empty, so nothing was saved and the document keeps its earlier content. Ask the agent to write the body, or check that the prompt asks for it."
 }
 ````
 
@@ -7359,17 +7455,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "output",
     "subtype": "empty",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
+    "location": {
+      "file": "notes/plan.md"
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "body_empty"
     },
     "title": "Agent Output Is Empty",
-    "message": "The agent produced no usable document content.\n\nThe operation reported this problem.\n\nAsk the agent to produce the required document before accepting the result."
+    "message": "The agent left the body of `notes/plan.md` empty, so nothing was saved and the document keeps its earlier content. Ask the agent to write the body, or check that the prompt asks for it."
   }
 }
 ````
@@ -7379,20 +7478,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Agent Output Does Not Satisfy Its Contract (output/invalid-value)
-  02:34:00 -07:00
-┃ The agent output did not satisfy the required document or completion contract.
+■ Error: Document Does Not Satisfy Its Schema (output/invalid-value)     02:34:00 -07:00
+┃ When the run finished, `notes/plan.md` did not satisfy the schema it is checked
+┃ against:
 ┃
-┃ The operation reported this problem.
+┃ - `researched_by` is required but missing
+┃ - `price` breaks a rule of its declaration; the least value allowed is 0
 ┃
-┃ Inspect the failed properties and revise the agent output before accepting it.
+┃ Ask the agent to supply the missing and corrected values, or relax the schema.
+┃
+┃ notes/plan.md
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Output Does Not Satisfy Its Contract (output/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent output did not satisfy the required document or completion contract.</p><p>The operation reported this problem.</p><p>Inspect the failed properties and revise the agent output before accepting it.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Document Does Not Satisfy Its Schema (output/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>When the run finished, <code>notes/plan.md</code> did not satisfy the schema it is checked against:</p><ul><li><code>researched_by</code> is required but missing</li><li><code>price</code> breaks a rule of its declaration; the least value allowed is 0</li></ul><p>Ask the agent to supply the missing and corrected values, or relax the schema.</p><p>notes/plan.md</p></blockquote></div>
 ````
 
 ### JSON
@@ -7403,17 +7505,34 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "output",
   "subtype": "invalid-value",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
+  "location": {
+    "file": "notes/plan.md"
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "completion_schema",
+    "problems": [
+      {
+        "property": "researched_by",
+        "kind": "missing",
+        "reason": "missing_required"
+      },
+      {
+        "property": "price",
+        "kind": "invalid",
+        "reason": "constraint_violation",
+        "minimum": 0
+      }
+    ],
+    "certain": true
   },
-  "title": "Agent Output Does Not Satisfy Its Contract",
-  "message": "The agent output did not satisfy the required document or completion contract.\n\nThe operation reported this problem.\n\nInspect the failed properties and revise the agent output before accepting it."
+  "title": "Document Does Not Satisfy Its Schema",
+  "message": "When the run finished, `notes/plan.md` did not satisfy the schema it is checked against:\n\n- `researched_by` is required but missing\n- `price` breaks a rule of its declaration; the least value allowed is 0\n\nAsk the agent to supply the missing and corrected values, or relax the schema."
 }
 ````
 
@@ -7426,17 +7545,34 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "output",
     "subtype": "invalid-value",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
+    "location": {
+      "file": "notes/plan.md"
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "completion_schema",
+      "problems": [
+        {
+          "property": "researched_by",
+          "kind": "missing",
+          "reason": "missing_required"
+        },
+        {
+          "property": "price",
+          "kind": "invalid",
+          "reason": "constraint_violation",
+          "minimum": 0
+        }
+      ],
+      "certain": true
     },
-    "title": "Agent Output Does Not Satisfy Its Contract",
-    "message": "The agent output did not satisfy the required document or completion contract.\n\nThe operation reported this problem.\n\nInspect the failed properties and revise the agent output before accepting it."
+    "title": "Document Does Not Satisfy Its Schema",
+    "message": "When the run finished, `notes/plan.md` did not satisfy the schema it is checked against:\n\n- `researched_by` is required but missing\n- `price` breaks a rule of its declaration; the least value allowed is 0\n\nAsk the agent to supply the missing and corrected values, or relax the schema."
   }
 }
 ````
@@ -7447,18 +7583,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Required Agent Output Is Missing (output/missing)               02:34:00 -07:00
-┃ The agent output is missing a required document or property.
-┃
-┃ The operation reported this problem.
-┃
-┃ Ask the agent to supply the missing output.
+┃ The agent finished without producing the document or property the task requires. Ask
+┃ it again for the missing output, or check that the task says what to produce.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Required Agent Output Is Missing (output/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent output is missing a required document or property.</p><p>The operation reported this problem.</p><p>Ask the agent to supply the missing output.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent finished without producing the document or property the task requires. Ask it again for the missing output, or check that the task says what to produce.</p></blockquote></div>
 ````
 
 ### JSON
@@ -7469,17 +7602,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "output",
   "subtype": "missing",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "output_missing",
+    "provider": "codex"
   },
   "title": "Required Agent Output Is Missing",
-  "message": "The agent output is missing a required document or property.\n\nThe operation reported this problem.\n\nAsk the agent to supply the missing output."
+  "message": "The agent finished without producing the document or property the task requires. Ask it again for the missing output, or check that the task says what to produce."
 }
 ````
 
@@ -7492,17 +7626,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "output",
     "subtype": "missing",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "output_missing",
+      "provider": "codex"
     },
     "title": "Required Agent Output Is Missing",
-    "message": "The agent output is missing a required document or property.\n\nThe operation reported this problem.\n\nAsk the agent to supply the missing output."
+    "message": "The agent finished without producing the document or property the task requires. Ask it again for the missing output, or check that the task says what to produce."
   }
 }
 ````
@@ -7513,18 +7648,18 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Output Is Unchanged (output/unchanged)                    02:34:00 -07:00
-┃ The output did not change where a change was required.
+┃ The agent did not change the body of `notes/plan.md`: it is the same as before the
+┃ run, so nothing was saved. Ask the agent to update the body, or check that the prompt
+┃ asks for a change.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Check the task and expected result before accepting the unchanged output.
+┃ notes/plan.md
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Output Is Unchanged (output/unchanged) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The output did not change where a change was required.</p><p>The operation reported this problem.</p><p>Check the task and expected result before accepting the unchanged output.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent did not change the body of <code>notes/plan.md</code>: it is the same as before the run, so nothing was saved. Ask the agent to update the body, or check that the prompt asks for a change.</p><p>notes/plan.md</p></blockquote></div>
 ````
 
 ### JSON
@@ -7535,17 +7670,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "output",
   "subtype": "unchanged",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
+  "location": {
+    "file": "notes/plan.md"
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "body_unchanged"
   },
   "title": "Agent Output Is Unchanged",
-  "message": "The output did not change where a change was required.\n\nThe operation reported this problem.\n\nCheck the task and expected result before accepting the unchanged output."
+  "message": "The agent did not change the body of `notes/plan.md`: it is the same as before the run, so nothing was saved. Ask the agent to update the body, or check that the prompt asks for a change."
 }
 ````
 
@@ -7558,17 +7696,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "output",
     "subtype": "unchanged",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
+    "location": {
+      "file": "notes/plan.md"
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "body_unchanged"
     },
     "title": "Agent Output Is Unchanged",
-    "message": "The output did not change where a change was required.\n\nThe operation reported this problem.\n\nCheck the task and expected result before accepting the unchanged output."
+    "message": "The agent did not change the body of `notes/plan.md`: it is the same as before the run, so nothing was saved. Ask the agent to update the body, or check that the prompt asks for a change."
   }
 }
 ````
@@ -9144,18 +9285,18 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Conflicting Sequence Executables (sequence/conflict)            02:34:00 -07:00
-┃ A sequence step declares conflicting executable actions.
+┃ Step 1 declares more than one executable: shell, prompt. A task runs exactly one
+┃ executable, or the document's body when it declares none. Keep one, and move each of
+┃ the others into a task of its own.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Keep the intended executable action for this step.
+┃ seq.yaml:2
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Sequence Executables (sequence/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A sequence step declares conflicting executable actions.</p><p>The operation reported this problem.</p><p>Keep the intended executable action for this step.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Step 1 declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own.</p><p>seq.yaml:2</p></blockquote></div>
 ````
 
 ### JSON
@@ -9170,13 +9311,24 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": "seq.yaml",
+    "line": 2
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "exclusive_executable",
+    "property": "sequence[0]",
+    "step": 1,
+    "executables": [
+      "shell",
+      "prompt"
+    ],
+    "certain": true
   },
   "title": "Conflicting Sequence Executables",
-  "message": "A sequence step declares conflicting executable actions.\n\nThe operation reported this problem.\n\nKeep the intended executable action for this step."
+  "message": "Step 1 declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own."
 }
 ````
 
@@ -9193,13 +9345,24 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": "seq.yaml",
+      "line": 2
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "exclusive_executable",
+      "property": "sequence[0]",
+      "step": 1,
+      "executables": [
+        "shell",
+        "prompt"
+      ],
+      "certain": true
     },
     "title": "Conflicting Sequence Executables",
-    "message": "A sequence step declares conflicting executable actions.\n\nThe operation reported this problem.\n\nKeep the intended executable action for this step."
+    "message": "Step 1 declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own."
   }
 }
 ````
@@ -9210,18 +9373,17 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Invalid Sequence Value Type (sequence/invalid-type)             02:34:00 -07:00
-┃ A sequence declaration or target has the wrong shape or kind.
+┃ The sequence offset `steps.first` selects object, not a list. Point the `->` path at
+┃ a list.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Correct the sequence list, step, or referenced document kind.
+┃ seq.yaml:4
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Sequence Value Type (sequence/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A sequence declaration or target has the wrong shape or kind.</p><p>The operation reported this problem.</p><p>Correct the sequence list, step, or referenced document kind.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The sequence offset <code>steps.first</code> selects object, not a list. Point the <code>-&gt;</code> path at a list.</p><p>seq.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -9236,13 +9398,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": "seq.yaml",
+    "line": 4
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "offset_not_a_list",
+    "property": "sequence",
+    "offset": "steps.first",
+    "actual_type": "object",
+    "certain": true
   },
   "title": "Invalid Sequence Value Type",
-  "message": "A sequence declaration or target has the wrong shape or kind.\n\nThe operation reported this problem.\n\nCorrect the sequence list, step, or referenced document kind."
+  "message": "The sequence offset `steps.first` selects object, not a list. Point the `->` path at a list."
 }
 ````
 
@@ -9259,13 +9429,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": "seq.yaml",
+      "line": 4
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "offset_not_a_list",
+      "property": "sequence",
+      "offset": "steps.first",
+      "actual_type": "object",
+      "certain": true
     },
     "title": "Invalid Sequence Value Type",
-    "message": "A sequence declaration or target has the wrong shape or kind.\n\nThe operation reported this problem.\n\nCorrect the sequence list, step, or referenced document kind."
+    "message": "The sequence offset `steps.first` selects object, not a list. Point the `->` path at a list."
   }
 }
 ````
@@ -9276,18 +9454,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Required Sequence Value Is Missing (sequence/missing)           02:34:00 -07:00
-┃ A required sequence declaration, name, or executable is missing.
+┃ Step 2 has no `name`. Add a `name:` to the step.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Supply the indicated key before running the sequence.
+┃ seq.yaml:2
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Required Sequence Value Is Missing (sequence/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A required sequence declaration, name, or executable is missing.</p><p>The operation reported this problem.</p><p>Supply the indicated key before running the sequence.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Step 2 has no <code>name</code>. Add a <code>name:</code> to the step.</p><p>seq.yaml:2</p></blockquote></div>
 ````
 
 ### JSON
@@ -9302,13 +9478,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": "seq.yaml",
+    "line": 2
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "step_name_missing",
+    "property": "sequence[1]",
+    "step": 2,
+    "certain": true
   },
   "title": "Required Sequence Value Is Missing",
-  "message": "A required sequence declaration, name, or executable is missing.\n\nThe operation reported this problem.\n\nSupply the indicated key before running the sequence."
+  "message": "Step 2 has no `name`. Add a `name:` to the step."
 }
 ````
 
@@ -9325,13 +9508,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": "seq.yaml",
+      "line": 2
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "step_name_missing",
+      "property": "sequence[1]",
+      "step": 2,
+      "certain": true
     },
     "title": "Required Sequence Value Is Missing",
-    "message": "A required sequence declaration, name, or executable is missing.\n\nThe operation reported this problem.\n\nSupply the indicated key before running the sequence."
+    "message": "Step 2 has no `name`. Add a `name:` to the step."
   }
 }
 ````
@@ -9341,19 +9531,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Sequence Target Is Missing (sequence/missing-file)              02:34:00 -07:00
-┃ A sequence target document could not be found.
+■ Error: Sequence Target Is Missing: ./steps/draft.md (sequence/missing-file)
+  02:34:00 -07:00
+┃ The `prompt:` reference `./steps/draft.md` names no file. Create the file, or correct
+┃ the reference.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Check the written target and make sure the referenced file exists.
+┃ seq.yaml:3
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Sequence Target Is Missing (sequence/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A sequence target document could not be found.</p><p>The operation reported this problem.</p><p>Check the written target and make sure the referenced file exists.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Sequence Target Is Missing: ./steps/draft.md (sequence/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>prompt:</code> reference <code>./steps/draft.md</code> names no file. Create the file, or correct the reference.</p><p>seq.yaml:3</p></blockquote></div>
 ````
 
 ### JSON
@@ -9368,13 +9558,22 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": "seq.yaml",
+    "line": 3
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "reference_not_found",
+    "property": "sequence[0].prompt",
+    "executable": "prompt",
+    "reference": "./steps/draft.md",
+    "resolved": "/work/steps/draft.md",
+    "certain": true
   },
-  "title": "Sequence Target Is Missing",
-  "message": "A sequence target document could not be found.\n\nThe operation reported this problem.\n\nCheck the written target and make sure the referenced file exists."
+  "title": "Sequence Target Is Missing: ./steps/draft.md",
+  "message": "The `prompt:` reference `./steps/draft.md` names no file. Create the file, or correct the reference."
 }
 ````
 
@@ -9391,13 +9590,22 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": "seq.yaml",
+      "line": 3
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "reference_not_found",
+      "property": "sequence[0].prompt",
+      "executable": "prompt",
+      "reference": "./steps/draft.md",
+      "resolved": "/work/steps/draft.md",
+      "certain": true
     },
-    "title": "Sequence Target Is Missing",
-    "message": "A sequence target document could not be found.\n\nThe operation reported this problem.\n\nCheck the written target and make sure the referenced file exists."
+    "title": "Sequence Target Is Missing: ./steps/draft.md",
+    "message": "The `prompt:` reference `./steps/draft.md` names no file. Create the file, or correct the reference."
   }
 }
 ````
@@ -9408,18 +9616,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed)      02:34:00 -07:00
-┃ The sequence uses an option or target form its executable does not support.
+┃ `sort` is not a sequence source operator. Use `map`, `name`, or `template`.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Remove the option or use a supported executable and target form.
+┃ seq.yaml:4
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Sequence Option Is Not Allowed Here (sequence/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The sequence uses an option or target form its executable does not support.</p><p>The operation reported this problem.</p><p>Remove the option or use a supported executable and target form.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>sort</code> is not a sequence source operator. Use <code>map</code>, <code>name</code>, or <code>template</code>.</p><p>seq.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -9434,13 +9640,20 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": "seq.yaml",
+    "line": 4
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "unknown_operator",
+    "property": "sequence",
+    "operator": "sort",
+    "certain": true
   },
   "title": "Sequence Option Is Not Allowed Here",
-  "message": "The sequence uses an option or target form its executable does not support.\n\nThe operation reported this problem.\n\nRemove the option or use a supported executable and target form."
+  "message": "`sort` is not a sequence source operator. Use `map`, `name`, or `template`."
 }
 ````
 
@@ -9457,13 +9670,20 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": "seq.yaml",
+      "line": 4
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "unknown_operator",
+      "property": "sequence",
+      "operator": "sort",
+      "certain": true
     },
     "title": "Sequence Option Is Not Allowed Here",
-    "message": "The sequence uses an option or target form its executable does not support.\n\nThe operation reported this problem.\n\nRemove the option or use a supported executable and target form."
+    "message": "`sort` is not a sequence source operator. Use `map`, `name`, or `template`."
   }
 }
 ````
@@ -9474,18 +9694,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Conflicting Session Settings (session/conflict)                 02:34:00 -07:00
-┃ The selected session settings cannot be used together.
+┃ `--timeout` cannot apply to an interactive session, which never ends on a timer.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Choose compatible settings before starting the session.
+┃ Drop the timeout, or run it without `--interactive`.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Session Settings (session/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The selected session settings cannot be used together.</p><p>The operation reported this problem.</p><p>Choose compatible settings before starting the session.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>--timeout</code> cannot apply to an interactive session, which never ends on a timer.</p><p>Drop the timeout, or run it without <code>--interactive</code>.</p></blockquote></div>
 ````
 
 ### JSON
@@ -9496,17 +9714,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "session",
   "subtype": "conflict",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "provider",
+  "origin": "caller",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "interactive_timeout_conflict",
+    "interactive_source": "interactive_flag",
+    "option": "--timeout"
   },
   "title": "Conflicting Session Settings",
-  "message": "The selected session settings cannot be used together.\n\nThe operation reported this problem.\n\nChoose compatible settings before starting the session."
+  "message": "`--timeout` cannot apply to an interactive session, which never ends on a timer.\n\nDrop the timeout, or run it without `--interactive`."
 }
 ````
 
@@ -9519,17 +9739,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "session",
     "subtype": "conflict",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "provider",
+    "origin": "caller",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "interactive_timeout_conflict",
+      "interactive_source": "interactive_flag",
+      "option": "--timeout"
     },
     "title": "Conflicting Session Settings",
-    "message": "The selected session settings cannot be used together.\n\nThe operation reported this problem.\n\nChoose compatible settings before starting the session."
+    "message": "`--timeout` cannot apply to an interactive session, which never ends on a timer.\n\nDrop the timeout, or run it without `--interactive`."
   }
 }
 ````
@@ -9540,18 +9762,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Warning: Session Context Is Low (session/context/low)                  02:34:00 -07:00
-┃ The provider reported that little session context remains.
-┃
-┃ The operation reported this problem.
-┃
-┃ Summarize or start a fresh session before further work exhausts the context.
+┃ claude reported that the session has little context left. Have the agent summarize
+┃ its progress, or start a fresh session, before more work uses up the rest.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Session Context Is Low (session/context/low) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The provider reported that little session context remains.</p><p>The operation reported this problem.</p><p>Summarize or start a fresh session before further work exhausts the context.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>claude reported that the session has little context left. Have the agent summarize its progress, or start a fresh session, before more work uses up the rest.</p></blockquote></div>
 ````
 
 ### JSON
@@ -9563,17 +9782,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "subtype": "context",
   "kind": "low",
   "severity": "warn",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "context_pressure",
+    "provider": "claude"
   },
   "title": "Session Context Is Low",
-  "message": "The provider reported that little session context remains.\n\nThe operation reported this problem.\n\nSummarize or start a fresh session before further work exhausts the context."
+  "message": "claude reported that the session has little context left. Have the agent summarize its progress, or start a fresh session, before more work uses up the rest."
 }
 ````
 
@@ -9587,17 +9807,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "subtype": "context",
     "kind": "low",
     "severity": "warn",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "context_pressure",
+      "provider": "claude"
     },
     "title": "Session Context Is Low",
-    "message": "The provider reported that little session context remains.\n\nThe operation reported this problem.\n\nSummarize or start a fresh session before further work exhausts the context."
+    "message": "claude reported that the session has little context left. Have the agent summarize its progress, or start a fresh session, before more work uses up the rest."
   }
 }
 ````
@@ -9608,18 +9829,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Session Did Not Finish (session/incomplete)                     02:34:00 -07:00
-┃ The provider session ended before its work was complete.
-┃
-┃ The operation reported this problem.
-┃
-┃ Review the incomplete work and resume or retry as appropriate.
+┃ claude stopped at its turn limit of 20 turns before the work was done. Resume the
+┃ session to continue, or raise the limit and run again.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Session Did Not Finish (session/incomplete) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The provider session ended before its work was complete.</p><p>The operation reported this problem.</p><p>Review the incomplete work and resume or retry as appropriate.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude stopped at its turn limit of 20 turns before the work was done. Resume the session to continue, or raise the limit and run again.</p></blockquote></div>
 ````
 
 ### JSON
@@ -9630,17 +9848,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "type": "session",
   "subtype": "incomplete",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
   "disposition": "correctable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "turn_limit_reached",
+    "provider": "claude",
+    "limit": 20
   },
   "title": "Session Did Not Finish",
-  "message": "The provider session ended before its work was complete.\n\nThe operation reported this problem.\n\nReview the incomplete work and resume or retry as appropriate."
+  "message": "claude stopped at its turn limit of 20 turns before the work was done. Resume the session to continue, or raise the limit and run again."
 }
 ````
 
@@ -9653,17 +9873,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "type": "session",
     "subtype": "incomplete",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
     "disposition": "correctable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "turn_limit_reached",
+      "provider": "claude",
+      "limit": 20
     },
     "title": "Session Did Not Finish",
-    "message": "The provider session ended before its work was complete.\n\nThe operation reported this problem.\n\nReview the incomplete work and resume or retry as appropriate."
+    "message": "claude stopped at its turn limit of 20 turns before the work was done. Resume the session to continue, or raise the limit and run again."
   }
 }
 ````
@@ -9674,18 +9896,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Session Was Interrupted (session/interrupted)                   02:34:00 -07:00
-┃ The session was interrupted by a signal or cancellation.
-┃
-┃ The operation reported this problem.
-┃
-┃ Review any partial result before resuming the work.
+┃ The run was interrupted at the user's request before it finished. Review any partial
+┃ result, then run again to continue.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Session Was Interrupted (session/interrupted) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The session was interrupted by a signal or cancellation.</p><p>The operation reported this problem.</p><p>Review any partial result before resuming the work.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run was interrupted at the user's request before it finished. Review any partial result, then run again to continue.</p></blockquote></div>
 ````
 
 ### JSON
@@ -9698,15 +9917,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "severity": "error",
   "app": "md",
   "at": "2026-11-30T09:34:00Z",
-  "origin": "provider",
-  "disposition": "correctable",
+  "origin": "caller",
+  "disposition": "unrecoverable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "user_interrupt"
   },
   "title": "Session Was Interrupted",
-  "message": "The session was interrupted by a signal or cancellation.\n\nThe operation reported this problem.\n\nReview any partial result before resuming the work."
+  "message": "The run was interrupted at the user's request before it finished. Review any partial result, then run again to continue."
 }
 ````
 
@@ -9721,15 +9940,15 @@ The `err` view is the classified record shared by public handlers and machine re
     "severity": "error",
     "app": "md",
     "at": "2026-11-30T09:34:00Z",
-    "origin": "provider",
-    "disposition": "correctable",
+    "origin": "caller",
+    "disposition": "unrecoverable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "user_interrupt"
     },
     "title": "Session Was Interrupted",
-    "message": "The session was interrupted by a signal or cancellation.\n\nThe operation reported this problem.\n\nReview any partial result before resuming the work."
+    "message": "The run was interrupted at the user's request before it finished. Review any partial result, then run again to continue."
   }
 }
 ````
@@ -9739,40 +9958,42 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Session Stopped by a Runaway Guard (session/runaway)            02:34:00 -07:00
-┃ A session guard stopped output that exceeded its accepted bounds.
-┃
-┃ The operation reported this problem.
-┃
-┃ Inspect the guard and output before retrying.
+■ Error: Session Stopped by a Runaway Guard (session/runaway/repeating)  02:34:00 -07:00
+┃ The session was stopped because the agent kept repeating the same output: a cycle of
+┃ length 2 repeated 30 times. Start again with a prompt that gives the agent a way
+┃ forward.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Session Stopped by a Runaway Guard (session/runaway) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A session guard stopped output that exceeded its accepted bounds.</p><p>The operation reported this problem.</p><p>Inspect the guard and output before retrying.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Session Stopped by a Runaway Guard (session/runaway/repeating) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The session was stopped because the agent kept repeating the same output: a cycle of length 2 repeated 30 times. Start again with a prompt that gives the agent a way forward.</p></blockquote></div>
 ````
 
 ### JSON
 
 ````json
 {
-  "code": "session/runaway",
+  "code": "session/runaway/repeating",
   "type": "session",
   "subtype": "runaway",
+  "kind": "repeating",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
-  "disposition": "correctable",
+  "disposition": "unrecoverable",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "runaway_repetition",
+    "provider": "codex",
+    "cycle_len": 2,
+    "repeats": 30
   },
   "title": "Session Stopped by a Runaway Guard",
-  "message": "A session guard stopped output that exceeded its accepted bounds.\n\nThe operation reported this problem.\n\nInspect the guard and output before retrying."
+  "message": "The session was stopped because the agent kept repeating the same output: a cycle of length 2 repeated 30 times. Start again with a prompt that gives the agent a way forward."
 }
 ````
 
@@ -9781,21 +10002,25 @@ The `err` view is the classified record shared by public handlers and machine re
 ````json
 {
   "err": {
-    "code": "session/runaway",
+    "code": "session/runaway/repeating",
     "type": "session",
     "subtype": "runaway",
+    "kind": "repeating",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
-    "disposition": "correctable",
+    "disposition": "unrecoverable",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "runaway_repetition",
+      "provider": "codex",
+      "cycle_len": 2,
+      "repeats": 30
     },
     "title": "Session Stopped by a Runaway Guard",
-    "message": "A session guard stopped output that exceeded its accepted bounds.\n\nThe operation reported this problem.\n\nInspect the guard and output before retrying."
+    "message": "The session was stopped because the agent kept repeating the same output: a cycle of length 2 repeated 30 times. Start again with a prompt that gives the agent a way forward."
   }
 }
 ````
@@ -9805,40 +10030,40 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Session Timed Out (session/timed-out)                           02:34:00 -07:00
-┃ The session exceeded a configured time limit.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check the provider activity and configured deadline before retrying.
+■ Error: Session Timed Out (session/timed-out/silence)                   02:34:00 -07:00
+┃ The session was stopped because gemini went silent for longer than the step timeout
+┃ allows. Run again, or raise the limit with `--step-timeout` if the work needs longer
+┃ pauses.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Session Timed Out (session/timed-out) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The session exceeded a configured time limit.</p><p>The operation reported this problem.</p><p>Check the provider activity and configured deadline before retrying.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Session Timed Out (session/timed-out/silence) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The session was stopped because gemini went silent for longer than the step timeout allows. Run again, or raise the limit with <code>--step-timeout</code> if the work needs longer pauses.</p></blockquote></div>
 ````
 
 ### JSON
 
 ````json
 {
-  "code": "session/timed-out",
+  "code": "session/timed-out/silence",
   "type": "session",
   "subtype": "timed-out",
+  "kind": "silence",
   "severity": "error",
-  "app": "md",
+  "app": "claudine",
   "at": "2026-11-30T09:34:00Z",
   "origin": "provider",
-  "disposition": "correctable",
+  "disposition": "transient",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "step_timeout",
+    "provider": "gemini"
   },
   "title": "Session Timed Out",
-  "message": "The session exceeded a configured time limit.\n\nThe operation reported this problem.\n\nCheck the provider activity and configured deadline before retrying."
+  "message": "The session was stopped because gemini went silent for longer than the step timeout allows. Run again, or raise the limit with `--step-timeout` if the work needs longer pauses."
 }
 ````
 
@@ -9847,21 +10072,23 @@ The `err` view is the classified record shared by public handlers and machine re
 ````json
 {
   "err": {
-    "code": "session/timed-out",
+    "code": "session/timed-out/silence",
     "type": "session",
     "subtype": "timed-out",
+    "kind": "silence",
     "severity": "error",
-    "app": "md",
+    "app": "claudine",
     "at": "2026-11-30T09:34:00Z",
     "origin": "provider",
-    "disposition": "correctable",
+    "disposition": "transient",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "step_timeout",
+      "provider": "gemini"
     },
     "title": "Session Timed Out",
-    "message": "The session exceeded a configured time limit.\n\nThe operation reported this problem.\n\nCheck the provider activity and configured deadline before retrying."
+    "message": "The session was stopped because gemini went silent for longer than the step timeout allows. Run again, or raise the limit with `--step-timeout` if the work needs longer pauses."
   }
 }
 ````
@@ -9871,19 +10098,22 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Malformed Shell Allowlist (shell/allowlist/malformed)           02:34:00 -07:00
-┃ A shell policy file could not be parsed or admitted.
+■ Error: Invalid Shell Permission Rule: prefx git (shell/allowlist/malformed)
+  02:34:00 -07:00
+┃ The `permissions.shell-commands` entry `prefx git` (at `/permissions/shell-
+┃ commands/0`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed
+┃ by the command; put `!` in front to exclude a command.
 ┃
-┃ The operation reported this problem.
+┃ No shell command runs while this setting is invalid.
 ┃
-┃ Correct the policy syntax before running the command.
+┃ .darkmatter.yaml:4
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Shell Allowlist (shell/allowlist/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A shell policy file could not be parsed or admitted.</p><p>The operation reported this problem.</p><p>Correct the policy syntax before running the command.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Shell Permission Rule: prefx git (shell/allowlist/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>permissions.shell-commands</code> entry <code>prefx git</code> (at `/permissions/shell-commands/0`) is not a rule. Start it with <code>exact</code>, <code>prefix</code>, or <code>template</code>, followed by the command; put <code>!</code> in front to exclude a command.</p><p>No shell command runs while this setting is invalid.</p><p>.darkmatter.yaml:4</p></blockquote></div>
 ````
 
 ### JSON
@@ -9899,13 +10129,21 @@ The `err` view is the classified record shared by public handlers and machine re
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
   "disposition": "correctable",
+  "location": {
+    "file": ".darkmatter.yaml",
+    "line": 4
+  },
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "invalid_shell_rule",
+    "revision": "repository_worktree",
+    "property": "/permissions/shell-commands/0",
+    "value": "prefx git",
+    "certain": true
   },
-  "title": "Malformed Shell Allowlist",
-  "message": "A shell policy file could not be parsed or admitted.\n\nThe operation reported this problem.\n\nCorrect the policy syntax before running the command."
+  "title": "Invalid Shell Permission Rule: prefx git",
+  "message": "The `permissions.shell-commands` entry `prefx git` (at \\`/permissions/shell-commands/0\\`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.\n\nNo shell command runs while this setting is invalid."
 }
 ````
 
@@ -9923,13 +10161,21 @@ The `err` view is the classified record shared by public handlers and machine re
     "at": "2026-11-30T09:34:00Z",
     "origin": "author",
     "disposition": "correctable",
+    "location": {
+      "file": ".darkmatter.yaml",
+      "line": 4
+    },
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "invalid_shell_rule",
+      "revision": "repository_worktree",
+      "property": "/permissions/shell-commands/0",
+      "value": "prefx git",
+      "certain": true
     },
-    "title": "Malformed Shell Allowlist",
-    "message": "A shell policy file could not be parsed or admitted.\n\nThe operation reported this problem.\n\nCorrect the policy syntax before running the command."
+    "title": "Invalid Shell Permission Rule: prefx git",
+    "message": "The `permissions.shell-commands` entry `prefx git` (at \\`/permissions/shell-commands/0\\`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.\n\nNo shell command runs while this setting is invalid."
   }
 }
 ````
@@ -9939,19 +10185,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Shell Allowlist Is Missing (shell/allowlist/missing-file)       02:34:00 -07:00
-┃ A referenced shell policy file could not be found.
-┃
-┃ The operation reported this problem.
-┃
-┃ Correct the policy reference or create the intended policy file.
+■ Error: Shell Policy File Is Missing: ./shell-policy.yaml
+  (shell/allowlist/missing-file)
+  02:34:00 -07:00
+┃ The shell policy file `./shell-policy.yaml` does not exist, so no command it would
+┃ approve can run. Create the file, or correct the reference.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Allowlist Is Missing (shell/allowlist/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A referenced shell policy file could not be found.</p><p>The operation reported this problem.</p><p>Correct the policy reference or create the intended policy file.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Policy File Is Missing: ./shell-policy.yaml (shell/allowlist/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell policy file `./shell-policy.yaml` does not exist, so no command it would approve can run. Create the file, or correct the reference.</p></blockquote></div>
 ````
 
 ### JSON
@@ -9970,10 +10215,10 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reference": "./shell-policy.yaml"
   },
-  "title": "Shell Allowlist Is Missing",
-  "message": "A referenced shell policy file could not be found.\n\nThe operation reported this problem.\n\nCorrect the policy reference or create the intended policy file."
+  "title": "Shell Policy File Is Missing: ./shell-policy.yaml",
+  "message": "The shell policy file \\`./shell-policy.yaml\\` does not exist, so no command it would approve can run. Create the file, or correct the reference."
 }
 ````
 
@@ -9994,10 +10239,10 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reference": "./shell-policy.yaml"
     },
-    "title": "Shell Allowlist Is Missing",
-    "message": "A referenced shell policy file could not be found.\n\nThe operation reported this problem.\n\nCorrect the policy reference or create the intended policy file."
+    "title": "Shell Policy File Is Missing: ./shell-policy.yaml",
+    "message": "The shell policy file \\`./shell-policy.yaml\\` does not exist, so no command it would approve can run. Create the file, or correct the reference."
   }
 }
 ````
@@ -10008,18 +10253,18 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Shell Command Failed (shell/failed)                             02:34:00 -07:00
-┃ The shell command ran and failed.
+┃ The shell command `git describe --tags` ran and exited with status 128.
 ┃
-┃ The operation reported this problem.
+┃ The command wrote to stderr: fatal: No names found, cannot describe anything.
 ┃
-┃ Inspect the command and its exit status before retrying.
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Failed (shell/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command ran and failed.</p><p>The operation reported this problem.</p><p>Inspect the command and its exit status before retrying.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `git describe --tags` ran and exited with status 128.</p><p>The command wrote to stderr: fatal: No names found, cannot describe anything.</p><p>Run the command yourself to see why it fails, then correct it or the values it reads.</p></blockquote></div>
 ````
 
 ### JSON
@@ -10037,10 +10282,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "execution_failed",
+    "command": "git describe --tags",
+    "exit_code": 128,
+    "stderr": "fatal: No names found, cannot describe anything.",
+    "certain": true
   },
   "title": "Shell Command Failed",
-  "message": "The shell command ran and failed.\n\nThe operation reported this problem.\n\nInspect the command and its exit status before retrying."
+  "message": "The shell command \\`git describe --tags\\` ran and exited with status 128.\n\nThe command wrote to stderr: fatal: No names found, cannot describe anything.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
 }
 ````
 
@@ -10060,10 +10309,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "execution_failed",
+      "command": "git describe --tags",
+      "exit_code": 128,
+      "stderr": "fatal: No names found, cannot describe anything.",
+      "certain": true
     },
     "title": "Shell Command Failed",
-    "message": "The shell command ran and failed.\n\nThe operation reported this problem.\n\nInspect the command and its exit status before retrying."
+    "message": "The shell command \\`git describe --tags\\` ran and exited with status 128.\n\nThe command wrote to stderr: fatal: No names found, cannot describe anything.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
   }
 }
 ````
@@ -10074,18 +10327,16 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Malformed Shell Command (shell/malformed)                       02:34:00 -07:00
-┃ The shell command or its expansion could not be parsed.
-┃
-┃ The operation reported this problem.
-┃
-┃ Correct the shell syntax and quoting.
+┃ The shell command `cat notes.md | wc -l` holds a placeholder, so it runs directly
+┃ rather than through a shell, and pipes (`|`) are not supported there. Rewrite the
+┃ command without that construct, or remove the placeholder.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Shell Command (shell/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command or its expansion could not be parsed.</p><p>The operation reported this problem.</p><p>Correct the shell syntax and quoting.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `cat notes.md | wc -l` holds a placeholder, so it runs directly rather than through a shell, and pipes (`|`) are not supported there. Rewrite the command without that construct, or remove the placeholder.</p></blockquote></div>
 ````
 
 ### JSON
@@ -10103,10 +10354,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "template_grammar",
+    "command": "cat notes.md | wc -l",
+    "grammar": "pipe",
+    "certain": true
   },
   "title": "Malformed Shell Command",
-  "message": "The shell command or its expansion could not be parsed.\n\nThe operation reported this problem.\n\nCorrect the shell syntax and quoting."
+  "message": "The shell command \\`cat notes.md | wc -l\\` holds a placeholder, so it runs directly rather than through a shell, and pipes (\\`|\\`) are not supported there. Rewrite the command without that construct, or remove the placeholder."
 }
 ````
 
@@ -10126,10 +10380,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "template_grammar",
+      "command": "cat notes.md | wc -l",
+      "grammar": "pipe",
+      "certain": true
     },
     "title": "Malformed Shell Command",
-    "message": "The shell command or its expansion could not be parsed.\n\nThe operation reported this problem.\n\nCorrect the shell syntax and quoting."
+    "message": "The shell command \\`cat notes.md | wc -l\\` holds a placeholder, so it runs directly rather than through a shell, and pipes (\\`|\\`) are not supported there. Rewrite the command without that construct, or remove the placeholder."
   }
 }
 ````
@@ -10140,19 +10397,21 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Shell Command Is Not Approved (shell/not-approved)              02:34:00 -07:00
-┃ The command requires approval that this run does not have.
+┃ The shell command `git status --short` needs approval, and this run could not ask for
+┃ it, so the command did not run.
 ┃
-┃ The operation reported this problem.
+┃ To approve it ahead of the run, add the rules of one of these alternatives to
+┃ `permissions.shell-commands` in `/home/dev/.darkmatter.yaml`:
 ┃
-┃ Review the command and approve it through the host's supported shell policy when
-┃ appropriate.
+┃ - `exact git status --short`
+┃ - `prefix git`
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Is Not Approved (shell/not-approved) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The command requires approval that this run does not have.</p><p>The operation reported this problem.</p><p>Review the command and approve it through the host's supported shell policy when appropriate.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `git status --short` needs approval, and this run could not ask for it, so the command did not run.</p><p>To approve it ahead of the run, add the rules of one of these alternatives to <code>permissions.shell-commands</code> in `/home/dev/.darkmatter.yaml`:</p><ul><li><code>exact git status --short</code></li><li><code>prefix git</code></li></ul></blockquote></div>
 ````
 
 ### JSON
@@ -10170,10 +10429,25 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "approval_required",
+    "command": "git status --short",
+    "suggested_rules": [
+      {
+        "rules": [
+          "exact git status --short"
+        ]
+      },
+      {
+        "rules": [
+          "prefix git"
+        ]
+      }
+    ],
+    "save_target": "/home/dev/.darkmatter.yaml",
+    "certain": true
   },
   "title": "Shell Command Is Not Approved",
-  "message": "The command requires approval that this run does not have.\n\nThe operation reported this problem.\n\nReview the command and approve it through the host's supported shell policy when appropriate.\n"
+  "message": "The shell command \\`git status --short\\` needs approval, and this run could not ask for it, so the command did not run.\n\nTo approve it ahead of the run, add the rules of one of these alternatives to `permissions.shell-commands` in \\`/home/dev/.darkmatter.yaml\\`:\n\n- `exact git status --short`\n- `prefix git`"
 }
 ````
 
@@ -10193,10 +10467,25 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "approval_required",
+      "command": "git status --short",
+      "suggested_rules": [
+        {
+          "rules": [
+            "exact git status --short"
+          ]
+        },
+        {
+          "rules": [
+            "prefix git"
+          ]
+        }
+      ],
+      "save_target": "/home/dev/.darkmatter.yaml",
+      "certain": true
     },
     "title": "Shell Command Is Not Approved",
-    "message": "The command requires approval that this run does not have.\n\nThe operation reported this problem.\n\nReview the command and approve it through the host's supported shell policy when appropriate.\n"
+    "message": "The shell command \\`git status --short\\` needs approval, and this run could not ask for it, so the command did not run.\n\nTo approve it ahead of the run, add the rules of one of these alternatives to `permissions.shell-commands` in \\`/home/dev/.darkmatter.yaml\\`:\n\n- `exact git status --short`\n- `prefix git`"
   }
 }
 ````
@@ -10207,18 +10496,17 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Shell Command Timed Out (shell/timed-out)                       02:34:00 -07:00
-┃ The shell command exceeded its time limit.
+┃ The shell command `npm test` was still running after its time limit of 30000 ms, so
+┃ it was stopped and its output was not used.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Inspect the command and time limit.
+┃ Make the command finish sooner, or raise its time limit.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Timed Out (shell/timed-out) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command exceeded its time limit.</p><p>The operation reported this problem.</p><p>Inspect the command and time limit.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `npm test` was still running after its time limit of 30000 ms, so it was stopped and its output was not used.</p><p>Make the command finish sooner, or raise its time limit.</p></blockquote></div>
 ````
 
 ### JSON
@@ -10236,10 +10524,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "timeout",
+    "command": "npm test",
+    "timeout_ms": 30000,
+    "certain": true
   },
   "title": "Shell Command Timed Out",
-  "message": "The shell command exceeded its time limit.\n\nThe operation reported this problem.\n\nInspect the command and time limit."
+  "message": "The shell command \\`npm test\\` was still running after its time limit of 30000 ms, so it was stopped and its output was not used.\n\nMake the command finish sooner, or raise its time limit."
 }
 ````
 
@@ -10259,10 +10550,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "timeout",
+      "command": "npm test",
+      "timeout_ms": 30000,
+      "certain": true
     },
     "title": "Shell Command Timed Out",
-    "message": "The shell command exceeded its time limit.\n\nThe operation reported this problem.\n\nInspect the command and time limit."
+    "message": "The shell command \\`npm test\\` was still running after its time limit of 30000 ms, so it was stopped and its output was not used.\n\nMake the command finish sooner, or raise its time limit."
   }
 }
 ````
@@ -10774,20 +11068,17 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: File Operation Is Not Allowed (system/file/not-allowed)         02:34:00 -07:00
-┃ The operating system refused a file operation.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check permissions for the reported path. This occurrence does not establish whether
-┃ the attempted operation was a read or a write.
+■ Error: File Operation Is Not Allowed: /etc/hosts (system/file/not-allowed)
+  02:34:00 -07:00
+┃ `/etc/hosts` is outside the folder this run may change (`/work/project`), so nothing
+┃ was written. Name a file inside that folder.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Operation Is Not Allowed (system/file/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The operating system refused a file operation.</p><p>The operation reported this problem.</p><p>Check permissions for the reported path. This occurrence does not establish whether the attempted operation was a read or a write.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Operation Is Not Allowed: /etc/hosts (system/file/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>`/etc/hosts` is outside the folder this run may change (`/work/project`), so nothing was written. Name a file inside that folder.</p></blockquote></div>
 ````
 
 ### JSON
@@ -10806,10 +11097,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "outside_mutation_root",
+    "path": "/etc/hosts",
+    "root": "/work/project",
+    "certain": true
   },
-  "title": "File Operation Is Not Allowed",
-  "message": "The operating system refused a file operation.\n\nThe operation reported this problem.\n\nCheck permissions for the reported path. This occurrence does not establish whether the attempted operation was a read or a write."
+  "title": "File Operation Is Not Allowed: /etc/hosts",
+  "message": "\\`/etc/hosts\\` is outside the folder this run may change (\\`/work/project\\`), so nothing was written. Name a file inside that folder."
 }
 ````
 
@@ -10830,10 +11124,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "outside_mutation_root",
+      "path": "/etc/hosts",
+      "root": "/work/project",
+      "certain": true
     },
-    "title": "File Operation Is Not Allowed",
-    "message": "The operating system refused a file operation.\n\nThe operation reported this problem.\n\nCheck permissions for the reported path. This occurrence does not establish whether the attempted operation was a read or a write."
+    "title": "File Operation Is Not Allowed: /etc/hosts",
+    "message": "\\`/etc/hosts\\` is outside the folder this run may change (\\`/work/project\\`), so nothing was written. Name a file inside that folder."
   }
 }
 ````
@@ -10843,19 +11140,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: File Could Not Be Read (system/file/not-readable)               02:34:00 -07:00
-┃ A file could not be read for the requested operation.
+■ Error: File Could Not Be Read: notes/input.md (system/file/not-readable)
+  02:34:00 -07:00
+┃ `notes/input.md` could not be read.
 ┃
-┃ The operation reported this problem.
+┃ The operating system reported: `Permission denied (os error 13)`
 ┃
-┃ Check that the file exists and that its permissions allow the operation.
+┃ Grant this user read permission on the file, then run again.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Could Not Be Read (system/file/not-readable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A file could not be read for the requested operation.</p><p>The operation reported this problem.</p><p>Check that the file exists and that its permissions allow the operation.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Could Not Be Read: notes/input.md (system/file/not-readable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>`notes/input.md` could not be read.</p><p>The operating system reported: <code>Permission denied (os error 13)</code></p><p>Grant this user read permission on the file, then run again.</p></blockquote></div>
 ````
 
 ### JSON
@@ -10874,10 +11172,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "effect_read",
+    "operation": "read",
+    "path": "notes/input.md",
+    "io_kind": "permission_denied",
+    "os_error": "Permission denied (os error 13)",
+    "certain": true
   },
-  "title": "File Could Not Be Read",
-  "message": "A file could not be read for the requested operation.\n\nThe operation reported this problem.\n\nCheck that the file exists and that its permissions allow the operation."
+  "title": "File Could Not Be Read: notes/input.md",
+  "message": "\\`notes/input.md\\` could not be read.\n\nThe operating system reported: `Permission denied (os error 13)`\n\nGrant this user read permission on the file, then run again."
 }
 ````
 
@@ -10898,10 +11201,15 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "effect_read",
+      "operation": "read",
+      "path": "notes/input.md",
+      "io_kind": "permission_denied",
+      "os_error": "Permission denied (os error 13)",
+      "certain": true
     },
-    "title": "File Could Not Be Read",
-    "message": "A file could not be read for the requested operation.\n\nThe operation reported this problem.\n\nCheck that the file exists and that its permissions allow the operation."
+    "title": "File Could Not Be Read: notes/input.md",
+    "message": "\\`notes/input.md\\` could not be read.\n\nThe operating system reported: `Permission denied (os error 13)`\n\nGrant this user read permission on the file, then run again."
   }
 }
 ````
@@ -10911,19 +11219,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: File Could Not Be Written (system/file/not-writable)            02:34:00 -07:00
-┃ A file could not be written for the requested operation.
+■ Error: File Could Not Be Written: notes/log.md (system/file/not-writable)
+  02:34:00 -07:00
+┃ `notes/log.md` could not be written. Grant this user write permission on it, then run
+┃ again.
 ┃
-┃ The operation reported this problem.
-┃
-┃ Check the destination and its permissions before retrying.
+┃ The operating system reported: `Permission denied (os error 13)`
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Could Not Be Written (system/file/not-writable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A file could not be written for the requested operation.</p><p>The operation reported this problem.</p><p>Check the destination and its permissions before retrying.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Could Not Be Written: notes/log.md (system/file/not-writable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>`notes/log.md` could not be written. Grant this user write permission on it, then run again.</p><p>The operating system reported: <code>Permission denied (os error 13)</code></p></blockquote></div>
 ````
 
 ### JSON
@@ -10942,10 +11250,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "effect_write",
+    "operation": "write",
+    "path": "notes/log.md",
+    "io_kind": "permission_denied",
+    "os_error": "Permission denied (os error 13)",
+    "certain": true
   },
-  "title": "File Could Not Be Written",
-  "message": "A file could not be written for the requested operation.\n\nThe operation reported this problem.\n\nCheck the destination and its permissions before retrying."
+  "title": "File Could Not Be Written: notes/log.md",
+  "message": "\\`notes/log.md\\` could not be written. Grant this user write permission on it, then run again.\n\nThe operating system reported: `Permission denied (os error 13)`"
 }
 ````
 
@@ -10966,10 +11279,15 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "effect_write",
+      "operation": "write",
+      "path": "notes/log.md",
+      "io_kind": "permission_denied",
+      "os_error": "Permission denied (os error 13)",
+      "certain": true
     },
-    "title": "File Could Not Be Written",
-    "message": "A file could not be written for the requested operation.\n\nThe operation reported this problem.\n\nCheck the destination and its permissions before retrying."
+    "title": "File Could Not Be Written: notes/log.md",
+    "message": "\\`notes/log.md\\` could not be written. Grant this user write permission on it, then run again.\n\nThe operating system reported: `Permission denied (os error 13)`"
   }
 }
 ````
@@ -10980,18 +11298,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Network Request Was Refused (system/network/error-response)     02:34:00 -07:00
-┃ The remote service returned an unsuccessful HTTP response.
-┃
-┃ The operation reported this problem.
-┃
-┃ Inspect the response status and correct the request or service configuration.
+┃ A post effect's request to `https://example.com/hook` was answered with HTTP status
+┃ 503. Check that the URL is right and that the service accepts the request.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Network Request Was Refused (system/network/error-response) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The remote service returned an unsuccessful HTTP response.</p><p>The operation reported this problem.</p><p>Inspect the response status and correct the request or service configuration.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A post effect's request to `https://example.com/hook` was answered with HTTP status 503. Check that the URL is right and that the service accepts the request.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11010,10 +11325,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "http_status",
+    "url": "https://example.com/hook",
+    "status_code": 503,
+    "operation": "post",
+    "certain": true
   },
   "title": "Network Request Was Refused",
-  "message": "The remote service returned an unsuccessful HTTP response.\n\nThe operation reported this problem.\n\nInspect the response status and correct the request or service configuration."
+  "message": "A post effect's request to \\`https://example.com/hook\\` was answered with HTTP status 503. Check that the URL is right and that the service accepts the request."
 }
 ````
 
@@ -11034,10 +11353,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "http_status",
+      "url": "https://example.com/hook",
+      "status_code": 503,
+      "operation": "post",
+      "certain": true
     },
     "title": "Network Request Was Refused",
-    "message": "The remote service returned an unsuccessful HTTP response.\n\nThe operation reported this problem.\n\nInspect the response status and correct the request or service configuration."
+    "message": "A post effect's request to \\`https://example.com/hook\\` was answered with HTTP status 503. Check that the URL is right and that the service accepts the request."
   }
 }
 ````
@@ -11048,19 +11371,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Network Request Failed (system/network/failed)                  02:34:00 -07:00
-┃ A network request failed without a narrower cause being established.
-┃
-┃ The operation reported this problem.
-┃
-┃ Inspect the request failure before retrying; this occurrence does not establish a
-┃ timeout or a connection failure.
+┃ A request to `https://example.com/guide.md` was answered, but the response ended
+┃ before its body was read. Try again; if it keeps failing, check the service.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Network Request Failed (system/network/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A network request failed without a narrower cause being established.</p><p>The operation reported this problem.</p><p>Inspect the request failure before retrying; this occurrence does not establish a timeout or a connection failure.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A request to `https://example.com/guide.md` was answered, but the response ended before its body was read. Try again; if it keeps failing, check the service.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11079,10 +11398,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "body_read_failed",
+    "url": "https://example.com/guide.md",
+    "operation": "fetch",
+    "certain": true
   },
   "title": "Network Request Failed",
-  "message": "A network request failed without a narrower cause being established.\n\nThe operation reported this problem.\n\nInspect the request failure before retrying; this occurrence does not establish a timeout or a connection failure."
+  "message": "A request to \\`https://example.com/guide.md\\` was answered, but the response ended before its body was read. Try again; if it keeps failing, check the service."
 }
 ````
 
@@ -11103,10 +11425,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "body_read_failed",
+      "url": "https://example.com/guide.md",
+      "operation": "fetch",
+      "certain": true
     },
     "title": "Network Request Failed",
-    "message": "A network request failed without a narrower cause being established.\n\nThe operation reported this problem.\n\nInspect the request failure before retrying; this occurrence does not establish a timeout or a connection failure."
+    "message": "A request to \\`https://example.com/guide.md\\` was answered, but the response ended before its body was read. Try again; if it keeps failing, check the service."
   }
 }
 ````
@@ -11117,18 +11442,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Network Request Timed Out (system/network/slow)                 02:34:00 -07:00
-┃ The network request exceeded its time limit.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check the service and connection before retrying.
+┃ A request to `https://example.com/guide.md` got no answer within its time limit of
+┃ 10000 ms. Try again later, or check the connection and that the service is up.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Network Request Timed Out (system/network/slow) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The network request exceeded its time limit.</p><p>The operation reported this problem.</p><p>Check the service and connection before retrying.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A request to `https://example.com/guide.md` got no answer within its time limit of 10000 ms. Try again later, or check the connection and that the service is up.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11143,14 +11465,18 @@ The `err` view is the classified record shared by public handlers and machine re
   "app": "md",
   "at": "2026-11-30T09:34:00Z",
   "origin": "environment",
-  "disposition": "correctable",
+  "disposition": "transient",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "timeout",
+    "url": "https://example.com/guide.md",
+    "timeout_ms": 10000,
+    "operation": "check",
+    "certain": true
   },
   "title": "Network Request Timed Out",
-  "message": "The network request exceeded its time limit.\n\nThe operation reported this problem.\n\nCheck the service and connection before retrying."
+  "message": "A request to \\`https://example.com/guide.md\\` got no answer within its time limit of 10000 ms. Try again later, or check the connection and that the service is up."
 }
 ````
 
@@ -11167,14 +11493,18 @@ The `err` view is the classified record shared by public handlers and machine re
     "app": "md",
     "at": "2026-11-30T09:34:00Z",
     "origin": "environment",
-    "disposition": "correctable",
+    "disposition": "transient",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "timeout",
+      "url": "https://example.com/guide.md",
+      "timeout_ms": 10000,
+      "operation": "check",
+      "certain": true
     },
     "title": "Network Request Timed Out",
-    "message": "The network request exceeded its time limit.\n\nThe operation reported this problem.\n\nCheck the service and connection before retrying."
+    "message": "A request to \\`https://example.com/guide.md\\` got no answer within its time limit of 10000 ms. Try again later, or check the connection and that the service is up."
   }
 }
 ````
@@ -11185,18 +11515,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Network Service Is Unreachable (system/network/unreachable)     02:34:00 -07:00
-┃ The network connection to the requested service failed.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check the service address and network connection before retrying.
+┃ A request could not connect to `https://example.invalid/guide.md`. Check the address
+┃ and the network connection, then try again.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Network Service Is Unreachable (system/network/unreachable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The network connection to the requested service failed.</p><p>The operation reported this problem.</p><p>Check the service address and network connection before retrying.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A request could not connect to `https://example.invalid/guide.md`. Check the address and the network connection, then try again.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11211,14 +11538,17 @@ The `err` view is the classified record shared by public handlers and machine re
   "app": "md",
   "at": "2026-11-30T09:34:00Z",
   "origin": "environment",
-  "disposition": "correctable",
+  "disposition": "transient",
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "connect_failed",
+    "url": "https://example.invalid/guide.md",
+    "operation": "check",
+    "certain": true
   },
   "title": "Network Service Is Unreachable",
-  "message": "The network connection to the requested service failed.\n\nThe operation reported this problem.\n\nCheck the service address and network connection before retrying."
+  "message": "A request could not connect to \\`https://example.invalid/guide.md\\`. Check the address and the network connection, then try again."
 }
 ````
 
@@ -11235,14 +11565,17 @@ The `err` view is the classified record shared by public handlers and machine re
     "app": "md",
     "at": "2026-11-30T09:34:00Z",
     "origin": "environment",
-    "disposition": "correctable",
+    "disposition": "transient",
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "connect_failed",
+      "url": "https://example.invalid/guide.md",
+      "operation": "check",
+      "certain": true
     },
     "title": "Network Service Is Unreachable",
-    "message": "The network connection to the requested service failed.\n\nThe operation reported this problem.\n\nCheck the service address and network connection before retrying."
+    "message": "A request could not connect to \\`https://example.invalid/guide.md\\`. Check the address and the network connection, then try again."
   }
 }
 ````
@@ -11253,18 +11586,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Program Could Not Start (system/program/launch-failed)          02:34:00 -07:00
-┃ A required program could not be started.
-┃
-┃ The operation reported this problem.
-┃
-┃ Check that the program is installed and can be executed.
+┃ `$EDITOR` names `nvmi`, which was not found. Correct the variable, or unset it to use
+┃ another editor.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Program Could Not Start (system/program/launch-failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A required program could not be started.</p><p>The operation reported this problem.</p><p>Check that the program is installed and can be executed.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>$EDITOR</code> names <code>nvmi</code>, which was not found. Correct the variable, or unset it to use another editor.</p></blockquote></div>
 ````
 
 ### JSON
@@ -11283,10 +11613,14 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The operation reported this problem."
+    "reason": "configured_editor_missing",
+    "operation": "edit",
+    "variable": "EDITOR",
+    "command": "nvmi",
+    "certain": true
   },
   "title": "Program Could Not Start",
-  "message": "A required program could not be started.\n\nThe operation reported this problem.\n\nCheck that the program is installed and can be executed."
+  "message": "`$EDITOR` names `nvmi`, which was not found. Correct the variable, or unset it to use another editor."
 }
 ````
 
@@ -11307,10 +11641,14 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The operation reported this problem."
+      "reason": "configured_editor_missing",
+      "operation": "edit",
+      "variable": "EDITOR",
+      "command": "nvmi",
+      "certain": true
     },
     "title": "Program Could Not Start",
-    "message": "A required program could not be started.\n\nThe operation reported this problem.\n\nCheck that the program is installed and can be executed."
+    "message": "`$EDITOR` names `nvmi`, which was not found. Correct the variable, or unset it to use another editor."
   }
 }
 ````
@@ -12164,8 +12502,11 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: parameters/missing (parameters/missing)                         02:34:00 -07:00
-┃ The message for this event could not be prepared.
+■ Error: Missing Parameter: /name (parameters/missing)                   02:34:00 -07:00
+┃ The schema requires `/name`, but no value was given for it. Supply a value, or give
+┃ its declaration a default.
+┃
+┃ The value was expected from the document's frontmatter.
 ┃
 ┃ doc.md:3:1
 ┃
@@ -12175,8 +12516,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: parameters/missing (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The message for this event could not be prepared.</p><p>doc.md:3:1</p><p>contract.yaml:2: The schema declares this input here.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Parameter: /name (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema requires <code>/name</code>, but no value was given for it. Supply a value, or give its declaration a default.</p><p>The value was expected from the document's frontmatter.</p><p>doc.md:3:1</p><p>contract.yaml:2: The schema declares this input here.</p></blockquote></div>
 ````
 
 ### JSON
@@ -12205,13 +12546,13 @@ The `err` view is the classified record shared by public handlers and machine re
     }
   ],
   "detail": {
-    "reason": "The required name is absent.",
+    "reason": "missing_required",
     "property": "/name",
     "via": "frontmatter",
     "certain": true
   },
-  "title": "parameters/missing",
-  "message": "The message for this event could not be prepared."
+  "title": "Missing Parameter: /name",
+  "message": "The schema requires `/name`, but no value was given for it. Supply a value, or give its declaration a default.\n\nThe value was expected from the document's frontmatter."
 }
 ````
 
@@ -12242,13 +12583,13 @@ The `err` view is the classified record shared by public handlers and machine re
       }
     ],
     "detail": {
-      "reason": "The required name is absent.",
+      "reason": "missing_required",
       "property": "/name",
       "via": "frontmatter",
       "certain": true
     },
-    "title": "parameters/missing",
-    "message": "The message for this event could not be prepared."
+    "title": "Missing Parameter: /name",
+    "message": "The schema requires `/name`, but no value was given for it. Supply a value, or give its declaration a default.\n\nThe value was expected from the document's frontmatter."
   }
 }
 ````
@@ -12258,8 +12599,10 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: parameters/invalid-type (parameters/invalid-type)               02:34:00 -07:00
-┃ The message for this event could not be prepared.
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type)       02:34:00 -07:00
+┃ `/port` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The value comes from the document's frontmatter.
 ┃
 ┃ doc.md:4:1
 ┃
@@ -12269,8 +12612,8 @@ The `err` view is the classified record shared by public handlers and machine re
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: parameters/invalid-type (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The message for this event could not be prepared.</p><p>doc.md:4:1</p><p>contract.yaml:3: The schema declares this input here.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Parameter: /port (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/port</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:4:1</p><p>contract.yaml:3: The schema declares this input here.</p></blockquote></div>
 ````
 
 ### JSON
@@ -12299,13 +12642,13 @@ The `err` view is the classified record shared by public handlers and machine re
     }
   ],
   "detail": {
-    "reason": "The port must be a number.",
+    "reason": "type_mismatch",
     "property": "/port",
     "via": "frontmatter",
     "certain": true
   },
-  "title": "parameters/invalid-type",
-  "message": "The message for this event could not be prepared."
+  "title": "Wrong Type for Parameter: /port",
+  "message": "`/port` has the wrong type for its declaration. Change the value to the declared type.\n\nThe value comes from the document's frontmatter."
 }
 ````
 
@@ -12336,13 +12679,13 @@ The `err` view is the classified record shared by public handlers and machine re
       }
     ],
     "detail": {
-      "reason": "The port must be a number.",
+      "reason": "type_mismatch",
       "property": "/port",
       "via": "frontmatter",
       "certain": true
     },
-    "title": "parameters/invalid-type",
-    "message": "The message for this event could not be prepared."
+    "title": "Wrong Type for Parameter: /port",
+    "message": "`/port` has the wrong type for its declaration. Change the value to the declared type.\n\nThe value comes from the document's frontmatter."
   }
 }
 ````
@@ -12352,15 +12695,21 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: transclude/missing-file (transclude/missing-file)               02:34:00 -07:00
-┃ The message for this event could not be prepared.
+■ Error: Missing File for Transclusion: ./guid.md (transclude/missing-file)
+  02:34:00 -07:00
+┃ No file exists at `./guid.md`, which `::file` names. Create the file, or correct the
+┃ reference.
+┃
+┃ Files with a similar name:
+┃
+┃ - `guide.md`
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: transclude/missing-file (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The message for this event could not be prepared.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion: ./guid.md (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at <code>./guid.md</code>, which <code>::file</code> names. Create the file, or correct the reference.</p><p>Files with a similar name:</p><ul><li><code>guide.md</code></li></ul></blockquote></div>
 ````
 
 ### JSON
@@ -12378,21 +12727,19 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "file not found",
+    "reason": "target_not_found",
     "reference": "./guid.md",
-    "property": "::file",
+    "construct": "::file",
     "failure": "no-match",
     "certain": true,
-    "reference_details": {
-      "base": "project",
-      "resolved": "project/guid.md",
-      "suggestions": [
-        "guide.md"
-      ]
-    }
+    "base": "project",
+    "resolved": "project/guid.md",
+    "suggestions": [
+      "guide.md"
+    ]
   },
-  "title": "transclude/missing-file",
-  "message": "The message for this event could not be prepared."
+  "title": "Missing File for Transclusion: ./guid.md",
+  "message": "No file exists at `./guid.md`, which `::file` names. Create the file, or correct the reference.\n\nFiles with a similar name:\n\n- `guide.md`"
 }
 ````
 
@@ -12412,21 +12759,19 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "file not found",
+      "reason": "target_not_found",
       "reference": "./guid.md",
-      "property": "::file",
+      "construct": "::file",
       "failure": "no-match",
       "certain": true,
-      "reference_details": {
-        "base": "project",
-        "resolved": "project/guid.md",
-        "suggestions": [
-          "guide.md"
-        ]
-      }
+      "base": "project",
+      "resolved": "project/guid.md",
+      "suggestions": [
+        "guide.md"
+      ]
     },
-    "title": "transclude/missing-file",
-    "message": "The message for this event could not be prepared."
+    "title": "Missing File for Transclusion: ./guid.md",
+    "message": "No file exists at `./guid.md`, which `::file` names. Create the file, or correct the reference.\n\nFiles with a similar name:\n\n- `guide.md`"
   }
 }
 ````
@@ -12690,19 +13035,15 @@ The `err` view is the classified record shared by public handlers and machine re
 
 ````text
 ■ Error: Agent Plan Limit Reached (agent/plan-capped/5-hour)             02:34:00 -07:00
-┃ The agent could not continue because example-provider reported that the current
-┃ plan's usage allowance has been reached.
-┃
-┃ Wait for the provider's allowance to reset, or choose another available provider or
-┃ plan. The event's retry time records when a retry may succeed, when that time is
-┃ known.
+┃ example-provider reported that the plan's five-hour usage allowance is used up. Wait
+┃ for the window to reset, or use another provider or plan.
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Plan Limit Reached (agent/plan-capped/5-hour) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent could not continue because example-provider reported that the current plan's usage allowance has been reached.</p><p>Wait for the provider's allowance to reset, or choose another available provider or plan. The event's retry time records when a retry may succeed, when that time is known.</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>example-provider reported that the plan's five-hour usage allowance is used up. Wait for the window to reset, or use another provider or plan.</p></blockquote></div>
 ````
 
 ### JSON
@@ -12722,11 +13063,11 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "provider": "example-provider",
-    "plan": "standard"
+    "reason": "usage_capped",
+    "provider": "example-provider"
   },
   "title": "Agent Plan Limit Reached",
-  "message": "The agent could not continue because example-provider reported that the current plan's usage allowance has been reached.\n\nWait for the provider's allowance to reset, or choose another available provider or plan. The event's retry time records when a retry may succeed, when that time is known."
+  "message": "example-provider reported that the plan's five-hour usage allowance is used up. Wait for the window to reset, or use another provider or plan."
 }
 ````
 
@@ -12748,11 +13089,11 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "provider": "example-provider",
-      "plan": "standard"
+      "reason": "usage_capped",
+      "provider": "example-provider"
     },
     "title": "Agent Plan Limit Reached",
-    "message": "The agent could not continue because example-provider reported that the current plan's usage allowance has been reached.\n\nWait for the provider's allowance to reset, or choose another available provider or plan. The event's retry time records when a retry may succeed, when that time is known."
+    "message": "example-provider reported that the plan's five-hour usage allowance is used up. Wait for the window to reset, or use another provider or plan."
   }
 }
 ````
@@ -12762,15 +13103,19 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: parameters/missing (parameters/missing)                       02:34:00 -07:00
-┃ The message for this event could not be prepared.
+■ Warning: Missing Parameter: /token (parameters/missing)                02:34:00 -07:00
+┃ `/token` is required and has no value. An interactive run asks for it; a non-
+┃ interactive run fails here. Pass `/token=<value>` after the file, or give it a
+┃ default.
+┃
+┃ The value was expected from the parent document.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: parameters/missing (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The message for this event could not be prepared.</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Missing Parameter: /token (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>/token</code> is required and has no value. An interactive run asks for it; a non-interactive run fails here. Pass <code>/token=&lt;value&gt;</code> after the file, or give it a default.</p><p>The value was expected from the parent document.</p></blockquote></div>
 ````
 
 ### JSON
@@ -12788,13 +13133,13 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The input may be absent when this task starts.",
+    "reason": "missing_input",
     "property": "/token",
     "via": "parent",
     "certain": false
   },
-  "title": "parameters/missing",
-  "message": "The message for this event could not be prepared."
+  "title": "Missing Parameter: /token",
+  "message": "`/token` is required and has no value. An interactive run asks for it; a non-interactive run fails here. Pass `/token=<value>` after the file, or give it a default.\n\nThe value was expected from the parent document."
 }
 ````
 
@@ -12814,13 +13159,13 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The input may be absent when this task starts.",
+      "reason": "missing_input",
       "property": "/token",
       "via": "parent",
       "certain": false
     },
-    "title": "parameters/missing",
-    "message": "The message for this event could not be prepared."
+    "title": "Missing Parameter: /token",
+    "message": "`/token` is required and has no value. An interactive run asks for it; a non-interactive run fails here. Pass `/token=<value>` after the file, or give it a default.\n\nThe value was expected from the parent document."
   }
 }
 ````
@@ -12830,15 +13175,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: parameters/invalid-type (parameters/invalid-type)             02:34:00 -07:00
-┃ The message for this event could not be prepared.
+■ Warning: Wrong Type for Parameter: /retries (parameters/invalid-type)  02:34:00 -07:00
+┃ `/retries` has the wrong type for its declaration. Change the value to the declared
+┃ type.
+┃
+┃ The run discarded this optional value and goes on without it.
+┃
+┃ The value comes from a task's with: values.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: parameters/invalid-type (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The message for this event could not be prepared.</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>/retries</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The run discarded this optional value and goes on without it.</p><p>The value comes from a task's with: values.</p></blockquote></div>
 ````
 
 ### JSON
@@ -12856,7 +13206,7 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The optional retries value is a string, but the schema requires a number.",
+    "reason": "type_mismatch",
     "property": "/retries",
     "expected_type": "number",
     "actual_type": "string",
@@ -12864,8 +13214,8 @@ The `err` view is the classified record shared by public handlers and machine re
     "consequence": "dropped",
     "certain": true
   },
-  "title": "parameters/invalid-type",
-  "message": "The message for this event could not be prepared."
+  "title": "Wrong Type for Parameter: /retries",
+  "message": "`/retries` has the wrong type for its declaration. Change the value to the declared type.\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from a task's with: values."
 }
 ````
 
@@ -12885,7 +13235,7 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The optional retries value is a string, but the schema requires a number.",
+      "reason": "type_mismatch",
       "property": "/retries",
       "expected_type": "number",
       "actual_type": "string",
@@ -12893,8 +13243,8 @@ The `err` view is the classified record shared by public handlers and machine re
       "consequence": "dropped",
       "certain": true
     },
-    "title": "parameters/invalid-type",
-    "message": "The message for this event could not be prepared."
+    "title": "Wrong Type for Parameter: /retries",
+    "message": "`/retries` has the wrong type for its declaration. Change the value to the declared type.\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from a task's with: values."
   }
 }
 ````
@@ -12904,19 +13254,18 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Error: Lifecycle Action Failed (lifecycle/failed)                      02:34:00 -07:00
-┃ A lifecycle action ran and failed.
+■ Error: Lifecycle Action Failed: start[0].shell (lifecycle/failed)      02:34:00 -07:00
+┃ The `shell` lifecycle action could not complete. Check what the action needs, then
+┃ run the document again.
 ┃
-┃ The prepare action could not finish.
-┃
-┃ Inspect the action and its immediate cause, then correct the failing operation.
+┃ The cause, `shell/failed`, says what went wrong underneath.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Failed (lifecycle/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A lifecycle action ran and failed.</p><p>The prepare action could not finish.</p><p>Inspect the action and its immediate cause, then correct the failing operation.</p></blockquote></div>
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Failed: start[0].shell (lifecycle/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> lifecycle action could not complete. Check what the action needs, then run the document again.</p><p>The cause, <code>shell/failed</code>, says what went wrong underneath.</p></blockquote></div>
 ````
 
 ### JSON
@@ -12934,12 +13283,12 @@ The `err` view is the classified record shared by public handlers and machine re
   "trail": [],
   "related": [],
   "detail": {
-    "reason": "The prepare action could not finish.",
-    "event": "prepare",
+    "reason": "action_failed",
+    "property": "start[0].shell",
     "action": "shell"
   },
-  "title": "Lifecycle Action Failed",
-  "message": "A lifecycle action ran and failed.\n\nThe prepare action could not finish.\n\nInspect the action and its immediate cause, then correct the failing operation.",
+  "title": "Lifecycle Action Failed: start[0].shell",
+  "message": "The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.\n\nThe cause, `shell/failed`, says what went wrong underneath.",
   "cause": {
     "code": "shell/failed",
     "type": "shell",
@@ -12952,12 +13301,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The verification command exited unsuccessfully.",
+      "reason": "execution_failed",
       "command": "verify",
       "exit_code": 2
     },
     "title": "Shell Command Failed",
-    "message": "The shell command ran and failed.\n\nThe verification command exited unsuccessfully.\n\nInspect the command and its exit status before retrying."
+    "message": "The shell command \\`verify\\` ran and exited with status 2.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
   }
 }
 ````
@@ -12978,12 +13327,12 @@ The `err` view is the classified record shared by public handlers and machine re
     "trail": [],
     "related": [],
     "detail": {
-      "reason": "The prepare action could not finish.",
-      "event": "prepare",
+      "reason": "action_failed",
+      "property": "start[0].shell",
       "action": "shell"
     },
-    "title": "Lifecycle Action Failed",
-    "message": "A lifecycle action ran and failed.\n\nThe prepare action could not finish.\n\nInspect the action and its immediate cause, then correct the failing operation.",
+    "title": "Lifecycle Action Failed: start[0].shell",
+    "message": "The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.\n\nThe cause, `shell/failed`, says what went wrong underneath.",
     "cause": {
       "code": "shell/failed",
       "type": "shell",
@@ -12996,12 +13345,12 @@ The `err` view is the classified record shared by public handlers and machine re
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "The verification command exited unsuccessfully.",
+        "reason": "execution_failed",
         "command": "verify",
         "exit_code": 2
       },
       "title": "Shell Command Failed",
-      "message": "The shell command ran and failed.\n\nThe verification command exited unsuccessfully.\n\nInspect the command and its exit status before retrying."
+      "message": "The shell command \\`verify\\` ran and exited with status 2.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
     }
   }
 }

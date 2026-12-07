@@ -55,7 +55,7 @@ fn compose_rejects_pending_target_before_child_command_can_execute() {
     assert!(!sentinel.exists(), "child command executed before approval completed");
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        stderr.contains("dynamic") && stderr.contains("child"),
+        stderr.contains("Shape Is Not Known Before the Run (shell/malformed)") && stderr.contains("frontmatter key `child`"),
         "pending directive target must be rejected as dynamic: {stderr}"
     );
 }

@@ -1117,9 +1117,9 @@ impl Refusal {
             file: Some(self.file.clone()), line: self.at.as_ref().map(|at| at.line),
             column: self.at.as_ref().map(|at| at.column), section: None, inserted: false,
         });
-        // Another family's template still reads the native wording; only an
-        // `integration/*` template owns its explanation.
-        let mut detail = if code.starts_with("integration/") {
+        // A `schema/*` template still reads the native wording; the
+        // `integration/*` and `system/*` templates own their explanation.
+        let mut detail = if code.starts_with("integration/") || code.starts_with("system/") {
             let mut detail = serde_json::Value::Object(self.reason.facts());
             detail["reason"] = self.reason.token().into();
             detail

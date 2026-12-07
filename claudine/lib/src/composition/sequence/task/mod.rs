@@ -1138,7 +1138,7 @@ impl TaskExecution<'_> {
                         origin: darkmatter::markdown::compose::ShellCommandOrigin::Frontmatter { key: site.property.clone(), line: None },
                     };
                     return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &CompositionError::SequenceShellResolution {
-                        command: site.authored.clone(), task: self.label(), message: error.to_string(),
+                        command: site.authored.clone(), task: self.label(), approval_closed: false, message: error.to_string(),
                         source: Some(Box::new(MarkdownError::ShellExpansion(Box::new(error)))),
                         site: Box::new(self.task.error_site()),
                     }));
@@ -1147,7 +1147,7 @@ impl TaskExecution<'_> {
                     return PrimaryOutcome::failed(TaskDiagnostic::from_composition(
                         TaskStage::Primary,
                         &CompositionError::SequenceShellResolution {
-                            command: command.clone(), task: self.label(), message: error.to_string(), source: None,
+                            command: command.clone(), task: self.label(), approval_closed: false, message: error.to_string(), source: None,
                             site: Box::new(self.task.error_site()),
                         },
                     ));
@@ -1519,7 +1519,7 @@ impl TaskExecution<'_> {
                 return Err(CompositionError::SequenceShellResolution {
                     command: expr.to_string(),
                     task: self.label(),
-                    message: format!(
+                    approval_closed: false, message: format!(
                         "this `{}` command was not approved at sequence preflight",
                         stage.key()
                     ),

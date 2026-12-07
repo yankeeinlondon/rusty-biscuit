@@ -809,10 +809,16 @@ fn markdown_states_reports_authored_null_action_and_missing_action() {
     assert_eq!(event["code"], "sequence/not-allowed");
     assert_eq!(event["detail"]["certain"], false);
     assert_eq!(event["detail"]["row"], 1);
+    assert_eq!(event["detail"]["reason"], "markdown_row_action");
     assert_eq!(event["location"]["line"], 4);
     assert!(!event["message"].as_str().unwrap().contains("could not be prepared"));
+    assert!(event["message"].as_str().unwrap().contains("Row 1 (draft) of this Markdown sequence"), "{event:#}");
+    crate::common::assert_claimed("dmls.sequence_states", action);
     let missing = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/missing")).expect("missing action");
     assert_eq!(missing["range"]["start"], json!({"line": 1, "character": 0}));
+    assert_eq!(missing["data"]["user_event"]["detail"]["reason"], "markdown_sequence_without_action");
+    assert!(missing["data"]["user_event"]["message"].as_str().unwrap().contains("has nothing to run for its rows"), "{missing:#}");
+    crate::common::assert_claimed("dmls.sequence_states", missing);
     let empty = "---\nprompt: null\nsequence: []\n---\n";
     let uri = uri_of(&fixture.document("empty.md", empty));
     open(&session, &uri, empty);
@@ -820,7 +826,7 @@ fn markdown_states_reports_authored_null_action_and_missing_action() {
     let missing = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/missing")).expect("empty list still needs an action");
     assert_eq!(missing["range"]["start"], json!({"line": 2, "character": 0}));
     assert_eq!(missing["data"]["detail"]["property"], "sequence");
-    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["what"] != "markdown-row-action"));
+    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["reason"] != "markdown_row_action"));
     session.shutdown();
 }
 
@@ -908,6 +914,9 @@ fn markdown_states_diagnostics_follow_yaml_dispatch_and_keep_selected_data_raw()
     let finding = diagnostics.iter().find(|d| crate::common::matches_event_code(d, "sequence/not-allowed")).expect("list dispatch");
     assert_eq!(finding["data"]["detail"]["property"], "sequence[0].prompt");
     assert_eq!(finding["relatedInformation"][0]["location"]["uri"], uri_of(&list));
+    assert_eq!(finding["data"]["user_event"]["detail"]["reason"], "list_not_runnable");
+    assert!(finding["data"]["user_event"]["message"].as_str().unwrap().contains("cannot run as an executable"), "{finding:#}");
+    crate::common::assert_claimed("dmls.sequence_states", finding);
 
     open(&session, &markdown_owner, markdown);
     while !session.wait_for_slot_prepared() {}
@@ -1073,7 +1082,7 @@ fn selected_states_missing_action(source: &str) {
         .unwrap_or_else(|| panic!("missing action for {source}: {diagnostics:?}"));
     assert_eq!(missing["range"]["start"], json!({"line": 1, "character": 0}));
     assert_eq!(missing["data"]["detail"]["property"], "sequence");
-    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["what"] != "list-dispatch"));
+    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["reason"] != "list_not_runnable"));
     session.shutdown();
 }
 
@@ -1110,7 +1119,7 @@ fn selected_states_observation(source: &str, expected_name: Value) {
     assert_eq!(action["range"]["start"], json!({"line": 1, "character": 0}));
     assert_eq!(action["relatedInformation"][0]["location"]["uri"], source_uri);
     assert_eq!(action["relatedInformation"][0]["location"]["range"]["start"], json!({"line": 4, "character": 4}));
-    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["what"] != "list-dispatch"));
+    assert!(diagnostics.iter().all(|d| d["data"]["user_event"]["detail"]["reason"] != "list_not_runnable"));
 
     edit(&session, &source_uri, good);
     session.flush_server();

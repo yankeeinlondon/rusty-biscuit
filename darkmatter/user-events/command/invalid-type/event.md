@@ -1,117 +1,34 @@
 ---
-title: Invalid Command Argument Type
+title: '{{ err.detail.reason == "not_markdown" ? "Not a Markdown Document" : "Invalid Command Argument Type: " + err.detail.option }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(not_markdown, set_not_object; required) -> which argument had the wrong type, as a token a lifecycle handler can match
+        reference: string -> the file as named on the command line
+        option: string -> the command-line option whose value has the wrong type
+        expected_type: string -> the type the option accepts
+        actual_type: string -> the type the option received
+        certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: command/invalid-type
-    origin: author
+    origin: caller
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
+    app: claudine
     detail:
-        reason: The operation reported this problem.
+        reason: set_not_object
+        option: --set
+        expected_type: object
+        actual_type: array
 ---
 
-A command argument has the wrong type.
+::block when="err.detail.reason == 'not_markdown'"
+`{{ err.detail.reference }}` is not a Markdown document. Name a file that ends in `.md` or `.markdown`.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
-
-Use the command help to check the accepted argument form.
+::block when="err.detail.reason == 'set_not_object'"
+`{{ err.detail.option }}` takes {{ err.detail.expected_type == "object" ? "an object" : err.detail.expected_type }}, such as `{"name": "Alice"}`, but it received {{ err.detail.actual_type == "array" ? "an array" : err.detail.actual_type == "object" ? "an object" : "a " + err.detail.actual_type }}. Pass the values as one object, or use `key=value` setters after the file.
+::end-block

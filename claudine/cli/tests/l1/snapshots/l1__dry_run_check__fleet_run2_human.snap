@@ -36,33 +36,31 @@ task find (sequence[0])
   ┃   │       ^
 
   ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
-  ┃ An agent or required model has not been selected.
+  ┃ Nothing selects a provider here.
   ┃
-  ┃ no provider for this task; a non-interactive run fails here
+  ┃ The step's own `agent:` is not read by the prompt it runs.
   ┃
-  ┃ Select an available agent and any model it requires before running the
-  ┃ document.
+  ┃ Set `agent:` to an installed provider in the task's `with:`, or run with `--
+  ┃ provider <provider>`.
   ┃
-  ┃ set `agent:` to an installed provider in the task's `with:`, or run with `--
-  ┃ provider <provider>`
-  ┃ 1. agent= setter                not given
-  ┃ 2. with.agent                   not set (see `agent:` above)
-  ┃ 3. _find.md frontmatter agent   not set
-  ┃ 4. enclosing frontmatter agent  not set
-  ┃ 5. _fleet.yaml agent            not set
+  ┃ The places read for a provider, in order:
+  ┃
+  ┃ - agent= setter: not given
+  ┃ - with.agent: not set
+  ┃ - _find.md frontmatter agent: not set
+  ┃ - enclosing frontmatter agent: not set
+  ┃ - _fleet.yaml agent: not set
+  ┃
+  ┃ A non-interactive run fails here.
 
   ℹ not checked: model requirement (no provider)
 
 task metadata (sequence[1])
-  ■ Error: Sequence Target Is Missing (sequence/missing-file)    [TIME]
-  ┃ A sequence target document could not be found.
+  ■ Error: Sequence Target Is Missing: ./_frontmatter.md (sequence/missing-file)
+    [TIME]
+  ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
   ┃
-  ┃ the prompt file does not exist
-  ┃
-  ┃ Check the written target and make sure the referenced file exists.
-  ┃
-  ┃ create renderers/_frontmatter.md before a real run, or correct the
-  ┃ `prompt:` reference
   ┃ prompt: ./_frontmatter.md
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
   ┃ failure: no-match

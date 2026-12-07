@@ -95,19 +95,42 @@ fn failure(error: InitError) -> Report {
             };
             record.source = file.map(|file| DiagnosticSource::file_only(Some(file)));
             let (code, detail) = match other {
-                InitError::Read { .. } => ("system/file/not-readable", serde_json::json!({"reason": other.to_string()})),
-                InitError::Write(_) => ("system/file/not-writable", serde_json::json!({"reason": other.to_string()})),
+                InitError::Read { path, source } => ("system/file/not-readable", serde_json::json!({
+                    "reason": "config_init_read", "operation": "read", "path": biscuit_file::to_forward_slash_string(path),
+                    "io_kind": darkmatter::user_events::execution::io_kind_token(source.kind()), "os_error": source.to_string(),
+                })),
+                InitError::Write(write) => ("system/file/not-writable", write_facts(write)),
                 InitError::NoHome => ("config/invalid-value", serde_json::json!({"reason": "no_home_directory"})),
                 InitError::NotARepository { .. } => ("config/invalid-value", serde_json::json!({"reason": "not_in_repository"})),
                 // An invalid file reports its own problems above; a setup
                 // refusal added without a classification here is a defect.
-                _ => ("internal/bug", serde_json::json!({"reason": other.to_string()})),
+                _ => ("internal/bug", serde_json::json!({"invariant": "init_refusal_unclassified", "operation": "config_init"})),
             };
             darkmatter::user_events::document::attach(&mut record, code, detail, true);
             vec![record]
         }
     };
     ClassifiedFailure::located(Report::new(error), diagnostics)
+}
+
+/// Why the configuration writer saved nothing, as `write_failure`, with the
+/// file it concerns and, for an I/O failure, the operating system's message.
+fn write_facts(error: &darkmatter::config::write::ConfigWriteError) -> serde_json::Value {
+    use darkmatter::config::write::ConfigWriteError;
+    let mut detail = serde_json::json!({"reason": "config_write", "operation": "write", "write_failure": error.token()});
+    let path = match error {
+        ConfigWriteError::PathResolution { path, .. } | ConfigWriteError::Changed { path } | ConfigWriteError::UnsupportedEdit { path, .. }
+        | ConfigWriteError::ValidationFailed { path, .. } | ConfigWriteError::Layout { path, .. }
+        | ConfigWriteError::ConflictingChanges { path } => Some(path),
+        ConfigWriteError::Io { path, source } | ConfigWriteError::ReplacementFailed { path, source, .. } => {
+            detail["io_kind"] = darkmatter::user_events::execution::io_kind_token(source.kind()).into();
+            detail["os_error"] = source.to_string().into();
+            Some(path)
+        }
+        _ => None,
+    };
+    if let Some(path) = path { detail["path"] = biscuit_file::to_forward_slash_string(path).into(); }
+    detail
 }
 
 fn value_of(report: &InitReport) -> InitValue {
@@ -203,6 +226,36 @@ mod tests {
             let event = occurrence.finished();
             assert_ne!(event.title(), "config/invalid-value");
             assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        }
+    }
+
+    /// A setup read or write that failed sends the file, the writer's
+    /// verdict token, and the operating system's message.
+    #[test]
+    fn setup_io_failures_send_typed_file_facts() {
+        use darkmatter::config::write::ConfigWriteError;
+        let denied = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied by fixture");
+        let path = std::path::PathBuf::from("home/.darkmatter.yaml");
+        let cases = [
+            (InitError::Read { path: path.clone(), source: denied() }, "system/file/not-readable", "config_init_read", None),
+            (InitError::Write(ConfigWriteError::Io { path: path.clone(), source: denied() }), "system/file/not-writable", "config_write", Some("io")),
+            (InitError::Write(ConfigWriteError::Changed { path: path.clone() }), "system/file/not-writable", "config_write", Some("changed")),
+        ];
+        for (error, code, reason, write_failure) in cases {
+            let native = error.to_string();
+            let records = crate::output::report::failure_diagnostics(&failure(error));
+            let occurrence = records[0].event.occurrence().expect("a classified setup failure");
+            assert_eq!(occurrence.facts().classification.as_str(), code);
+            darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.system_inputs", occurrence)
+                .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+            let detail = occurrence.facts().detail();
+            assert_eq!((detail["reason"].as_str(), detail["path"].as_str()), (Some(reason), Some("home/.darkmatter.yaml")), "{detail:#}");
+            assert_eq!(detail.get("write_failure").and_then(serde_json::Value::as_str), write_failure, "{detail:#}");
+            assert_eq!(detail.get("os_error").is_some(), write_failure != Some("changed"), "{detail:#}");
+            let event = occurrence.finished();
+            assert_ne!(event.title(), code);
+            assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+            assert!(!event.message().contains(&native), "the native message is quoted: {}", event.message());
         }
     }
 }

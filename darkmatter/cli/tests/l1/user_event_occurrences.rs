@@ -207,7 +207,8 @@ fn an_authored_composed_failure_renders_the_event_finalize_reads() {
     let run = |args: &[&str]| fixture.command_builder().plain_terminal(160, 40).build()
         .args(["compose", "doc.md"]).args(args).output().unwrap();
     let envelope = assert_observed_failure(run, &[], "finalize", "lifecycle/failed", 0);
-    assert_eq!(envelope["diagnostics"][0]["detail"]["reason"], "blocked at publication");
+    assert_eq!(envelope["diagnostics"][0]["detail"]["reason"], "authored_error");
+    assert_eq!(envelope["diagnostics"][0]["detail"]["authored_message"], "blocked at publication");
 }
 
 #[test]
@@ -220,7 +221,8 @@ fn a_cleanup_error_with_the_previous_reason_is_a_distinct_occurrence() {
     let rows = envelope["diagnostics"].as_array().unwrap();
     assert_eq!(rows.len(), 2, "{envelope:#}");
     assert_eq!(rows[0]["code"], "transclude/missing-file");
-    assert_eq!(rows[1]["detail"]["reason"], "the document has unresolved references");
+    assert_eq!(rows[1]["detail"]["reason"], "authored_error");
+    assert_eq!(rows[1]["detail"]["authored_message"], "the document has unresolved references");
 }
 
 #[test]
@@ -307,7 +309,8 @@ fn a_refused_edit_renders_the_same_event_and_immediate_cause() {
     let event = &envelope["diagnostics"][0];
     assert_eq!(event["detail"]["property"], "initialize[0].edit");
     assert_eq!(event["cause"]["code"], "system/file/not-allowed");
-    assert!(event["cause"]["detail"]["file"].as_str().unwrap().ends_with("/outside.md"));
+    assert_eq!(event["cause"]["detail"]["reason"], "outside_mutation_root");
+    assert!(event["cause"]["detail"]["path"].as_str().unwrap().ends_with("/outside.md"));
     assert!(event["cause"].get("cause").is_none());
     assert!(!target.exists() && !editor_record.exists());
 }

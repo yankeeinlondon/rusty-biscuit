@@ -171,25 +171,34 @@ starts. The words after it never move up to fill the gap, so
 `--codex -c phase=2 x=y` fails the same way:
 
 ```text
-Error: provider argument `-c` takes a value for Codex (at its `exec` command), but none was
-forwarded with it: the `phase` setter after it is a parameter the document declares, so it
-stays Claudine's and is never the switch's value.
-Give `-c` a separate provider value, or put intentional provider arguments after `--`.
+■ Error: Agent Does Not Support This Request (agent/unsupported)
+┃ The forwarded argument `-c`, supplied on the command line before `--`, does
+┃ not fit codex: the switch takes a value, and none was forwarded with it. Pass
+┃ the provider arguments after `--` to forward them as written.
+┃
+┃ The `phase` setter written after the switch is a parameter the document
+┃ declares, so it stays Claudine's and is never the switch's value. Give the
+┃ switch a separate provider value.
+┃
+┃ The switch belongs to the provider's `exec` command.
 ```
 
 The message names the switch, the parameter, and the provider, but never the
 setter's value. Every refusal of this kind, at the first launch or at a later
 `retry`, `proxy`, or `resume` launch, has the code
-`agent/unsupported`, with `err.detail.provider`,
-`err.detail.switch`, and `err.detail.reason` (`missing_value`,
-`extra_value`, `too_few_values`, or `attached_only`). `--dry-run` reports it
+`agent/unsupported`, with `err.detail.reason` set to
+`provider_tail_mismatch`, `err.detail.provider`, `err.detail.option` (the
+switch), `err.detail.argument` (the switch and value as written, with secrets
+masked), and `err.detail.failure` (`missing_value`, `extra_value`,
+`too_few_values`, or `attached_only`). `--dry-run` reports it
 as an error entry under the task, because the real run stops there before any
 agent starts:
 
 ```sh
 # agent: [claude, codex] -- codex reads x=y as -c's value, claude does not
 claudine compose plan.md -c x=y --dry-run
-#   ✗ provider argument `-c` takes no further value for Claude …   (exit 2)
+#   ■ Error: Agent Does Not Support This Request (agent/unsupported)   (exit 2)
+#   ┃ The forwarded argument `-c x=y` … does not fit claude: the switch takes no value …
 ``` When the `$schema` is written as an expression, its parameter
 names are not known before it runs, so a `key=value` a switch could take is
 an error asking you to put the provider value after `--` or pass the setter
@@ -434,7 +443,9 @@ Steps:
    shipped default migrates to the current text; a customized file is kept and
    may use `{document_path}`). A customization that still says not to edit the
    source produces a warning naming the file and migration, but the run
-   continues and Claudine never overwrites it. The guardrails name the three closure-owned
+   continues and Claudine never overwrites it. The warning is the event
+   `config/invalid-value` with `detail.reason: retired_guardrails` and
+   `detail.consequence: preserved`, located at the guardrails file. The guardrails name the three closure-owned
    properties (`prompt`, `hash`, `last_updated`), the direct write-and-re-read
    duty, the schema type duty, the plain-scalar rule (a `#` in a value the
    agent writes is kept as text, so a comment needs a quoted value or its own
@@ -844,10 +855,13 @@ file is never mutated. Malformed frontmatter retains its existing
 `FrontmatterParse` diagnostic, which takes precedence because no reliable
 frontmatter keys are available to inspect.
 
-The diagnostic identifies the resolved document (OSC8-linked when supported),
-names both `prompt` and `sequence`, points to `claudine sequence`, and notes the
-upcoming `sections` feature. It uses the shared document entry and shows an
-authored source line only when its location is proved; see
+The diagnostic is `command/invalid-value` with `err.detail.reason` set to
+`inline_compose_sequence`, so a `failure` handler can match it with
+`when: "err.detail.reason == 'inline_compose_sequence'"`. Its message names the
+command, the authored `sequence` key that makes the document an inline
+sequence, and the remedy, `claudine sequence`; it identifies the resolved
+document (OSC8-linked when supported). It uses the shared document entry and
+shows an authored source line only when its location is proved; see
 [Document diagnostics](#document-diagnostics-and-source-excerpts).
 
 ### Where a sequence's rows come from
@@ -1062,18 +1076,21 @@ The entry lists ways to supply a model. If the prompt selected the
 provider with `agent`, its authored location identifies that key:
 
 ```text
-■ Error: Agent Selection Is Missing (agent/missing)
-┃ …
-┃ OpenCode needs a model in a non-interactive run, and none was found
-┃ …
-┃ pass `-m <model>`, set `OPENCODE_MODEL`, or add `model:` to the prompt's
-┃ frontmatter
+■ Error: Model Selection Is Missing (agent/missing)
+┃ OpenCode needs a model in a non-interactive run, and none was given. Pass
+┃ `-m <model>`, add `model:` to the prompt's frontmatter, or configure a
+┃ default model in the provider's own settings.
+┃
+┃ These environment variables can also name the model:
+┃
+┃ - `OPENCODE_MODEL`
 ┃
 ┃ plan.md:2:1: provider: from `agent`
 ```
 
-The refusal's code is `agent/missing`, with the provider's
-display name in `err.detail.provider`. A sequence task that meets it fails
+The refusal's code is `agent/missing`, with `err.detail.reason` set to
+`model_required`, the provider's display name in `err.detail.provider`, and
+the variables that can name a model in `err.detail.env_vars`. A sequence task that meets it fails
 with the same code, so a `failure` handler can react to it; see
 [Sequences — a task that cannot launch](flow-control/sequences.md#a-task-that-cannot-launch).
 
@@ -1139,22 +1156,26 @@ same refusal as an error:
 | `agent/unsupported` | an inline composition (`inline-compose`, or a sequence task whose document has a `prompt:`) runs interactively on a provider that cannot capture the final assistant message the new body is written from (every provider but Codex today) | `inline-compose` of a document with `agent: goose` and `interactive: true` |
 | `session/conflict` | the session is interactive and a wall-clock or step-silence timeout was asked for, by `--timeout`/`--step-timeout`, by the frontmatter's `timeout`/`step_timeout`, or by `CLAUDINE_TIMEOUT`/`CLAUDINE_STEP_TIMEOUT`; the built-in step-silence default never conflicts | `interactive: true` with `timeout: 5m` |
 
-The message names where the interactive mode came from (`from frontmatter`
-for the document, a setter, or `with:`; `from --interactive` for the flag),
-and `detail.source` carries the same word. The refusal's block also says who
-supplied each setting it names: the document's key at its line and column,
-the caller (the flag, an `interactive=` setter, a timeout's environment
-variable), the sequence that runs the task (its `with:`), a lifecycle `set`
-earlier in the run, or the `proxy` or `retry` action whose `with:` reached
-the document. A dry run shows the same setting origins and remedy:
+`err.detail.interactive_source` says where the interactive mode came from
+(`frontmatter` for the document, a setter, or `with:`; `interactive_flag` for
+`--interactive`), and the remedy the message gives follows it. The refusal's
+block also says who supplied each setting it names: the document's key at its
+line and column, the caller (the flag, an `interactive=` setter, a timeout's
+environment variable), the sequence that runs the task (its `with:`), a
+lifecycle `set` earlier in the run, or the `proxy` or `retry` action whose
+`with:` reached the document. A handler reads the same suppliers from
+`err.detail.interactive_origin` and, for `session/conflict`,
+`err.detail.timeout_origin` (each a `file`, `key`, `line`, and `column`, or a
+`supplier`). A dry
+run shows the same setting origins and remedy:
 
 ```text
 ■ Error: Conflicting Session Settings (session/conflict)
-┃ …
-┃ interactive mode (from frontmatter) cannot be used with --timeout
-┃ …
-┃ drop the timeout, or run it non-interactively (`--no-interactive`, or
-┃ `interactive: false`)
+┃ `--timeout` cannot apply to an interactive session, which never ends on a
+┃ timer.
+┃
+┃ Drop the timeout, or run it non-interactively (`--no-interactive`, or
+┃ `interactive: false`).
 ┃
 ┃ plan.md:3:1: interactive: from `interactive`
 ┃ plan.md:4:1: timeout: from `timeout`
@@ -1319,14 +1340,22 @@ and its finding lists each source it read, in order:
 
 ```text
 release.md
-  ■ Error (agent/missing)
-  ┃ no provider for this document; a non-interactive run fails here
+  ■ Error: Agent Selection Is Missing (agent/missing)
+  ┃ Nothing selects a provider here.
   ┃
-  ┃ 1. release.md agent  not set
+  ┃ Add `agent: <provider>` to `release.md`, or run with `--provider
+  ┃ <provider>`.
   ┃
-  ┃ hint: add `agent: <provider>` to release.md, or run with `--provider
-  ┃ <provider>`
+  ┃ The places read for a provider, in order:
+  ┃
+  ┃ - release.md agent: not set
+  ┃
+  ┃ A non-interactive run fails here.
 ```
+
+A handler or a script reading `--json` gets the same list as
+`detail.consulted`: one `{source, state, value}` entry per place, where
+`state` is `not_given`, `not_set`, `chosen`, `at_launch`, or `unusable`.
 
 The chosen provider is also what the document composes with, as in a
 real run: `env.AGENT`, `env.MODEL`, `ctx.agent`, and `ctx.model` name it,
@@ -1341,7 +1370,7 @@ commands, and the dry run makes the same walk. That walk refuses a
 command or inclusion whose shape depends on a value it cannot evaluate as
 composition will, whatever the value is: here `topic` holds a shell
 probe, so `::file ./{{ topic }}.md` is an error entry (`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`,
-"dynamic command shape") in the dry run and stops the real run with exit
+titled "Shell Command Shape Is Not Known Before the Run") in the dry run and stops the real run with exit
 `1`. A literal `topic`, or one supplied with `--set`, is not refused.
 
 ```markdown

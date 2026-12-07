@@ -15,6 +15,8 @@ use crate::error::ClaudineError;
 use crate::harness::HarnessError;
 use crate::harness::error::ShellExecCause;
 
+mod runtime_facts;
+
 fn capture(code: &str, mut detail: Value, at: DateTime<Utc>, origin: EventOrigin, disposition: EventDisposition, severity: EventSeverity) -> EventOccurrence {
     let detail = detail.as_object_mut().expect("execution facts are an object");
     if let Some(reason) = detail.get_mut("reason")
@@ -56,6 +58,32 @@ pub fn attributed_warnings(
 
 fn safe(text: &str) -> String { crate::secrets::mask_secrets(text).into_owned() }
 
+/// The operating system's account of a failed file operation: its kind token
+/// and its own message, masked.
+fn io_facts(reason: &str, source: &std::io::Error) -> Value {
+    json!({"reason":reason, "io_kind":darkmatter::user_events::execution::io_kind_token(source.kind()), "os_error":safe(&source.to_string())})
+}
+
+/// Why repository discovery at the launch directory failed: the typed
+/// operands `source` proves, and `launch_dir` where it names no path of its
+/// own. Its sentence is not a fact.
+pub(crate) fn launch_repository_facts(source: &sniff::SniffError, launch_dir: Option<&std::path::Path>) -> Value {
+    use sniff::SniffError;
+    let mut source = source;
+    while let SniffError::RetainedObservation { source: retained } = source { source = retained; }
+    let (mut detail, path) = match source {
+        SniffError::NotARepository(path) => (json!({"reason":"not_in_repository"}), Some(path.as_path())),
+        SniffError::Io(cause) => (io_facts("launch_repository_unreadable", cause), None),
+        SniffError::Git { source, .. } => (json!({"reason":"launch_repository_unreadable", "git_error":safe(&source.to_string())}), None),
+        SniffError::InvalidGitConfig { path, .. } | SniffError::UnsupportedMergeConfiguration { path, .. }
+        | SniffError::BareRepository { path } => (json!({"reason":"launch_repository_unreadable"}), Some(path.as_path())),
+        _ => (json!({"reason":"launch_repository_unreadable"}), None),
+    };
+    detail["operation"] = "discover-repository".into();
+    if let Some(path) = launch_dir.or(path) { detail["path"] = biscuit_file::to_forward_slash_string(path).into(); }
+    detail
+}
+
 /// An in-process capture for a classified producer with no native snapshot.
 #[derive(Debug)]
 pub struct CapturedOccurrence {
@@ -81,8 +109,10 @@ impl CapturedOccurrence {
 
 impl std::fmt::Display for CapturedOccurrence {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let facts = self.event.facts();
-        formatter.write_str(facts.detail().get("reason").and_then(Value::as_str).unwrap_or(facts.classification.as_str()))
+        // A typed source keeps its native message. Without one the template's
+        // sentence is the only account: `reason` is a token.
+        if let Some(source) = &self.source { return std::fmt::Display::fmt(source, formatter); }
+        formatter.write_str(self.event.finished().message())
     }
 }
 
@@ -115,18 +145,16 @@ fn selected_unattributed(error: &(dyn Error + 'static)) -> Option<EventOccurrenc
         }
         if let Some(failure) = cause.downcast_ref::<crate::child_environment::ChildEnvironmentError>() {
             use crate::child_environment::ChildEnvironmentError::*;
-            let (code, origin, mut detail) = match failure {
+            let (code, origin, detail) = match failure {
                 NonAbsoluteHookValue { value } => ("parameters/malformed-path", EventOrigin::Caller,
-                    json!({"property": crate::child_environment::AGENT_CWD_ENV, "value": safe(value), "expected_type": "absolute path"})),
+                    json!({"reason": "non_absolute_hook_value", "property": crate::child_environment::AGENT_CWD_ENV, "value": safe(value), "expected_type": "absolute path"})),
                 NonAbsoluteEntryDirectory { value } => ("parameters/malformed-path", EventOrigin::Caller,
-                    json!({"property": "launch-directory", "value": safe(value), "expected_type": "absolute path"})),
-                CurrentDirectory { .. } => ("system/file/not-readable", EventOrigin::Environment,
-                    json!({"operation": "capture launch directory"})),
-            };
-            detail["reason"] = match failure {
-                NonAbsoluteHookValue { .. } => "non_absolute_hook_value".into(),
-                NonAbsoluteEntryDirectory { .. } => "non_absolute_entry_directory".into(),
-                CurrentDirectory { .. } => failure.to_string().into(),
+                    json!({"reason": "non_absolute_entry_directory", "property": "launch-directory", "value": safe(value), "expected_type": "absolute path"})),
+                CurrentDirectory { source } => {
+                    let mut detail = io_facts("launch_directory_unreadable", source);
+                    detail["operation"] = "capture launch directory".into();
+                    ("system/file/not-readable", EventOrigin::Environment, detail)
+                }
             };
             return Some(capture(code, detail, Utc::now(), origin, EventDisposition::Correctable, EventSeverity::Error));
         }
@@ -148,16 +176,17 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
         && let Some(occurrence) = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error)
             .into_iter().find_map(|record| record.event.occurrence().cloned())
     { return attributed(&occurrence); }
-    let (code, origin, disposition, mut detail) = match error {
+    let (code, origin, disposition, detail) = match error {
         HttpError(source) => {
-            let code = if source.is_timeout() { "system/network/slow" }
-                else if source.status().is_some() { "system/network/error-response" }
-                else if source.is_connect() { "system/network/unreachable" }
-                else { "system/network/failed" };
-            (code, Environment, Transient, json!({"operation":"request", "status_code":source.status().map(|status| status.as_u16()), "url":source.url().map(|url| safe(url.as_str()))}))
+            let (code, reason) = if source.is_timeout() { ("system/network/slow", "timeout") }
+                else if source.status().is_some() { ("system/network/error-response", "http_status") }
+                else if source.is_connect() { ("system/network/unreachable", "connect_failed") }
+                else { ("system/network/failed", "request_failed") };
+            (code, Environment, Transient, json!({"reason":reason, "operation":"request", "status_code":source.status().map(|status| status.as_u16()), "url":source.url().map(|url| safe(url.as_str()))}))
         }
-        UrlError(_) => ("command/malformed-url", Caller, Correctable, json!({})),
-        Io(source) => (if source.kind() == std::io::ErrorKind::PermissionDenied { "system/file/not-allowed" } else { "system/file/not-readable" }, Environment, Correctable, json!({})),
+        // The URL parser's words are the only account of what is wrong.
+        UrlError(source) => ("command/malformed-url", Caller, Correctable, json!({"reason":"invalid_url", "parser_message":safe(&source.to_string())})),
+        Io(source) => (if source.kind() == std::io::ErrorKind::PermissionDenied { "system/file/not-allowed" } else { "system/file/not-readable" }, Environment, Correctable, io_facts("io_error", source)),
         ConfigNotFound(path) => ("config/missing-file", Caller, Correctable, json!({"reason":"config_not_found", "file":biscuit_file::to_forward_slash_string(path)})),
         JsonParse(source) => ("config/malformed", Caller, Correctable, json!({"reason":"json_parse", "parser_message":safe(&source.to_string())})),
         TomlParse(source) => ("config/malformed", Caller, Correctable, json!({"reason":"toml_parse", "parser_message":safe(&source.to_string())})),
@@ -171,7 +200,7 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
             "value":safe(pattern), "parser_message":safe(&source.to_string())})),
         TemplateErrorWithCause { source, .. } => ("config/malformed", Caller, Correctable, json!({"reason":"template_invalid", "parser_message":safe(&source.to_string())})),
         ConfigValidationWithCause { source, .. } => match source {
-            crate::error::ConfigCause::Read(_) => ("system/file/not-readable", Caller, Correctable, json!({})),
+            crate::error::ConfigCause::Read(cause) => ("system/file/not-readable", Caller, Correctable, io_facts("config_read", cause)),
             crate::error::ConfigCause::Json(cause) => ("config/malformed", Caller, Correctable, json!({"reason":"json_parse", "parser_message":safe(&cause.to_string())})),
             crate::error::ConfigCause::Json5(cause) => ("config/malformed", Caller, Correctable, json!({"reason":"json5_parse", "parser_message":safe(&cause.to_string())})),
             crate::error::ConfigCause::Path(_) => ("config/malformed-path", Caller, Correctable, json!({"reason":"invalid_property_path"})),
@@ -188,11 +217,30 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
         PolicySourceDiscovery(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_source_discovery", "description":safe(description)})),
         PolicyAmbiguousContext(description) => ("config/invalid-value", Caller, Correctable, json!({"reason":"policy_ambiguous_context", "description":safe(description)})),
         InvalidReportingDateRange { from, to } => ("config/invalid-value", Caller, Correctable, json!({"reason":"invalid_date_range", "from":from, "to":to})),
-        ConfigWrite { path, .. } | LockError { path } | PolicyApplyFailed { path, .. } =>
-            ("system/file/not-writable", Environment, Correctable, json!({"path":biscuit_file::to_forward_slash_string(path), "operation":"write"})),
-        LinkingError(_) => ("system/file/not-writable", Environment, Correctable, json!({"operation":"write"})),
-        Sqlite(_) => ("system/file/not-readable", Environment, Correctable, json!({})),
-        SystemPromptFileNotFound(reference) => ("parameters/missing-file", Caller, Correctable, json!({"reference":reference, "via":"caller"})),
+        ConfigWrite { path, source } => {
+            use darkmatter::config::write::ConfigWriteError;
+            let mut detail = match source.as_ref() {
+                ConfigWriteError::Io { source, .. } | ConfigWriteError::ReplacementFailed { source, .. } => io_facts("config_write", source),
+                _ => json!({"reason":"config_write"}),
+            };
+            detail["write_failure"] = source.token().into();
+            detail["path"] = biscuit_file::to_forward_slash_string(path).into();
+            detail["operation"] = "write".into();
+            ("system/file/not-writable", Environment, Correctable, detail)
+        }
+        LockError { path } => ("system/file/not-writable", Environment, Correctable,
+            json!({"reason":"config_write", "write_failure":"lock_timeout", "path":biscuit_file::to_forward_slash_string(path), "operation":"write"})),
+        PolicyApplyFailed { path, source, .. } => {
+            let mut detail = source.as_ref().map_or_else(|| json!({"reason":"policy_io"}), |source| io_facts("policy_io", source));
+            detail["path"] = biscuit_file::to_forward_slash_string(path).into();
+            detail["operation"] = "write".into();
+            ("system/file/not-writable", Environment, Correctable, detail)
+        }
+        // These two carry only Claudine's own sentence, which is not a fact.
+        LinkingError(_) => ("system/file/not-writable", Environment, Correctable, json!({"reason":"linking_failed", "operation":"link"})),
+        Sqlite(_) => ("system/file/not-readable", Environment, Correctable, json!({"reason":"database_failed"})),
+        SystemPromptFileNotFound(reference) => ("parameters/missing-file", Caller, Correctable,
+            json!({"reason":"system_prompt_file_not_found", "reference":reference, "via":"caller"})),
         SystemPromptFileUnresolvable { reference, source } => {
             let code = match source.resolution_failure() {
                 biscuit_file::ResolutionFailure::NoMatch => "parameters/missing-file",
@@ -200,35 +248,38 @@ pub fn from_claudine_error(error: &ClaudineError) -> EventOccurrence {
                 biscuit_file::ResolutionFailure::InvalidReference | biscuit_file::ResolutionFailure::MissingContext
                 | biscuit_file::ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
             };
-            (code, Caller, Correctable, json!({"reference":reference, "via":"caller",
+            let reason = if code.starts_with("parameters/") { "system_prompt_file_unresolvable" } else { "invalid_file_reference" };
+            (code, Caller, Correctable, json!({"reason":reason, "reference":reference, "via":"caller",
                 "failure":darkmatter::markdown::errors::resolution_failure_name(source.resolution_failure())}))
         }
-        ProviderNotAvailable(provider) => ("agent/not-installed", Environment, Correctable, json!({"provider":provider})),
-        Adapter(_) => ("agent/malformed", Provider, Transient, json!({})),
-        ProviderOverlayUnsupported { provider, .. } => ("agent/unsupported", Caller, Unrecoverable, json!({"provider":provider.as_slug()})),
-        ProviderOverlayFailed { provider, stage, .. } => ("agent/launch-failed", Environment, Correctable, json!({"provider":provider.as_slug(), "operation":stage.as_str()})),
-        ConfigCreationNotSupported { .. } | McpProviderNotSupported { .. } | PolicyUnsupportedQuery { .. }
-        | PolicyUnsupportedMutation { .. } => ("command/invalid-value", Caller, Correctable, json!({})),
+        ProviderNotAvailable(provider) => ("agent/not-installed", Environment, Correctable, json!({"reason":"provider_not_available", "provider":provider})),
+        Adapter(_) => ("agent/malformed", Provider, Transient, json!({"reason":"adapter"})),
+        ProviderOverlayUnsupported { provider, reason, selector, .. } => ("agent/unsupported", Caller, Unrecoverable,
+            json!({"reason":"provider_overlay_unsupported", "provider":provider.as_slug(), "activation":<&'static str>::from(*reason), "selector":selector})),
+        ProviderOverlayFailed { provider, reason, stage, source } => ("agent/launch-failed", Environment, Correctable,
+            json!({"reason":"provider_overlay_failed", "provider":provider.as_slug(), "activation":<&'static str>::from(*reason),
+                "operation":stage.as_str(), "os_error":safe(&source.to_string())})),
+        ConfigCreationNotSupported { provider } => ("command/invalid-value", Caller, Correctable,
+            json!({"reason":"config_creation_unsupported", "provider":provider.as_slug()})),
+        // These name what is unsupported only in Claudine's own words, quoted whole.
+        McpProviderNotSupported { provider, reason } => ("command/invalid-value", Caller, Correctable,
+            json!({"reason":"mcp_unsupported", "provider":provider.as_slug(), "description":safe(reason)})),
+        PolicyUnsupportedQuery { provider, query } => ("command/invalid-value", Caller, Correctable,
+            json!({"reason":"policy_query_unsupported", "provider":provider.as_slug(), "description":safe(query)})),
+        PolicyUnsupportedMutation { provider, op } => ("command/invalid-value", Caller, Correctable,
+            json!({"reason":"policy_mutation_unsupported", "provider":provider.as_slug(), "description":safe(op)})),
         McpCatalogNotFound => ("config/missing-file", Caller, Correctable, json!({"reason":"mcp_catalog_not_found"})),
         McpServerNotFound { id } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_server_not_found", "name":id})),
         McpAliasConflict { alias, existing_id } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_alias_conflict", "name":alias, "other":existing_id})),
         McpAmbiguousMatch { query, candidates } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_ambiguous_match", "name":safe(query), "candidates":candidates})),
         McpImportConflict { name, providers } => ("config/invalid-value", Caller, Correctable, json!({"reason":"mcp_import_conflict", "name":name, "providers":providers})),
-        LaunchContextDetection(_) => ("system/file/not-readable", Environment, Correctable, json!({"operation":"discover-repository"})),
-        TemplateError(_) | ReportingPathUnavailable(_) => ("internal/bug", Internal, Unrecoverable, json!({})),
-        SystemPromptComposition(_) => ("internal/bug", Internal, Unrecoverable, json!({})),
+        LaunchContextDetection(source) => ("system/file/not-readable", Environment, Correctable, launch_repository_facts(source, None)),
+        // An internal failure names the check that failed; its sentence is not a fact.
+        TemplateError(_) => ("internal/bug", Internal, Unrecoverable, json!({"invariant":"dispatch_template_failed", "operation":"dispatch"})),
+        ReportingPathUnavailable(_) => ("internal/bug", Internal, Unrecoverable, json!({"invariant":"reporting_path_unavailable", "operation":"reporting"})),
+        SystemPromptComposition(_) => ("internal/bug", Internal, Unrecoverable,
+            json!({"invariant":"system_prompt_composition_unclassified", "operation":"system_prompt"})),
     };
-    // The parameters and config templates write the explanation from typed facts.
-    if !code.starts_with("config/") {
-        detail["reason"] = match error {
-            SystemPromptFileNotFound(_) => "system_prompt_file_not_found".into(),
-            SystemPromptFileUnresolvable { .. } if code.starts_with("parameters/") => "system_prompt_file_unresolvable".into(),
-            _ => safe(&error.to_string()).into(),
-        };
-    }
-    if !code.starts_with("parameters/") && let SystemPromptFileUnresolvable { .. } = error {
-        detail.as_object_mut().expect("library facts are an object").remove("failure");
-    }
     capture(code, detail, Utc::now(), origin, disposition, EventSeverity::Error)
 }
 
@@ -262,12 +313,22 @@ pub fn from_config_problem(problem: &crate::config::load::ConfigProblem, at: Dat
 /// A harness stage proves the operation; its prose does not choose the code.
 pub fn from_harness_error(error: &HarnessError) -> EventOccurrence {
     use HarnessError::*;
-    let (code, mut detail) = match error {
+    let (code, detail) = match error {
         InvalidFrontmatter { source_path, property, .. } => ("parameters/invalid-type", json!({"reason":"invalid_frontmatter", "file":biscuit_file::to_forward_slash_string(source_path), "property":property})),
         InvalidTimeout { source_path, raw, .. } => ("parameters/invalid-value", json!({"reason":"invalid_timeout", "file":biscuit_file::to_forward_slash_string(source_path), "value":raw})),
-        ShellCommandExecutionFailed { source, .. } => (if matches!(source, ShellExecCause::Timeout(_)) { "shell/timed-out" } else { "shell/failed" }, json!({})),
-        ShellApprovalUnavailable { command } => ("shell/not-approved/non-interactive", json!({"command":safe(command)})),
-        ShellCommandDenied { command } | ShellCommandBlacklisted { command, .. } => ("shell/not-approved/rejected", json!({"command":safe(command)})),
+        ShellCommandExecutionFailed { command, source, .. } => {
+            let command = safe(command);
+            match source {
+                ShellExecCause::Which(_) => ("shell/failed", json!({"reason":"command_not_found", "command":command})),
+                ShellExecCause::Spawn(cause) => ("shell/failed", json!({"reason":"spawn_failed", "command":command, "os_error":safe(&cause.to_string())})),
+                ShellExecCause::Wait(cause) => ("shell/failed", json!({"reason":"wait_failed", "command":command, "os_error":safe(&cause.to_string())})),
+                ShellExecCause::Timeout { limit, .. } => ("shell/timed-out", json!({"reason":"timeout", "command":command,
+                    "timeout_ms":u64::try_from(limit.as_millis()).unwrap_or(u64::MAX)})),
+            }
+        }
+        ShellApprovalUnavailable { command } => ("shell/not-approved/non-interactive", json!({"reason":"approval_required", "command":safe(command)})),
+        ShellCommandDenied { command } => ("shell/not-approved/rejected", json!({"reason":"denied", "command":safe(command)})),
+        ShellCommandBlacklisted { command, .. } => ("shell/not-approved/rejected", json!({"reason":"blacklisted", "command":safe(command)})),
         ShellPermissionsInvalid { source } => {
             if let Some(occurrence) = darkmatter::markdown::compose::report_diagnostics::config_error_diagnostics(source)
                 .into_iter().find_map(|record| record.event.occurrence().cloned()) { return attributed(&occurrence); }
@@ -275,23 +336,21 @@ pub fn from_harness_error(error: &HarnessError) -> EventOccurrence {
         }
         RepoRootRequired { path } => ("parameters/malformed-path", json!({"reason":"repo_root_required", "reference":path})),
         PathResolutionFailed { raw, failure, .. } => (if *failure == crate::harness::PathResolutionFailure::TargetMissing { "parameters/missing-file" } else { "parameters/malformed-path" }, json!({"reason":"path_resolution_failed", "reference":raw, "failure":failure.as_str()})),
-        FileReferenceUnresolvable { reference, source, .. } => (match source.resolution_failure() {
-            biscuit_file::ResolutionFailure::NoMatch => "parameters/missing-file",
-            biscuit_file::ResolutionFailure::Io => "system/file/not-readable",
-            biscuit_file::ResolutionFailure::InvalidReference | biscuit_file::ResolutionFailure::MissingContext
-            | biscuit_file::ResolutionFailure::UnsupportedRemote => "parameters/malformed-path",
-        }, json!({"reference":reference, "failure":crate::harness::error::file_reference_failure_slug(source)})),
-        ShellAuditParseError { .. } => ("shell/malformed", json!({})),
+        FileReferenceUnresolvable { reference, source, .. } => {
+            let (code, reason) = match source.resolution_failure() {
+                biscuit_file::ResolutionFailure::NoMatch => ("parameters/missing-file", "file_reference_unresolvable"),
+                biscuit_file::ResolutionFailure::Io => ("system/file/not-readable", "invalid_file_reference"),
+                biscuit_file::ResolutionFailure::InvalidReference | biscuit_file::ResolutionFailure::MissingContext
+                | biscuit_file::ResolutionFailure::UnsupportedRemote => ("parameters/malformed-path", "file_reference_unresolvable"),
+            };
+            (code, json!({"reason":reason, "reference":reference, "failure":crate::harness::error::file_reference_failure_slug(source)}))
+        }
+        ShellAuditParseError { source, .. } => {
+            if let Some(occurrence) = darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref())
+                .into_iter().find_map(|record| record.event.occurrence().cloned()) { return attributed(&occurrence); }
+            ("shell/malformed", json!({"reason":"parse_directive"}))
+        }
     };
-    // A parameters verdict names its native variant; the template writes the
-    // explanation.
-    if code.starts_with("parameters/") {
-        if detail.get("reason").is_none() { detail["reason"] = "file_reference_unresolvable".into(); }
-    } else if !code.starts_with("config/") {
-        // The resolver class is a parameters fact only.
-        detail.as_object_mut().expect("harness facts are an object").remove("failure");
-        detail["reason"] = safe(&error.to_string()).into();
-    }
     capture(code, detail, Utc::now(), EventOrigin::Author, EventDisposition::Correctable, EventSeverity::Error)
 }
 
@@ -301,12 +360,21 @@ pub fn from_snapshot(snapshot: &super::DiagnosticSnapshot) -> Option<EventOccurr
     if snapshot.schema_version != super::DIAGNOSTIC_SNAPSHOT_SCHEMA_VERSION { return None; }
     let at = Utc::now();
     let mut occurrence = snapshot_occurrence(&snapshot.code, &snapshot.origin, &snapshot.disposition,
-        &snapshot.severity, &snapshot.detail, &snapshot.message, at)?;
+        &snapshot.severity, &snapshot.detail, at)?;
     if let Some(cause) = &snapshot.cause
         && let Some(cause) = snapshot_occurrence(&cause.code, &cause.origin, &cause.disposition,
-            &cause.severity, &cause.detail, &cause.message, at)
+            &cause.severity, &cause.detail, at)
     { occurrence = occurrence.with_cause(cause); }
     Some(occurrence)
+}
+
+/// The length of a plan window a snapshot names by `limit_kind`.
+fn persisted_limit_ms(detail: &Value) -> Option<i64> {
+    match detail.get("limit_kind").and_then(Value::as_str) {
+        Some("weekly") => Some(604_800_000),
+        Some("5-hour" | "five_hour") => Some(18_000_000),
+        _ => None,
+    }
 }
 
 // These native verdicts retain enough evidence to publish after the live
@@ -314,11 +382,7 @@ pub fn from_snapshot(snapshot: &super::DiagnosticSnapshot) -> Option<EventOccurr
 // and missing repository context, so the old code alone cannot prove a read.
 fn persisted_classification(code: &str, detail: &Value) -> Option<&'static str> {
     Some(match code {
-        "cap.plan_limit" => cap_code(match detail.get("limit_kind").and_then(Value::as_str) {
-            Some("weekly") => Some(604_800_000),
-            Some("5-hour" | "five_hour") => Some(18_000_000),
-            _ => None,
-        }),
+        "cap.plan_limit" => cap_code(persisted_limit_ms(detail)),
         "cap.rate_limit" => "agent/rate-limited",
         "cap.billing" => "agent/out-of-credit",
         "auth.invalid" => "agent/not-authorized",
@@ -349,16 +413,22 @@ fn persisted_classification(code: &str, detail: &Value) -> Option<&'static str> 
     })
 }
 
-fn snapshot_occurrence(code: &str, origin: &str, disposition: &str, severity: &str, detail: &Value, message: &str, at: DateTime<Utc>) -> Option<EventOccurrence> {
-    let code = persisted_classification(code, detail)?;
-    let mut detail = detail.clone();
-    if !detail.is_object() { detail = json!({}); }
-    if code.starts_with("parameters/") {
-        // A restored file-reference verdict keeps only the typed facts the
-        // snapshot proves; its message was rendered from them.
+/// One persisted verdict as an occurrence. It keeps the typed facts its
+/// template declares and names the persisted code as its `reason`; the
+/// snapshot's rendered message is never a fact.
+fn snapshot_occurrence(native: &str, origin: &str, disposition: &str, severity: &str, detail: &Value, at: DateTime<Utc>) -> Option<EventOccurrence> {
+    let code = persisted_classification(native, detail)?;
+    let detail = if code.starts_with("parameters/") {
         let text = |key: &str| detail.get(key).and_then(Value::as_str).map(safe);
-        detail = json!({"reason":"invalid_file_reference", "reference":text("reference"), "property":text("property"), "failure":text("failure")});
-    } else { detail["reason"] = safe(message).into(); }
+        json!({"reason":"invalid_file_reference", "reference":text("reference"), "property":text("property"), "failure":text("failure")})
+    } else {
+        let mut facts = runtime_facts::retained(code, detail);
+        if code.starts_with("agent/plan-capped") && let Some(limit_ms) = persisted_limit_ms(detail) {
+            facts.insert("limit_ms".into(), limit_ms.into());
+        }
+        facts.insert("reason".into(), native.replace('.', "_").into());
+        Value::Object(facts)
+    };
     let origin = match origin { "author" => EventOrigin::Author, "caller" => EventOrigin::Caller, "environment" => EventOrigin::Environment, "provider" => EventOrigin::Provider, _ => EventOrigin::Internal };
     let disposition = match disposition { "transient" => EventDisposition::Transient, "throttled" => EventDisposition::Throttled, "needs_input" => EventDisposition::NeedsInput, "correctable" => EventDisposition::Correctable, _ => EventDisposition::Unrecoverable };
     let severity = match severity { "warn" | "warning" => EventSeverity::Warn, "info" => EventSeverity::Info, "debug" => EventSeverity::Debug, _ => EventSeverity::Error };
@@ -398,7 +468,7 @@ pub fn from_signal(signal: &SignalEvent, provider: Option<&str>, at: DateTime<Ut
     let code = match signal {
         UsageCapped { model, timeframe, lifts_at, message, .. } => {
             detail["scope"] = serde_json::to_value(model).expect("cap scope serializes");
-            detail["reason"] = message.as_deref().map(safe).into();
+            detail["provider_message"] = message.as_deref().map(safe).into();
             retry = *lifts_at;
             detail["reset_at"] = json!(lifts_at.map(|time| time.to_rfc3339()));
             let limit_ms = timeframe.as_ref().and_then(duration_millis);
@@ -408,7 +478,7 @@ pub fn from_signal(signal: &SignalEvent, provider: Option<&str>, at: DateTime<Ut
         }
         RateLimited { status_code, reset_at, retry_after, message } => {
             detail["status_code"] = json!(status_code);
-            detail["reason"] = message.as_deref().map(safe).into();
+            detail["provider_message"] = message.as_deref().map(safe).into();
             let delay = retry_after.as_ref().and_then(duration_millis);
             detail["retry_after_ms"] = json!(delay);
             detail["reset_at"] = json!(reset_at.map(|time| time.to_rfc3339()));
@@ -418,45 +488,43 @@ pub fn from_signal(signal: &SignalEvent, provider: Option<&str>, at: DateTime<Ut
         }
         ProviderOverloaded { status_code, message } | RetriesExhausted { status_code, message, .. } => {
             detail["status_code"] = json!(status_code);
-            detail["reason"] = message.as_deref().map(safe).into();
+            detail["provider_message"] = message.as_deref().map(safe).into();
             if let RetriesExhausted { attempts, .. } = signal { detail["attempts"] = json!(attempts); }
             disposition = EventDisposition::Transient;
             if status_code.is_some() { "system/network/error-response" } else { "system/network/failed" }
         }
-        NoFunds { message, top_up_url } => { detail["reason"] = message.as_deref().map(safe).into(); detail["url"] = top_up_url.as_deref().map(safe).into(); "agent/out-of-credit" }
+        NoFunds { message, top_up_url } => { detail["provider_message"] = message.as_deref().map(safe).into(); detail["url"] = top_up_url.as_deref().map(safe).into(); "agent/out-of-credit" }
         AuthInvalid { auth_kind, expired, message } => {
             detail["auth_kind"] = json!(auth_kind);
             detail["expired"] = json!(expired);
-            detail["reason"] = message.as_deref().map(safe).into();
+            detail["provider_message"] = message.as_deref().map(safe).into();
             if *expired == Some(true) { "agent/not-authorized/logged-out" } else { "agent/not-authorized" }
         }
         PermissionDeniedRead { path, message } | PermissionDeniedWrite { path, message } => {
             let operation = if matches!(signal, PermissionDeniedRead { .. }) { "read" } else { "write" };
             detail["operation"] = operation.into();
             detail["path"] = json!(path);
-            detail["reason"] = message.as_deref().map(safe).into();
+            detail["provider_message"] = message.as_deref().map(safe).into();
             origin = EventOrigin::Environment;
             file_access_refusal(Some(operation))
         }
-        StalledGeneration { message } | StepTimeout { message } => { detail["reason"] = message.as_deref().map(safe).into(); disposition = EventDisposition::Transient; "session/timed-out/silence" }
-        Timeout { message } => { detail["reason"] = message.as_deref().map(safe).into(); disposition = EventDisposition::Transient; "session/timed-out/wall-clock" }
+        StalledGeneration { message } | StepTimeout { message } => { detail["provider_message"] = message.as_deref().map(safe).into(); disposition = EventDisposition::Transient; "session/timed-out/silence" }
+        Timeout { message } => { detail["provider_message"] = message.as_deref().map(safe).into(); disposition = EventDisposition::Transient; "session/timed-out/wall-clock" }
         ExitExpression { pattern, scope } => { detail["pattern"] = json!(pattern); detail["scope"] = json!(scope); "session/runaway/exit-pattern" }
         RunawayRepetition { cycle_len, repeats } => {
             detail["cycle_len"] = json!(cycle_len);
             detail["repeats"] = json!(repeats);
-            detail["reason"] = repetition_guard_message(*cycle_len as usize, *repeats as usize).into();
             "session/runaway/repeating"
         }
         RunawayVolume { lines, bytes } => { detail["lines"] = json!(lines); detail["bytes"] = json!(bytes); "session/runaway/too-much-output" }
         RepeatedStreamError { count } => { detail["count"] = json!(count); disposition = EventDisposition::Transient; "agent/malformed" }
         UnsupportedProtocolVersion { version, supported } => { detail["version"] = json!(version); detail["supported"] = json!(supported); "agent/unsupported" }
-        TurnLimitReached { limit, message } => { detail["limit"] = json!(limit); detail["reason"] = message.as_deref().map(safe).into(); "session/incomplete" }
+        TurnLimitReached { limit, message } => { detail["limit"] = json!(limit); detail["provider_message"] = message.as_deref().map(safe).into(); "session/incomplete" }
         SessionTimeLimitReached { limit } => { detail["limit_ms"] = json!(limit.as_ref().and_then(duration_millis)); disposition = EventDisposition::Transient; "session/timed-out/wall-clock" }
-        Interrupted { message } => { detail["reason"] = message.as_deref().map(safe).into(); origin = EventOrigin::Caller; disposition = EventDisposition::Unrecoverable; "session/interrupted" }
-        SessionTainted { cause } => { detail["reason"] = safe(cause).into(); disposition = EventDisposition::Unrecoverable; "session/incomplete" }
+        Interrupted { message } => { detail["provider_message"] = message.as_deref().map(safe).into(); origin = EventOrigin::Caller; disposition = EventDisposition::Unrecoverable; "session/interrupted" }
+        SessionTainted { cause } => { detail["provider_message"] = safe(cause).into(); disposition = EventDisposition::Unrecoverable; "session/incomplete" }
         HumanInputRequested { prompt } => {
             detail["prompt"] = prompt.as_deref().map(safe).into();
-            detail["reason"] = prompt.as_deref().map(safe).into();
             disposition = EventDisposition::NeedsInput;
             "session/incomplete"
         }
@@ -465,7 +533,9 @@ pub fn from_signal(signal: &SignalEvent, provider: Option<&str>, at: DateTime<Ut
         | ModelResolved { .. } | ModelFallback { .. } | ProviderVersion { .. }
         | GenerationRetried { .. } | SessionResumable { .. } => return None,
     };
-    if detail.get("reason").is_none_or(Value::is_null) { detail["reason"] = format!("Provider signal: {}.", <&'static str>::from(signal.kind())).into(); }
+    // The verdict names its signal kind; the provider's own words travel as
+    // `provider_message`.
+    detail["reason"] = <&'static str>::from(signal.kind()).into();
     let mut occurrence = capture(code, detail, at, origin, disposition, severity);
     if retry.is_some() {
         let mut facts = occurrence.facts().clone();
@@ -475,13 +545,19 @@ pub fn from_signal(signal: &SignalEvent, provider: Option<&str>, at: DateTime<Ut
     Some(occurrence)
 }
 
-/// The stop evidence shared by repetition notices and their captured event.
+/// The stop evidence a routine repetition notice shows. The captured event
+/// sends `cycle_len` and `repeats` instead, and its template words them.
 pub fn repetition_guard_message(cycle_len: usize, repeats: usize) -> String {
     format!("runaway repetition detected (cycle length {cycle_len}, {repeats} repeats)")
 }
 
 /// The runtime's registered guard label is a typed discriminator, not prose.
 /// Unknown action verbs remain unclassified for their owning producer to handle.
+///
+/// An agent, session, or system verdict keeps only the typed members of
+/// `detail` its template declares, takes `detail.provider_message` as the
+/// provider's own words, and names the label as its `reason`. A
+/// `detail.reason` sentence is not a fact there and is dropped.
 pub fn from_runtime_kind(kind: &str, mut detail: Value, at: DateTime<Utc>) -> Option<EventOccurrence> {
     let normalized = kind.to_ascii_lowercase();
     let code = match normalized.as_str() {
@@ -521,7 +597,24 @@ pub fn from_runtime_kind(kind: &str, mut detail: Value, at: DateTime<Utc>) -> Op
     // A parameters verdict's reason is the runtime's own kind token; its
     // message is the provider's (`native_line`) or the template's.
     if code.starts_with("parameters/") { detail["reason"] = normalized.clone().into(); }
-    if detail.get("reason").is_none_or(Value::is_null) { detail["reason"] = format!("The run reported {kind}.").into(); }
+    // A result verdict's reason is the kind token too; the summary's message
+    // is the provider's own words, and its rate-limit timing is not a fact
+    // these templates read.
+    if code.starts_with("output/") || code.starts_with("changes/") {
+        let message = detail.get("reason").and_then(Value::as_str).map(safe);
+        let kept = |key: &str| detail.get(key).cloned().filter(|value| !value.is_null());
+        detail = json!({"reason":normalized.clone(), "provider":kept("provider"), "model":kept("model"),
+            "session_id":kept("session_id"), "exit_code":kept("exit_code"), "provider_message":message});
+    }
+    let retry = calculate_retry_at(at, detail.get("reset_at").and_then(Value::as_str), detail.get("retry_after_ms").and_then(Value::as_i64));
+    if runtime_facts::owns(code) {
+        let mut facts = runtime_facts::retained(code, &detail);
+        if let Some(message) = detail.get("provider_message").and_then(Value::as_str) {
+            facts.insert("provider_message".into(), safe(message).into());
+        }
+        facts.insert("reason".into(), normalized.clone().into());
+        detail = Value::Object(facts);
+    }
     let disposition = if matches!(code, "agent/rate-limited" | "agent/plan-capped") { EventDisposition::Throttled }
         else if code.starts_with("session/timed-out") || code.starts_with("system/network/") || matches!(code, "agent/exited" | "agent/malformed") { EventDisposition::Transient }
         else if code.starts_with("session/runaway/") || matches!(code, "session/interrupted" | "session/incomplete") { EventDisposition::Unrecoverable }
@@ -532,7 +625,6 @@ pub fn from_runtime_kind(kind: &str, mut detail: Value, at: DateTime<Utc>) -> Op
         _ => EventOrigin::Provider,
     };
     let severity = if code == "session/context/low" { EventSeverity::Warn } else { EventSeverity::Error };
-    let retry = calculate_retry_at(at, detail.get("reset_at").and_then(Value::as_str), detail.get("retry_after_ms").and_then(Value::as_i64));
     let occurrence = capture(code, detail, at, origin, disposition, severity);
     let mut facts = occurrence.facts().clone();
     facts.retry_at = retry;

@@ -214,7 +214,7 @@ pub(super) fn shell_resolution_failure(
     CompositionError::SequenceShellResolution {
         command: raw.to_string(),
         task: label.to_string(),
-        message: error.to_string(),
+        approval_closed: false, message: error.to_string(),
         source: Some(Box::new(error)),
         site: Box::new(crate::composition::SequenceSite::unlocated().in_task(label)),
     }
@@ -260,7 +260,7 @@ fn changed_variables<'a>(
     approved: &'a HashMap<String, String>,
     document: &'a HashMap<String, String>,
     runtime: impl Iterator<Item = &'a str>,
-) -> String {
+) -> Vec<String> {
     let mut changed: Vec<&str> = approved
         .keys()
         .chain(document.keys())
@@ -271,9 +271,5 @@ fn changed_variables<'a>(
         .collect();
     changed.sort_unstable();
     changed.dedup();
-    if changed.is_empty() {
-        "its environment changed".to_string()
-    } else {
-        format!("changed: {}", changed.join(", "))
-    }
+    changed.into_iter().map(str::to_owned).collect()
 }

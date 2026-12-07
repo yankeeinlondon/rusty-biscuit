@@ -16,26 +16,19 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "the prompt file does not exist",
+        "reason": "missing_document",
         "reference": "./metadata.md",
         "property": "prompt:",
         "failure": "no-match",
-        "certain": false,
-        "hint": "create metadata.md before a real run, or correct the `prompt:` reference",
-        "reference_details": {
-          "reason": "file not found",
-          "construct": "prompt:",
-          "reference": "./metadata.md",
-          "failure": "no-match",
-          "base": "[ROOT]/work",
-          "resolved": "[ROOT]/work/metadata.md",
-          "suggestions": [
-            "[ROOT]/work/metadata.yaml"
-          ]
-        }
+        "base": "[ROOT]/work",
+        "resolved": "[ROOT]/work/metadata.md",
+        "suggestions": [
+          "[ROOT]/work/metadata.yaml"
+        ],
+        "certain": false
       },
-      "title": "Sequence Target Is Missing",
-      "message": "A sequence target document could not be found.\n\nthe prompt file does not exist\n\nCheck the written target and make sure the referenced file exists."
+      "title": "Sequence Target Is Missing: ./metadata.md",
+      "message": "The `prompt:` reference `./metadata.md` names no document. Create the document before a real run, or correct the reference."
     }
   ],
   "counts": {

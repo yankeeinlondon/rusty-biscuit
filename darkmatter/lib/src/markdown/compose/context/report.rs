@@ -976,20 +976,18 @@ impl ComposeWarning {
     pub(crate) fn with_recovery_hint(mut self, hint: &str) -> Self {
         if let Some(failure) = self.failure.as_deref_mut() {
             failure.record.hint = Some(hint.to_string());
-            if let Some(occurrence) = failure.record.event.occurrence() {
-                let fields = serde_json::json!({"hint": hint}).as_object().expect("typed recovery fields").clone();
-                failure.record.event = occurrence.with_detail_fields(fields).into();
-            }
             failure.remedy = crate::markdown::errors::Remedy::fix(hint);
         }
         self
     }
 
-    pub(crate) fn with_recovery_consequence(mut self, consequence: &str) -> Self {
+    /// Records, as the `recovery` fact of the tolerated failure's event, the
+    /// token for what the run used in place of the failed result.
+    pub(crate) fn with_recovery(mut self, recovery: &'static str) -> Self {
         if let Some(failure) = self.failure.as_deref_mut()
             && let Some(occurrence) = failure.record.event.occurrence()
         {
-            let fields = serde_json::json!({"consequence": consequence}).as_object().expect("typed recovery fields").clone();
+            let fields = serde_json::json!({"recovery": recovery}).as_object().expect("typed recovery fields").clone();
             failure.record.event = occurrence.with_detail_fields(fields).into();
         }
         self

@@ -29,14 +29,12 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "invalid `default-values`: `default-values` must be a mapping, got number",
+        "reason": "default_values_not_mapping",
         "property": "sequence[0].default-values",
-        "file": "/work/seq.yaml",
-        "certain": true,
-        "hint": "Write `default-values` as a mapping of property names to values."
+        "certain": true
       },
       "title": "Invalid Sequence Value Type",
-      "message": "A sequence declaration or target has the wrong shape or kind.\n\ninvalid \\`default-values\\`: \\`default-values\\` must be a mapping, got number\n\nCorrect the sequence list, step, or referenced document kind."
+      "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values."
     },
     {
       "code": "dm.check.not_checked",
@@ -49,7 +47,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "invalid `default-values`: `default-values` must be a mapping, got number",
+          "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,
@@ -78,7 +76,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "invalid `default-values`: `default-values` must be a mapping, got number",
+          "message": "`default-values` is not a mapping. Write it as a mapping of property names to their fallback values.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,

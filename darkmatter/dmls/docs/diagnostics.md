@@ -23,10 +23,12 @@ analysis metadata, keep their existing contracts.
 
 Markdown sequence checks publish the same record on an open state file and the
 document that refers to it. For example, `sequence: [{name: draft, shell: null}]`
-reports `sequence/not-allowed` with `detail.what: markdown-row-action`; a sequence
-with no prompt, body, prologue, or epilogue reports `sequence/missing`. A YAML
-task that dispatches a whole list reports `sequence/not-allowed` with
-`detail.what: list-dispatch`. The event keeps the authored source location,
+reports `sequence/not-allowed` with `detail.reason: markdown_row_action` (a task
+option such as `with` in a row is `markdown_row_option`); a sequence with no
+prompt, body, prologue, or epilogue reports `sequence/missing` with
+`detail.reason: markdown_sequence_without_action`. A YAML task that dispatches a
+whole list reports `sequence/not-allowed` with `detail.reason: list_not_runnable`.
+The event keeps the authored source location,
 while each editor underline stays at its own source or reference. Passive
 findings carry `detail.certain: false`; an observed row or name appears only
 when known. Existing raw host metadata stays in `data.detail`.

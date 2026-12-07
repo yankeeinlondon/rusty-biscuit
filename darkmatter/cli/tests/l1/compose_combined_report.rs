@@ -939,7 +939,8 @@ fn pending_section_body_target_controls(directive: &str, lifecycle: bool) {
         .iter().filter(|row| row["severity"] == "error").collect();
     let [error] = errors.as_slice() else { panic!("{report:#?}") };
     assert_eq!(error["code"], "shell/malformed", "{report:#?}");
-    assert!(error["message"].as_str().unwrap().contains("frontmatter key 'path'"), "{report:#?}");
+    assert_eq!((error["detail"]["reason"].as_str(), error["detail"]["name"].as_str()), (Some("dynamic_command_shape"), Some("path")), "{report:#?}");
+    assert!(error["message"].as_str().unwrap().contains("depends on the frontmatter key `path`"), "{report:#?}");
 }
 
 const MISSING_INCLUSION: &str = "transclude/missing-file";

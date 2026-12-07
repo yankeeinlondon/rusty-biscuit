@@ -116,7 +116,7 @@ macro_rules! matrix {
 /// The replacement a removed `loop.fail_fast` names.
 const FAIL_FAST: &str = "a loop has no `fail_fast`";
 /// Why a container loop refuses `on_rate_limit`.
-const RATE_LIMIT: &str = "applies only to a document loop";
+const RATE_LIMIT: &str = "Only a document loop has a provider that reports rate limits";
 /// A whole `loop:` of the wrong type.
 const LOOP_NOT_OBJECT: &str = "must be an object with `until` or `while`";
 /// An empty `loop: {}`.
@@ -186,7 +186,7 @@ mod yaml_inline_containers {
         group_loop_list_is_rejected: edit(GROUP, "      name: g\n      loop: [until]\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
         group_loop_empty_is_rejected: edit(GROUP, "      name: g\n      loop: {}\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
         group_loop_every_member_wrong_is_rejected: edit(GROUP, "      name: g\n      loop: { until: 5, action: 7, max: true }\n") => Expect::Rejects { file: "seq.yaml", says: "sequence[1].group.loop" };
-        group_loop_unknown_key_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", colour: red }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `sequence[1].group.loop.colour` key" };
+        group_loop_unknown_key_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", colour: red }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `loop.colour` key" };
         group_loop_fail_fast_is_removed: edit(GROUP, "      name: g\n      loop: { until: \"true\", fail_fast: true }\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
         group_loop_on_rate_limit_is_rejected: edit(GROUP, "      name: g\n      loop: { until: \"true\", on_rate_limit: pause }\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
         group_when_is_rejected: edit(GROUP, "      name: g\n      when: \"true\"\n") => Expect::Rejects { file: "seq.yaml", says: MISPLACED_WHEN };
@@ -223,7 +223,7 @@ mod yaml_inline_containers {
         nested_loop_runs: edit(NESTED, "  - name: nested\n    loop:\n      until: \"true\"\n") => Expect::Runs(3);
         nested_loop_null_is_rejected: edit(NESTED, "  - name: nested\n    loop: null\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_NOT_OBJECT };
         nested_loop_empty_is_rejected: edit(NESTED, "  - name: nested\n    loop: {}\n") => Expect::Rejects { file: "seq.yaml", says: LOOP_EMPTY };
-        nested_loop_unknown_key_is_rejected: edit(NESTED, "  - name: nested\n    loop: { untill: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `sequence[2].loop.untill` key (did you mean `until`?)" };
+        nested_loop_unknown_key_is_rejected: edit(NESTED, "  - name: nested\n    loop: { untill: \"true\" }\n") => Expect::Rejects { file: "seq.yaml", says: "unknown `loop.untill` key (did you mean `until`?)" };
         nested_loop_fail_fast_is_removed: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", fail_fast: null }\n") => Expect::Rejects { file: "seq.yaml", says: FAIL_FAST };
         nested_loop_on_rate_limit_is_rejected: edit(NESTED, "  - name: nested\n    loop: { until: \"true\", on_rate_limit: abort }\n") => Expect::Rejects { file: "seq.yaml", says: RATE_LIMIT };
 

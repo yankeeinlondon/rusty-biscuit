@@ -44,7 +44,7 @@ impl CancellationCause {
                 let mut info = LifecycleErrorInfo::from_action_failure_with(catalog, "interrupted", "user interrupted the run");
                 let mut facts = crate::user_events::EventFacts::new(
                     "session/interrupted".parse().expect("registered interruption"),
-                    serde_json::json!({"reason":"user interrupted the run"}),
+                    serde_json::json!({"reason": "user_interrupt"}),
                     crate::user_events::EventSeverity::Error, chrono::Utc::now(),
                 ).expect("typed cancellation facts");
                 facts.origin = Some(crate::user_events::EventOrigin::Caller);

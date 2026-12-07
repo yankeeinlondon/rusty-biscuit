@@ -18,16 +18,15 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "provider argument `-c` takes no further value for Claude (at its root command), but `x=y` was forwarded as its value because another candidate agent reads it as one. Name the provider (for example `--codex`), or pass provider arguments after `--`.",
-        "provider": "Claude",
+        "reason": "provider_tail_mismatch",
+        "provider": "claude",
         "option": "-c",
         "failure": "extra_value",
         "argument": "-c x=y",
-        "certain": true,
-        "hint": "pass the provider arguments after `--` to forward them as written"
+        "certain": true
       },
       "title": "Agent Does Not Support This Request",
-      "message": "The selected provider cannot honor this operation or setting.\n\nprovider argument \\`-c\\` takes no further value for Claude (at its root command), but \\`x=y\\` was forwarded as its value because another candidate agent reads it as one. Name the provider (for example \\`--codex\\`), or pass provider arguments after \\`--\\`.\n\nChoose a compatible setting or provider."
+      "message": "The forwarded argument `-c x=y`, supplied on the command line before `--`, does not fit claude: the switch takes no value, but one was forwarded with it. Pass the provider arguments after `--` to forward them as written."
     }
   ],
   "summary": {

@@ -318,7 +318,7 @@ macro_rules! skipped_candidate_is_denied {
 
             assert_ne!(output.status.code(), Some(0), "{stderr}");
             assert!(output.stdout.is_empty(), "no document: {}", stdout_of(&output));
-            assert!(stderr.contains("Approval required for 'argv-recorder"), "{stderr}");
+            assert!(stderr.contains("The shell command `argv-recorder") && stderr.contains("needs approval"), "{stderr}");
             assert!(recorder.runs().is_empty(), "nothing ran: {:?}", recorder.runs());
         }
     };

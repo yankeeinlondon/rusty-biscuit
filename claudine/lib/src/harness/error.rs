@@ -200,8 +200,13 @@ pub enum ShellExecCause {
     Wait(std::io::Error),
 
     /// The command exceeded its timeout and was killed.
-    #[error(transparent)]
-    Timeout(tokio::time::error::Elapsed),
+    #[error("{source}")]
+    Timeout {
+        /// The time limit the command exceeded.
+        limit: std::time::Duration,
+        #[source]
+        source: tokio::time::error::Elapsed,
+    },
 }
 
 /// All errors that can occur within the harness subsystem.
@@ -227,6 +232,8 @@ pub enum HarnessError {
     /// A shell command failed during execution.
     #[error("shell command execution failed: {detail}")]
     ShellCommandExecutionFailed {
+        /// The command as approved, for the classified event.
+        command: String,
         detail: String,
         /// Which stage failed, and the typed error it raised.
         #[source]

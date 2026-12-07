@@ -196,7 +196,7 @@ exit 0
         .assert()
         .code(1)
         .stderr(contains("command/invalid-value"))
-        .stderr(contains("do not pass"))
+        .stderr(contains("Do not pass"))
         .stderr(contains("--approval-mode yolo"))
         .stderr(contains("--yolo"));
 }

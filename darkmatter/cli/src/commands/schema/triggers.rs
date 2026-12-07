@@ -64,7 +64,7 @@ fn triggers_value(run: &mut CommandRun, file: &Path, request: &MdRequest) -> Res
         let mut record = darkmatter::findings::Diagnostic::projected("dm.compose.failure", darkmatter::findings::Severity::Error,
             error.to_string(), None);
         darkmatter::user_events::document::attach_with_origin(&mut record, "command/invalid-value",
-            serde_json::json!({"reason":error.to_string(), "file":biscuit_file::to_forward_slash_string(opened.path()), "command":"schema triggers"}),
+            serde_json::json!({"reason":"outside_repository", "reference":biscuit_file::to_forward_slash_string(opened.path()), "command":"md schema triggers"}),
             true, Some(darkmatter::user_events::EventOrigin::Caller));
         return Err(crate::output::report::ClassifiedFailure::about_document(
             crate::output::report::ClassifiedFailure::located(error, vec![record])));

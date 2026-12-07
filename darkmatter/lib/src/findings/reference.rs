@@ -316,13 +316,19 @@ fn missing_document_admitted(
     };
     let mut finding = missing_finding(construct.host.property, wording, resolution, memo, may_list)?;
     let caller_argument = construct.host.property == "file";
-    // The caller's argument names the typed miss; the sequence template still
-    // reads the record's own sentence.
-    let reason = if caller_argument { "missing_document".to_owned() } else { finding.message.clone() };
-    let mut detail = serde_json::json!({"reason": reason, "reference": resolution.raw(),
+    let mut detail = serde_json::json!({"reason": "missing_document", "reference": resolution.raw(),
         "property": construct.host.property, "failure": "no-match"});
-    if caller_argument && resolution.glob_hint().is_some() {
+    if resolution.glob_hint().is_some() {
         detail["literal_glob"] = true.into();
+    }
+    // The sequence template writes the remedy from where the resolver looked;
+    // the caller's template words its remedy without it.
+    if !caller_argument && let Some(details) = &finding.reference_details {
+        for (name, value) in [("base", serde_json::json!(details.base)), ("resolved", serde_json::json!(details.resolved)),
+            ("searched", serde_json::json!(details.searched)), ("suggestions", serde_json::json!(details.suggestions))]
+        {
+            if !value.is_null() { detail[name] = value; }
+        }
     }
     crate::user_events::document::attach_with_origin(&mut finding,
         if caller_argument { "parameters/missing-file" } else { "sequence/missing-file" }, detail, false,

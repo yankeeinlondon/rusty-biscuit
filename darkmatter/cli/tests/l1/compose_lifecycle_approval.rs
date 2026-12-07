@@ -111,7 +111,7 @@ fn an_initialize_set_invalidates_an_exact_approval_of_the_authored_bytes() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("Approval required for 'argv-recorder {{ x }}'"), "{}", ran.stderr);
+    assert!(ran.names("The shell command `argv-recorder {{ x }}` needs approval"), "{}", ran.stderr);
     assert!(ran.names("exact argv-recorder changed"), "the audit saw the mutated bytes: {}", ran.stderr);
     assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "nothing ran");
@@ -154,7 +154,7 @@ fn an_exact_approval_of_the_bytes_a_composed_set_would_produce_is_refused() {
     let ran = document.compose();
 
     assert_eq!(ran.status, Some(1), "{}", ran.stderr);
-    assert!(ran.names("Approval required for 'argv-recorder {{ x }}'"), "{}", ran.stderr);
+    assert!(ran.names("The shell command `argv-recorder {{ x }}` needs approval"), "{}", ran.stderr);
     assert_eq!(ran.events(), ["failed", "finalize"], "{}", ran.stderr);
     assert!(document.runs().is_empty(), "nothing ran");
 }

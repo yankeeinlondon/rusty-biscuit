@@ -64,8 +64,9 @@ fn cell(name: &str, command: &str, file: &str, flags: &[&str], refused: Option<&
             assert!(errors[0].get("location").is_none(), "a flag is not a file: {envelope:#}");
             assert_eq!(errors[0]["detail"]["option"], flag, "{envelope:#}");
             assert_eq!(errors[0]["detail"]["value"], "abc", "{envelope:#}");
-            let message = errors[0]["detail"]["reason"].as_str().unwrap_or_default();
-            assert!(message.contains(&format!("<{flag}>")) && message.contains("\"abc\""), "{envelope:#}");
+            assert_eq!(errors[0]["detail"]["reason"], "invalid_duration", "{envelope:#}");
+            let message = errors[0]["message"].as_str().unwrap_or_default();
+            assert!(message.contains(flag) && message.contains("abc") && message.contains("is not a usable duration"), "{envelope:#}");
             assert!(errors[0].get("trail").and_then(Value::as_array).is_none_or(Vec::is_empty), "under the root: {envelope:#}");
             assert_eq!((live.status.code(), launches(&real)), (Some(1), 0), "{stderr}");
             let live_words = crate::common::report_words(&stderr);

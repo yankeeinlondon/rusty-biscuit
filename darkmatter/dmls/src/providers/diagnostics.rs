@@ -97,12 +97,9 @@ fn link_diagnostics(ctx: &DocumentContext, doc_id: crate::graph::DocumentId, out
             data,
             ..Default::default()
         };
-        // A `link/*` template words the verdict from its token; an
-        // unreadable target's family still reads the sentence.
         let reason = match kind {
-            _ if !classification.starts_with("link/") => serde_json::Value::from(found.message.clone()),
-            LinkDiagnostic::BrokenPath { .. } => "broken_path".into(),
-            LinkDiagnostic::MissingAnchor => "missing_anchor".into(),
+            LinkDiagnostic::BrokenPath { .. } => "broken_path",
+            LinkDiagnostic::MissingAnchor => "missing_anchor",
         };
         let mut detail = serde_json::json!({
             "reason": reason, "reference": link.raw_target,

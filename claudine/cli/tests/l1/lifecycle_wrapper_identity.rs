@@ -64,7 +64,7 @@ fn a_failed_prep_call_reaches_failure_with_its_targets_code() {
     assert_eq!((status, launches), (Some(1), 0));
     let handled = handled.expect("the `failure` handler matched the target's code");
     assert!(
-        handled.starts_with("agent/missing agent | ") && handled.contains("No model specified!"),
+        handled.starts_with("agent/missing agent | ") && handled.contains("OpenCode needs a model"),
         "{handled}"
     );
     let trail = scope.trail.expect("the matched handler records its trail");
@@ -75,7 +75,7 @@ fn a_failed_prep_call_reaches_failure_with_its_targets_code() {
 }
 
 /// A task whose `timeout:` is not a duration fails with the same code a
-/// document's invalid timeout has, and the message names the task.
+/// document's invalid timeout has, and the message names the composed value.
 #[test]
 fn an_invalid_task_timeout_reaches_failure_with_the_timeouts_code() {
     let seq = format!(
@@ -86,15 +86,15 @@ fn an_invalid_task_timeout_reaches_failure_with_the_timeouts_code() {
     assert_eq!((status, launches), (Some(1), 0));
     let handled = handled.expect("the `failure` handler matched the timeout's code");
     assert!(
-        handled.starts_with("sequence/invalid-type sequence | ") && handled.contains("`timeout` in step 1 (`build`) is not a valid duration"),
+        handled.starts_with("sequence/invalid-type sequence | ") && handled.contains("This task's timeout is soon, which is not a duration"),
         "{handled}"
     );
 }
 
 /// A `$( … )` task list whose command approval refuses stops the run before
 /// any task, as pre-flight's refusals do, and reaches `blocked` with
-/// the shell approval classification and its reason, while `err.message` still names
-/// the source. The blacklisted command would write `ran.txt`, which the
+/// the shell approval classification and its reason token, while `err.message`
+/// names the command. The blacklisted command would write `ran.txt`, which the
 /// handler records as absent: nothing ran it.
 fn assert_refused_shell_source(name: &str, source: &str, args: &[&str], reason: &str) {
     let recorder = "  - when: \"(err.code == 'shell/not-approved/non-interactive' || err.code == 'shell/not-approved/rejected')\"\n    then:\n      - append_line: [handled.txt, \"{{ err.code }} {{ err.detail.reason }} {{ err.detail.property }} ran={{ file_exists('ran.txt') }} | {{ err.message }}\"]\n";
@@ -103,10 +103,12 @@ fn assert_refused_shell_source(name: &str, source: &str, args: &[&str], reason: 
     assert_eq!((status, launches), (Some(1), 0), "{name}");
     let handled = handled.unwrap_or_else(|| panic!("{name}: the `blocked` handler matched the approval code"));
     let code = if reason == "no_handler" { "shell/not-approved/non-interactive" } else { "shell/not-approved/rejected" };
-    assert!(handled.starts_with(code), "{name}: {handled}");
-    assert!(handled.contains(&format!("sequence shell source `$({source})` failed:")), "{name}: {handled}");
-    assert!(handled.contains("sequence ran=false | "), "{name}: {handled}");
-    assert!(handled.contains(if reason == "no_handler" { "shell command denied" } else { "shell command blacklisted" }), "{name}: {handled}");
+    let (token, account) = if reason == "no_handler" {
+        ("approval_required", "needs approval, and this run could not ask for it")
+    } else {
+        ("blacklisted", "is on the built-in list of dangerous commands")
+    };
+    assert!(handled.starts_with(&format!("{code} {token} sequence ran=false | The shell command `{source}` {account}")), "{name}: {handled}");
 }
 
 /// One `#[test]` per case of [`assert_refused_shell_source`].

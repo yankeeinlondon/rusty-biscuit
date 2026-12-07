@@ -618,7 +618,7 @@ fn sequence_trigger_case(valid: bool) {
         assert_eq!(launch_recorder::launches(&launches).len(), 1, "{}", result.stderr);
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
-        assert!(error_codes(&result.stderr).contains(&"sequence/invalid-type") && result.stderr.contains("`sequence:`"), "{}", result.stderr);
+        assert!(error_codes(&result.stderr).contains(&"sequence/invalid-type") && result.stderr.contains("`sequence` is number"), "{}", result.stderr);
         assert!(launch_recorder::launches(&launches).is_empty(), "the malformed sequence launches nothing:\n{}", result.stderr);
     }
 }
@@ -673,7 +673,7 @@ fn a_retried_attempt_rereads_the_document_through_the_verdict() {
 /// The completion verdict's summary; a payload problem is listed beneath it
 /// by property.
 #[cfg(unix)]
-const COMPLETION_VERDICT: &str = "does not satisfy its schema at completion";
+const COMPLETION_VERDICT: &str = "did not satisfy the schema it is checked against";
 
 /// The stderr of a completion verdict that failed on `property`, a property
 /// only the trigger payload declares: it is listed by name, and the block
@@ -681,9 +681,10 @@ const COMPLETION_VERDICT: &str = "does not satisfy its schema at completion";
 #[cfg(unix)]
 fn assert_completion_names(stderr: &str, property: &str) {
     assert!(error_codes(stderr).contains(&"output/invalid-value"), "{stderr}");
-    assert!(stderr.contains(COMPLETION_VERDICT), "{stderr}");
-    assert!(stderr.contains("Problems:"), "{stderr}");
-    assert!(stderr.contains(&format!("Problems: {property}:")), "names `{property}` in the problem list:\n{stderr}");
+    let words = common::report_words(stderr);
+    assert!(words.contains(COMPLETION_VERDICT), "{stderr}");
+    assert!(words.contains(&format!("- `{property}` ")),
+        "names `{property}` in the problem list:\n{stderr}");
     assert!(!stderr.contains("raw JSON Schema"), "{stderr}");
     assert!(!stderr.contains("its `$schema`"), "{stderr}");
 }
@@ -728,10 +729,10 @@ fn inline_completion_lists_a_payload_problem_beside_the_authored_table() {
     let run = run(&fixture, "inline-compose", &doc, &[]);
     assert_eq!(run.code, Some(1), "{}", run.stderr);
     assert!(error_codes(&run.stderr).contains(&"output/invalid-value"), "{}", run.stderr);
-    assert!(run.stderr.contains(COMPLETION_VERDICT), "{}", run.stderr);
+    let words = common::report_words(&run.stderr);
+    assert!(words.contains(COMPLETION_VERDICT), "{}", run.stderr);
     assert!(run.stderr.contains("notes: string"), "the authored table is kept:\n{}", run.stderr);
-    assert!(run.stderr.contains("Problems:"), "{}", run.stderr);
-    assert!(run.stderr.contains("Problems: model:"), "the payload problem is listed:\n{}", run.stderr);
+    assert!(words.contains("`model` breaks a rule of its declaration"), "the payload problem is listed:\n{}", run.stderr);
 }
 
 /// Make `dir` a repository by layout alone, so `{root}/schemas` is searched.

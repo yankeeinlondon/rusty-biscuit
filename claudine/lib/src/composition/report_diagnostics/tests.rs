@@ -254,6 +254,31 @@ fn a_dropped_value_is_located_only_when_the_document_wrote_it() {
 }
 
 #[test]
+fn a_dropped_unreadable_file_reference_sends_typed_facts_its_template_words() {
+    let drop = DroppedOptional {
+        property: "notes".into(),
+        source: DroppedOptionalSource::Frontmatter,
+        stage: DroppedOptionalStage::PreValidation,
+        reason: "could not read ./notes.md".into(),
+        code: simplified_schema::ValidationProblemCode::InvalidFileReference,
+        file_reference: Some(simplified_schema::FileReferenceDiagnostic::ResolutionFailed {
+            raw: "./notes.md".into(), failure: biscuit_file::ResolutionFailure::Io,
+        }),
+    };
+    let record = dropped_optional_diagnostic(&document(), &drop, None);
+    let occurrence = record.event.occurrence().expect("classified");
+    assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-readable");
+    darkmatter::user_events::producer_contracts::check_occurrence("claudine.report_diagnostics.runtime", occurrence)
+        .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+    let detail = occurrence.facts().detail();
+    assert_eq!((&detail["reason"], &detail["consequence"], &detail["reference"]), (&"invalid_file_reference".into(), &"dropped".into(), &"./notes.md".into()));
+    let message = occurrence.finished().message().replace('\\', "");
+    assert!(message.contains("`notes` names `./notes.md`, which could not be read."), "{message}");
+    assert!(message.contains("The property is optional, so it was left unset and the run continued."), "{message}");
+    assert!(!message.contains("dropped optional schema property"), "{message}");
+}
+
+#[test]
 fn a_retained_schema_parse_line_is_shown_without_inventing_a_column() {
     let path = document();
     let source = "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nspec: x\n---\nPlan.\n";
@@ -427,15 +452,14 @@ fn a_prompt_failure_uses_its_retained_source_identity_without_a_caller_context()
 }
 
 #[test]
-fn an_inline_sequence_mismatch_keeps_the_conflicting_properties_and_sections_guidance() {
+fn an_inline_sequence_mismatch_explains_itself_from_typed_facts_without_notes() {
     let path = document();
     let context = ReportContext::for_document(Some(&path));
     let error = CompositionError::InlineComposeSequenceMismatch { source_path: path.clone() };
     let records = failure_diagnostics(&error, &context);
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].code, "composition.inline_sequence_mismatch");
-    assert!(records[0].display.notes[0].contains("both `prompt` and `sequence`"));
-    assert!(records[0].display.notes[1].contains("`sections`"));
+    assert!(records[0].display.notes.is_empty(), "{:?}", records[0].display.notes);
     let published = darkmatter::findings::Diagnostic::actionable(
         "composition.inline_sequence_mismatch", Severity::Error,
         "`inline-compose` cannot run a document configured as a sequence",
@@ -446,8 +470,12 @@ fn an_inline_sequence_mismatch_keeps_the_conflicting_properties_and_sections_gui
     assert_eq!(records[0].hint, published.hint);
     let event = records[0].user_event().expect("the typed command refusal is classified");
     assert_eq!(event.facts().classification.as_str(), "command/invalid-value");
-    assert_eq!(event.facts().detail()["reason"], published.message);
-    assert_eq!(event.facts().detail()["hint"], published.hint.unwrap());
+    assert_eq!(event.facts().detail(), &serde_json::json!({"reason": "inline_compose_sequence", "command": "inline-compose",
+        "kind": "inline_sequence", "key": "sequence", "certain": true}));
+    assert!(event.message().contains("Run it with `claudine sequence` instead."), "{}", event.message());
+    assert!(!event.message().contains("sections"), "{}", event.message());
+    let notes = &records[0].event.occurrence().unwrap().evidence().notes;
+    assert!(notes.is_empty(), "the template owns the remedy: {notes:?}");
     assert_eq!(serde_json::to_value(&records[0]).unwrap(), serde_json::to_value(event.as_ref()).unwrap());
 }
 
@@ -483,7 +511,8 @@ fn completion_entries_keep_authored_types_and_each_untabled_problem() {
     let source_path = workspace.path().join("doc.md");
     let error = CompositionError::CompletionSchemaFailed {
         source_path: source_path.clone(),
-        problems: vec![CompletionProblem { property: "model".into(), message: "must be a string".into(), kind: CompletionProblemKind::Invalid }],
+        problems: vec![CompletionProblem { property: "model".into(), message: "must be a string".into(), kind: CompletionProblemKind::Invalid,
+            code: simplified_schema::ValidationProblemCode::TypeMismatch, evidence: None }],
         status: SchemaStatusReport {
             source_path, required: Vec::new(),
             optional: vec![PropertyStatus { name: "notes".into(), type_label: "string".into(), description: Some("the review notes".into()), state: PropertyState::Valid }],
@@ -497,14 +526,14 @@ fn completion_entries_keep_authored_types_and_each_untabled_problem() {
         .render(&biscuit_terminal::terminal::Terminal::new_optimistic(160));
     let plain = biscuit_terminal::utils::escape_codes::strip_escape_codes(text);
     assert!(plain.contains("notes: string"), "{plain}");
-    assert!(plain.contains("Problems:") && plain.contains("model: must be a string"), "{plain}");
+    assert!(!plain.contains("Problems:"), "the template lists the problems: {plain}");
     let event = occurrence.finished();
     assert_eq!(event.facts().classification.as_str(), "output/invalid-value");
     assert_eq!(event.facts().detail()["problems"], serde_json::json!([
-        {"property": "model", "message": "must be a string", "kind": "invalid"},
+        {"property": "model", "kind": "invalid", "reason": "type_mismatch", "validator_message": "must be a string"},
     ]));
     assert!(event.facts().detail().get("context").is_none());
-    assert_eq!(event.facts().detail()["stage"], "completion");
+    assert!(event.message().contains("`model` has the wrong type; the validator reported: must be a string"), "{}", event.message());
 }
 
 fn placement(path: &Path) -> CompositionError {

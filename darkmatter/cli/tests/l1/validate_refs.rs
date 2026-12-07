@@ -610,14 +610,15 @@ fn shell_failures_report_their_authored_line() {
     let parse = record("---\na: 1\nb: 2\n---\n\n::block when=\"false\"\nhidden\n::end-block\n# Doc\n::shell echo \"open\n");
     assert_eq!(parse["code"], "shell/malformed", "{parse:#}");
     assert_eq!((&parse["location"]["line"], &parse["location"]["column"]), (&10.into(), &1.into()), "{parse:#}");
-    assert!(parse["detail"]["reason"].as_str().unwrap().contains("line 10"), "{parse:#}");
+    assert_eq!((parse["detail"]["reason"].as_str(), parse["detail"]["parser_message"].as_str()), (Some("parse_directive"), Some("Unterminated double quote")), "{parse:#}");
 
     let approval = record("---\nv: \"a\\nb\\nc\\nd\"\n---\n\n{{ v }}\n\n::shell darkmatter-r11f2-unapproved\n");
     assert_eq!(approval["code"], "shell/not-approved/non-interactive", "{approval:#}");
-    let message = approval["detail"]["reason"].as_str().unwrap();
-    // Line 7 as written; the prepared body, three lines longer, counts 10.
-    assert!(message.contains("Approval required") && message.contains("line 7"), "{approval:#}");
-    assert!(!message.contains("line 10"), "{approval:#}");
+    assert_eq!(approval["detail"]["reason"], "approval_required", "{approval:#}");
+    // The prepared body, three lines longer than the file, counts 10: an
+    // unplaced command names its file and never a prepared-body line.
+    assert!(approval["location"].get("line").is_none(), "{approval:#}");
+    assert!(!approval["message"].as_str().unwrap().contains("line 10"), "{approval:#}");
 
     // A block command that does not tokenize, refused by pre-flight before
     // anything runs: the stage's own code, file line 10 (prepared body line
@@ -625,8 +626,7 @@ fn shell_failures_report_their_authored_line() {
     let block = record("---\na: 1\nb: 2\n---\n\n::block when=\"false\"\nhidden\n::end-block\n::shell-block\necho \"open\n::end-block\n");
     assert_eq!(block["code"], "shell/malformed", "{block:#}");
     assert_eq!((&block["location"]["line"], &block["location"]["column"]), (&10.into(), &1.into()), "{block:#}");
-    let message = block["detail"]["reason"].as_str().unwrap();
-    assert!(message.contains("line 10") && !message.contains("line 0") && !message.contains("line 2"), "{block:#}");
+    assert!(block["detail"]["reason"].as_str().is_some_and(|reason| !reason.contains(' ')), "the reason is a token: {block:#}");
 }
 
 /// A loopback HTTP server answering every request with `200 OK`, its URL, and

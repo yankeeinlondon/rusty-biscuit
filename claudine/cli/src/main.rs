@@ -389,10 +389,20 @@ fn render_top_level_error(report: &Report) {
         log::message("");
         return;
     }
-    let mut record = darkmatter::findings::Diagnostic::projected("internal.bug", darkmatter::findings::Severity::Error,
+    // No producer classified this failure, so the classified entry can name
+    // only the check that noticed. The error's own account follows as an
+    // ordinary entry: it is not a fact, and nothing else says what went wrong.
+    // Built twice: a clone would share the occurrence attached below.
+    let unclassified = || darkmatter::findings::Diagnostic::projected("internal.bug", darkmatter::findings::Severity::Error,
         report.to_string(), None);
-    darkmatter::user_events::document::attach(&mut record, "internal/bug", serde_json::json!({"reason":report.to_string()}), true);
-    output::error_walker::emit_document_entries(&[record]);
+    let native = unclassified();
+    let mut record = unclassified();
+    darkmatter::user_events::document::attach(&mut record, "internal/bug",
+        serde_json::json!({"invariant":"unclassified_error", "operation":"command"}), true);
+    if let Some(occurrence) = record.event.occurrence() {
+        record.event = claudine::diagnostics::user_events::attributed(occurrence).into();
+    }
+    output::error_walker::emit_document_entries(&[record, native]);
 }
 
 /// Test seam, compiled only with the `test-fixtures` feature (never into a

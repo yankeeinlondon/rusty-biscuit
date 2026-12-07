@@ -563,7 +563,7 @@ exit 0
     let stderr = String::from_utf8_lossy(&assert.get_output().stderr);
     let plain = strip_ansi(&stderr);
     assert!(
-        plain.contains("limit exceeded") || plain.contains("LoopLimitExceeded"),
+        plain.contains("(loop/never-ends)") && plain.contains("its limit of 2"),
         "should report loop limit exceeded; stderr: {plain}"
     );
 }
@@ -722,7 +722,7 @@ exit 0
     assert!(plain.contains("(agent/rate-limited)"), "{plain}");
     assert!(!plain.contains("CompositionError:"), "{plain}");
     assert!(
-        plain.contains("rate limited") || plain.contains("rate_limit"),
+        plain.contains("is throttling requests") && plain.contains("The loop stopped at pass 1."),
         "stderr must surface the rate-limit halt; got: {plain}"
     );
     assert!(
@@ -800,7 +800,7 @@ exit 0
     assert!(plain.contains("(agent/rate-limited)"), "{plain}");
     assert!(!plain.contains("CompositionError:"), "{plain}");
     assert!(
-        plain.contains("rate limited") || plain.contains("rate_limit"),
+        plain.contains("is throttling requests") && plain.contains("The loop stopped at pass 1."),
         "stderr must surface the rate-limit halt; got: {plain}"
     );
     assert!(

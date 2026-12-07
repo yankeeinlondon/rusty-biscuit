@@ -6,15 +6,13 @@ Dry run of doc.md (no commands run)
 
 doc.md
   ■ Error: Conflicting Session Settings (session/conflict)       [TIME]
-  ┃ The selected session settings cannot be used together.
+  ┃ `--timeout` cannot apply to an interactive session, which never ends on a
+  ┃ timer.
   ┃
-  ┃ interactive mode (from frontmatter) cannot be used with --timeout
+  ┃ Drop the timeout, or run it non-interactively (`--no-interactive`, or
+  ┃ `interactive: false`).
   ┃
-  ┃ Choose compatible settings before starting the session.
-  ┃
-  ┃ timeout: supplied by the command line (`--timeout 30s`)
-  ┃ drop the timeout, or run it non-interactively (`--no-interactive`, or
-  ┃ `interactive: false`)
+  ┃ The timeout was supplied by the command line (`--timeout 30s`).
   ┃
   ┃ doc.md:3:1: interactive: from `interactive`
 

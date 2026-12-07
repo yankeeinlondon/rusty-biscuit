@@ -61,7 +61,7 @@ exit 99
     // Non-TTY with no agent hint aborts with the no-agent message;
     // the config favorite is no longer used as a non-TTY fallback.
     assert!(
-        plain.contains("agent/missing") && plain.contains("NoAgent"),
+        plain.contains("agent/missing") && plain.contains("The document names no agent"),
         "non-TTY no-agent should abort with the no-agent message; stderr was: {plain}"
     );
     assert!(!args_file.exists(), "the linking preference must not launch its provider: {plain}");
@@ -125,7 +125,7 @@ fn unknown_agent_hint_is_non_fatal_and_aborts_in_non_tty() {
         .args(["compose", md_file.to_str().unwrap()])
         .assert()
         .code(1)
-        .stderr(contains("agent resolution failed"));
+        .stderr(contains("is not a provider Claudine knows"));
 }
 
 /// The `--json` dry-run report of `claudine compose doc.md` with only
@@ -217,7 +217,7 @@ fn compose_silent_does_not_suppress_agent_resolution_report() {
 
     let stderr = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(
-        stderr.contains("agent/missing") && stderr.contains("NoAgent"),
+        stderr.contains("agent/missing") && stderr.contains("The document names no agent"),
         "--silent must not suppress the agent-resolution report; stderr was:\n{stderr}"
     );
 }

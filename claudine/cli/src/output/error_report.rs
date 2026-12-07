@@ -219,10 +219,9 @@ impl AgentErrorReport {
     }
 
     pub(crate) fn no_model_provided(provider: Provider) -> Self {
-        let environment = claudine::provider::provider_info(provider).model_env_vars.join(", ");
         Self { event: claudine::diagnostics::user_events::from_runtime_kind("model_missing", serde_json::json!({
             "provider":provider.as_slug(), "property":"model",
-            "reason":format!("No model was specified. Set {environment}, pass --model <model>, or configure a default model. Run opencode models to list available models."),
+            "env_vars":claudine::provider::provider_info(provider).model_env_vars,
         }), chrono::Utc::now()).expect("registered missing model").into() }
     }
 
@@ -289,6 +288,12 @@ fn native_occurrence(provider: Provider, exit: &NativeExit, classification: Opti
             NativeCliCause::ArgumentRejected { switch: Some(switch) } => detail["option"] = redactor.redact(switch).to_string().into(),
             _ => {}
         }
+    }
+    // The agent, session, and network templates quote the provider's line
+    // themselves and say when it was already shown.
+    if matches!(kind, "timeout" | "not_installed" | "unauthorized" | "agent_failure" | "interrupted" | "api_failure") {
+        if let Some(line) = &line { detail["provider_message"] = line.clone().into(); }
+        if shown { detail["line_shown"] = true.into(); }
     }
     // Only the parameters templates declare these; another kind's event
     // keeps its own reason sentence.

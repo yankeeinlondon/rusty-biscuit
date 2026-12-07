@@ -136,23 +136,109 @@ guide's "Author and verify a template"; internals:
       expression call (`frontmatter()`, `load_data()`, …) adds `name`,
       `expression`, and `via`, which every template a read function reaches
       must declare.
-- **Temporary legacy set.** `catalog::LEGACY_DETAIL_USAGE` names every
-  unmigrated template; for those, unread declarations are returned as
-  migration findings instead of failing. A template leaves the set in the
-  change that migrates it; never add one back. `lifecycle/not-allowed*`,
-  `parameters/*`, `schema/*`, `list/*`, `frontmatter/malformed`, `config/*`,
-  `integration/*`, `data/*`, `directive/*`, `code-block/unknown`,
-  `heading/*`, `style/*`, `body/empty`, `transclude/*`, `link/*`, and `image/*` are out of the set and strict: `detail.reason` is a
-  snake_case token naming the native variant, every declared leaf is read or
-  listed in `detail-usage`, and the only free text is a named quotation
+    - The `lifecycle/*` (other than `not-allowed*`) and `loop/*` producers
+      are indexed under `// phase-4:lifecycle`:
+      `darkmatter.{lifecycle_grammar,lifecycle_expression,lifecycle_run_failure,lifecycle_action_failure}`
+      (`execution.rs::{lifecycle_error,attach_error,attach_run_failure}`,
+      `context.rs::{from_action_failure_with,from_explicit_error_with}`),
+      `dmls.lifecycle_host_events`, and
+      `claudine.{lifecycle_facts,lifecycle_action_failure}`; proofs in
+      `lib/tests/l1/user_event_orchestration_producers.rs`, DMLS
+      `registered_host_views.rs`, and Claudine's
+      `composition::error::user_events::lifecycle_facts::tests`. An authored
+      `error` goes through `from_explicit_error_with` (Claudine:
+      `LifecycleErrorInfoExt::from_explicit_error`), which publishes its text
+      as `authored_message`, names the raising `event` when one owns the
+      stack, and keeps a host default out of the facts; every
+      other action failure without a classified cause is `action_failed`
+      with the runtime's words as `description`. A failed `edit` keeps its
+      typed failure as the immediate cause; a refusal with no classified
+      cause sends `edit_failure` (and `editor`) from the shared
+      `execution::edit_failure_facts` (`editor::TerminalShortfall::token`
+      names the missing terminal stream). `lifecycle/failed` words a typed
+      cause from that cause's own facts (`reason`, `root`, `exit_code`,
+      `variable`, `os_error`) inside a block proving that exact cause code.
+    - `sequence/*` producers sit under `// phase-4:sequence`:
+      `claudine.sequence_facts` (`composition/error/user_events/sequence_facts.rs`),
+      `claudine_cli.document_check_sequence`, `darkmatter.missing_document.sequence`,
+      `dmls.sequence_states`; proofs in `sequence_facts::tests`,
+      `lib/tests/l1/user_event_sequence_producers.rs`, DMLS
+      `claudine_schema_discovery.rs`, and `dry_run_check`.
+    - `command/*`, `changes/*`, `output/*` producers sit under
+      `// phase-4:results`: `darkmatter.{execution.results,document_events.setters}`,
+      `darkmatter_cli.{frontmatter_arguments,command_inputs}`,
+      `claudine.{result_facts,claudine_error.commands,runtime_results}`,
+      `claudine_cli.{cli_arguments,wrapper_arguments,document_check_arguments}`;
+      proofs in `lib/tests/l1/user_event_result_producers.rs`, `result_facts::tests`,
+      Claudine `diagnostics::user_events::tests`, and `error_walker::tests`.
+      Completion `problems[]` carry `property`, `kind`, a problem `reason`
+      token and constraint operands, never a generated `message`.
+    - `agent/*` and `session/*` (all but `session/interrupted`) producers sit
+      under `// phase-5:claudine-agent-session`:
+      `claudine.{signals,runtime_kinds,snapshots,claudine_error.agents,agent_facts,agent_advisory}`,
+      `claudine_cli.{document_check_selection,wrapper_binary}`; proofs in
+      `diagnostics::user_events::tests::agent_session_proofs`,
+      `agent_facts::tests`, and the CLI `launch_refusal_blocks` and
+      `dry_run_check` suites. `reason` is the signal kind, the lowercased
+      runtime label, the restored native code with `.` as `_`, or the native
+      variant's token; a provider's own words travel as `provider_message`.
+      These templates are closed, so a run summary's or snapshot's loose bag
+      goes through `diagnostics/user_events/runtime_facts.rs::retained`, a
+      per-template list of admitted keys and types that must change with the
+      template. `composition/error/user_events/agent_facts.rs` is the fourth
+      fact module `attach_classified` calls, last.
+    - `shell/*`, `system/*`, `internal/bug`, and `session/interrupted`
+      producers in Darkmatter sit under `// phase-5:darkmatter-runtime`:
+      `darkmatter.{execution.shell,execution.shell_allowlist,execution.system,cancellation,internal,document_reference.system,validation_detail.system,registration.system,link_normalization.system,grant_not_saved}`,
+      `darkmatter_cli.system_inputs`, `dmls.{system_links,shell_directives}`;
+      proofs in `lib/tests/l1/user_event_runtime_producers.rs`.
+        - `reason` names the native variant (`execution_failed`,
+          `outside_mutation_root`, `editor_non_zero_exit`, `http_status`, …)
+          and every operand is its own fact: `command`, `exit_code`,
+          `timeout_ms`, `path`, `root`, `stream`, `io_kind`, `url`,
+          `status_code`, `variable`. The only free text is a named quotation:
+          `stderr`, `os_error`, `parser_message`, `validator_message`, and a
+          provider's `provider_message`.
+        - `internal/bug` has no `reason`: `invariant` names the check that
+          failed and `operation`, `name`, `expression`, `command`,
+          `property`, `group` are its operands. It is an open string so
+          Claudine can name its own checks.
+        - Add a token where the variant is defined
+          (`TemplateGrammarError::token`, `TemplateTargetError::token`,
+          `NotSavedReason::token`, `ConfigWriteError::token`,
+          `execution::io_kind_token`), not at the attach site.
+        - A tolerated failure records what the run used instead as a
+          `recovery` token (`ComposeWarning::with_recovery`), never a
+          sentence.
+        - `document.rs::template_states_all_evidence` clears display notes
+          for `shell`, `system`, and `internal`: stderr, an operating-system
+          message, or approving rules reach the reader only through the
+          template, so a new one needs a fact, not a `with_display_note`.
+        - Backticks built inside a `{{ … }}` string with `+` are
+          Markdown-escaped in `message` (they render the same); tests that
+          compare wording strip the backslashes or read the facts.
+    - Claudine's `attach_classified` calls the three fact modules
+      (`lifecycle_facts`, `sequence_facts`, `result_facts`) after
+      `wrapper_facts`; each returns `Some` only for its own codes.
+      `document.rs::template_owns_remedy` drops producer hints and notes
+      beneath every Phase 3 and Phase 4 family.
+- **Temporary legacy set.** `catalog::LEGACY_DETAIL_USAGE` is empty: every
+  shipped template is strict, so an unread, unjustified declaration fails
+  preparation instead of being returned as a migration finding. Never add a
+  prefix to it; the constant and its downgrade path are removed when
+  enforcement lands. For every template, `detail.reason` is a snake_case
+  token naming the native variant (`internal/bug` sends an `invariant` token
+  instead of `reason`), every declared leaf is read or listed in
+  `detail-usage`, and the only free text is a named quotation
   (`parser_message`, `parser_error`, `validator_message`, `os_error`,
-  Claudine's untyped `description`).
+  `authored_message`, `provider_message`, `stderr`, `prompt`, an untyped
+  native `description`, the lifecycle grammar's `replacement`).
 - **Slot refusals across families.** A refused schema slot becomes a
   `schema/*` event with a `slot_*` token (`document_schema.rs::admission_reason`).
-  When the slot's registered code is `expression/*`,
-  `document_schema.rs::admission_detail_reason` still sends the host's
-  refusal sentence as `reason`, because that family is unmigrated; switch it
-  to the token when `expression/*` migrates.
+  `document_schema.rs::admission_detail_reason` sends that same token as
+  `reason` whatever the slot's registered code, `expression/*` included;
+  `admission_detail` adds a `remedy` token for a `permissions.network: deny`
+  refusal.
 - **`app`.** `EventFacts.app: EventApp {Md, Claudine, Dmls}` defaults to `md`
   and serializes in records, causes, and lifecycle `err`.
   `EventOccurrence::with_app` is idempotent, recurses into the cause, and

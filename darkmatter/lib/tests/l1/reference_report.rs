@@ -387,9 +387,9 @@ fn every_issue_code_has_its_reason() {
     let reasons = [
         (ReferenceIssueCode::MissingLocalTarget, "file not found", false),
         (ReferenceIssueCode::MissingFragmentTarget, "no matching heading", false),
-        (ReferenceIssueCode::UnreadableTarget, "unreadable target", true),
+        (ReferenceIssueCode::UnreadableTarget, "unreadable target", false),
         (ReferenceIssueCode::InvalidUrl, "malformed URL", false),
-        (ReferenceIssueCode::RemoteUnreachable, "unreachable", true),
+        (ReferenceIssueCode::RemoteUnreachable, "unreachable", false),
         (ReferenceIssueCode::UnsupportedScheme, "unsupported scheme", false),
         (ReferenceIssueCode::MissingSourceContext, "no document context", true),
         (ReferenceIssueCode::RemoteDisallowed, "remote check disabled", true),
@@ -649,8 +649,8 @@ async fn a_remote_failure_says_its_status_and_a_timeout_its_limit() {
     let text = plain(&ValidationReportView::new(report).with_launch_dir(&fixture.root));
     assert!(text.contains("(system/network/error-response)"), "{text}");
     assert!(text.contains("(system/network/slow)"), "{text}");
-    assert_eq!(rows_with(&text, "server returned 404").len(), 1, "{text}");
-    assert_eq!(rows_with(&text, "timed out after 1s").len(), 1, "{text}");
+    assert_eq!(rows_with(&text, "was answered with HTTP status 404").len(), 1, "{text}");
+    assert_eq!(rows_with(&text, "time limit of 1000 ms").len(), 1, "{text}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

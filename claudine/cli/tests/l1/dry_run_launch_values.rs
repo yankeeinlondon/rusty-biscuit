@@ -266,7 +266,7 @@ mod independent_timeouts {
     rows! {
         invalid_warning_does_not_hide_a_valid_hard_timeout:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot be used with --"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         invalid_warning_without_a_hard_timeout:
             doc!("---\nagent: codex\ninteractive: true\nstep_timeout_warn: banana\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::RefusedAt(DURATION, 4);
@@ -275,31 +275,31 @@ mod independent_timeouts {
             ["compose", "doc.md"], [], Expect::RefusedAt(TIMEOUT, 4);
         inline_warning_beside_an_interpolated_hard_timeout:
             doc!("---\nagent: codex\ninteractive: true\nduration: 25s\ntimeout: '{{ duration }}'\nstep_timeout_warn: banana\nprompt: Hi.\n---\n"),
-            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(5)), (DURATION, Some(6))], Some("(session/conflict)\ncannot be used with --"));
+            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(5)), (DURATION, Some(6))], Some("(session/conflict)\ncannot apply to an interactive session"));
         inline_warning_beside_a_step_timeout:
             doc!("---\nagent: codex\ninteractive: true\nstep_timeout: 25s\nstep_timeout_warn: banana\nprompt: Hi.\n---\n"),
-            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot be used with --"));
+            ["inline-compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         warning_does_not_hide_a_root_body_timeout:
             doc!("---\nagent: codex\nsequence: [{name: body}]\ntimeout: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["sequence", "doc.md", "--interactive"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot be used with --"));
+            ["sequence", "doc.md", "--interactive"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         warning_does_not_hide_a_referenced_body_timeout:
             task!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
-            ["sequence", "seq.yaml"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot be used with --"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         referenced_inline_warning_leaves_both_launch_refusals:
             task!("---\nagent: goose\ninteractive: true\ntimeout: 25s\nstep_timeout_warn: banana\nprompt: Hi.\n---\n"),
-            ["sequence", "seq.yaml"], [], Expect::Independent(&[(INLINE_UNSUPPORTED, Some(3)), (TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(agent/unsupported)\ninline-compose in interactive mode (from frontmatter) is not supported for\nGoose; the provider cannot capture the final assistant message"));
+            ["sequence", "seq.yaml"], [], Expect::Independent(&[(INLINE_UNSUPPORTED, Some(3)), (TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(agent/unsupported)\ncannot run Goose interactively"));
         valid_step_timeout_survives_invalid_wall_clock:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: banana\nstep_timeout: 25s\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(DURATION, Some(4)), (TIMEOUT, Some(5))], Some("(session/conflict)\ncannot be used with --"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(DURATION, Some(4)), (TIMEOUT, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         invalid_hard_timeouts_leave_no_conflict:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: banana\nstep_timeout: apple\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::Independent(&[(DURATION, Some(4)), (DURATION, Some(5))], None);
         a_hard_relation_and_a_warning_syntax_failure_have_separate_locations:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout: 30s\ntimeout_warn: banana\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5)), (DURATION, Some(6))], Some("(session/conflict)\ncannot be used with --"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5)), (DURATION, Some(6))], Some("(session/conflict)\ncannot apply to an interactive session"));
         a_warning_relation_leaves_the_hard_timeout_conflict:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\ntimeout_warn: 25s\n---\nB.\n"),
-            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot be used with --"));
+            ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (DURATION, Some(5))], Some("(session/conflict)\ncannot apply to an interactive session"));
         a_schema_refusal_leaves_independent_harness_checks:
             doc!("---\nagent: codex\ninteractive: true\ntimeout: 25s\nstep_timeout: false\ntimeout_warn: 25s\nstep_timeout_warn: banana\n---\nB.\n"),
             ["compose", "doc.md"], [], Expect::Independent(&[(TIMEOUT, Some(4)), (SCHEMA_TYPE, Some(5)), (DURATION, Some(6)), (DURATION, Some(7))], None);

@@ -74,8 +74,14 @@ fn dry_run(fixture: &CliProcessFixture, command: &[&str]) -> (Option<i32>, Vec<(
         .map(|row| {
             let text = |key: &str| row[key].as_str().unwrap_or_default().to_string();
             let reason = if row["code"] == SHAPE {
-                assert!(row["message"].as_str().unwrap().contains("dynamic command shape"), "{row:#}");
-                row["detail"]["reason"].as_str().unwrap().to_string()
+                assert!(row["detail"]["command"].is_string(), "{row:#}");
+                // A shell probe's refusal names the value it reads as
+                // `dependency`, a frontmatter `$( … )`'s the key as `name`.
+                let operand = if row["detail"]["reason"] == "unevaluated_dependency_shape" { "dependency" } else {
+                    assert_eq!(row["detail"]["reason"], "dynamic_command_shape", "{row:#}");
+                    "name"
+                };
+                row["detail"][operand].as_str().unwrap().to_string()
             } else { text("message") };
             (text("code"), text("severity"), reason)
         })
@@ -107,10 +113,8 @@ fn assert_paired(name: &str, files: &[(&str, String)], command: &[&str], dry: Dr
             assert_eq!(code, Some(2), "{rows:#?}");
             assert_eq!(errors.len(), 1, "{rows:#?}");
             assert_eq!(errors[0].0, SHAPE, "{rows:#?}");
-            assert!(errors[0].2.starts_with("dynamic command shape"), "{rows:#?}");
-            // A shell probe's refusal names `frontmatter.topic`, a frontmatter
-            // `$( … )`'s the frontmatter key 'topic'.
-            assert!(errors[0].2.contains("frontmatter.topic") || errors[0].2.contains("key 'topic'"), "{rows:#?}");
+            // The value the command's shape depends on.
+            assert!(errors[0].2.contains("topic"), "{rows:#?}");
         }
         Dry::Unchecked(check) => {
             assert_eq!(code, Some(0), "{rows:#?}");
@@ -129,7 +133,7 @@ fn assert_paired(name: &str, files: &[(&str, String)], command: &[&str], dry: Dr
     assert_eq!(code, Some(real), "{stderr}");
     assert_eq!(launches(&fixture), launched, "{stderr}");
     if matches!(dry, Dry::Refused) {
-        assert!(stderr.contains("dynamic command shape"), "{stderr}");
+        assert!(stderr.contains("Shell Command Shape Is Not Known Before the Run"), "{stderr}");
     }
 }
 

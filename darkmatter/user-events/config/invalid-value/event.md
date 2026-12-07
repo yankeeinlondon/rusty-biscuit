@@ -6,7 +6,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(unknown_setting, unknown_nested_setting, schema_violation, permissions_not_mapping_or_reference, empty_pattern, invalid_glob, not_a_file_reference, absolute_pattern, search_or_remote_root, home_in_repository, undeclared_portable_variable, leaves_repository, expansion_failed, expands_outside_repository, remote_registration, combined_patterns_invalid, default_is_reference, legacy_migration, unregistrable_manifest, register_not_a_list, uneditable_path, target_invalid_block, no_home_directory, not_in_repository, context_with_cwd, context_with_base_dir, relative_directory, base_dir_not_repository_root, cwd_outside_base_dir, invalid_context, invalid_filter, invalid_portable_variable_name, invalid_setting, config_validation, config_invalid, date_parse, invalid_date_range, protect_policy_invalid, protect_enforcement_mapping, policy_backend_unavailable, policy_source_discovery, policy_ambiguous_context, mcp_server_not_found, mcp_alias_conflict, mcp_ambiguous_match, mcp_import_conflict, shell_permissions_invalid, loop_max_iterations_zero, loop_max_iterations_not_integer; required) -> the check that refused the value
+        reason: enum(unknown_setting, unknown_nested_setting, schema_violation, permissions_not_mapping_or_reference, empty_pattern, invalid_glob, not_a_file_reference, absolute_pattern, search_or_remote_root, home_in_repository, undeclared_portable_variable, leaves_repository, expansion_failed, expands_outside_repository, remote_registration, combined_patterns_invalid, default_is_reference, legacy_migration, retired_guardrails, unregistrable_manifest, register_not_a_list, uneditable_path, target_invalid_block, no_home_directory, not_in_repository, context_with_cwd, context_with_base_dir, relative_directory, base_dir_not_repository_root, cwd_outside_base_dir, invalid_context, invalid_filter, invalid_portable_variable_name, invalid_setting, config_validation, config_invalid, date_parse, invalid_date_range, protect_policy_invalid, protect_enforcement_mapping, policy_backend_unavailable, policy_source_discovery, policy_ambiguous_context, mcp_server_not_found, mcp_alias_conflict, mcp_ambiguous_match, mcp_import_conflict, shell_permissions_invalid, loop_max_iterations_zero, loop_max_iterations_not_integer; required) -> the check that refused the value
         revision: enum(user, repository_head, repository_worktree) -> which observation of the configuration holds the value
         property: string -> the JSON pointer of the refused value
         name: string -> the setting, variable, or MCP server the refusal names
@@ -77,6 +77,10 @@ The `file-read` patterns of every configuration layer, taken together, do not fo
 
 ::block when="err.detail.reason == 'default_is_reference'"
 The default configuration names its `permissions` by reference, which the default may not do. Write the block inline.
+::end-block
+
+::block when="err.detail.reason == 'retired_guardrails'"
+The inline guardrails file still contains retired response-harvesting instructions. Rewrite it to tell the agent to edit the document directly, naming it with the `document_path` placeholder. Claudine kept the customization and continued this run.
 ::end-block
 
 ::block when="err.detail.reason == 'legacy_migration'"

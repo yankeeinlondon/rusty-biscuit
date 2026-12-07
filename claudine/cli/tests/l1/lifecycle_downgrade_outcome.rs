@@ -192,7 +192,7 @@ fn success_error_reaches_err_msg_as_the_rendered_error() {
 
     let message = fs::read_to_string(fixture.cwd().join("err.log")).unwrap();
     assert_eq!(message.matches(REASON).count(), 1, "{message}");
-    assert!(message.contains("A lifecycle action ran and failed."), "{message}");
+    assert!(message.contains("The document's success event raised an `error`"), "{message}");
     assert!(run.output.contains("(lifecycle/failed)"), "{}", run.output);
     assert_eq!(run.code, Some(1), "{}", run.output);
     assert_eq!(run.error_line_count(), 1, "{}", run.output);
@@ -213,7 +213,7 @@ fn success_error_without_reason_renders_default_message() {
     assert_eq!(run.code, Some(1), "{}", run.output);
     assert_eq!(run.error_line_count(), 1, "{}", run.output);
     assert!(
-        run.collapsed().contains("lifecycle success error") && run.output.contains("(lifecycle/failed)"),
+        run.collapsed().contains("raised an `error`, which fails the run") && run.output.contains("(lifecycle/failed)"),
         "{}",
         run.output
     );

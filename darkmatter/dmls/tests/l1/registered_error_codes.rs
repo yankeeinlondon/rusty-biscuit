@@ -91,17 +91,17 @@ fn a_guarded_detail_read_completes_the_codes_declared_fields() {
 }
 
 #[test]
-fn a_guarded_native_failure_completes_the_declared_provider_line() {
+fn a_guarded_native_failure_completes_the_declared_provider_message() {
     let workspace = LspWorkspace::new();
     let mut session = Session::start(&workspace);
-    let text = handler("err.code == 'agent/exited'", "err.detail.native_line + err.detail.context");
+    let text = handler("err.code == 'agent/exited'", "err.detail.provider_message + err.detail.context");
     let (document, diagnostics) = session.open("native-line.md", &text);
     let expected = range_of(&text, "context");
     assert_eq!(ranges(&diagnostics, UNDECLARED), [expected], "{diagnostics:#?}");
     let at = text.find("err.detail.").unwrap() + "err.detail.".len();
     let completion = request(&mut session.lsp, "textDocument/completion", &document, at);
     let items = completion.get("items").unwrap_or(&completion).as_array().unwrap();
-    assert!(items.iter().any(|item| item["label"] == "err.detail.native_line"), "{items:?}");
+    assert!(items.iter().any(|item| item["label"] == "err.detail.provider_message"), "{items:?}");
     assert!(!items.iter().any(|item| item["label"] == "err.detail.context"), "{items:?}");
     session.lsp.shutdown();
 }
@@ -114,7 +114,7 @@ fn another_codes_guard_completes_its_own_fields() {
     let text = handler("err.code == 'agent/plan-capped'", "err.detail.reset_at");
     let labels = session.labels("other-completion.md", &text, "err.detail.");
     session.lsp.shutdown();
-    for field in ["provider", "reset_at", "retry_after_ms", "limit_kind", "scope"] {
+    for field in ["provider", "reset_at", "retry_after_ms", "limit_ms", "scope"] {
         assert!(labels.iter().any(|label| *label == format!("err.detail.{field}")), "{field}: {labels:?}");
     }
     assert!(!labels.iter().any(|label| label == "err.detail.undeclared_field"), "{labels:?}");
@@ -178,7 +178,7 @@ fn valid_handlers_are_clean() {
     let mut failures = Vec::new();
     for (index, (guard, read)) in [
         ("err.code == 'expression/unknown'", "err.detail.name"),
-        ("err.code == 'agent/plan-capped' && err.detail.limit_kind != null", "err.detail.reset_at"),
+        ("err.code == 'agent/plan-capped' && err.detail.limit_ms != null", "err.detail.reset_at"),
         ("err.code != 'agent/plan-capped'", "err.message"),
     ]
     .into_iter()
@@ -423,13 +423,17 @@ mod nested_event_fields {
     }
 
     #[test]
-    fn nested_reference_fields_follow_independent_event_and_cause_guards() {
+    fn nested_object_fields_follow_independent_event_and_cause_guards() {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);
-        let members = ["reason", "construct", "reference", "failure", "base", "resolved", "searched", "suggestions"];
-        let guard = "err.code == 'shell/failed' && err.cause.code == 'internal/bug'";
-        check_fields(&mut session, "nested-reference.md", guard, "err.detail.reference_details", &members);
-        check_fields(&mut session, "nested-cause-reference.md", guard, "err.cause.detail.reference_details", &members);
+        let guard = "err.code == 'shell/not-approved' && err.cause.code == 'data/malformed'";
+        check_fields(&mut session, "nested-event-object.md", guard, "err.detail.exclusion", &["file", "revision", "entry"]);
+        check_fields(&mut session, "nested-cause-object.md", guard, "err.cause.detail.data_location",
+            &["file", "pointer", "line", "column", "byte_offset"]);
+        // Each proof types its own side only: the other code's object is undeclared there.
+        let crossed = handler(guard, "err.detail.data_location == null && err.cause.detail.exclusion == null");
+        let (_, diagnostics) = session.open("nested-crossed-objects.md", &crossed);
+        assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&crossed, "data_location"), range_of(&crossed, "exclusion")], "{diagnostics:#?}");
         session.lsp.shutdown();
     }
 
@@ -504,16 +508,16 @@ mod nested_event_fields {
     fn literal_bracket_members_are_typed_and_computed_object_keys_stay_open() {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);
-        let guard = "err.code == 'shell/failed'";
-        let text = handler(guard, "err['detail']['reference_details']['searched'] == null && err.detail.reference_details['quoted_typo'] == null && err.detail[env.KEY].permitted_anywhere == null");
+        let guard = "err.code == 'shell/not-approved'";
+        let text = handler(guard, "err['detail']['exclusion']['entry'] == null && err.detail.exclusion['quoted_typo'] == null && err.detail[env.KEY].permitted_anywhere == null");
         let (document, diagnostics) = session.open("bracket-members.md", &text);
         assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&text, "'quoted_typo'")], "{diagnostics:#?}");
-        let end = text.find("['searched']").unwrap() + "['sea".len();
+        let end = text.find("['entry']").unwrap() + "['ent".len();
         let result = request(&mut session.lsp, "textDocument/completion", &document, end);
         let items = result.get("items").unwrap_or(&result).as_array().unwrap();
         assert!(items.iter().any(|item| {
-            item["label"].as_str().is_some_and(|label| label.ends_with("['searched']"))
-                && item["textEdit"]["newText"] == "searched"
+            item["label"].as_str().is_some_and(|label| label.ends_with("['entry']"))
+                && item["textEdit"]["newText"] == "entry"
         }), "{items:#?}");
         let computed = handler(guard, "err.detail[env.KEY].permitted_anywhere");
         let labels = session.labels("computed-bracket-member.md", &computed, "err.detail[env.KEY].");
@@ -564,18 +568,18 @@ mod nested_event_fields {
     fn hover_and_completion_describe_the_same_optional_nested_type() {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);
-        let field = "err.detail.reference_details.searched";
-        let text = handler("err.code == 'shell/failed'", field);
+        let field = "err.detail.exclusion.entry";
+        let text = handler("err.code == 'shell/not-approved'", field);
         let (document, diagnostics) = session.open("nested-hover.md", &text);
         assert!(ranges(&diagnostics, UNDECLARED).is_empty(), "{diagnostics:#?}");
-        let offset = text.find("searched").unwrap();
+        let offset = text.find("entry").unwrap();
         let hover = request(&mut session.lsp, "textDocument/hover", &document, offset + 1);
         let value = hover["contents"]["value"].as_str().unwrap_or_default();
-        assert!(value.contains(field) && value.contains("string[]") && value.contains("null"), "{hover:#?}");
+        assert!(value.contains(field) && value.contains("string") && value.contains("null"), "{hover:#?}");
         let result = request(&mut session.lsp, "textDocument/completion", &document, offset);
         let items = result.get("items").unwrap_or(&result).as_array().unwrap();
         assert!(items.iter().any(|item| {
-            item["label"] == field && item["detail"].as_str().is_some_and(|detail| detail.contains("string[]") && detail.contains("null"))
+            item["label"] == field && item["detail"].as_str().is_some_and(|detail| detail.contains("string") && detail.contains("null"))
         }), "{items:#?}");
         session.lsp.shutdown();
     }

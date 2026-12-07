@@ -467,7 +467,8 @@ pub fn reference_issue_diagnostics<'i>(issues: impl IntoIterator<Item = &'i Refe
 ///
 /// Every reference-family record (`dm.reference.*`) carries an identity: a
 /// recovered inclusion's warning its own, any other its located reference
-/// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference)).
+/// ([`FindingKey::of_reference`](crate::findings::FindingKey::of_reference)),
+/// with local path aliases resolved as the reference check resolves them.
 pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
     if let Some(authored) = error.downcast_ref::<WithAuthoredSource>() {
         let mut records = error_diagnostics(authored.error.as_ref());
@@ -476,7 +477,8 @@ pub fn error_diagnostics(error: &(dyn Error + 'static)) -> Vec<Diagnostic> {
     }
     let mut records = projected_error_diagnostics(error);
     for record in records.iter_mut().filter(|record| record.code.starts_with(REFERENCE_CODE_PREFIX) && !record.identity.is_some()) {
-        record.identity = crate::findings::FindingKey::of_reference(record).into();
+        // The reference check keys the same miss by its resolved path.
+        record.identity = crate::findings::FindingKey::of_reference(record).with_local_aliases_resolved().into();
     }
     crate::findings::number_occurrences(records.iter_mut());
     document_events::attach_error(error, &mut records);
@@ -2081,26 +2083,9 @@ fn shell_record(code: &str, error: &ShellExpansionError) -> Diagnostic {
             .chain([text.len()]).nth(column.saturating_sub(1)));
         Some(DiagnosticExcerpt::of_line(context_file(ctx), text, line, source.column, caret))
     });
-    let mut record = with_remedy(
+    with_remedy(
         Diagnostic { source, span, ..unlocated(code, Severity::Error, error.to_string()) }, error.remedy(),
-    ).with_excerpt(excerpt);
-    match error {
-        ShellExpansionError::ApprovalRequired { exclusion: Some(exclusion), .. } => {
-            record = record.with_display_note(format!("The command is excluded by '{}' in {}.", exclusion.entry, exclusion.file.display()));
-        }
-        ShellExpansionError::ApprovalRequired { suggested_rules, save_target, .. } if !suggested_rules.is_empty() => {
-            let target = save_target.as_ref().map_or_else(|| "your `~/.darkmatter.yaml`".to_string(), |path| path.display().to_string());
-            record = record.with_display_note(format!(
-                "To allow in non-interactive mode, add one of these to `permissions.shell-commands` in {target}:\n{}",
-                suggested_rules.render(),
-            ));
-        }
-        ShellExpansionError::ExecutionFailed { stderr, .. } if !stderr.trim().is_empty() => {
-            record = record.with_display_note(stderr.trim());
-        }
-        _ => {}
-    }
-    record
+    ).with_excerpt(excerpt)
 }
 
 fn expression_code(cause: &ExpressionError) -> &'static str {

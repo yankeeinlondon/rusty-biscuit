@@ -741,5 +741,5 @@ fn a_bare_inline_sentinel_reads_the_kept_document() {
 
     assert_eq!(run.prompts("bare").len(), 2, "{}", outcome.output);
     assert_ne!(outcome.code, Some(0), "the cap is reached with `done` still false\n{}", outcome.output);
-    assert!(outcome.output.contains("loop limit exceeded"), "the cap failure is reported:\n{}", outcome.output);
+    assert!(outcome.output.contains("(loop/never-ends)"), "the cap failure is reported:\n{}", outcome.output);
 }

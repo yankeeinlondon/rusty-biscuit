@@ -22,15 +22,12 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "shell command `dd if=doc.md of=ran.txt` is refused by the built-in blacklist: 'dd' is a dangerous command",
-        "file": "/work/doc.md",
+        "reason": "blacklisted",
         "command": "dd if=doc.md of=ran.txt",
-        "failure": "blacklisted",
-        "certain": true,
-        "hint": "remove the command or run another; no approval or `--yolo` runs a blacklisted command"
+        "certain": true
       },
-      "title": "Shell Command Is Not Approved",
-      "message": "The command requires approval that this run does not have.\n\nshell command \\`dd if=doc.md of=ran.txt\\` is refused by the built-in blacklist: 'dd' is a dangerous command\n\nReview the command and approve it through the host's supported shell policy when appropriate.\n"
+      "title": "Shell Command Is Never Allowed",
+      "message": "The shell command \\`dd if=doc.md of=ran.txt\\` is on the built-in list of dangerous commands, so it never runs. No setting or approval overrides that list; remove the command, or do the work another way."
     }
   ],
   "summary": {

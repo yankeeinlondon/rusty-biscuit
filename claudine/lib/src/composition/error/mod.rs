@@ -1807,7 +1807,8 @@ pub enum CompositionError {
     /// leaves the composition outcome unchanged (per the action error-
     /// propagation table) and never produces this variant.
     #[error(
-        "lifecycle `loop` gate raised an error after pass {iteration}: {reason} ({source_path})",
+        "lifecycle `loop` gate raised an error after pass {iteration}: {} ({source_path})",
+        reason.as_deref().unwrap_or("lifecycle loop gate error"),
         source_path = biscuit_file::to_forward_slash_string(source_path)
     )]
     LifecycleLoopGateFailed {
@@ -1815,8 +1816,9 @@ pub enum CompositionError {
         source_path: PathBuf,
         /// The 1-based pass the gate followed.
         iteration: usize,
-        /// Evaluated reason (explicit `error(...)` argument).
-        reason: String,
+        /// The explicit `error(...)` argument as evaluated; `None` for a
+        /// reasonless `error`.
+        reason: Option<String>,
     },
 
     /// A late-binding lifecycle expression *raised* at event time — a `when:`
@@ -2132,7 +2134,7 @@ pub enum CompositionError {
         /// The full authored source string.
         authored: String,
         /// What specifically was wrong with it.
-        problem: String,
+        problem: SourceSyntaxProblem,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -2617,6 +2619,9 @@ pub enum CompositionError {
         command: String,
         /// A label locating the task.
         task: String,
+        /// Whether the command first appeared after the sequence's approval
+        /// closed, so no approval could cover it.
+        approval_closed: bool,
         /// The underlying resolution failure.
         message: String,
         /// The typed lower-layer failure, when one was raised.
@@ -2654,8 +2659,9 @@ pub enum CompositionError {
     /// resolved text never authorizes other text.
     #[error(
         "shell command `{command}` in {task} was approved at sequence preflight as `{approved}`, \
-         but this task now resolves it to `{resolved}` ({changed}); a preflight \
-         approval covers only the exact text it approved, so the command was refused before it ran"
+         but this task now resolves it to `{resolved}` ({}); a preflight \
+         approval covers only the exact text it approved, so the command was refused before it ran",
+        if changed.is_empty() { "its environment changed".to_string() } else { format!("changed: {}", changed.join(", ")) }
     )]
     SequenceShellApprovalChanged {
         /// The authored command.
@@ -2667,9 +2673,9 @@ pub enum CompositionError {
         /// The text the task's environment resolves the command to.
         resolved: String,
         /// The environment variables and runtime values the command names
-        /// whose values changed, or a note that the change is not attributable
-        /// to a named one.
-        changed: String,
+        /// whose values changed; empty when the change is not attributable to
+        /// a named one.
+        changed: Vec<String>,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -3678,6 +3684,57 @@ pub enum GroupCatalogFailure {
     Duplicate,
     /// The matching entry is not a group object.
     NotObject,
+}
+
+/// What a `<file-ref> [-> offset] [::op(args)]` sequence source got wrong.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SourceSyntaxProblem {
+    /// `->` with no offset path after it.
+    OffsetWithoutPath,
+    /// A suffix with no file reference before it.
+    MissingReference,
+    /// An operator not written `name(args)`.
+    OperatorForm,
+    /// An operator whose argument list never closes.
+    UnclosedOperator {
+        /// The operator as authored.
+        operator: String,
+    },
+    /// A second `::operator` after the first.
+    ExtraOperator,
+    /// Text after the operator's closing `)`.
+    TrailingText {
+        /// The text as authored.
+        text: String,
+    },
+}
+
+impl SourceSyntaxProblem {
+    /// The `sequence/not-allowed` reason token naming this problem.
+    #[must_use]
+    pub fn token(&self) -> &'static str {
+        match self {
+            Self::OffsetWithoutPath => "source_offset_without_path",
+            Self::MissingReference => "source_missing_reference",
+            Self::OperatorForm => "source_operator_form",
+            Self::UnclosedOperator { .. } => "source_unclosed_operator",
+            Self::ExtraOperator => "source_extra_operator",
+            Self::TrailingText { .. } => "source_trailing_text",
+        }
+    }
+}
+
+impl std::fmt::Display for SourceSyntaxProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::OffsetWithoutPath => f.write_str("`->` must be followed by a dot-notation offset path"),
+            Self::MissingReference => f.write_str("missing the file reference before the suffix"),
+            Self::OperatorForm => f.write_str("an operator must be written `name(args)`"),
+            Self::UnclosedOperator { operator } => write!(f, "operator `{operator}` is missing its closing `)`"),
+            Self::ExtraOperator => f.write_str("only one operator is allowed per reference"),
+            Self::TrailingText { text } => write!(f, "unexpected trailing text after the operator: `{text}`"),
+        }
+    }
 }
 
 impl GroupCatalogFailure {

@@ -1,117 +1,39 @@
 ---
 title: Network Request Timed Out
 severity: error
+detail-usage:
+    certain: lifecycle
+    reason: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(timeout) -> the limit the request exceeded, as a token a lifecycle handler can match
+        url: string -> the URL that was requested
+        host: string -> the host that was contacted, when no URL is known
+        timeout_ms: number -> the time limit, in milliseconds
+        operation: string -> the request's purpose, such as `post`, `fetch`, or `check`
+        construct: string -> the construct that wrote the URL
+        attempts: number -> how many times the request was tried
+        provider: string -> the provider that reported the timeout
+        provider_message: string -> the provider's own account of the timeout, quoted
+        certain: boolean -> whether the failure is proven rather than inferred
 example:
     code: system/network/slow
     origin: environment
-    disposition: correctable
+    disposition: transient
     at: '2026-11-30T09:34:00Z'
     detail:
-        reason: The operation reported this problem.
+        reason: timeout
+        url: https://example.com/guide.md
+        timeout_ms: 10000
+        operation: check
+        certain: true
 ---
 
-The network request exceeded its time limit.
+{{ err.detail.operation == "post" ? "A post effect's request" : err.detail.construct ? "The request for the " + err.detail.construct + " URL" : "A request" }}{{ err.detail.url ? " to `" + err.detail.url + "`" : err.detail.host ? " to `" + err.detail.host + "`" : "" }} got no answer {{ is_number(err.detail.timeout_ms) ? "within its time limit of " : "within its time limit" }}{{ err.detail.timeout_ms }}{{ is_number(err.detail.timeout_ms) ? " ms" : "" }}{{ is_number(err.detail.attempts) ? " (attempts: " : "" }}{{ err.detail.attempts }}{{ is_number(err.detail.attempts) ? ")" : "" }}. Try again later, or check the connection and that the service is up.
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: {{ err.detail.provider_message }}
+::end-block
 
-Check the service and connection before retrying.
+::code {{ err.location }}

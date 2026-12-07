@@ -21,28 +21,17 @@ pub(crate) enum CallerSetterError {
 }
 
 impl CallerSetterError {
+    /// The refusal's code and typed facts; the template writes the
+    /// explanation. The JSON5 parser's words are quoted with secrets masked.
     pub(crate) fn event_detail(&self) -> (&'static str, serde_json::Value) {
-        let mut detail = serde_json::json!({
-            "reason": claudine::secrets::mask_secrets(&self.to_string()).into_owned(),
-        });
-        let code = match self {
-            Self::MalformedSet(_) => {
-                detail["option"] = "--set".into();
-                "command/malformed"
-            }
-            Self::WrongSetType(actual) => {
-                detail["option"] = "--set".into();
-                detail["expected_type"] = "object".into();
-                detail["actual_type"] = (*actual).into();
-                "command/invalid-type"
-            }
-            Self::EmptyKey => "command/invalid-value",
-            Self::MissingFile => {
-                detail["property"] = "file".into();
-                "command/invalid-value"
-            }
-        };
-        (code, detail)
+        match self {
+            Self::MalformedSet(error) => ("command/malformed", serde_json::json!({"reason":"set_malformed", "option":"--set",
+                "parser_message":claudine::secrets::mask_secrets(&error.to_string()).into_owned()})),
+            Self::WrongSetType(actual) => ("command/invalid-type", serde_json::json!({"reason":"set_not_object", "option":"--set",
+                "expected_type":"object", "actual_type":actual})),
+            Self::EmptyKey => ("command/invalid-value", serde_json::json!({"reason":"empty_setter_key"})),
+            Self::MissingFile => ("command/invalid-value", serde_json::json!({"reason":"missing_file"})),
+        }
     }
 }
 
@@ -215,10 +204,7 @@ pub(crate) fn project_caller_flags(
             snapshot.detail = serde_json::json!({"argument": flag, "expected": format!("one source for {key}")});
             let occurrence = crate::output::error_walker::capture_cli_error(
                 "command/invalid-value",
-                serde_json::json!({
-                    "reason": message, "option": flag, "property": key, "certain": true,
-                    "hint": "choose a flag or a setter for each selection input",
-                }),
+                serde_json::json!({"reason": "flag_setter_conflict", "option": flag, "property": key, "certain": true}),
                 darkmatter::user_events::EventOrigin::Caller,
             );
             return Err(RestoredDiagnostic::from_captured_snapshot(snapshot, Some(occurrence)).into());

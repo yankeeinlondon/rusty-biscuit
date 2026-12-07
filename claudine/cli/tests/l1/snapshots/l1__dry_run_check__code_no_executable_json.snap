@@ -29,13 +29,13 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "key": "executable",
-        "reason": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
-        "certain": false,
-        "hint": "add an executable that names a document: a compose file (`compose: ./metadata.md`), an inline-compose file (`inline-compose: ./metadata.md`), or a prompt file (`prompt: ./metadata.md`)"
+        "reason": "no_executable",
+        "document": "seq.yaml",
+        "yaml_source": true,
+        "certain": false
       },
       "title": "Required Sequence Value Is Missing",
-      "message": "A required sequence declaration, name, or executable is missing.\n\nthis task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body\n\nSupply the indicated key before running the sequence."
+      "message": "This task declares no executable, so it would compose the body of `seq.yaml`, and a YAML file has no body. Add an executable that names a document: `compose:`, `inline-compose:`, or `prompt:`."
     },
     {
       "code": "dm.check.not_checked",
@@ -48,7 +48,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
+          "message": "This task declares no executable, so it would compose the body of `seq.yaml`, and a YAML file has no body. Add an executable that names a document: `compose:`, `inline-compose:`, or `prompt:`.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 2,
@@ -77,7 +77,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "this task has no executable, so it would compose the body of seq.yaml, and a YAML file has no body",
+          "message": "This task declares no executable, so it would compose the body of `seq.yaml`, and a YAML file has no body. Add an executable that names a document: `compose:`, `inline-compose:`, or `prompt:`.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 2,

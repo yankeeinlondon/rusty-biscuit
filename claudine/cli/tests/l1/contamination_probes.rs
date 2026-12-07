@@ -225,7 +225,7 @@ fn observed_iteration_cap() -> usize {
         .expect("the cap probe must run");
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr)).replace(['┃', '\n'], " ");
     let (_, tail) = stderr
-        .split_once("cap is ")
+        .split_once("its limit of ")
         .unwrap_or_else(|| panic!("the cap-exceeded diagnostic must name the cap; stderr:\n{stderr}"));
     tail.trim_start()
         .chars()

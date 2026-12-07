@@ -7,13 +7,7 @@ Dry run of seq.yaml (no commands run)
 
 task step-1 (sequence[0])
   ■ Error: Required Sequence Value Is Missing (sequence/missing) [TIME]
-  ┃ A required sequence declaration, name, or executable is missing.
-  ┃
-  ┃ step 1 is missing its required `name` property
-  ┃
-  ┃ Supply the indicated key before running the sequence.
-  ┃
-  ┃ Add a `name:` to the step.
+  ┃ Step 1 has no `name`. Add a `name:` to the step.
   ┃
   ┃ seq.yaml:3:5
   ┃ 3 │   - prompt: ./plan.md
@@ -55,15 +49,13 @@ dry JSON:
       ],
       "related": [],
       "detail": {
-        "reason": "step 1 is missing its required `name` property",
+        "reason": "step_name_missing",
+        "step": 1,
         "property": "sequence[0]",
-        "file": "[ROOT]/cwd/seq.yaml",
-        "key": "name",
-        "certain": true,
-        "hint": "Add a `name:` to the step."
+        "certain": true
       },
       "title": "Required Sequence Value Is Missing",
-      "message": "A required sequence declaration, name, or executable is missing.\n\nstep 1 is missing its required \\`name\\` property\n\nSupply the indicated key before running the sequence."
+      "message": "Step 1 has no `name`. Add a `name:` to the step."
     },
     {
       "code": "dm.check.not_checked",
@@ -76,7 +68,7 @@ dry JSON:
       "iteration_path": [],
       "related": [
         {
-          "message": "step 1 is missing its required `name` property",
+          "message": "Step 1 has no `name`. Add a `name:` to the step.",
           "source": {
             "file": "[ROOT]/cwd/seq.yaml",
             "line": 3,
@@ -105,7 +97,7 @@ dry JSON:
       "iteration_path": [],
       "related": [
         {
-          "message": "step 1 is missing its required `name` property",
+          "message": "Step 1 has no `name`. Add a `name:` to the step.",
           "source": {
             "file": "[ROOT]/cwd/seq.yaml",
             "line": 3,

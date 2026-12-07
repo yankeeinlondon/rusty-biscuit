@@ -419,7 +419,7 @@ fn approve_commands(
         if let Some((command, file)) = uncovered {
             return Err(CompositionError::SequenceShellResolution {
                 command, task: "sequence descendant".into(),
-                message: "introduced an unapproved command after sequence approval closed".into(), source: None,
+                approval_closed: true, message: "introduced an unapproved command after sequence approval closed".into(), source: None,
                 site: Box::new(file.map_or_else(super::SequenceSite::unlocated, |file| super::SequenceSite::file(file))),
             });
         }

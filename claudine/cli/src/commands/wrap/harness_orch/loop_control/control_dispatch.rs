@@ -108,7 +108,7 @@ pub(super) fn dispatch_terminal_control(
             error: LifecycleTransitionError::ExplicitControl,
         } => match control {
             StackControl::Error { reason } => {
-                let info = LifecycleErrorInfo::from_action_failure("error", reason.clone().unwrap_or_else(|| "lifecycle stack marked the run as failed".into()));
+                let info = LifecycleErrorInfo::from_explicit_error(Some(signal.property_name()), reason.as_deref(), "lifecycle stack marked the run as failed");
                 TerminalControlAction::Abort(CompositionError::from_lifecycle_error(signal, &info).into())
             },
             _ => TerminalControlAction::Fallthrough,

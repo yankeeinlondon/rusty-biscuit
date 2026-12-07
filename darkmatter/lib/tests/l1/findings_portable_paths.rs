@@ -69,7 +69,8 @@ fn human(finding: Diagnostic, launch: &Path) -> String {
 /// The reference path fields of `finding`'s data form, in field order.
 fn reference_paths(finding: &Diagnostic) -> Vec<String> {
     let value = serde_json::to_value(finding).unwrap();
-    let fields = value.pointer("/detail/reference_details").unwrap_or(&value);
+    // A missing document's event carries the resolver's paths as facts.
+    let fields = value.pointer("/detail").filter(|detail| detail.get("base").is_some()).unwrap_or(&value);
     let mut paths = Vec::new();
     for key in ["base", "resolved"] {
         if let Some(text) = fields[key].as_str() {
@@ -113,9 +114,9 @@ fn a_nested_relative_miss_is_portable_data_and_a_relative_slash_path_for_a_perso
     let finding = missing("./parts/notes.md", &context, &root)
         .with_source(DiagnosticSource::at(Some(docs.join("guide.md")), 3, 7));
     let value = serde_json::to_value(&finding).unwrap();
-    assert_eq!(value["detail"]["reference_details"]["resolved"], to_forward_slash_string(&docs.join("parts").join("notes.md")), "{value:#}");
-    assert_eq!(value["detail"]["reference_details"]["base"], to_forward_slash_string(&docs), "{value:#}");
-    assert_eq!(value["detail"]["reference_details"]["suggestions"][0], to_forward_slash_string(&docs.join("parts").join("notez.md")), "{value:#}");
+    assert_eq!(value["detail"]["resolved"], to_forward_slash_string(&docs.join("parts").join("notes.md")), "{value:#}");
+    assert_eq!(value["detail"]["base"], to_forward_slash_string(&docs), "{value:#}");
+    assert_eq!(value["detail"]["suggestions"][0], to_forward_slash_string(&docs.join("parts").join("notez.md")), "{value:#}");
     assert_eq!(reference_paths(&finding).len(), 3);
     assert!(reference_paths(&finding).iter().all(|path| !path.contains('\\')), "{value:#}");
 
@@ -123,7 +124,7 @@ fn a_nested_relative_miss_is_portable_data_and_a_relative_slash_path_for_a_perso
     for expected in [
         "resolved to docs/parts/notes.md (relative to docs)",
         "┃ docs/guide.md:3:7",
-        "create docs/parts/notes.md before a real run",
+        "Create the document before a real run",
     ] {
         assert!(shown.contains(expected), "missing `{expected}` in:\n{shown}");
     }
@@ -222,7 +223,7 @@ mod windows {
         assert!(reference_paths(&finding).iter().all(|path| !path.contains('\\')), "{finding:#?}");
         let shown = human(finding, &root);
         assert!(shown.contains("resolved to sub/x.md"), "{shown}");
-        assert!(shown.contains("create sub/x.md before a real run, or correct the `prompt:` reference"), "{shown}");
+        assert!(shown.contains("Create the document before a real run, or correct the reference"), "{shown}");
     }
 
     #[test]

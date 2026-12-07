@@ -43,8 +43,9 @@ fn file_effects_distinguish_read_write_and_confinement() {
         let event = effect_event(verb, &error);
         assert_eq!(event["code"], code, "{event}");
         assert_eq!(event["detail"]["operation"], operation, "{event}");
-        assert_eq!(event["detail"]["file"], biscuit_file::to_forward_slash_string(&path), "{event}");
-        assert!(event["detail"]["failure"].is_string(), "{event}");
+        assert_eq!(event["detail"]["path"], biscuit_file::to_forward_slash_string(&path), "{event}");
+        assert_eq!(event["detail"]["reason"], format!("effect_{operation}"), "{event}");
+        assert!(event["detail"]["io_kind"].is_string() && event["detail"]["os_error"].is_string(), "{event}");
     }
     let refusal = engine.ensure_file("../guarded.md").unwrap_err();
     assert_eq!(effect_event("ensure_file", &refusal)["code"], "system/file/not-allowed");
@@ -78,7 +79,8 @@ fn post_unsupported_scheme_keeps_the_protocol_without_connecting() {
     let error = engine.http_post("ftp://127.0.0.1/v1", Vec::new()).unwrap_err();
     let event = effect_event("http_post", &error);
     assert_eq!(event["code"], "command/malformed-url", "{event}");
-    assert_eq!(event["detail"]["failure"], "unsupported-scheme", "{event}");
+    assert_eq!(event["detail"]["reason"], "unsupported_scheme", "{event}");
+    assert_eq!(event["detail"]["url"], "ftp://127.0.0.1/v1", "{event}");
     assert_eq!(event["detail"]["scheme"], "ftp", "{event}");
     assert_eq!(event["detail"]["operation"], "post", "{event}");
     assert!(matches!(error, EffectError::Network { source: biscuit_file::FetchError::UnsupportedScheme(scheme), .. } if scheme == "ftp"));
@@ -87,6 +89,7 @@ fn post_unsupported_scheme_keeps_the_protocol_without_connecting() {
     let event = effect_event("http_post", &malformed);
     assert_eq!(event["code"], "command/malformed-url", "{event}");
     assert!(event["detail"].get("scheme").is_none(), "{event}");
+    assert_eq!(event["detail"]["reason"], "invalid_url", "{event}");
     assert!(matches!(malformed, EffectError::InvalidUrl(_)));
 }
 
@@ -95,9 +98,11 @@ fn post_preserves_the_refused_connection() {
     let reserved = tokio::net::TcpSocket::new_v4().unwrap();
     reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let address = reserved.local_addr().unwrap();
+    // Released before the request: macOS leaves a connection to a bound port
+    // that is not listening unanswered, and refuses one to a closed port.
+    drop(reserved);
     let engine = EffectEngine::builder().allowed_hosts(["127.0.0.1"]).build();
     let error = engine.http_post(&format!("http://{address}/hook"), Vec::new()).unwrap_err();
-    drop(reserved);
     assert!(matches!(&error, EffectError::Network { source: biscuit_file::FetchError::RequestFailed(source), .. } if source.is_connect()), "{error:#?}");
     let event = effect_event("http_post", &error);
     assert_eq!(event["code"], "system/network/unreachable", "{event}");
@@ -108,9 +113,9 @@ fn post_preserves_the_refused_connection() {
 fn post_preserves_response_redirect_and_body_verdicts() {
     const REDIRECT_TARGET: &str = "/blocked";
     for (response, status, failure, code) in [
-        ("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Some(429), "http-status", "system/network/error-response"),
-        ("HTTP/1.1 307 Temporary Redirect\r\nLocation: /blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Some(307), "redirect-blocked", "system/network/error-response"),
-        ("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx", None, "read-body", "system/network/failed"),
+        ("HTTP/1.1 429 Too Many Requests\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Some(429), "http_status", "system/network/error-response"),
+        ("HTTP/1.1 307 Temporary Redirect\r\nLocation: /blocked\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", Some(307), "redirect_blocked", "system/network/error-response"),
+        ("HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nx", None, "body_read_failed", "system/network/failed"),
     ] {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -147,10 +152,10 @@ fn post_preserves_response_redirect_and_body_verdicts() {
         assert_eq!(event["code"], code, "{event}");
         assert_eq!(event["detail"].get("status_code").and_then(serde_json::Value::as_u64), status, "{event}");
         assert_eq!(event["detail"]["url"], url, "{event}");
-        assert_eq!(event["detail"]["failure"], failure, "{event}");
-        if failure == "redirect-blocked" {
-            assert_eq!(event["detail"]["reference"], REDIRECT_TARGET, "{event}");
-        } else if failure == "read-body" {
+        assert_eq!(event["detail"]["reason"], failure, "{event}");
+        if failure == "redirect_blocked" {
+            assert_eq!(event["detail"]["redirect_location"], REDIRECT_TARGET, "{event}");
+        } else if failure == "body_read_failed" {
             assert!(matches!(error, EffectError::Network { source: biscuit_file::FetchError::BodyReadFailed(_), .. }));
         }
     }

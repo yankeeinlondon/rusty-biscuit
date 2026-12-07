@@ -23,16 +23,13 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "Markdown sequence declares no prompt source",
-        "property": "sequence",
-        "file": "/work/review.md",
-        "key": "sequence",
+        "reason": "markdown_sequence_without_action",
         "document": "/work/review.md",
-        "certain": true,
-        "hint": "Add a body, prologue, epilogue, or an inline prompt to run for each row."
+        "property": "sequence",
+        "certain": true
       },
       "title": "Required Sequence Value Is Missing",
-      "message": "A required sequence declaration, name, or executable is missing.\n\nMarkdown sequence declares no prompt source\n\nSupply the indicated key before running the sequence."
+      "message": "This Markdown sequence has nothing to run for its rows. Add a body, a prologue, an epilogue, or an inline prompt to run for each row."
     },
     {
       "code": "dm.check.not_checked",
@@ -45,7 +42,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "Markdown sequence declares no prompt source",
+          "message": "This Markdown sequence has nothing to run for its rows. Add a body, a prologue, an epilogue, or an inline prompt to run for each row.",
           "source": {
             "file": "/work/review.md",
             "line": 3,

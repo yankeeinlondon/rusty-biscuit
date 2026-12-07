@@ -1135,7 +1135,7 @@ fn replay_keeps_the_missing_model_remedy() {
     assert_eq!(event.facts().classification.as_str(), "agent/missing");
     assert_eq!(event.facts().detail()["provider"], "OpenCode");
     assert!(event.message().contains("OPENCODE_MODEL"), "{}", event.message());
-    assert!(event.message().contains("--model"), "{}", event.message());
+    assert!(event.message().contains("-m <model>"), "{}", event.message());
 }
 
 #[test]

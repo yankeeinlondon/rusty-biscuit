@@ -146,6 +146,27 @@ pub(super) fn retired_custom_guardrails_path(
     .then(|| root.join(GUARDRAILS_RELATIVE_PATH))
 }
 
+/// The warning for a customized guardrails file that still carries the
+/// retired workflow. The file, not the prompt, is its subject: every inline
+/// prompt in the repository meets the same one.
+pub(super) fn retired_guardrails_warning(path: std::path::PathBuf) -> darkmatter::markdown::compose::ComposeWarning {
+    use darkmatter::findings::{Diagnostic, DiagnosticSource, Severity};
+    let message = format!(
+        "{} still contains retired response-harvesting instructions. Migrate it to tell the agent to edit {{document_path}} directly; Claudine preserved the customization and continued this run.",
+        biscuit_file::to_forward_slash_string(&path)
+    );
+    let mut record = Diagnostic::projected("claudine.inline_guardrails.retired", Severity::Warning, message.clone(), None)
+        .with_source(DiagnosticSource::file_only(Some(path.clone())));
+    darkmatter::user_events::document::attach(&mut record, "config/invalid-value",
+        serde_json::json!({"reason": "retired_guardrails", "consequence": "preserved"}), true);
+    let mut warning = darkmatter::markdown::compose::ComposeWarning::new(RETIRED_GUARDRAILS_STAGE, message);
+    if let Some(occurrence) = record.event.occurrence() {
+        warning.event = crate::diagnostics::user_events::attributed(occurrence).into();
+    }
+    warning.path = Some(path);
+    warning
+}
+
 fn load_or_create_guardrails_with<W>(repo_root: Option<&Path>, write: W) -> String
 where
     W: Fn(&Path, &[u8]) -> io::Result<()>,
@@ -231,6 +252,26 @@ pub fn document_path_span(path: &Path) -> String {
 mod tests {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn a_retired_guardrails_warning_is_a_config_event_at_the_guardrails_file() {
+        let path = std::path::PathBuf::from("repo/.claudine/inline-compose.md");
+        let warning = retired_guardrails_warning(path.clone());
+        assert_eq!(warning.path.as_deref(), Some(path.as_path()));
+        let occurrence = warning.event.occurrence().expect("the warning is classified");
+        let facts = occurrence.facts();
+        assert_eq!(facts.classification.as_str(), "config/invalid-value");
+        assert_eq!(facts.detail()["reason"], "retired_guardrails");
+        assert_eq!(facts.detail()["consequence"], "preserved");
+        assert_eq!(facts.location.as_ref().map(|location| location.file.as_str()), Some("repo/.claudine/inline-compose.md"));
+        darkmatter::user_events::producer_contracts::check_occurrence("claudine.retired_guardrails", occurrence).unwrap();
+        let event = occurrence.finished();
+        assert_eq!(event.severity(), darkmatter::user_events::EventSeverity::Warn);
+        assert!(event.message().contains("retired response-harvesting instructions"), "{}", event.message());
+        assert!(event.message().contains("`document_path` placeholder"), "{}", event.message());
+        assert!(event.message().contains("kept the customization"), "{}", event.message());
+        assert!(!event.message().contains("could not be prepared"), "{}", event.message());
+    }
 
     #[test]
     fn returns_default_when_no_repo_root() {

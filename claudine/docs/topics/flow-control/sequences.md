@@ -415,17 +415,20 @@ Dry run of review.yaml (no commands run)
 
 task review (sequence[0])
   ■ Error (sequence/invalid-type)
-  ┃ `compose:` cannot run `./notes.md`: it is an inline-compose document
+  ┃ `compose:` cannot run `./notes.md`: it is a document of the inline-compose
+  ┃ class.
+  ┃
+  ┃ Run it with `inline-compose:`, or with `prompt:` to choose the operation
+  ┃ from the document's class.
   ┃
   ┃ review.yaml:5:16
-  ┃
-  ┃ hint: Run it with `inline-compose:`, or `prompt:` to dispatch by class.
 
   ℹ not checked: provider, inputs (the task could not be read)
 ```
 
 The `--json` report names the finding's code, `sequence/invalid-type`,
-and the error's `detail.class` names the class it found (`compose`,
+its `detail.reason` is `operation_mismatch`, and `detail.class` names the
+class it found (`compose`,
 `inline-compose`, `compose-sequence`, `inline-sequence`, `data-sequence`, or
 `null` for an unsupported format).
 
@@ -521,7 +524,7 @@ to name the input to rename.
 
 ```yaml
 failure:
-  - when: "err.code == 'sequence/not-allowed'"
+  - when: "err.code == 'sequence/not-allowed' && err.detail.reason == 'with_reserved_key'"
     then:
       - say: "Rename the input {{ err.detail.key }}."
 ```
@@ -1732,9 +1735,10 @@ step*: recorded in the summary and routed to the enclosing container
 A `prompt:` task whose provider refuses to start fails with the code of that
 refusal, not a generic one: an OpenCode task with no model is
 `agent/missing`, an interactive task with a `timeout:` is
-`session/conflict`. The message still names the task
-(`task 'child' could not run prompt …`); `err.code`, `err.type`, and
-`err.detail` are the refusal's own, so a handler can pick out one cause:
+`session/conflict`. The reported entry still names the task and its place
+under the root, and `err.trail` carries the same task frame; `err.code`,
+`err.type`, `err.message`, and `err.detail` are the refusal's own, so a
+handler can pick out one cause:
 
 ```yaml
 kind: sequence
@@ -2184,6 +2188,33 @@ An unhandled step failure stops the sequence. Document `fail_fast:` and the
 | `code` | A looping root sequence ended through `break`; the process exits with the `break`'s `code` (default `0`). See [Looping — Breaking out of a loop](looping.md#breaking-out-of-a-loop) |
 | `130` | Ctrl+C interrupted the sequence, or `Esc`/Ctrl+C left the provider review screen before any step started |
 
+### Handling a refused sequence
+
+When preflight refuses a sequence, the error reaches the root's lifecycle
+handlers with one of five codes. Each sets `err.detail.reason` to a token
+that says which rule was broken, so a handler can react to one case without
+reading the message:
+
+```yaml
+failure:
+  - when: "err.code == 'sequence/missing-file' && err.detail.reason == 'reference_not_found'"
+    say: "Task target {{ err.detail.reference }} does not exist yet."
+  - when: "err.code == 'sequence/not-allowed' && err.detail.reason == 'with_reserved_key'"
+    say: "Rename the input {{ err.detail.key }} in task {{ err.detail.task }}."
+```
+
+| Code | `err.detail.reason` tokens |
+|---|---|
+| `sequence/conflict` | `exclusive_executable`, `write_back_collision`, `reference_cycle`, `prep_cycle`, `proxy_cycle`, `group_catalog_duplicate` |
+| `sequence/invalid-type` | `operation_mismatch`, `source_shape`, `source_not_a_list`, `retired_list_key`, `external_wrong_type`, `step_name_wrong_type`, `default_values_not_mapping`, `offset_not_a_list`, `operator_item_not_object`, `null_item`, `declaration_shape`, `group_invalid`, `task_timeout_invalid`, `side_effect_not_effect`, `sequence_invalid`, `group_catalog_not_object` |
+| `sequence/missing` | `empty`, `step_name_missing`, `offset_missing`, `operator_missing_field`, `operator_empty_name`, `sequence_undefined`, `step_not_executable`, `markdown_sequence_without_action`, `group_catalog_missing`, `no_executable` |
+| `sequence/missing-file` | `missing_document`, `reference_not_found`, `invalid_file_reference`, `declaration_load` |
+| `sequence/not-allowed` | `default_values_reserved_key`, `reserved_template_key`, `task_option_invalid`, `task_target_invalid`, `reserved_state_key`, `unknown_task_field`, `source_offset_without_path`, `source_missing_reference`, `source_operator_form`, `source_unclosed_operator`, `source_extra_operator`, `source_trailing_text`, `unknown_operator`, `operator_arity`, `offset_unsupported`, `declaration_misplaced`, `reference_invalid`, `nested_sequence`, `markdown_row_action`, `markdown_row_option`, `list_not_runnable`, `unsupported_construct`, `with_reserved_key`, `task_unsupported`, `interactive_rejected`, `remote_reference` |
+
+The other `err.detail` fields name what the rule is about, such as the
+`step`, `key`, `reference`, or `executables`. Each code's message template
+declares the full list.
+
 ### Dry run
 
 `--dry-run` checks the whole sequence and previews each prompt that
@@ -2581,7 +2612,7 @@ built from a value it does not evaluate as composition will is refused
 whatever that value turns out to be: a shell probe (`has_alias(…)`), a
 lazy `current.*` read, a frontmatter `$( … )` value, or a frontmatter
 value that reads one. The dry run reports that refusal as the run's error
-(`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`, "dynamic command shape"), for a `prompt:` task, a root
+(`shell/failed`, `shell/malformed`, `shell/not-approved/non-interactive`, `shell/not-approved/rejected`, `shell/timed-out`, titled "Shell Command Shape Is Not Known Before the Run"), for a `prompt:` task, a root
 step composing the root's body, and the probe at every other step's
 position alike. The refusal is about the shape, not what the composition
 evaluates, so a `{{ 10 / divisor }}` beside it is still composed and

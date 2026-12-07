@@ -90,12 +90,13 @@ pub fn classify_style_argument(argument: &OsStr) -> Result<StyleFileArgument> {
             .wrap_err("a `--style` argument must be valid Unicode");
     };
     if text == "-" {
-        return Err(refusal(text, "`--style -` is not supported: stdin is the Markdown input".to_string()));
+        return Err(refusal(text, "`--style -` is not supported: stdin is the Markdown input".to_string(), serde_json::json!({"reason": "style_stdin"})));
     }
     if text.trim_start().starts_with('{') {
         return Err(refusal(
             text,
             format!("`--style` takes a style file, not an inline value; to set a style inline, use the setter `style=\"{text}\"`"),
+            serde_json::json!({"reason": "style_inline_value"}),
         ));
     }
 
@@ -107,12 +108,15 @@ pub fn classify_style_argument(argument: &OsStr) -> Result<StyleFileArgument> {
                 return Err(refusal(
                     text,
                     format!("`--style {text}` needs both an offset and a file in `offset@file`; spell a file whose name holds `@` with `./`"),
+                    serde_json::json!({"reason": "style_offset_incomplete"}),
                 ));
             }
             let path = PropertyPath::parse(offset)
-                .map_err(|error| refusal(text, format!("the offset of `--style {text}` is not a property path: {error}")))?;
+                .map_err(|error| refusal(text, format!("the offset of `--style {text}` is not a property path: {error}"),
+                    serde_json::json!({"reason": "style_offset_invalid", "parser_message": error.to_string()})))?;
             if file == "-" {
-                return Err(refusal(text, "a `--style` file cannot be stdin, which is the Markdown input".to_string()));
+                return Err(refusal(text, "a `--style` file cannot be stdin, which is the Markdown input".to_string(),
+                    serde_json::json!({"reason": "style_stdin"})));
             }
             (Some(path), parse_reference(text, file)?)
         }
@@ -157,7 +161,11 @@ pub fn load_style_file(argument: &OsStr, request: &MdRequest) -> Result<LoadedSt
     // Resolution may land on another spelling of the file; its own extension decides.
     let format = format_of(&path).ok_or_else(|| unsupported(text, &biscuit_file::to_forward_slash_string(&path)))?;
     let bytes = std::fs::read(&path).map_err(|error| {
-        refusal_as(text, format!("`--style {text}`: could not read `{}`: {error}", biscuit_file::to_forward_slash_string(&path)), "system/file/not-readable")
+        let message = format!("`--style {text}`: could not read `{}`: {error}", biscuit_file::to_forward_slash_string(&path));
+        refusal_as(text, message, "system/file/not-readable", serde_json::json!({
+            "reason": "style_file_read", "operation": "read", "path": biscuit_file::to_forward_slash_string(&path),
+            "io_kind": darkmatter::user_events::execution::io_kind_token(error.kind()), "os_error": error.to_string(),
+        }))
     })?;
     let document = parse_local_document(bytes, format, &DataSourceIdentity::local(&path))
         .map_err(|error| malformed(text, &path, &error))?;
@@ -664,14 +672,16 @@ fn kind_name(value: &Value) -> &'static str {
 }
 
 /// A refused `--style` argument: `dm.input.read_failure`, naming the argument.
-fn refusal(argument: &str, message: String) -> Report {
-    refusal_as(argument, message, "command/invalid-value")
+/// `detail` holds the refusal's token; the template writes the explanation.
+fn refusal(argument: &str, message: String, detail: serde_json::Value) -> Report {
+    refusal_as(argument, message, "command/invalid-value", detail)
 }
 
-fn refusal_as(argument: &str, message: String, code: &str) -> Report {
+fn refusal_as(argument: &str, message: String, code: &str, mut detail: serde_json::Value) -> Report {
     let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, &message);
     record.reference_details = Some(ReferenceDetails { reference: Some(argument.to_string()), ..ReferenceDetails::default() });
-    darkmatter::user_events::document::attach(&mut record, code, serde_json::json!({"reason": message, "reference": argument}), true);
+    detail["reference"] = argument.into();
+    darkmatter::user_events::document::attach(&mut record, code, detail, true);
     ClassifiedFailure::about_document(ClassifiedFailure::located(eyre!(message), vec![record]))
 }
 
@@ -819,5 +829,33 @@ mod tests {
         let Err(error) = setter_layer(std::slice::from_ref(&setter), &request) else { panic!("an empty segment is refused") };
         let detail = proven(&error, "style/invalid-value", "setter_path");
         assert_eq!((detail["property"].as_str(), detail["via"].as_str()), (Some("style..x"), Some("caller")));
+    }
+
+    /// A style file that exists and cannot be read as a file sends the path
+    /// and the operating system's message, not the refusal sentence.
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_style_file_sends_its_path_and_os_message() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let directory = tempfile::tempdir().unwrap();
+        let request = MdRequest::new(darkmatter::markdown::compose::RequestSnapshot::new(directory.path()));
+        let file = directory.path().join("style.yaml");
+        std::fs::write(&file, "page: {}\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // A privileged user reads the file anyway, so there is no failure to observe.
+        let Err(error) = load_style_file(OsStr::new("style.yaml"), &request) else { return };
+        let records = crate::output::report::failure_diagnostics(&error);
+        let [record] = records.as_slice() else { panic!("one record: {records:#?}") };
+        let occurrence = record.event.occurrence().expect("a classified read failure");
+        assert_eq!(occurrence.facts().classification.as_str(), "system/file/not-readable");
+        darkmatter::user_events::producer_contracts::check_occurrence("darkmatter_cli.system_inputs", occurrence)
+            .unwrap_or_else(|mismatch| panic!("{mismatch}"));
+        let detail = occurrence.facts().detail();
+        assert_eq!((detail["reason"].as_str(), detail["operation"].as_str()), (Some("style_file_read"), Some("read")));
+        assert!(detail["path"].as_str().is_some_and(|path| path.ends_with("style.yaml")), "{detail:#}");
+        assert!(detail["os_error"].as_str().is_some_and(|text| !text.is_empty()), "{detail:#}");
+        let event = occurrence.finished();
+        assert_ne!(event.message(), "The message for this event could not be prepared.", "{:#?}", event.facts());
+        assert!(!event.message().contains("`--style"), "the refusal sentence is not quoted: {}", event.message());
     }
 }

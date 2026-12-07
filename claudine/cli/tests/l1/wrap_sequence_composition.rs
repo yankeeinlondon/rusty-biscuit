@@ -442,7 +442,7 @@ fn sequence_live_no_agent_aborts_without_launching_provider() {
         "abort must surface the structured agent-resolution error; stderr:\n{stderr}"
     );
     assert!(
-        flat(&stderr).contains("no provider for this task; a non-interactive run fails here"),
+        flat(&stderr).contains("Nothing selects a provider here."),
         "abort body must be the same no-agent finding the dry run shows; stderr:\n{stderr}"
     );
 }
@@ -497,7 +497,7 @@ fn sequence_live_single_invalid_aborts_without_launching_provider() {
         "abort must surface the structured agent-resolution error; stderr:\n{stderr}"
     );
     assert!(
-        flat(&stderr).contains("`not-real` (compose.md agent) is not a known provider"),
+        flat(&stderr).contains("`not-real` is not a provider Claudine knows"),
         "abort body must name the invalid hint; stderr:\n{stderr}"
     );
 }
@@ -518,7 +518,7 @@ fn sequence_live_single_not_installed_aborts_without_launching_provider() {
         "abort must surface the structured agent-resolution error; stderr:\n{stderr}"
     );
     assert!(
-        flat(&stderr).contains("the Gemini provider (compose.md agent) is not installed"),
+        flat(&stderr).contains("The `gemini` provider is not installed"),
         "abort body must be the not-installed finding; stderr:\n{stderr}"
     );
 }
@@ -540,7 +540,7 @@ fn sequence_live_zero_installed_list_aborts_without_launching_provider() {
         "abort must surface the structured agent-resolution error; stderr:\n{stderr}"
     );
     assert!(
-        flat(&stderr).contains("no provider listed in compose.md agent is installed"),
+        flat(&stderr).contains("None of the listed providers is installed"),
         "abort body must be the zero-installed-list finding; stderr:\n{stderr}"
     );
 }
@@ -606,7 +606,7 @@ fn sequence_live_silent_does_not_suppress_agent_resolution_abort() {
     assert!(!sentinel.exists(), "no provider may launch under the abort");
     assert_eq!(output.status.code(), Some(1), "must abort; stderr:\n{stderr}");
     assert!(
-        stderr.contains("agent resolution failed") && flat(&stderr).contains("is not a known provider"),
+        stderr.contains("agent resolution failed") && flat(&stderr).contains("is not a provider Claudine knows"),
         "--silent must not suppress the agent-resolution abort message; stderr:\n{stderr}"
     );
 }

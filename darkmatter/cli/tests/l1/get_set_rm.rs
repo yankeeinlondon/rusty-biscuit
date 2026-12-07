@@ -875,7 +875,7 @@ mod set_paths {
         assert_eq!(get_json(&fixture, "items"), json!([{ "name": "a" }, { "name": "z" }]));
 
         let stderr = assert_refused(&fixture, &["set", "doc.md", "items.2.name", "x", "--save"], 1);
-        assert!(stderr.contains("items.2") && stderr.contains("2 element"), "{stderr}");
+        assert!(stderr.contains("items.2") && stderr.contains("holds 2 item(s)"), "{stderr}");
         assert_refused(&fixture, &["set", "doc.md", "items.01.name", "x", "--save"], 1);
         assert_refused(&fixture, &["set", "doc.md", "items.1234567890123456789012345678901234567890", "x", "--save"], 1);
     }
@@ -1272,7 +1272,7 @@ mod rm_paths {
     fn an_index_out_of_range_or_a_scalar_parent_is_an_error() {
         let fixture = nested_document("paths-rm-range");
         let stderr = assert_refused(&fixture, &["rm", "doc.md", "items.9"], 1);
-        assert!(stderr.contains("items.9") && stderr.contains("2 element"), "{stderr}");
+        assert!(stderr.contains("items.9") && stderr.contains("holds 2 item(s)"), "{stderr}");
         assert_refused(&fixture, &["rm", "doc.md", "items.01"], 1);
         let stderr = assert_refused(&fixture, &["rm", "doc.md", "author.name"], 1);
         assert!(stderr.contains("author"), "{stderr}");

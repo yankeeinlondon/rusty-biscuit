@@ -1,119 +1,70 @@
 ---
-title: Unknown Agent Selection
+title: '{{ err.detail.reason == "model_catalog_drift" ? "Agent Model List Changed" : err.detail.value ? "Unknown Agent: " + err.detail.value : "Unknown Agent Selection" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(model_catalog_drift, agent_hint_invalid, single_invalid; required) -> what was not recognized, as a token a lifecycle handler can match
+        provider: string -> the provider whose model list was read
+        count: number -> how many models differ from the list Claudine knows
+        value: string -> the name that is not a known provider
+        property: string -> the setting that holds the name
+        task: string -> the sequence task that names the provider
+        suggestion: string -> the known provider with the nearest name
+        real_run: enum(asks_to_choose, fails_non_interactive, fails_before_tasks) -> what a real run does about this finding, reported by a dry run
+        consulted: "{ source: string(required), state: enum(not_given, not_set, chosen, at_launch, unusable; required), value: string }[] -> each place a dry run read for the provider, in order, and the value it wrote"
+        certain: boolean -> whether the verdict is proven rather than inferred
 example:
     code: agent/unknown
-    origin: provider
+    origin: author
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
+    app: claudine
     detail:
-        reason: The operation reported this problem.
-        provider: example-provider
-        plan: standard
+        reason: single_invalid
+        value: cluade
+        property: agent
+        suggestion: claude
 ---
 
-The requested agent or model is not recognized.
+::block when="err.detail.reason == 'model_catalog_drift'"
+The models {{ err.detail.provider ? err.detail.provider : "the provider" }} offers no longer match the list Claudine knows: {{ err.detail.count }} differ. A model named in a document may be unavailable, and a new one may be missing from suggestions. Update Claudine to refresh its list.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.reason != 'model_catalog_drift' && err.detail.property"
+`{{ err.detail.value }}`, set by `{{ err.detail.property }}`{{ err.detail.task ? " in " + err.detail.task : "" }}, is not a provider Claudine knows.
+::end-block
 
-Check its spelling against the available provider selections.
+::block when="err.detail.reason != 'model_catalog_drift' && !err.detail.property"
+`{{ err.detail.value }}` is not a provider Claudine knows.
+::end-block
+
+::block when="err.detail.suggestion"
+Did you mean `{{ err.detail.suggestion }}`?
+::end-block
+
+::block when="err.detail.reason != 'model_catalog_drift' && !err.detail.suggestion"
+Check the spelling against the provider names Claudine accepts, such as `claude` or `codex`.
+::end-block
+
+::block when="err.detail.consulted"
+The places read for a provider, in order:
+::end-block
+
+::map err.detail.consulted
+- {{ i.source }}: {{ i.state == 'not_given' ? "not given" : i.state == 'not_set' ? "not set" : i.state == 'chosen' ? "chosen" : i.state == 'at_launch' ? "decided when the task runs" : "not usable" }}{{ i.value ? " (" + i.value + ")" : "" }}
+::end-map
+
+::block when="err.detail.real_run == 'asks_to_choose'"
+An interactive run asks you to choose a provider here.
+::end-block
+
+::block when="err.detail.real_run == 'fails_non_interactive'"
+A non-interactive run fails here.
+::end-block
+
+::block when="err.detail.real_run == 'fails_before_tasks'"
+The run fails before any task starts.
+::end-block

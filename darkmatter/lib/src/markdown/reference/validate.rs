@@ -1451,7 +1451,7 @@ async fn validate_remote_urls_async(
             Err(e) => results.push(RemoteResult::Error {
                 message: format!("Task error: {e}"),
                 detail: format!("check failed: {e}"),
-                facts: remote_facts("internal/bug", serde_json::json!({ "reason": e.to_string() }), EventDisposition::Unrecoverable),
+                facts: remote_facts("internal/bug", serde_json::json!({ "invariant": "remote_check_task_failed", "operation": "remote_check" }), EventDisposition::Unrecoverable),
             }),
         }
     }
@@ -1489,7 +1489,7 @@ fn http_error(status: reqwest::StatusCode, url: &str) -> RemoteResult {
         message: format!("HTTP {status}: {url}"),
         detail: format!("server returned {}", status.as_u16()),
         facts: remote_facts("system/network/error-response", serde_json::json!({
-            "reason": format!("server returned {}", status.as_u16()), "url": url, "status_code": status.as_u16(),
+            "reason": "http_status", "url": url, "status_code": status.as_u16(), "operation": "check",
         }), EventDisposition::Correctable),
     }
 }
@@ -1499,7 +1499,7 @@ fn timeout_error(url: &str, timeout: Duration) -> RemoteResult {
         message: format!("Timeout: {url}"),
         detail: format!("timed out after {}s", timeout.as_secs()),
         facts: remote_facts("system/network/slow", serde_json::json!({
-            "reason": format!("timed out after {}s", timeout.as_secs()), "url": url,
+            "reason": "timeout", "url": url, "operation": "check",
             "timeout_ms": u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX),
         }), EventDisposition::Transient),
     }
@@ -1523,7 +1523,7 @@ async fn validate_with_get(client: &reqwest::Client, url: &str, timeout: Duratio
                     message: format!("Request failed: {e}"),
                     detail: format!("request failed: {e}"),
                     facts: remote_facts(if e.is_connect() { "system/network/unreachable" } else { "system/network/failed" }, serde_json::json!({
-                        "reason": e.to_string(), "url": url,
+                        "reason": if e.is_connect() { "connect_failed" } else { "request_failed" }, "url": url, "operation": "check",
                     }), if e.is_connect() { EventDisposition::Transient } else { EventDisposition::Correctable }),
                 }
             }

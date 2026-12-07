@@ -24,14 +24,12 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "The target is resolved at execution time and no upstream value supplies an agent.",
+        "reason": "unverifiable_target",
         "property": "sequence[0]",
-        "file": "/work/seq.yaml",
-        "certain": false,
-        "hint": "Supply an agent in the caller or target document."
+        "certain": false
       },
       "title": "Agent Selection Is Missing",
-      "message": "An agent or required model has not been selected.\n\nThe target is resolved at execution time and no upstream value supplies an agent.\n\nSelect an available agent and any model it requires before running the document."
+      "message": "The task's target is resolved only when it runs, and nothing upstream supplies `sequence[0]`. Supply an agent in the caller or in the task's target document."
     },
     {
       "code": "dm.check.not_checked",

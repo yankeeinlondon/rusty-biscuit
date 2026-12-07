@@ -369,7 +369,7 @@ fn editor_failures_name_the_action_property_and_target_and_stop_the_stack() {
         let output = run.compose(&document, &[]);
         let text = stderr(&output);
         assert_eq!(output.status.code(), Some(1), "{label}: {text}");
-        assert!(text.contains("`composed[0].edit` could not edit the file"), "{label}: {text}");
+        assert!(text.contains("Lifecycle Action Failed: composed[0].edit") && text.contains("could not"), "{label}: {text}");
         assert!(text.contains(expected), "{label}: {text}");
         assert!(!text.contains("after the edit"), "{label}: no continuation");
         let launched = !run.launches().is_empty();
@@ -390,7 +390,7 @@ fn a_symlink_escaping_the_root_is_refused_before_anything_is_created() {
     let output = run.compose(&document, &[]);
 
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert!(stderr(&output).contains("`composed[0].edit` could not edit the file"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("composed[0].edit") && stderr(&output).contains("could not edit `escape/new/spec.md`"), "{}", stderr(&output));
     assert!(run.launches().is_empty());
     assert!(!outside.join("new").exists(), "no parent directory was created through the link");
 }
@@ -455,7 +455,8 @@ fn structured_output_refuses_a_terminal_editor_and_silences_a_gui_editor() {
     assert_eq!(output.status.code(), Some(1));
     let report = envelope(&output);
     assert_eq!(report["outcome"], "failure", "{report:#}");
-    let message = report["diagnostics"][0]["detail"]["reason"].as_str().unwrap_or_default();
+    assert_eq!(report["diagnostics"][0]["detail"]["edit_failure"], "structured_output", "{report:#}");
+    let message = report["diagnostics"][0]["message"].as_str().unwrap_or_default();
     assert!(message.contains("structured output cannot lend it the terminal"), "{report:#}");
     assert!(output.stderr.is_empty(), "{}", stderr(&output));
     assert!(!stdout(&output).contains("EDITOR-SCREEN"));

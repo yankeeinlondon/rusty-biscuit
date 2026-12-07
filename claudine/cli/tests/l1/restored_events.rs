@@ -44,11 +44,11 @@ fn selection_conflict_uses_the_active_entry(
         assert_eq!(event["origin"], "caller", "{event}");
         assert_eq!(event["detail"]["option"], option, "{event}");
         assert_eq!(event["detail"]["property"], property, "{event}");
-        assert!(event["detail"]["reason"].as_str().unwrap().contains("Supply"), "{event}");
+        assert_eq!(event["detail"]["reason"], "flag_setter_conflict", "{event}");
         return;
     }
-    assert_eq!(stderr.matches("■ Error: Invalid Command Argument (command/invalid-value)").count(), 1, "{stderr}");
-    assert!(stderr.contains(&format!("{option} conflicts with the `{property}` setter")), "{stderr}");
+    assert_eq!(stderr.matches(&format!("■ Error: Invalid Command Argument: {option} (command/invalid-value)")).count(), 1, "{stderr}");
+    assert!(stderr.contains(&format!("`{option}` and the `{property}` setter both choose the same input")), "{stderr}");
     assert_ne!(stable_entry_times(&stderr), stderr, "{stderr}");
     assert!(!stderr.contains("usage.invalid_argument"), "{stderr}");
 }

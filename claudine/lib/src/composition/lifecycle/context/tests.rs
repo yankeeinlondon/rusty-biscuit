@@ -93,7 +93,14 @@ macro_rules! runtime_case {
             let info = LifecycleErrorInfo::from_action_failure($label, "original failure");
             let value = assert_event(&info, $code, $disposition);
             assert_eq!(value["severity"], $severity, "{value:#}");
-            assert_eq!(value["detail"]["reason"], "original failure");
+            // An action failure quotes the runtime's text apart from its
+            // token; a run verdict names its label, and the text Claudine
+            // assembled for the action is not a fact.
+            if $code == "lifecycle/failed" {
+                assert_eq!(value["detail"]["description"], "original failure", "{value:#}");
+            } else {
+                assert_eq!(value["detail"], serde_json::json!({"reason": $label}), "{value:#}");
+            }
         }
     };
 }
@@ -466,7 +473,8 @@ fn err_msg_is_hygiened_for_a_hostile_action_failure() {
         "x".repeat(500)
     );
     let value = LifecycleErrorInfo::from_action_failure("shell", hostile).to_value();
-    let msg = value["detail"]["reason"].as_str().expect("the action retains its literal reason");
+    assert_eq!(value["detail"]["reason"], "action_failed");
+    let msg = value["detail"]["description"].as_str().expect("the action retains its literal account");
 
     assert!(!msg.is_empty());
     assert!(!msg.contains('\u{1b}'), "escape bytes survived: {msg:?}");
@@ -675,9 +683,10 @@ fn a_long_edit_refusal_keeps_its_complete_text_in_err_msg() {
     assert!(full.contains(&format!("(root: {})", root.display())), "names the whole root: {full}");
     assert!(full.chars().count() > 240, "the fixture is longer than the removed 240-character limit: {full}");
     assert!(!full.contains('…'), "nothing is cut: {full}");
-    assert_eq!(info.to_value()["detail"]["reason"], json!(full), "the event retains the complete typed reason");
+    assert_eq!(info.to_value()["detail"]["reason"], "edit_failed");
+    assert_eq!(info.to_value()["detail"]["target"], biscuit_file::to_forward_slash_string(&target), "the event names the whole target");
     assert_eq!(info.to_value()["cause"]["code"], "system/file/not-allowed");
-    assert_eq!(info.to_value()["cause"]["detail"]["file"], biscuit_file::to_forward_slash_string(&target));
+    assert_eq!(info.to_value()["cause"]["detail"]["path"], biscuit_file::to_forward_slash_string(&target));
     let snapshot = info.snapshot.as_deref().expect("a classified edit failure").clone();
     assert_eq!(snapshot.message, full);
     assert_eq!(serde_json::to_value(&snapshot).unwrap()["message"], json!(full), "the complete text is serialized");
@@ -708,5 +717,5 @@ fn a_failed_edit_create_preserves_its_file_write_cause() {
     assert_eq!(value["location"]["file"], biscuit_file::to_forward_slash_string(&dir.path().join("doc.md")), "{value}");
     assert_eq!(value["cause"]["code"], "system/file/not-writable", "{value}");
     assert_eq!(value["cause"]["detail"]["operation"], "create", "{value}");
-    assert_eq!(value["cause"]["detail"]["file"], biscuit_file::to_forward_slash_string(&path), "{value}");
+    assert_eq!(value["cause"]["detail"]["path"], biscuit_file::to_forward_slash_string(&path), "{value}");
 }

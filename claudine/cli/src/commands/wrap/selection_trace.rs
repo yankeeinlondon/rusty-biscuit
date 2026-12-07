@@ -55,6 +55,29 @@ impl SelectionTrace {
         &self.links
     }
 
+    /// The chain as the typed `consulted` fact of an `agent/*` event: each
+    /// source in the order read, a state token, and the masked value it
+    /// wrote. A link's `why` and `note` are prose and stay out of it.
+    pub(crate) fn facts(&self) -> Vec<serde_json::Value> {
+        self.links
+            .iter()
+            .map(|link| {
+                let (state, value) = match &link.state {
+                    LinkState::NotGiven => ("not_given", None),
+                    LinkState::NotSet => ("not_set", None),
+                    LinkState::Chose(value) => ("chosen", Some(value)),
+                    LinkState::AtLaunch(value) => ("at_launch", Some(value)),
+                    LinkState::Unusable { value, .. } => ("unusable", Some(value)),
+                };
+                let mut fact = serde_json::json!({"source": link.source, "state": state});
+                if let Some(value) = value {
+                    fact["value"] = masked(value).into();
+                }
+                fact
+            })
+            .collect()
+    }
+
     /// The chain as numbered lines with aligned states. Values pass through
     /// the secret masker, since a hint may carry any text.
     pub(crate) fn lines(&self) -> Vec<String> {
@@ -145,5 +168,10 @@ mod tests {
         assert_eq!(lines[1], "2. plan.md agent    `clade`: not a known provider");
         assert!(lines[2].starts_with("3. x agent          `"), "{}", lines[2]);
         assert!(!lines[2].contains("abcdefghijklmnop"), "a secret-shaped value is masked: {}", lines[2]);
+        let facts = trace.facts();
+        assert_eq!(facts[0], serde_json::json!({"source": "--provider flag", "state": "not_given"}));
+        assert_eq!(facts[1], serde_json::json!({"source": "plan.md agent", "state": "unusable", "value": "clade"}));
+        assert_eq!(facts[2]["state"], "chosen");
+        assert!(!facts[2]["value"].as_str().unwrap().contains("abcdefghijklmnop"), "{facts:?}");
     }
 }

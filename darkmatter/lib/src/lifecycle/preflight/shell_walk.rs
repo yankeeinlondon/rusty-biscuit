@@ -453,7 +453,14 @@ impl Walk<'_> {
                 property: property.to_string(),
                 raw: raw.to_string(),
                 message: "invalid shell template grammar".to_string(),
-                source: None,
+                source: parse_authored(&inner).err().map(|reason| Box::new(MarkdownError::ShellExpansion(Box::new(
+                    ShellExpansionError::TemplateGrammar {
+                        ctx: Box::new(biscuit_terminal::errors::SourceContext::new(source.to_path_buf(), source.to_path_buf(), inner.to_string())),
+                        command: inner.to_string(),
+                        reason,
+                        origin: ShellCommandOrigin::Frontmatter { key: property.to_string(), line: None },
+                    },
+                )))),
             });
         };
         for placeholder in template.placeholders_mut() {

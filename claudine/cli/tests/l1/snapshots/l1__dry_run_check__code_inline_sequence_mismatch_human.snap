@@ -1,22 +1,14 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Invalid Command Argument (command/invalid-value)      [TIME]
-  ┃ A command argument does not satisfy its accepted values.
-  ┃
-  ┃ `inline-compose` cannot run a document configured as a sequence
-  ┃
-  ┃ Correct the argument and run the command again.
-  ┃
-  ┃ the document defines both `prompt` and `sequence`; run it with `claudine
-  ┃ sequence` so each state invokes its inline prompt
-  ┃ the upcoming `sections` feature may suit operations that update a
-  ┃ particular section; it is not available yet
-  ┃ run the document with `claudine sequence <file>`
+  ■ Error: Document Is a Sequence (command/invalid-value)        [TIME]
+  ┃ `claudine inline-compose` cannot run this document: its `sequence` key
+  ┃ makes it an inline sequence, which runs its prompt once for each state. Run
+  ┃ it with `claudine sequence` instead.
   ┃
   ┃ doc.md:4:11
   ┃ 4 │ sequence: []

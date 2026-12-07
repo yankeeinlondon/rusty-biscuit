@@ -159,7 +159,10 @@ pub(crate) fn canonicalize_with_missing_tail(path: &Path) -> Option<PathBuf> {
                 }
                 return Some(lexically_clean(&canonical));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A file standing where a directory is needed is a missing tail
+            // too: giving up there would compare an uncanonicalized target
+            // with a canonical root and refuse an in-root path as outside it.
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
                 tail.push(ancestor.file_name()?.to_os_string());
                 ancestor = ancestor.parent()?;
             }
@@ -223,9 +226,23 @@ mod tests {
         let event = crate::user_events::execution::error_attachment(&error).finished().unwrap();
         assert_eq!(event.facts().classification.as_str(), "system/file/not-writable");
         assert_eq!(event.facts().detail()["operation"], "write");
-        assert_eq!(event.facts().detail()["file"], biscuit_file::to_forward_slash_string(&target));
+        assert_eq!(event.facts().detail()["path"], biscuit_file::to_forward_slash_string(&target));
+        assert_eq!(event.facts().detail()["reason"], "effect_write");
         assert_eq!(std::fs::read_to_string(target.join("existing")).unwrap(), "keep");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1, "temporary file cleaned up");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_blocking_the_parent_under_a_symlinked_root_is_a_write_failure_not_an_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let root = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &root).unwrap();
+        std::fs::write(root.join("occupied"), "keep").unwrap();
+        let error = create_new_guarded(&root, &root.join("occupied/child")).unwrap_err();
+        assert!(matches!(&error, EffectError::Write { path, .. } if path == &root.join("occupied")), "{error:?}");
     }
 
     #[test]
@@ -237,7 +254,7 @@ mod tests {
         let event = crate::user_events::execution::error_attachment(&error).finished().unwrap();
         assert_eq!(event.facts().classification.as_str(), "system/file/not-writable");
         assert_eq!(event.facts().detail()["operation"], "write");
-        assert_eq!(event.facts().detail()["file"], biscuit_file::to_forward_slash_string(&occupied));
+        assert_eq!(event.facts().detail()["path"], biscuit_file::to_forward_slash_string(&occupied));
         assert_eq!(std::fs::read_to_string(&occupied).unwrap(), "keep");
     }
 

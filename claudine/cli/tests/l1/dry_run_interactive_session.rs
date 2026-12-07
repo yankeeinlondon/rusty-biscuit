@@ -326,7 +326,7 @@ mod model_presence {
                 let stderr = String::from_utf8_lossy(&output.stderr);
                 assert_eq!((output.status.code(), launches(&fixture)), (Some($status), $launches), "{stderr}");
                 if $launches == 0 {
-                    assert!(stderr.contains("(agent/missing)") && stderr.contains("No model was specified"), "{stderr}");
+                    assert!(stderr.contains("(agent/missing)") && stderr.contains("needs a model in a non-interactive run"), "{stderr}");
                 }
             }
         )*};

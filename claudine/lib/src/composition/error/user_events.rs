@@ -10,6 +10,12 @@ use super::{CompositionError, MarkdownLoadCause, ShellApprovalFailure};
 use crate::composition::report_diagnostics::{ReportContext, failure_diagnostics};
 use crate::diagnostics::Diagnostic;
 
+mod agent_facts;
+mod lifecycle_facts;
+mod result_facts;
+mod sequence_facts;
+mod system_facts;
+
 impl CompositionError {
     /// The selected typed occurrence; collected checks and typed document wrappers
     /// retain the occurrence already observed by their original producer.
@@ -101,8 +107,8 @@ impl CompositionError {
             | Self::LoopIterationFailed { event, snapshot, .. } => {
                 let occurrence = event.occurrence().cloned().or_else(|| {
                     let runtime = match error {
-                        Self::LoopIterationFailed { exit_reason: Some(kind), reason, .. } => {
-                            crate::diagnostics::user_events::from_runtime_kind(kind, json!({"reason":reason}), chrono::Utc::now())
+                        Self::LoopIterationFailed { exit_reason: Some(kind), reason, exit_code, .. } => {
+                            crate::diagnostics::user_events::from_runtime_kind(kind, json!({"reason":reason, "exit_code":exit_code}), chrono::Utc::now())
                         }
                         _ => None,
                     };
@@ -169,7 +175,8 @@ impl CompositionError {
             Self::LifecycleCallRejected { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::SequenceDeclarationLoad { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::MarkdownLoad { source: MarkdownLoadCause::Parse(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
-            Self::SequenceShellLateValue { source, .. } | Self::SequenceShellResolution { source: Some(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
+            Self::SequenceShellLateValue { source, .. } | Self::SequenceShellResolution { source: Some(source), .. }
+            | Self::LifecycleShellResolution { source: Some(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::LoopExpressionInvalid { source, .. } | Self::LoopActionExpressionInvalid { source, .. }
             | Self::LoopMaxTemplateInvalid { source, .. } => match source {
                 super::LoopExpressionCause::Evaluate(error) => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref()),
@@ -205,12 +212,6 @@ impl CompositionError {
         if let Some(property) = error.sequence_site().and_then(|site| site.property.clone()) { detail["property"] = property.into(); }
         if let Some(file) = record.source.as_ref().and_then(|source| source.file.as_deref()) {
             detail["file"] = biscuit_file::to_forward_slash_string(file).into();
-        }
-        if let Self::CompletionSchemaFailed { problems, .. } = error {
-            detail["stage"] = "completion".into();
-            detail["problems"] = serde_json::Value::Array(problems.iter().map(|problem| json!({
-                "property": problem.property, "message": problem.message, "kind": problem.kind.as_str(),
-            })).collect());
         }
         match error {
             Self::LifecycleProxyWithoutOwningCoordinator { source_path, property, target, command } => {
@@ -255,14 +256,6 @@ impl CompositionError {
                 detail["target"] = biscuit_file::to_forward_slash_string(target).into();
                 detail["property"] = property.clone().into();
             }
-            Self::AtomicWriteFailed { path, .. } | Self::InlineRollbackFailed { path, .. } => {
-                detail["file"] = biscuit_file::to_forward_slash_string(path).into();
-                detail["operation"] = "write".into();
-            }
-            Self::InlineArtifactUnreadable { path, .. } => {
-                detail["file"] = biscuit_file::to_forward_slash_string(path).into();
-                detail["operation"] = "read".into();
-            }
             Self::InlineBaselineUnstampable { path, source } => {
                 detail["file"] = biscuit_file::to_forward_slash_string(path).into();
                 if matches!(source.as_ref(), darkmatter::markdown::MarkdownError::FileLoad(_)) {
@@ -270,41 +263,19 @@ impl CompositionError {
                 }
                 if record.source.is_none() { record.source = Some(DiagnosticSource::file_only(Some(path.clone()))); }
             }
-            Self::LaunchRepositoryUnreadable { launch_dir, .. } => {
-                detail["file"] = biscuit_file::to_forward_slash_string(launch_dir).into();
-                detail["operation"] = "discover-repository".into();
-            }
-            Self::SequenceSourceRead { path, .. } => {
-                detail["file"] = biscuit_file::to_forward_slash_string(path).into();
-                detail["operation"] = "read".into();
-            }
             Self::SequenceReferenceResolution { reference, .. } => {
                 detail["reference"] = reference.clone().into();
                 detail["operation"] = "resolve".into();
             }
-            Self::ShellCommandDenied { command, source_file, line, property }
-            | Self::ShellApprovalUnavailable { command, source_file, line, property, .. } => {
-                detail["command"] = command.clone().into();
-                detail["file"] = biscuit_file::to_forward_slash_string(source_file).into();
-                detail["failure"] = match error {
-                    Self::ShellApprovalUnavailable { failure, .. } => failure.as_str(),
-                    _ => "denied",
-                }.into();
-                if let Some(property) = property { detail["property"] = property.clone().into(); }
-                if record.source.is_none() {
-                    record.source = Some(if *line == 0 { DiagnosticSource::file_only(Some(source_file.clone())) }
-                        else { DiagnosticSource::at(Some(source_file.clone()), *line, 1) });
-                }
+            Self::ShellCommandDenied { source_file, line, .. }
+            | Self::ShellApprovalUnavailable { source_file, line, .. } if record.source.is_none() => {
+                record.source = Some(if *line == 0 { DiagnosticSource::file_only(Some(source_file.clone())) }
+                    else { DiagnosticSource::at(Some(source_file.clone()), *line, 1) });
             }
             _ => {}
         }
-        if let Self::ProviderTailMismatch(mismatch) = error {
-            let spelling = mismatch.value.as_ref().map_or_else(|| mismatch.switch.clone(), |value| format!("{} {value}", mismatch.switch));
-            let spelling = crate::secrets::mask_secrets(&spelling).into_owned();
-            let note = format!("argument: `{spelling}` supplied by the command line, before `--`");
-            if !record.display.notes.contains(&note) { record.display.notes.push(note); }
-            detail["argument"] = spelling.into();
-        }
+        // A document key that supplied a refused setting is a related
+        // location; `agent_facts` sends who supplied it as typed facts.
         let origins: Vec<_> = match error {
             Self::InteractiveTimeoutConflict { interactive_origin, timeout_origin, .. } => interactive_origin.as_deref().map(|origin| ("interactive", origin))
                 .into_iter().chain(timeout_origin.as_deref().map(|origin| ("timeout", origin))).collect(),
@@ -313,19 +284,13 @@ impl CompositionError {
             _ => Vec::new(),
         };
         for (label, origin) in origins {
-            let (note, facts) = match origin {
-                super::SettingOrigin::Document { file, key, line, column } => {
-                    let related = darkmatter::findings::DiagnosticRelated {
-                        message: format!("{label}: from `{key}`"),
-                        source: DiagnosticSource::at(Some(file.clone()), *line, *column),
-                    };
-                    if !record.related.contains(&related) { record.related.push(related); }
-                    (None, json!({"file":biscuit_file::to_forward_slash_string(file),"key":key,"line":line,"column":column}))
-                }
-                super::SettingOrigin::Supplied { supplier } => (Some(format!("{label}: supplied by {supplier}")), json!({"supplier":supplier})),
-            };
-            if let Some(note) = note && !record.display.notes.contains(&note) { record.display.notes.push(note); }
-            detail[format!("{label}_origin")] = facts;
+            if let super::SettingOrigin::Document { file, key, line, column } = origin {
+                let related = darkmatter::findings::DiagnosticRelated {
+                    message: format!("{label}: from `{key}`"),
+                    source: DiagnosticSource::at(Some(file.clone()), *line, *column),
+                };
+                if !record.related.contains(&related) { record.related.push(related); }
+            }
         }
         if let Some((refusal, source_path)) = lifecycle_refusal(error) {
             // The family's template writes the explanation from these typed
@@ -358,6 +323,19 @@ impl CompositionError {
             {
                 record.source = Some(DiagnosticSource::file_only(Some(source_path.clone())));
             }
+        }
+        // The orchestration, run, and runtime templates (`lifecycle/*`,
+        // `loop/*`, `sequence/*`, `command/*`, `changes/*`, `output/*`,
+        // `agent/*`, `session/*`, `shell/*`, `system/*`, `internal/bug`)
+        // write the explanation from these typed facts; the native message
+        // is not detail.
+        if let Some(facts) = lifecycle_facts::facts(error, code, record)
+            .or_else(|| sequence_facts::facts(error, code, record))
+            .or_else(|| result_facts::facts(error, code, record))
+            .or_else(|| agent_facts::facts(error, code, record))
+            .or_else(|| system_facts::facts(error, code, record))
+        {
+            detail = facts;
         }
         if let Self::ComposedBodyEmpty { cause, inline_input, provided_overrides, source_path, .. } = error {
             // The template writes the explanation from the typed cause; the
@@ -485,20 +463,6 @@ fn wrapper_facts(error: &CompositionError, detail: &mut serde_json::Value) {
                 _ => {}
             }
         }
-        E::InlineInteractiveUnsupported { provider, source_kind, .. } => {
-            detail["provider"] = provider.clone().into();
-            detail["source"] = source_kind.to_string().into();
-        }
-        E::InteractiveTimeoutConflict { source_kind, flag, .. } => {
-            detail["source"] = source_kind.to_string().into();
-            detail["option"] = (*flag).into();
-        }
-        E::ProviderTailMismatch(mismatch) => {
-            detail["provider"] = mismatch.provider.to_string().into();
-            detail["option"] = crate::secrets::mask_secrets(&mismatch.switch).into_owned().into();
-            detail["failure"] = mismatch.kind.as_str().into();
-        }
-        E::ModelRequired { provider, .. } => detail["provider"] = provider.clone().into(),
         E::SchemaParse { property: Some(property), .. } | E::InlinePromptDirectiveFailed { property, .. } => {
             detail["property"] = property.clone().into();
         }
@@ -943,6 +907,7 @@ fn classification(error: &CompositionError) -> &'static str {
         E::LoopRateLimited { .. } => "agent/rate-limited",
         E::InlineAgentFrontmatterRejected { .. }
         | E::CompletionSchemaFailed { .. } => "output/invalid-value",
+        E::CompletionBodyUnchanged { reason: crate::composition::BodyRejection::Empty, .. } => "output/empty",
         E::CompletionBodyUnchanged { .. } => "output/unchanged",
         E::InlineArtifactUnreadable { .. }
         | E::LaunchRepositoryUnreadable { .. }

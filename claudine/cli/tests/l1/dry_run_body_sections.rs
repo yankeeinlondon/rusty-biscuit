@@ -207,9 +207,9 @@ macro_rules! nested_yaml_refusals {
             let rows = errors(&report);
             assert_eq!(rows.len(), 1, "{report:#?}");
             let message = rows[0]["message"].as_str().unwrap();
-            assert!(message.contains("not a Markdown file") && message.contains($owner), "{report:#?}");
+            assert!(message.contains("is not a Markdown document") && message.contains($owner), "{report:#?}");
             assert_eq!(rows[0]["trail"][1]["label"], "body");
-            assert_live_refusal(&fixture, $file, &[], "not a Markdown file");
+            assert_live_refusal(&fixture, $file, &[], "is not a Markdown document");
         }
     )*};
 }
@@ -297,7 +297,7 @@ macro_rules! empty_controls {
 }
 
 empty_controls! {
-    blank_markdown: "seq.md", [("seq.md", root(ROW, "", ""))], &[], NO_MARKDOWN_ACTION, "no prompt source";
+    blank_markdown: "seq.md", [("seq.md", root(ROW, "", ""))], &[], NO_MARKDOWN_ACTION, "has nothing to run for its rows";
     blank_yaml: "seq.yaml", [("seq.yaml", format!("kind: sequence\nagent: goose\n{ROW}"))], &[], NO_EXECUTABLE, "YAML file has no body";
     whitespace_section: "seq.md", [("seq.md", root(ROW, PROLOGUE, "")), ("section.md", "  \n\n".into())], &[], EMPTY, "empty";
     caller_empty_prologue: "seq.md", [("seq.md", root(ROW, "prologue: []\n", ""))], &["prologue=[]"], EMPTY, "empty";
@@ -315,7 +315,7 @@ fn task_with_prologue() {
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
     assert_eq!(rows[0]["code"], "sequence/not-allowed", "{report:#?}");
-    assert_live_refusal(&fixture, "seq.yaml", &[], "is not accepted on a step that runs the document body");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "A step that runs the document's body takes no `with`");
 }
 
 #[test]
@@ -856,8 +856,8 @@ fn a_nested_raw_yaml_list_still_requires_a_markdown_body_source() {
     let report = dry_report(&fixture, "seq.yaml", &[], 2);
     let rows = errors(&report);
     assert_eq!(rows.len(), 1, "{report:#?}");
-    assert!(rows[0]["message"].as_str().unwrap().contains("not a Markdown file"), "{report:#?}");
-    assert_live_refusal(&fixture, "seq.yaml", &[], "not a Markdown file");
+    assert!(rows[0]["message"].as_str().unwrap().contains("is not a Markdown document"), "{report:#?}");
+    assert_live_refusal(&fixture, "seq.yaml", &[], "is not a Markdown document");
 }
 
 fn projected_task_values(action: &str, frontmatter: &str) -> Vec<(&'static str, String)> {

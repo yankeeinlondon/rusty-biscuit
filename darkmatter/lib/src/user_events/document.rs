@@ -37,7 +37,10 @@ pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value
     if let Some(reference) = &record.reference_details {
         if let Some(target) = &reference.reference && declares("reference") { object.entry("reference").or_insert_with(|| target.clone().into()); }
         // A reference template's `property` names a section key, not the construct.
-        if let Some(construct) = &reference.construct && declares("property") && !template_owns_reference_evidence(code) { object.entry("property").or_insert_with(|| construct.clone().into()); }
+        // A producer that names the construct as `construct` keeps `property` for the authored key.
+        if let Some(construct) = &reference.construct && declares("property") && !template_owns_reference_evidence(code)
+            && !object.contains_key("construct")
+        { object.entry("property").or_insert_with(|| construct.clone().into()); }
         if declares("reference_details") {
             let mut value = serde_json::json!({
                 "reason": reference.reason, "construct": reference.construct,
@@ -220,6 +223,7 @@ fn evidence(record: &Diagnostic, code: &str, detail: &Value) -> crate::findings:
             .map(|suggestions| crate::findings::ReferenceDetails { suggestions: Some(suggestions), ..Default::default() });
         return evidence;
     }
+    if template_states_all_evidence(code) { evidence.notes.clear(); }
     if template_owns_remedy(code) { return evidence; }
     for note in record.hint.iter().chain(&record.notes) {
         if !evidence.notes.contains(note) { evidence.notes.push(note.clone()); }
@@ -227,10 +231,18 @@ fn evidence(record: &Diagnostic, code: &str, detail: &Value) -> crate::findings:
     evidence
 }
 
-/// The document families whose templates write the remedy from typed facts,
+/// The migrated families whose templates write the remedy from typed facts,
 /// so a producer's hint and notes would repeat it beneath the message.
 fn template_owns_remedy(code: &str) -> bool {
-    matches!(code.split('/').next(), Some("data" | "directive" | "code-block" | "heading" | "style" | "body"))
+    matches!(code.split('/').next(), Some("data" | "directive" | "code-block" | "heading" | "style" | "body" | "command" | "changes" | "output" | "sequence" | "lifecycle" | "loop" | "agent" | "session" | "shell" | "system" | "internal"))
+}
+
+/// The execution families whose templates state every supporting sentence
+/// from typed facts (a command's stderr, an operating-system message, the
+/// rules that would approve a command), so no display note reaches their
+/// evidence.
+fn template_states_all_evidence(code: &str) -> bool {
+    matches!(code.split('/').next(), Some("shell" | "system" | "internal"))
 }
 
 /// The reference families whose templates own every generated supporting

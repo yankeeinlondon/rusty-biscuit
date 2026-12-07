@@ -339,9 +339,7 @@ Body
         outcome
             .stderr_plain
             .contains("(sequence/missing-file)")
-            && unwrapped.contains("cannot resolve `no/such/target.md`")
-            && unwrapped.contains("path resolution failed")
-            && unwrapped.contains("target does not exist"),
+            && unwrapped.contains("names `no/such/target.md`, and no file exists there"),
         "the terminal-proxy route must retain the shared typed diagnostic \
          code, original reference, and resolution cause; stderr:\n{}",
         outcome.stderr_plain

@@ -870,7 +870,7 @@ fn retained_launch_failure_projects_without_retry() {
     let fallback = crate::diagnostics::user_events::selected(&fallback).unwrap().finished();
     assert_eq!(fallback.facts().classification, event.facts().classification);
     assert_eq!(fallback.facts().detail()["operation"], "discover-repository");
-    assert!(fallback.facts().detail()["reason"].as_str().unwrap().contains("configuration"));
+    assert_eq!(fallback.facts().detail()["reason"], "launch_repository_unreadable");
     assert!(!Arc::ptr_eq(&event, &fallback), "an independent observation has its own event");
 }
 

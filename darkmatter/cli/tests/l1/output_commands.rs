@@ -1618,7 +1618,8 @@ fn edit_refuses_a_configured_editor_that_is_missing() {
     let value = one_value(&output);
     validate_strictly(include_str!("../../schemas/output/edit.yaml"), &value);
     assert_eq!(value["diagnostics"][0]["code"], "system/program/launch-failed", "{value:#}");
-    assert_eq!(value["diagnostics"][0]["detail"]["property"], "EDITOR", "{value:#}");
+    assert_eq!(value["diagnostics"][0]["detail"]["reason"], "configured_editor_missing", "{value:#}");
+    assert_eq!(value["diagnostics"][0]["detail"]["variable"], "EDITOR", "{value:#}");
     assert!(value["diagnostics"][0]["message"].as_str().unwrap().contains("/definitely/missing/editor"), "{value:#}");
     assert!(!fixture.cwd().join("new.md").exists(), "a refused edit leaves nothing behind");
 }

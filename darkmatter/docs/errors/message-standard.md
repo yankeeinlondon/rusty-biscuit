@@ -41,25 +41,23 @@ A Claudine sequence task names a prompt file that does not exist:
 
 ```text
 task metadata (sequence[1])
-  ■ Error (sequence/missing-file)
-  ┃ the prompt file does not exist
+  ■ Error: Sequence Target Is Missing: ./_frontmatter.md (sequence/missing-file)
+  ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
+  ┃ document before a real run, or correct the reference.
   ┃
   ┃ prompt: ./_frontmatter.md
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
   ┃ failure: no-match
   ┃
   ┃ renderers/_fleet.yaml:12:15
-  ┃
-  ┃ hint: create renderers/_frontmatter.md before a real run, or correct the
-  ┃ `prompt:` reference
 ```
 
 | Part | Where it is |
 | --- | --- |
-| What | `the prompt file`, under the subject `task metadata`, and the construct as written, `prompt: ./_frontmatter.md` |
+| What | the `prompt:` reference `./_frontmatter.md`, under the subject `task metadata` |
 | Where | `renderers/_fleet.yaml:12:15`, the authored position of the value |
-| Why | `does not exist`, with the path it resolved to and the file it was resolved against; nothing about permissions, because no permission problem was found |
-| Fix | the `hint:` line |
+| Why | `names no document`, with the path it resolved to and the file it was resolved against; nothing about permissions, because no permission problem was found |
+| Fix | the message's last sentence: create the document, or correct the reference |
 
 The same finding as JSON (abridged) keeps each part in its own field, so a
 program never has to parse the prose:
@@ -70,13 +68,13 @@ program never has to parse the prose:
   "type": "sequence",
   "subtype": "missing-file",
   "severity": "error",
-  "title": "Sequence Target Is Missing",
-  "message": "A sequence target document could not be found. Check the written target and make sure the referenced file exists.",
+  "title": "Sequence Target Is Missing: ./_frontmatter.md",
+  "message": "The `prompt:` reference `./_frontmatter.md` names no document. Create the document before a real run, or correct the reference.",
   "origin": "author",
   "disposition": "correctable",
   "at": "2026-11-30T09:34:00Z",
   "location": { "file": "/work/renderers/_fleet.yaml", "line": 12, "column": 15 },
-  "detail": { "reference": "./_frontmatter.md", "failure": "no-match" },
+  "detail": { "reason": "missing_document", "property": "prompt:", "reference": "./_frontmatter.md", "failure": "no-match" },
   "trail": [{ "frame": "task", "label": "metadata", "property": "sequence[1].prompt" }],
   "related": []
 }

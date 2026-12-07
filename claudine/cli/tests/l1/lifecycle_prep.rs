@@ -180,13 +180,13 @@ fn a_call_or_handoff_back_to_an_active_caller_is_refused() {
     let b_calls = "---\nstart:\n  - prep: \"@a.md\"\n---\nB\n";
     let run_calls = run("compose", &[("a.md", a), ("b.md", b_calls)], "a.md");
     assert_eq!(run_calls.status.code(), Some(1), "stderr:\n{}", run_calls.stderr);
-    assert!(run_calls.prose().contains("`prep` of `@a.md` would re-enter an active call"), "stderr:\n{}", run_calls.stderr);
+    assert!(run_calls.prose().contains("The `prep` to `@a.md` would re-enter a document that is still running"), "stderr:\n{}", run_calls.stderr);
     assert!(run_calls.prompts.is_empty(), "{:?}", run_calls.prompts);
 
     let b_proxies = "---\nstart:\n  - proxy: \"@a.md\"\n---\nB\n";
     let run_proxy = run("compose", &[("a.md", a), ("b.md", b_proxies)], "a.md");
     assert_eq!(run_proxy.status.code(), Some(1), "stderr:\n{}", run_proxy.stderr);
-    assert!(run_proxy.prose().contains("forms a cycle or exceeds the"), "stderr:\n{}", run_proxy.stderr);
+    assert!(run_proxy.prose().contains("The `proxy` to `@a.md` would re-enter a document that is still running"), "stderr:\n{}", run_proxy.stderr);
     assert!(run_proxy.prompts.is_empty(), "{:?}", run_proxy.prompts);
 }
 

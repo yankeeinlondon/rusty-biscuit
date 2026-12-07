@@ -598,8 +598,7 @@ pub(super) fn run_cancelled_prompt_cleanup(
             } else { guard.emitter().emit_warn(info.msg.as_str(), term); }
         }
         if let Some(StackControl::Error { reason }) = &cleanup.control {
-            let info = LifecycleErrorInfo::from_action_failure("error",
-                reason.clone().unwrap_or_else(|| "cancellation cleanup failed".into()));
+            let info = LifecycleErrorInfo::from_explicit_error(None, reason.as_deref(), "cancellation cleanup failed");
             if let Some(event) = info.event.occurrence() {
                 guard.emitter().emit_user_event(signal, &event.with_severity(darkmatter::user_events::EventSeverity::Warn), term);
             } else { guard.emitter().emit_warn(info.msg.as_str(), term); }

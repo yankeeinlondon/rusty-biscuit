@@ -1533,7 +1533,7 @@ pub(super) fn route_initialize(
                         .into());
                     }
                     if let Some(StackControl::Error { reason }) = finalize.control.as_ref() {
-                        let info = LifecycleErrorInfo::from_action_failure("error", reason.clone().unwrap_or_else(|| "lifecycle finalize marked the run as failed".into()));
+                        let info = LifecycleErrorInfo::from_explicit_error(Some("finalize"), reason.as_deref(), "lifecycle finalize marked the run as failed");
                         return Err(CompositionError::from_lifecycle_error(LifecycleSignal::Finalize, &info).into());
                     }
                     return Ok(CompositionPhaseResult::Completed(Box::new(SingleCompositionOutcome {

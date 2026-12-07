@@ -69,7 +69,7 @@ Storage left by earlier Claudine versions directly under `~/.claudine/<agent-off
 
 There is no fallback launch. Any failure is a typed diagnostic raised before the provider is spawned:
 
-- `agent/unsupported` names the provider, the activation reason, and a next action (for `--repo`, "run without `--repo`").
+- `agent/unsupported` names the provider and gives a next action (for `--repo`, "Run it without `--repo`"). `err.detail.reason` is `provider_overlay_unsupported`, and `err.detail.activation` says what the launch asked the provider to isolate: `repo_resources`, `repo_prompt`, or `mcp`.
 - `agent/launch-failed` names the provider, the reason, and the stage that failed, such as `source_root`, `storage_root`, `materialization`, or `mcp_injection`.
 
 A provider source root that does not exist is handled by where it came from:

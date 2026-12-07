@@ -498,7 +498,8 @@ fn a_lifecycle_run_writes_only_the_envelope_to_stdout() {
     let report = report_of(&output);
     assert_eq!(report["document"], Value::Null);
     assert_eq!(codes(&report), ["lifecycle/failed"]);
-    assert_eq!(report["diagnostics"][0]["detail"]["reason"], "the gate refused");
+    assert_eq!(report["diagnostics"][0]["detail"]["reason"], "authored_error");
+    assert_eq!(report["diagnostics"][0]["detail"]["authored_message"], "the gate refused");
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
 
     // A long multi-line error reaches the envelope folded onto one line, whole.
@@ -511,7 +512,7 @@ fn a_lifecycle_run_writes_only_the_envelope_to_stdout() {
     assert_eq!(codes(&report), ["lifecycle/failed"]);
     let expected = lines.map(str::trim_end).join(" ");
     assert!(expected.chars().count() > 240, "the error must exceed the old limit");
-    assert_eq!(report["diagnostics"][0]["detail"]["reason"], expected.as_str());
+    assert_eq!(report["diagnostics"][0]["detail"]["authored_message"], expected.as_str());
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
 }
 

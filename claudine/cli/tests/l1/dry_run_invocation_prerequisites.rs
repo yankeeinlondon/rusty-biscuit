@@ -290,9 +290,12 @@ fn retired_guardrails_are_one_warning_at_the_guardrails_file() {
     let (exit, envelope) = dry_run(&fixture, "sequence", "three.yaml");
     let retired: Vec<_> = rows(&envelope)
         .into_iter()
-        .filter(|row| row["message"].as_str().is_some_and(|message| message.contains("retired response-harvesting")))
+        .filter(|row| code(row) == "config/invalid-value" && row["detail"]["reason"] == "retired_guardrails")
         .collect();
     assert_eq!((exit, retired.len()), (Some(1), 1), "{envelope:#}");
+    assert_eq!(retired[0]["detail"]["consequence"], "preserved", "{envelope:#}");
+    assert!(retired[0]["message"].as_str().is_some_and(|message| message.contains("retired response-harvesting instructions")), "{envelope:#}");
+    assert!(rows(&envelope).iter().all(|row| code(row) != "internal/bug"), "{envelope:#}");
     assert_eq!(located(&retired[0]).0, "inline-compose.md", "{envelope:#}");
     assert!(under_root(&retired[0]), "{envelope:#}");
 }

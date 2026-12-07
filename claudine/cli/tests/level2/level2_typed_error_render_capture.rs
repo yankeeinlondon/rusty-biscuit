@@ -1074,8 +1074,8 @@ fn level2_reserved_argv_renders_a_classified_error_in_tmux() {
     assert!(!capture.has_generic_error_line(), "{}", capture.frame.plain);
     capture.assert_error_codes(&["command/invalid-value"]);
     capture.assert_contains("Invalid Command Argument", "the classified title must render");
-    capture.assert_contains("reserved for positional arguments", "the entry explains why argv is refused");
-    capture.assert_error_body_contains("as bare words after the composition file", "the entry gives the caller a valid alternative");
+    capture.assert_error_body_contains("is reserved for the words after the file", "the entry explains why argv is refused");
+    capture.assert_error_body_contains("Pass the values as bare words after the file instead", "the entry gives the caller a valid alternative");
     assert!(staged.events().is_empty(), "argument validation must precede the lifecycle");
 }
 
@@ -1157,10 +1157,10 @@ fn level2_completion_schema_failure_renders_the_full_plain_status_report() {
     assert!(capture.has_status_block(), "{}", capture.frame.plain);
     assert!(!capture.has_generic_error_line(), "{}", capture.frame.plain);
     capture.assert_error_codes(&["output/invalid-value"]);
-    capture.assert_contains("Agent Output Does Not Satisfy Its Contract", "the classified title must render");
+    capture.assert_contains("Document Does Not Satisfy Its Schema", "the classified title must render");
     capture.assert_contains("prompt: string (valid)", "the satisfied input and type must render");
     capture.assert_contains("products: string (missing)", "the missing output and type must render");
-    capture.assert_contains("products: \"products\" is a required property", "the specific problem must render");
+    capture.assert_error_body_contains("products is required but missing", "the specific problem must render");
     assert_eq!(capture.exit_code, 1, "{}", capture.frame.plain);
 }
 
@@ -1177,6 +1177,7 @@ fn level2_unchanged_inline_body_renders_the_plain_typed_error() {
     assert!(!capture.has_generic_error_line(), "{}", capture.frame.plain);
     capture.assert_error_codes(&["output/unchanged"]);
     capture.assert_contains("Agent Output Is Unchanged", "the classified title must render");
-    capture.assert_error_body_contains("route.md (body unchanged)", "the entry names the document and unchanged body");
+    capture.assert_error_body_contains("The agent did not change the body of", "the entry names the unchanged body");
+    capture.assert_contains("route.md", "the entry names the document");
     assert_eq!(capture.exit_code, 1, "{}", capture.frame.plain);
 }

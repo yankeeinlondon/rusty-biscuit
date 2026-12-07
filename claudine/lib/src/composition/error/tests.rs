@@ -763,9 +763,9 @@ fn mismatch_err() -> CompositionError {
 
 #[test]
 fn mismatch_render_includes_diagnostic() {
-    // The diagnostic names the document, both properties, the `claudine
-    // sequence` directive, and the `sections` note. The authored YAML
-    // block is appended separately by the CLI walker (tested there).
+    // The diagnostic names the document, both properties, and the `claudine
+    // sequence` directive, without the retired `sections` advice. The
+    // authored YAML block is appended separately by the CLI walker.
     let err = mismatch_err();
     let rendered = strip_escape_codes(err.report_block_error_optimistic(Some(80)));
     assert!(rendered.contains("greeting.md"), "document name: {rendered}");
@@ -775,7 +775,7 @@ fn mismatch_render_includes_diagnostic() {
         rendered.contains("claudine sequence"),
         "sequence directive: {rendered}"
     );
-    assert!(rendered.contains("sections"), "sections note: {rendered}");
+    assert!(!rendered.contains("sections"), "no sections advice: {rendered}");
 }
 
 #[test]
@@ -2535,6 +2535,8 @@ fn every_batch_3_variant_projects_a_catalog_shaped_detail() {
                 property: "products".to_string(),
                 message: "required property is missing".to_string(),
                 kind: crate::composition::CompletionProblemKind::Missing,
+                code: simplified_schema::ValidationProblemCode::MissingRequired,
+                evidence: None,
             }],
             status: crate::composition::SchemaStatusReport {
                 source_path: PathBuf::from("/repo/run.md"),

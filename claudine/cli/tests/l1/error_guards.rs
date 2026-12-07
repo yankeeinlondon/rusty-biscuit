@@ -1165,6 +1165,7 @@ mod corpus {
                         line: Some(4),
                         property: Some("title".to_string()),
                         reason: "the key `title` appears more than once".to_string(),
+                        fault: claudine::composition::AgentFrontmatterFault::DuplicateKey("title".to_string()),
                         agent_edit: true,
                     }),
                 }),
@@ -1321,6 +1322,8 @@ mod corpus {
                         property: "products".to_string(),
                         message: "required property is missing".to_string(),
                         kind: claudine::composition::CompletionProblemKind::Missing,
+                        code: simplified_schema::ValidationProblemCode::MissingRequired,
+                        evidence: None,
                     }],
                     status: claudine::composition::SchemaStatusReport {
                         source_path: PathBuf::from("run.md"),

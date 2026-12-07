@@ -157,8 +157,8 @@ mod boundaries {
             &format!("kind: sequence\nagent: goose\nsequence:\n  - name: find\n    prompt: ./missing.md\n{FINALIZE}"),
         )],
         facets = "sequence/missing-file sequence correctable author",
-        cause = ("prompt file `./missing.md` could not be resolved: file not found", "prompt file `./missing.md` could not be resolved: file not found"),
-        rows = &["task find (sequence[0])", "the prompt file does not exist", "create missing.md before a real run", "seq.yaml:5:13"];
+        cause = ("The `prompt:` reference `./missing.md` names no file", "prompt file `./missing.md` could not be resolved: file not found"),
+        rows = &["task find (sequence[0])", "The `prompt:` reference `./missing.md` names no document", "Create the document before a real run", "seq.yaml:5:13"];
 
         /// A `sequence:` task names a sequence document that does not exist.
         sequence_resolution: files = &[(
@@ -166,8 +166,8 @@ mod boundaries {
             &format!("kind: sequence\nagent: goose\nsequence:\n  - name: nested\n    sequence: ./child.md\n{FINALIZE}"),
         )],
         facets = "sequence/missing-file sequence correctable author",
-        cause = ("sequence `./child.md` could not be resolved: file not found", "sequence `./child.md` could not be resolved: file not found"),
-        rows = &["task nested (sequence[0])", "the sequence file does not exist", "seq.yaml:5:15"];
+        cause = ("The `sequence:` reference `./child.md` names no file", "sequence `./child.md` could not be resolved: file not found"),
+        rows = &["task nested (sequence[0])", "The `sequence:` reference `./child.md` names no document", "seq.yaml:5:15"];
 
         /// A prompt document includes a file that does not exist.
         transclusion: files = &[
@@ -184,8 +184,8 @@ mod boundaries {
             ("seq.yaml", &format!("kind: sequence\nsequence:\n  - name: ask\n    prompt: ./ask.md\n    with:\n      agent: nosuch\n{FINALIZE}")),
         ],
         facets = "agent/unknown agent correctable author",
-        cause = ("cannot select a provider from `tasks[0].with.agent`", "cannot select a provider from `tasks[0].with.agent`"),
-        rows = &["task ask (sequence[0])", "`nosuch` (with.agent) is not a known provider", "2. with.agent `nosuch`: not a known provider"];
+        cause = ("`nosuch`, set by `tasks[0].with.agent`", "cannot select a provider from `tasks[0].with.agent`"),
+        rows = &["task ask (sequence[0])", "`nosuch` is not a provider Claudine knows"];
 
         /// The root's required input, missing in a non-interactive run.
         inputs: files = &[(
@@ -245,8 +245,8 @@ fn a_later_graph_refusal_wins_over_an_earlier_missing_input() {
         ),
     ]);
     assert_baseline(&outcome, 1, "sequence/missing-file sequence correctable author",
-        ("prompt file `./missing.md` could not be resolved: file not found", "prompt file `./missing.md` could not be resolved: file not found"),
-        &["task one (sequence[0])", "`topic` (string) is required and has no value", "task two (sequence[1])", "the prompt file does not exist"]);
+        ("The `prompt:` reference `./missing.md` names no file", "prompt file `./missing.md` could not be resolved: file not found"),
+        &["task one (sequence[0])", "`topic` (string) is required and has no value", "task two (sequence[1])", "The `prompt:` reference `./missing.md` names no document"]);
     // No row says the failure in its own words, so the closing line names it.
     assert!(flat(&outcome.stderr).contains("The run stopped at: prompt file `./missing.md` could not be resolved"), "stderr:\n{}", outcome.stderr);
 }
@@ -292,7 +292,7 @@ fn an_input_initialize_writes_is_not_reported_missing() {
         ),
     )]);
     assert_baseline(&outcome, 1, "sequence/missing-file sequence correctable author",
-        ("prompt file `./missing.md` could not be resolved: file not found", "prompt file `./missing.md` could not be resolved: file not found"), &[]);
+        ("The `prompt:` reference `./missing.md` names no file", "prompt file `./missing.md` could not be resolved: file not found"), &[]);
     assert!(!outcome.stderr.contains("topic"), "`topic` was written by `initialize`; stderr:\n{}", outcome.stderr);
 }
 
@@ -352,8 +352,8 @@ fn a_bad_row_in_a_root_reference_keeps_its_typed_failure() {
             ("seq.yaml", &format!("agent: goose\nsequence: ./{child}\n{FINALIZE}")),
         ]);
         assert_baseline(&outcome, 1, "sequence/conflict sequence correctable author",
-            ("step 2 declares more than one executable field (shell, prompt)", "step 2 declares more than one executable field (shell, prompt)"),
-            &[heading, "this task names more than one executable"]);
+            ("Step 2 declares more than one executable: shell, prompt", "step 2 declares more than one executable field (shell, prompt)"),
+            &[heading, "This task declares more than one executable: shell, prompt"]);
     }
 }
 
@@ -362,8 +362,8 @@ fn an_all_invalid_list_keeps_its_primary_failure_and_each_authored_item() {
     let source = format!("kind: sequence\nagent: goose\nmode: true\nsequence:\n  - null\n  - null\n{FINALIZE}");
     let outcome = run(&[("seq.yaml", &source)]);
     assert_baseline(&outcome, 1, "sequence/invalid-type sequence correctable author",
-        ("sequence item 1 is null", "sequence item 1 is null"),
-        &["`/mode` breaks a rule", "seq.yaml:3:7", "sequence item 1 is null", "seq.yaml:5:5", "sequence item 2 is null", "seq.yaml:6:5"]);
+        ("Sequence item 1 is `null`", "sequence item 1 is null"),
+        &["`/mode` breaks a rule", "seq.yaml:3:7", "Sequence item 1 is `null`", "seq.yaml:5:5", "Sequence item 2 is `null`", "seq.yaml:6:5"]);
     let stderr = flat(&outcome.stderr);
     assert!(stderr.contains("Sequence preflight found 3 errors and 0 warnings; no task ran"), "{stderr}");
     assert!(!stderr.contains("/sequence/"), "{stderr}");

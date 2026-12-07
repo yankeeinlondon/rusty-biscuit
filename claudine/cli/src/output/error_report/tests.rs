@@ -132,13 +132,30 @@ fn evidence_is_bounded_to_the_last_lines() {
 
 fn view(report: &AgentErrorReport) -> serde_json::Value {
     let occurrence = report.event.occurrence().expect("native reports retain their occurrence");
-    if occurrence.facts().classification.as_str().starts_with("parameters/") {
-        darkmatter::user_events::producer_contracts::check_occurrence("claudine.diagnostics", occurrence)
+    let code = occurrence.facts().classification.as_str();
+    let producer = if code.starts_with("parameters/") { Some("claudine.diagnostics") }
+        else if code.starts_with("system/") || code == "session/interrupted" { Some("claudine.runtime_kinds.runtime") }
+        else if quotes_provider_message(code) { Some("claudine.runtime_kinds") }
+        else { None };
+    if let Some(producer) = producer {
+        darkmatter::user_events::producer_contracts::check_occurrence(producer, occurrence)
             .unwrap_or_else(|mismatch| panic!("{mismatch}"));
     }
     let value = serde_json::to_value(report.user_event().unwrap()).unwrap();
     assert_ne!(value["message"], "The message for this event could not be prepared.", "{value:#}");
     value
+}
+
+/// Whether `code`'s template quotes the provider's line as
+/// `provider_message`; the other families still carry `native_line`.
+fn quotes_provider_message(code: &str) -> bool {
+    ["agent/", "session/", "system/"].iter().any(|family| code.starts_with(family))
+}
+
+/// The provider's line an event carries, under its family's name for it.
+fn provider_line(event: &serde_json::Value) -> &serde_json::Value {
+    let key = if quotes_provider_message(event["code"].as_str().unwrap()) { "provider_message" } else { "native_line" };
+    &event["detail"][key]
 }
 
 fn plain() -> Terminal {
@@ -248,7 +265,8 @@ fn unclassified_exits_keep_the_generic_report() {
     let event = view(&built.report);
     assert_eq!(event["code"], "agent/exited");
     assert_eq!(event["detail"]["exit_code"], 3);
-    assert_eq!(event["detail"]["reason"], "first real line");
+    assert_eq!(event["detail"]["reason"], "agent_failure");
+    assert_eq!(event["detail"]["provider_message"], "first real line");
 }
 
 #[test]
@@ -256,25 +274,25 @@ fn classifications_and_remediation_survive_for_each_cause() {
     for (provider, exit, code, native_line, guidance) in [
         (Provider::Codex, stderr_exit(1, "Error: authentication failed"), "agent/not-authorized",
             Some("Error: authentication failed"),
-            "Check the provider credentials and account permissions. Sign in or correct the credentials before retrying."),
+            "Sign in to the provider, or correct its credentials, then run again."),
         (Provider::OpenCode, stderr_exit(1, "Error: authentication failed"), "agent/not-authorized",
             Some("Error: authentication failed"),
-            "Check the provider credentials and account permissions. Sign in or correct the credentials before retrying."),
+            "Sign in to the provider, or correct its credentials, then run again."),
         (Provider::Codex, stderr_exit(1, "API Error: 500"), "system/network/failed", Some("API Error: 500"),
-            "Inspect the request failure before retrying"),
+            "codex's service failed to answer the request. Try again later."),
         (Provider::OpenCode, stderr_exit(1, "API Error: 500"), "system/network/failed", Some("API Error: 500"),
-            "Inspect the request failure before retrying"),
+            "opencode's service failed to answer the request. Try again later."),
         (Provider::OpenCode, NativeExit::new(130, ProcessTermination::Completed), "session/interrupted", None,
-            "Review any partial result before resuming the work."),
+            "Review any partial result, then run again to continue."),
         (Provider::OpenCode, NativeExit::new(1, ProcessTermination::TimedOut), "session/timed-out/wall-clock", None,
-            "Check the provider activity and configured deadline before retrying."),
+            "ran longer than its time limit"),
     ] {
         let built = report(provider, &exit, &ProviderTail::default());
         let event = view(&built.report);
         assert_eq!(event["code"], code, "{event:#}");
         assert_eq!(event["severity"], "error", "{event:#}");
         assert_eq!(event["detail"]["exit_code"], exit.exit_code, "{event:#}");
-        assert_eq!(event["detail"]["native_line"].as_str(), native_line, "{event:#}");
+        assert_eq!(provider_line(&event).as_str(), native_line, "{event:#}");
         assert!(event["message"].as_str().unwrap().contains(guidance), "{event:#}");
         let rendered = built.report.text(&plain());
         assert!(rendered.contains(guidance), "{rendered}");
@@ -341,7 +359,8 @@ fn no_model_provided_report_has_expected_content() {
     assert_eq!(event["code"], "agent/missing");
     assert_eq!(event["detail"]["property"], "model");
     let rendered = report.text(&plain());
-    for fact in ["OPENCODE_MODEL", "--model", "opencode models"] { assert!(rendered.contains(fact), "{rendered}"); }
+    assert_eq!(event["detail"]["reason"], "model_missing");
+    for fact in ["OPENCODE_MODEL", "-m <model>"] { assert!(rendered.contains(fact), "{rendered}"); }
 }
 
 #[test]
@@ -389,7 +408,7 @@ fn native_exit_event_redacts_forwarded_secret_values() {
     let report = report(Provider::Claude, &exit, &args).report;
     let event = serde_json::to_value(report.user_event().unwrap()).unwrap();
     assert_eq!(event["code"], "agent/not-authorized");
-    assert!(event["detail"]["native_line"].as_str().unwrap().starts_with("unauthorized: "));
+    assert!(event["detail"]["provider_message"].as_str().unwrap().starts_with("unauthorized: "));
     assert!(!event.to_string().contains(secret));
     assert!(!report.text(&plain()).contains(secret));
 }
@@ -399,8 +418,8 @@ fn native_event_keeps_the_line_that_proved_its_cause() {
     let exit = stderr_exit(1, "startup notice\nunauthorized: sign in again\n");
     let event = serde_json::to_value(report(Provider::Claude, &exit, &ProviderTail::default()).report.user_event().unwrap()).unwrap();
     assert_eq!(event["code"], "agent/not-authorized");
-    assert_eq!(event["detail"]["reason"], "unauthorized: sign in again");
-    assert_eq!(event["detail"]["native_line"], "unauthorized: sign in again");
+    assert_eq!(event["detail"]["reason"], "unauthorized");
+    assert_eq!(event["detail"]["provider_message"], "unauthorized: sign in again");
 }
 
 #[test]
@@ -418,7 +437,7 @@ fn each_native_classification_validates_its_provider_line_and_exit_code() {
         let exit = NativeExit::new(exit_code, termination).with_stderr(line, false);
         let event = view(&report(Provider::Claude, &exit, &ProviderTail::default()).report);
         assert_eq!(event["code"], code, "{event}");
-        assert_eq!(event["detail"]["native_line"], line, "{event}");
+        assert_eq!(provider_line(&event), line, "{event}");
         assert_eq!(event["detail"]["exit_code"], exit_code, "{event}");
         assert!(event["detail"].get("context").is_none(), "{event}");
         assert_ne!(event["message"], "The message for this event could not be prepared.", "{event}");

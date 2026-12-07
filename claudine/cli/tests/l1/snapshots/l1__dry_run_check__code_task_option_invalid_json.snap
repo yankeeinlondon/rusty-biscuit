@@ -29,16 +29,23 @@ expression: envelope
       ],
       "related": [],
       "detail": {
-        "reason": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
+        "reason": "task_option_invalid",
         "option": "timeout",
+        "description": "this executable does not read it; move it to a task whose executable does",
         "executable": "compose",
+        "allowed": [
+          "name",
+          "with",
+          "default-values",
+          "operation",
+          "flow",
+          "when"
+        ],
         "property": "sequence[0].timeout",
-        "file": "/work/seq.yaml",
-        "certain": true,
-        "hint": "Remove `timeout`; a `compose:` task takes `name`, `with`, `default-values`, `operation`, `flow`, `when`."
+        "certain": true
       },
       "title": "Sequence Option Is Not Allowed Here",
-      "message": "The sequence uses an option or target form its executable does not support.\n\n\\`timeout\\` is not accepted on a \\`compose:\\` task: this executable does not read it; move it to a task whose executable does\n\nRemove the option or use a supported executable and target form."
+      "message": "A `compose:` task does not take `timeout`: this executable does not read it; move it to a task whose executable does. It takes name, with, default-values, operation, flow, when."
     },
     {
       "code": "dm.check.not_checked",
@@ -51,7 +58,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
+          "message": "A `compose:` task does not take `timeout`: this executable does not read it; move it to a task whose executable does. It takes name, with, default-values, operation, flow, when.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,
@@ -80,7 +87,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "`timeout` is not accepted on a `compose:` task: this executable does not read it; move it to a task whose executable does",
+          "message": "A `compose:` task does not take `timeout`: this executable does not read it; move it to a task whose executable does. It takes name, with, default-values, operation, flow, when.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 6,

@@ -1,119 +1,46 @@
 ---
 title: Invalid Agent Response
 severity: error
+detail-usage:
+    model: lifecycle
+    session_id: lifecycle
+    exit_code: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(repeated_stream_error, provider_stream_error, adapter; required) -> what could not be understood, as a token a lifecycle handler can match
+        provider: string -> the provider that ran
+        model: string -> the model that ran
+        session_id: string -> the provider session
+        exit_code: number -> the provider's exit code
+        provider_message: string -> the provider's own message, quoted
+        count: number -> how many stream errors arrived in a row
 example:
     code: agent/malformed
     origin: provider
-    disposition: correctable
+    disposition: transient
     at: '2026-11-30T09:34:00Z'
+    app: claudine
     detail:
-        reason: The operation reported this problem.
-        provider: example-provider
-        plan: standard
+        reason: repeated_stream_error
+        provider: gemini
+        count: 4
 ---
 
-The agent returned a response that could not be understood.
+::block when="err.detail.reason == 'adapter'"
+Claudine could not read or write the provider's hook data in the form the provider uses.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.reason != 'adapter'"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} kept returning stream errors, so its response could not be understood.
+::end-block
 
-Check the provider output and version. Retry or report the invalid response to the provider.
+::block when="err.detail.count"
+The stream failed {{ err.detail.count }} times in a row.
+::end-block
+
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: `{{ err.detail.provider_message }}`.
+::end-block
+
+Retry. If the response stays invalid, check the provider's version and report the response to the provider.

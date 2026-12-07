@@ -21,15 +21,12 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "the file does not define a `sequence` property, so it is not a sequence document",
+        "reason": "sequence_undefined",
         "property": "sequence",
-        "file": "/work/prompt.md",
-        "key": "sequence",
-        "certain": true,
-        "hint": "Add a `sequence:` list of tasks, or run the document with `claudine compose`."
+        "certain": true
       },
       "title": "Required Sequence Value Is Missing",
-      "message": "A required sequence declaration, name, or executable is missing.\n\nthe file does not define a \\`sequence\\` property, so it is not a sequence document\n\nSupply the indicated key before running the sequence."
+      "message": "This file has no `sequence` property, so it is not a sequence document. Add a `sequence:` list of tasks, or run the document with `claudine compose`."
     },
     {
       "code": "dm.check.not_checked",
@@ -42,7 +39,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "the file does not define a `sequence` property, so it is not a sequence document",
+          "message": "This file has no `sequence` property, so it is not a sequence document. Add a `sequence:` list of tasks, or run the document with `claudine compose`.",
           "source": {
             "file": "/work/prompt.md",
             "line": null,

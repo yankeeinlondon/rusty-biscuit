@@ -500,11 +500,11 @@ mod tests {
 
     fn assert_approval_stream_failures(failures: impl IntoIterator<Item = (ShellExpansionError, &'static str, &'static str, &'static str)>) {
         let mut wrong = Vec::new();
-        for (error, stream, operation, reason) in failures {
+        for (error, stream, operation, os_error) in failures {
             let (code, detail, has_location) = approval_failure_facts(error);
             let expected_code = if operation == "read" { "system/file/not-readable" } else { "system/file/not-writable" };
             if code != expected_code || detail["operation"] != operation || detail["stream"] != stream
-                || detail.get("file").is_some() || has_location || !detail["reason"].as_str().is_some_and(|text| text.contains(reason))
+                || detail.get("path").is_some() || has_location || detail["reason"] != "policy_io" || detail["os_error"] != os_error
             {
                 wrong.push(format!("expected {expected_code} {operation} {stream}, got {code} {detail}, location={has_location}"));
             }

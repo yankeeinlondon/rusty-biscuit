@@ -364,7 +364,7 @@ sequence:
     assert!(!fixture.cwd().join("provider.completed").exists());
     assert!(!fixture.audio_spool().exists());
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("cannot recover a cancelled"), "{stderr}");
+    assert!(stderr.contains("the `retry` action would start it again"), "{stderr}");
     assert!(!stderr.contains("User interrupted"), "{stderr}");
 }
 
@@ -433,7 +433,7 @@ fn root_proxy_refuses_a_new_shell_after_approval_closes_even_with_yolo() {
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("approval closed"), "{stderr}");
+    assert!(stderr.replace("\n┃ ", " ").contains("The shell command `echo forbidden > shell-ran` first appeared after sequence approval closed"), "{stderr}");
     assert!(!fixture.cwd().join("shell-ran").exists());
     assert!(!fixture.cwd().join("provider-ran").exists());
     assert!(!fixture.audio_spool().exists());
@@ -463,7 +463,7 @@ sequence:
     let output = fixture.command().args(["sequence", "--goose", "--yolo", "--silent"])
         .arg(&source).assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert!(stderr.contains("approval closed"), "{stderr}");
+    assert!(stderr.replace("\n┃ ", " ").contains("The shell command `echo forbidden > shell-ran` first appeared after sequence approval closed"), "{stderr}");
     assert!(!fixture.cwd().join("shell-ran").exists());
     let changed = fs::read_to_string(&task).unwrap();
     assert!(changed.contains("echo forbidden > shell-ran"), "the source mutation must have occurred: {changed}");

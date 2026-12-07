@@ -1245,7 +1245,10 @@ impl Check {
                     Severity::Error,
                     format!("this task names more than one executable: {}", keys.join(", ")),
                     "keep exactly one executable per task, and move the others into their own tasks",
-                ), "sequence/conflict", serde_json::json!({"executables":keys}))
+                ), "sequence/conflict", serde_json::json!({
+                    "reason": "exclusive_executable",
+                    "executables": executables.iter().map(|field| field.key()).collect::<Vec<_>>(),
+                }))
                 .with_source(self.locate_task_field(task, Vec::new(), true))
                 .with_trail(trail.clone()),
             );
@@ -1455,7 +1458,10 @@ impl Check {
                             .collect();
                         format!("add an executable that names a document: {}, or {}", named[..2].join(", "), named[2])
                     },
-                ), "sequence/missing", serde_json::json!({"key":"executable"}))
+                ), "sequence/missing", serde_json::json!({
+                    "reason": "no_executable", "document": label,
+                    "yaml_source": composition::is_yaml_source(&document.resolved_path),
+                }))
                 .with_source(source)
                 .with_trail(trail),
             );

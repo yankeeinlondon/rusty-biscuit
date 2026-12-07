@@ -95,7 +95,7 @@ fn assert_refused(pair: &Pair, code: &str) {
 fn a_prompt_without_sequence_is_the_real_runs_refusal() {
     let pair = pair("prompt.md", &[("prompt.md", &format!("---\n{FINALIZE}---\nSummarize the change.\n"))]);
     assert_eq!(pair.real.code, Some(1), "{}", pair.real.stderr);
-    assert!(pair.real.stderr.contains("does not define a `sequence` property"), "{}", pair.real.stderr);
+    assert!(pair.real.stderr.contains("has no `sequence` property"), "{}", pair.real.stderr);
     assert_eq!(pair.real.err_code, None, "missing sequence is refused before lifecycle entry");
     assert_eq!(pair.dry_code, Some(2), "{:?}", pair.dry);
     assert_eq!(errors(&pair), [("sequence/missing".to_string(), Some("prompt.md".to_string()), None)]);
@@ -107,7 +107,7 @@ fn a_prompt_without_sequence_is_the_real_runs_refusal() {
 fn a_yaml_file_without_sequence_is_the_real_runs_refusal() {
     let pair = pair("data.yaml", &[("data.yaml", &format!("title: notes\n{FINALIZE}"))]);
     assert_eq!(pair.real.code, Some(1), "{}", pair.real.stderr);
-    assert!(pair.real.stderr.contains("does not define a `sequence` property"), "{}", pair.real.stderr);
+    assert!(pair.real.stderr.contains("has no `sequence` property"), "{}", pair.real.stderr);
     assert_eq!(pair.real.err_code, None, "missing sequence is refused before lifecycle entry");
     assert_eq!(pair.dry_code, Some(2), "{:?}", pair.dry);
     assert_eq!(errors(&pair), [("sequence/missing".to_string(), Some("data.yaml".to_string()), None)]);

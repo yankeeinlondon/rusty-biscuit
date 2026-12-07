@@ -488,16 +488,30 @@ spelled: a symlink inside the root that points outside it is refused, and so
 is a sibling directory whose name merely starts with the root's name
 (`/work/repo-old` is not inside `/work/repo`). A `../` path that stays inside
 the root works; one that climbs out of the document's file tree is refused by
-the file-reference rules before the root is checked. The refusal names the
-target and the root:
+the file-reference rules before the root is checked. The refusal is the
+event `system/file/not-allowed` with `detail.reason: outside_mutation_root`,
+and its message names the target and the root:
 
 ```text
-refusing to write outside the mutation root: /Users/me/notes.md (root: /Users/me/proj)
+`/Users/me/notes.md` is outside the folder this run may change (`/Users/me/proj`), so nothing was written. Name a file inside that folder.
 ```
 
-The command reports this line whole, in its terminal output and in the JSON
+The command reports this message whole, in its terminal output and in the JSON
 diagnostic alike, however long the paths are, and a later event reads the same
-complete line as `err.message`.
+complete message as `err.message`. A handler does not need to read it: the
+target is `err.detail.path`, the root is `err.detail.root`, and
+`err.detail.operation` is `write`.
+
+```yaml
+failed:
+    - when: "err.code == 'system/file/not-allowed' && err.detail.reason == 'outside_mutation_root'"
+      warn: "{{ err.detail.path }} is outside {{ err.detail.root }}"
+```
+
+A refused `edit` reports `lifecycle/failed` and keeps this record as
+`err.cause`, so the same facts are read as `err.cause.detail.path` and
+`err.cause.detail.root` (see
+[Match shell, file, network, and internal failures](darkmatter/docs/errors/user-events.md#match-shell-file-network-and-internal-failures)).
 
 ### A prompt in a subfolder
 

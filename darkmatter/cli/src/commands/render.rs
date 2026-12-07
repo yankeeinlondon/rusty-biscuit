@@ -88,7 +88,7 @@ fn no_input(options: &PreparedRenderOptions, output: &ResolvedOutput) -> Result<
     if output.target.is_data() {
         let message = "no input: give a Markdown file, `-` for stdin, or pipe the document";
         let mut record = output_diagnostic(INPUT_READ_CODE, Severity::Error, message);
-        darkmatter::user_events::document::attach(&mut record, "command/invalid-value", serde_json::json!({"reason": message}), true);
+        darkmatter::user_events::document::attach(&mut record, "command/invalid-value", serde_json::json!({"reason": "no_input"}), true);
         let failure = ClassifiedFailure::report(eyre!(message), vec![record]);
         return ReportSink::new(output, None, options.show, false).finish(Err(failure));
     }

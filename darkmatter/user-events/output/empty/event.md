@@ -1,117 +1,44 @@
 ---
-title: Agent Output Is Empty
+title: '{{ err.detail.reason == "edited_file_empty" ? "Edited File Is Empty" : "Agent Output Is Empty" }}'
 severity: error
+detail-usage:
+    certain: lifecycle
+    model: lifecycle
+    session_id: lifecycle
+    exit_code: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        hint: string
-        notes: string[]
-        reason: string
-        property: string
-        file: string
-        event: string
-        action: string
-        command: string
-        actual_type: string
-        expected_type: string
-        reference: string
-        key: string
-        target: string
-        name: string
-        via: string
-        consequence: string
-        failure: string
-        host: string
-        permission: string
-        operation: string
-        path: string
-        provider: string
-        plan: string
-        window: string
-        reset_at: string
-        signal: string
-        pattern: string
-        scope: string
-        version: string
-        prompt: string
-        auth_kind: string
-        model: string
-        session_id: string
-        option: string
-        source: string
-        stage: string
-        what: string
-        url: string
-        executable: string
-        authored: string
-        expression: string
-        selector: string
-        next_action: string
-        replacement: string
-        rule: string
-        stderr: string
-        stream: string
-        raw: string
-        source_path: string
-        step: string
-        class: string
-        limit_kind: string
-        status: string
-        exit_code: number
-        timeout_ms: number
-        status_code: number
-        retry_after_ms: number
-        attempts: number
-        elapsed_ms: number
-        limit_ms: number
-        count: number
-        cycle_len: number
-        repeats: number
-        lines: number
-        bytes: number
-        limit: number
-        line: number
-        column: number
-        delay_ms: number
-        incomplete_count: number
-        used: number
-        requested: number
-        minimum: number
-        maximum: number
-        argument_count: number
-        supported: string[]
-        suggestions: string[]
-        executables: string[]
-        properties: string[]
-        files: string[]
-        commits: string[]
-        targets: string[]
-        chain: string[]
-        signatures: string[]
-        certain: boolean
-        expired: boolean
-        value: any
-        reference_details:
-            $constraints: {closed: true}
-            reason: string
-            construct: string
-            reference: string
-            failure: string
-            base: string
-            resolved: string
-            searched: string[]
-            suggestions: string[]
+        reason: enum(output_empty, body_empty, edited_file_empty; required) -> what was left empty, as a token a lifecycle handler can match
+        provider: string -> the provider that ran
+        model: string -> the model that ran
+        session_id: string -> the provider session
+        exit_code: number -> the provider's exit code
+        provider_message: string -> the provider's own message, quoted
+        certain: boolean -> whether the problem is proven rather than inferred
 example:
     code: output/empty
     origin: provider
     disposition: correctable
     at: '2026-11-30T09:34:00Z'
+    app: claudine
+    location: {file: notes/plan.md}
     detail:
-        reason: The operation reported this problem.
+        reason: body_empty
 ---
 
-The agent produced no usable document content.
+::block when="err.detail.reason == 'output_empty'"
+The agent finished, but its output is empty. Ask it again for the required content before accepting the result.
+::end-block
 
-{{ err.detail.reason ? err.detail.reason : "" }}
+::block when="err.detail.reason == 'body_empty'"
+The agent left the body of `{{ err.location.file }}` empty, so nothing was saved and the document keeps its earlier content. Ask the agent to write the body, or check that the prompt asks for it.
+::end-block
 
-Ask the agent to produce the required document before accepting the result.
+::block when="err.detail.reason == 'edited_file_empty'"
+`{{ err.location.file }}` is empty after editing, so there is nothing to save. Edit it again and write its content.
+::end-block
+
+::block when="err.detail.provider_message"
+{{ err.detail.provider ? err.detail.provider : "The provider" }} reported: `{{ err.detail.provider_message }}`.
+::end-block

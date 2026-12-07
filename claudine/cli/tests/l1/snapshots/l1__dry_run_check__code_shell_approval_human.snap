@@ -5,18 +5,11 @@ expression: "portable_text(&fixture, &human.stderr)"
 Dry run of doc.md (no commands run)
 
 doc.md
-  ■ Error: Shell Command Is Not Approved (shell/not-approved/rejected)
+  ■ Error: Shell Command Is Never Allowed (shell/not-approved/rejected)
     [TIME]
-  ┃ The command requires approval that this run does not have.
-  ┃
-  ┃ shell command `dd if=doc.md of=ran.txt` is refused by the built-in
-  ┃ blacklist: 'dd' is a dangerous command
-  ┃
-  ┃ Review the command and approve it through the host's supported shell policy
-  ┃ when appropriate.
-  ┃
-  ┃ remove the command or run another; no approval or `--yolo` runs a
-  ┃ blacklisted command
+  ┃ The shell command `dd if=doc.md of=ran.txt` is on the built-in list of
+  ┃ dangerous commands, so it never runs. No setting or approval overrides that
+  ┃ list; remove the command, or do the work another way.
   ┃
   ┃ doc.md
 

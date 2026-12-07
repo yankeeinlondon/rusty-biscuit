@@ -49,6 +49,14 @@ impl AgentAdvisory {
         }
     }
 
+    /// The advisory as a `detail.reason` token of its `agent/missing` event.
+    pub const fn token(self) -> &'static str {
+        match self {
+            Self::ConditionalSet => "conditional_set",
+            Self::UnverifiableTarget => "unverifiable_target",
+        }
+    }
+
     /// Summary shown at the task whose agent is unknown.
     pub const fn message(self) -> &'static str {
         match self {

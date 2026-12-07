@@ -66,7 +66,9 @@ fn missing_binary_preflight_has_actionable_message() {
     assert_eq!(event.facts().classification.as_str(), "agent/not-installed");
     assert_eq!(event.facts().detail()["provider"], "codex");
     assert_eq!(event.facts().detail()["executable"], profile.binary());
-    assert!(event.message().contains("not installed or not on PATH"));
+    assert_eq!(event.facts().detail()["reason"], "binary_missing");
+    darkmatter::user_events::producer_contracts::check_occurrence("claudine_cli.wrapper_binary", &occurrence).unwrap();
+    assert!(event.message().contains("provider is not installed") && event.message().contains("is not on `PATH`"), "{}", event.message());
     assert!(event.message().contains(Provider::Codex.docs_url()));
     let library_event = claudine::diagnostics::user_events::selected(error.as_ref()).unwrap().finished();
     assert!(std::sync::Arc::ptr_eq(&library_event, &event));

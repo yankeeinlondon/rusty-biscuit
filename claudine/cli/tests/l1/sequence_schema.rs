@@ -443,8 +443,7 @@ Step {{{{ seq.name }}}}: {{{{ loaded_title }}}}
     );
     assert!(
         !plain.contains("missing properties")
-            && !plain.contains("No model specified")
-            && !plain.contains("No runnable providers"),
+            && !plain.contains("(agent/missing)"),
         "malformed step document must not degrade to a generic sequence/provider error; stderr:\n{plain}"
     );
     assert!(

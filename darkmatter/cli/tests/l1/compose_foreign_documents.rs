@@ -275,9 +275,9 @@ fn assert_event_verdict(name: &str, key: &str, verdict: Verdict) {
         }
         Verdict::Lifecycle => {
             assert!(value["document"].is_null(), "nothing is written: {value:#}");
-            let needle = format!("lifecycle stack item in `{key}`");
             assert!(
-                errors.iter().any(|record| record["detail"]["reason"].as_str().is_some_and(|text| text.contains(&needle))),
+                errors.iter().any(|record| record["code"] == "lifecycle/invalid-type"
+                    && record["detail"]["reason"] == "stack_invalid_shape" && record["detail"]["property"] == key),
                 "md's lifecycle parser rejects `{key}`: {value:#}"
             );
         }

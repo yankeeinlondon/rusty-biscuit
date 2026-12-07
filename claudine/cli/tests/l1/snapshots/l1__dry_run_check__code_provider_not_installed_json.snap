@@ -18,16 +18,21 @@ expression: envelope
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "the Codex provider (doc.md agent) is not installed: `codex` is not on PATH; a non-interactive run fails here",
-        "consequence": "a non-interactive run fails here",
-        "certain": false,
-        "hint": "install Codex, or choose another provider",
-        "notes": [
-          "1. doc.md agent  `codex`: not installed: `codex` is not on PATH"
-        ]
+        "reason": "single_not_installed",
+        "provider": "codex",
+        "executable": "codex",
+        "real_run": "fails_non_interactive",
+        "consulted": [
+          {
+            "source": "doc.md agent",
+            "state": "unusable",
+            "value": "codex"
+          }
+        ],
+        "certain": false
       },
-      "title": "Agent Is Not Installed",
-      "message": "The selected agent executable is unavailable.\n\nthe Codex provider (doc.md agent) is not installed: \\`codex\\` is not on PATH; a non-interactive run fails here\n\nInstall the provider CLI or select an installed provider."
+      "title": "Agent Is Not Installed: codex",
+      "message": "The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.\n\nThe places read for a provider, in order:\n\n- doc.md agent: not usable (codex)\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

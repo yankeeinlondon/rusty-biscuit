@@ -119,9 +119,9 @@ presence_rows! {
     nullables_cleared_by_start_pass_completion:
         &format!("a: null\nb: x\nc: abc\nd: present\ne: []\n{CLEAR_AT_START}") => Outcome::Succeeded, &[];
     a_required_string_cleared_by_start_fails_completion:
-        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {d: null}}\n" => Outcome::FailedAtCompletion, &["(output/invalid-value)", "d: string (invalid)", "d: null is not of type \"string\""];
+        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {d: null}}\n" => Outcome::FailedAtCompletion, &["(output/invalid-value)", "d: string (invalid)", "`d` has the wrong type; the validator reported: null is not of type \"string\""];
     a_required_unknown_list_cleared_by_start_fails_completion:
-        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {e: null}}\n" => Outcome::FailedAtCompletion, &["(output/invalid-value)", "e: unknown[] (invalid)", "e: null is not of type \"array\""];
+        "a: null\nb: null\nc: null\nd: present\ne: []\nstart:\n    - {set: {e: null}}\n" => Outcome::FailedAtCompletion, &["(output/invalid-value)", "e: unknown[] (invalid)", "`e` has the wrong type; the validator reported: null is not of type \"array\""];
     // Claudine's consumer policy for an invalid *optional* value: it is
     // dropped with a warning rather than failing the run.
     a_short_value_in_an_optional_nullable_union_is_dropped:

@@ -52,14 +52,20 @@ pub fn attach(issue: &ReferenceIssue, record: &mut Diagnostic) {
         None if issue.code == ReferenceIssueCode::MalformedCssImport => {
             json!({ "reason": issue.code.token(), "reference": issue.reference_display })
         }
-        // A family that has not yet moved its wording into its template
-        // still reads the issue's phrase.
+        // An unreachable host names the URL; an unreadable file names the
+        // reference and the resolver's class of failure.
         None => {
-            let mut detail = json!({ "reason": issue.detail.as_deref().unwrap_or(issue.code.reason_phrase()) });
-            detail["reference"] = issue.reference_display.clone().into();
-            detail["property"] = issue.origin.syntax.construct_phrase().trim_start_matches("in ").into();
-            if let Some(failure) = issue.resolution_failure() {
-                detail["failure"] = crate::markdown::errors::resolution_failure_name(failure).into();
+            let mut detail = json!({
+                "reason": issue.code.token(),
+                "construct": issue.origin.syntax.construct_phrase().trim_start_matches("in "),
+            });
+            if code.starts_with("system/network/") {
+                detail["url"] = issue.reference_display.clone().into();
+            } else {
+                detail["reference"] = issue.reference_display.clone().into();
+                if let Some(failure) = issue.resolution_failure() {
+                    detail["failure"] = crate::markdown::errors::resolution_failure_name(failure).into();
+                }
             }
             if let Some(supplier) = &issue.supplier { detail["via"] = supplier.clone().into(); }
             detail

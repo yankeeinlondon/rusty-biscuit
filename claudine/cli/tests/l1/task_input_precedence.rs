@@ -212,7 +212,7 @@ fn the_blacklist_refuses_the_explicit_value() {
     let args = ["sequence", "root.yaml", "runner=echo"];
     let (code, errors) = dry(&fixture, &args);
     assert_eq!(code, Some(2), "{errors:#?}");
-    assert!(errors.iter().any(|row| row["message"].as_str().unwrap().contains("blacklist")), "{errors:#?}");
+    assert!(errors.iter().any(|row| row["code"] == "shell/not-approved/rejected" && row["detail"]["reason"] == "blacklisted"), "{errors:#?}");
     let (code, words, prompts) = live(&fixture, &args, "");
-    assert!(code != Some(0) && prompts.is_empty() && words.contains("blacklist"), "{words}");
+    assert!(code != Some(0) && prompts.is_empty() && words.contains("(shell/not-approved/rejected)") && words.contains("`mkfs --version` is on the built-in list of dangerous"), "{words}");
 }

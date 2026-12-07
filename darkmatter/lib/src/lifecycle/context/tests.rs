@@ -47,7 +47,8 @@ fn an_action_failure_projects_a_finished_event_without_legacy_aliases() {
     let value = info.to_value();
     assert_eq!(value["code"], "lifecycle/failed");
     assert_eq!(value["detail"]["action"], "shell");
-    assert_eq!(value["detail"]["reason"], "command `x` exited with code 2");
+    assert_eq!(value["detail"]["reason"], "action_failed");
+    assert_eq!(value["detail"]["description"], "command `x` exited with code 2");
     for retired in ["msg", "variant", "category", "is_transient", "reset_at", "retry_after_ms"] {
         assert!(value.get(retired).is_none(), "{retired}");
     }

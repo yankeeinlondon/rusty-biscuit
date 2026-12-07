@@ -56,7 +56,8 @@ fn related_source_matches(row: &Value, target: &Value) -> bool {
 fn assert_cap(report: &Value, file: &str, line: u64, mode_error: bool) {
     let rows = errors(report);
     assert_eq!(rows.len(), 1 + usize::from(mode_error), "{report:#}");
-    let cap = rows.iter().find(|row| row["detail"]["reason"].as_str().unwrap().contains("max` must be"))
+    let cap = rows.iter().find(|row| row["detail"]["reason"] == "loop_invalid"
+            && row["detail"]["description"].as_str().unwrap().contains("max` must be"))
         .unwrap_or_else(|| panic!("{report:#}"));
     assert_eq!(cap["code"], "lifecycle/invalid-value", "{report:#}");
     assert_eq!(cap["location"]["file"].as_str().unwrap().rsplit(['/', '\\']).next(), Some(file), "{report:#}");
@@ -342,7 +343,7 @@ fn a_child_cap_only_is_reconciled_in_body_and_explicit_root_probes() {
     let rows = errors(&report);
     assert_eq!(rows.len(), 2, "{report:#}");
     let cap = rows.iter().find(|row| row["location"]["line"] == 9).unwrap();
-    assert!(cap["detail"]["reason"].as_str().unwrap().contains("sequence[0].loop.max"), "{report:#}");
+    assert_eq!(cap["detail"]["property"], "sequence[0].loop.max", "{report:#}");
     let probe = rows.iter().find(|row| row["code"] == "expression/arguments/invalid-value").unwrap();
     assert!(probe["related"][0]["note"].as_str().unwrap().contains("step `explicit`"), "{report:#}");
 }

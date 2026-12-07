@@ -635,6 +635,7 @@ pub async fn execute_approved_command(
     let start = Instant::now();
     let exe = which::which(&command.executable).map_err(|error| {
         HarnessError::ShellCommandExecutionFailed {
+            command: command.raw.clone(),
             detail: format!("executable '{}' not found in PATH", command.executable),
             source: ShellExecCause::Which(error),
         }
@@ -642,6 +643,7 @@ pub async fn execute_approved_command(
 
     let mut cmd = crate::child_environment::tokio_command(&exe).map_err(|error| {
         HarnessError::ShellCommandExecutionFailed {
+            command: command.raw.clone(),
             detail: format!("failed to prepare '{}': {error}", command.executable),
             source: ShellExecCause::Spawn(std::io::Error::other(error)),
         }
@@ -654,6 +656,7 @@ pub async fn execute_approved_command(
     cmd.stderr(std::process::Stdio::piped());
 
     let mut child = cmd.spawn().map_err(|error| HarnessError::ShellCommandExecutionFailed {
+        command: command.raw.clone(),
         detail: format!("failed to spawn '{}': {error}", command.executable),
         source: ShellExecCause::Spawn(error),
     })?;
@@ -700,6 +703,7 @@ pub async fn execute_approved_command(
         Ok(Err(error)) => {
             debug!(error = %error, "shell command wait failed");
             Err(HarnessError::ShellCommandExecutionFailed {
+                command: command.raw.clone(),
                 detail: format!("failed to wait for '{}': {error}", command.executable),
                 source: ShellExecCause::Wait(error),
             })
@@ -709,12 +713,13 @@ pub async fn execute_approved_command(
             let _ = child.wait().await;
             debug!(timeout_secs = timeout.as_secs(), "shell command timed out");
             Err(HarnessError::ShellCommandExecutionFailed {
+                command: command.raw.clone(),
                 detail: format!(
                     "command '{}' timed out after {}s",
                     command.raw,
                     timeout.as_secs()
                 ),
-                source: ShellExecCause::Timeout(elapsed),
+                source: ShellExecCause::Timeout { limit: timeout, source: elapsed },
             })
         }
     }

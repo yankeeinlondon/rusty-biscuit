@@ -249,7 +249,7 @@ fn a_recovered_source_still_needs_shell_approval() {
 
     let unapproved = recorder.compose(&["--allow", "untyped-map-variables"]);
     assert_ne!(unapproved.status.code(), Some(0));
-    assert!(stderr_of(&unapproved).contains("Approval required"), "{}", stderr_of(&unapproved));
+    assert!(stderr_of(&unapproved).contains("(shell/not-approved/non-interactive)"), "{}", stderr_of(&unapproved));
     assert!(recorder.runs().is_empty());
 
     recorder.whitelist(&template_rule("argv-recorder {{ p }}"));

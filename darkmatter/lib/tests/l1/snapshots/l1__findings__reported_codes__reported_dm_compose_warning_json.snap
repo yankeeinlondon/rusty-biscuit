@@ -1,6 +1,6 @@
 ---
 source: darkmatter/lib/tests/l1/findings.rs
-expression: "portable(&json, &root)"
+expression: json
 ---
 {
   "diagnostics": [
@@ -16,11 +16,12 @@ expression: "portable(&json, &root)"
       "trail": [],
       "related": [],
       "detail": {
-        "reason": "a producer reported a warning without a code",
+        "invariant": "unclassified_warning",
+        "operation": "compose",
         "certain": true
       },
-      "title": "Internal Error",
-      "message": "The tool encountered an unexpected internal failure: a producer reported a warning without a code.\n\nKeep the command and input that produced this failure and report them to\nthe tool's maintainers. Retrying with the same input may produce the same\nfailure."
+      "title": "Internal Error: unclassified_warning",
+      "message": "Darkmatter reached a state it should never reach: its `unclassified_warning` check failed during \\`compose\\`. This is a defect in the tool, not in your document.\n\nReport it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way."
     }
   ],
   "counts": {

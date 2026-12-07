@@ -858,9 +858,10 @@ mod tests {
             let rendered = format_user_interrupt_status(&event);
             let plain = strip_escape_codes(&rendered);
             assert!(
-                plain.contains("User terminated non-interactive session with CTRL+C"),
+                plain.contains("Session Was Interrupted") && plain.contains("The run was interrupted before it finished."),
                 "missing expected interrupt message: {plain:?}"
             );
+            assert!(!plain.contains("User terminated"), "the caller's sentence is not a fact: {plain:?}");
             assert!(
                 !plain.contains('\u{2192}') && !plain.contains('\u{2190}'),
                 "interrupt status must not reuse tool-call arrows: {plain:?}"

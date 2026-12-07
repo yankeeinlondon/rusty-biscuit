@@ -270,7 +270,7 @@ sequence:
     let log = fs::read_to_string(run.fixture.cwd().join("shell.log")).unwrap();
     assert_eq!(log.lines().map(str::trim).collect::<Vec<_>>(), ["first 1"], "stderr:\n{}", run.stderr);
     let flat: String = run.stderr.split_whitespace().collect::<Vec<_>>().join(" ");
-    assert!(flat.contains("(changed: n)"), "stderr:\n{}", run.stderr);
+    assert!(flat.replace("┃ ", "").contains("These values changed since the approval: - `n`"), "stderr:\n{}", run.stderr);
 }
 
 /// A guard on a looping container decides whether the container runs at all

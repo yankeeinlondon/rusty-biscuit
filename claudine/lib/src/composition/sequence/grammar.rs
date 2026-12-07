@@ -21,7 +21,7 @@ use darkmatter::markdown::lists::reference::{matching_paren, split_operator_args
 use serde_json::Value;
 use simplified_schema::expression::scan::scan_plain;
 
-use super::super::error::{CompositionError, SequenceSite};
+use super::super::error::{CompositionError, SequenceSite, SourceSyntaxProblem};
 use super::super::json_util::json_type_name;
 use super::super::types::{LoopLocation, LoopOwner};
 
@@ -195,7 +195,7 @@ fn parse_reference(input: &str) -> Result<SequenceReference, CompositionError> {
             if offset.is_empty() {
                 return Err(CompositionError::SequenceSourceSyntax {
                     authored: input.to_string(),
-                    problem: "`->` must be followed by a dot-notation offset path".to_string(),
+                    problem: SourceSyntaxProblem::OffsetWithoutPath,
                     site: Box::new(SequenceSite::unlocated()),
                 });
             }
@@ -207,7 +207,7 @@ fn parse_reference(input: &str) -> Result<SequenceReference, CompositionError> {
     if reference.is_empty() {
         return Err(CompositionError::SequenceSourceSyntax {
             authored: input.to_string(),
-            problem: "missing the file reference before the suffix".to_string(),
+            problem: SourceSyntaxProblem::MissingReference,
             site: Box::new(SequenceSite::unlocated()),
         });
     }
@@ -225,7 +225,7 @@ fn parse_operator(full: &str, tail: &str) -> Result<SourceOperator, CompositionE
 
     let open = tail.find('(').ok_or_else(|| CompositionError::SequenceSourceSyntax {
         authored: full.to_string(),
-        problem: "an operator must be written `name(args)`".to_string(),
+        problem: SourceSyntaxProblem::OperatorForm,
         site: Box::new(SequenceSite::unlocated()),
     })?;
     let verb = tail[..open].trim().to_string();
@@ -233,7 +233,7 @@ fn parse_operator(full: &str, tail: &str) -> Result<SourceOperator, CompositionE
     let close = matching_paren(tail, open).ok_or_else(|| {
         CompositionError::SequenceSourceSyntax {
             authored: full.to_string(),
-            problem: format!("operator `{verb}` is missing its closing `)`"),
+            problem: SourceSyntaxProblem::UnclosedOperator { operator: verb.clone() },
             site: Box::new(SequenceSite::unlocated()),
         }
     })?;
@@ -241,9 +241,9 @@ fn parse_operator(full: &str, tail: &str) -> Result<SourceOperator, CompositionE
     let trailing = tail[close + 1..].trim();
     if !trailing.is_empty() {
         let problem = if trailing.starts_with("::") {
-            "only one operator is allowed per reference".to_string()
+            SourceSyntaxProblem::ExtraOperator
         } else {
-            format!("unexpected trailing text after the operator: `{trailing}`")
+            SourceSyntaxProblem::TrailingText { text: trailing.to_string() }
         };
         return Err(CompositionError::SequenceSourceSyntax {
             authored: full.to_string(),

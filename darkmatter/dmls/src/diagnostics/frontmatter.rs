@@ -391,7 +391,7 @@ fn host_diagnostics(
                 host = event.host,
             ),
         );
-        let detail = serde_json::json!({"reason": found.message, "event": event.key, "host": event.host});
+        let detail = serde_json::json!({"reason": "host_not_identified", "event": event.key, "host": event.host});
         out.push(document_events::attach(ctx, found, "lifecycle/unknown", detail));
     }
 }

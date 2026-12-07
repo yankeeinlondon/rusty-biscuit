@@ -29,16 +29,15 @@ expression: envelope
       ],
       "related": [],
       "detail": {
+        "reason": "exclusive_executable",
         "executables": [
-          "`prompt`",
-          "`sequence`"
+          "prompt",
+          "sequence"
         ],
-        "reason": "this task names more than one executable: `prompt`, `sequence`",
-        "certain": false,
-        "hint": "keep exactly one executable per task, and move the others into their own tasks"
+        "certain": false
       },
       "title": "Conflicting Sequence Executables",
-      "message": "A sequence step declares conflicting executable actions.\n\nthis task names more than one executable: \\`prompt\\`, \\`sequence\\`\n\nKeep the intended executable action for this step."
+      "message": "This task declares more than one executable: prompt, sequence. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own."
     },
     {
       "code": "dm.check.not_checked",
@@ -51,7 +50,7 @@ expression: envelope
       "iteration_path": [],
       "related": [
         {
-          "message": "this task names more than one executable: `prompt`, `sequence`",
+          "message": "This task declares more than one executable: prompt, sequence. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own.",
           "source": {
             "file": "/work/seq.yaml",
             "line": 4,

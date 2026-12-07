@@ -71,7 +71,7 @@ fn missing_documents(envelope: &Value) -> Vec<&Value> {
         .unwrap()
         .iter()
         .filter(|diagnostic| diagnostic["code"] == "sequence/missing-file")
-        .map(|diagnostic| &diagnostic["detail"]["reference_details"])
+        .map(|diagnostic| &diagnostic["detail"])
         .collect()
 }
 
@@ -136,7 +136,7 @@ fn the_human_report_shows_nested_relative_paths_with_forward_slashes() {
         "Dry run of renderers/_fleet.yaml",
         "resolved to renderers/parts/_frontmatter.md (relative to renderers/_fleet.yaml)",
         "renderers/_fleet.yaml:12:15",
-        "create renderers/parts/_frontmatter.md before a real run",
+        "Create the document before a real run",
     ] {
         assert!(report.contains(expected), "missing `{expected}` in:\n{stderr}");
     }
