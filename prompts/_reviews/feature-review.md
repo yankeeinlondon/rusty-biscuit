@@ -103,11 +103,20 @@ success:
                 }}
           - effect: sad-trombone
 failure:
-    stderr: |-
-        {{feature-or-fix}} review {{iteration}} for `{{parent_dir(spec)}}` in the {{ctx.area}} package area failed to complete!
-    message: |-
-        💥 {{feature-or-fix}} review #{{iteration}} for `{{parent_dir(spec)}}` in **{{ ctx.area || ctx.repo }}** failed to complete ({{err.message}})!
-    effect: phase-jump-3
+    # An overloaded or unreachable provider usually recovers within minutes,
+    # and a fresh session picks the work up from the files on disk. A timeout
+    # is excluded: repeating a run that ran out of time would not help. Once
+    # the retries are spent this item ends the event, so the actions after it
+    # do not run for that last failure.
+    - when: "err.disposition == 'transient' && err.type != 'session'"
+      then:
+          - message: "⏳ review #{{iteration}} of `{{parent_dir(spec)}}` stopped on a temporary provider error; a fresh attempt starts while any of its 3 retries remain"
+          - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+    - stderr: |-
+          {{feature-or-fix}} review {{iteration}} for `{{parent_dir(spec)}}` in the {{ctx.area}} package area failed to complete!
+      message: |-
+          💥 {{feature-or-fix}} review #{{iteration}} for `{{parent_dir(spec)}}` in **{{ ctx.area || ctx.repo }}** failed to complete ({{err.message}})!
+      effect: phase-jump-3
 finalize:
     # Read the refresh outcome after the agent writes the review file.
     - when: "!err && next-spec && file_exists(review) && frontmatter(review, 'next-spec-refresh') == 'refreshed'"

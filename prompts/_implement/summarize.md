@@ -24,7 +24,16 @@ success:
       else:
           - error: "the summary of `{{ parent_dir(spec) }}` was not written to {{ summary }}"
 failure:
-    message: "💥 summarizing `{{ parent_dir(spec) }}` failed ({{ err.message }})"
+    # An overloaded or unreachable provider usually recovers within minutes,
+    # and a fresh session picks the work up from the files on disk. A timeout
+    # is excluded: repeating a run that ran out of time would not help. Once
+    # the retries are spent this item ends the event, so the actions after it
+    # do not run for that last failure.
+    - when: "err.disposition == 'transient' && err.type != 'session'"
+      then:
+          - message: "⏳ the summary of `{{ parent_dir(spec) }}` stopped on a temporary provider error; a fresh attempt starts while any of its 3 retries remain"
+          - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+    - message: "💥 summarizing `{{ parent_dir(spec) }}` failed ({{ err.message }})"
 ---
 ::file "../_frontmatter_edits.md"
 
