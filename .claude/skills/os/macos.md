@@ -337,9 +337,10 @@ no longer watches files, so its user docs no longer describe fseventsd.
 ## Host conditions that look like repo failures
 
 - **`just cross-check … --os macos` fails with `line N: just: command not
-  found` after the archive builds (seen 2026-11-30 on `bolt`).** The remote
+  found` after the archive builds (seen 2026-11-30 on `bolt`; fixed there on
+  2026-12-07 by installing `just` into `~/.cargo/bin`).** The remote
   run is `bash -lc`, and `bolt`'s bash login profile puts `~/.cargo/bin` on
-  `PATH` but not `/opt/homebrew/bin`, where `just` lives. The clone is already
+  `PATH` but not `/opt/homebrew/bin`, where `just` used to live. The clone is already
   checked out at the tested revision, so run the same tests there directly:
   `ssh -o BatchMode=yes bolt 'export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH; cd ~/coding/<local host>--<worktree>/rusty-biscuit && cargo nextest run -p <pkg> --features … <filters>'`.
   On the same host, every `CliProcessFixture` spawn of `claudine context` or

@@ -2,11 +2,29 @@
 # Where a cross-OS failure is recorded: the including prompt's spec, else its
 # review, else its plan
 os-failing-file: "{{ spec || review || plan || null }}"
+# A plan is checked on the other OSes once, in its final phase. The including
+# prompt passes `phase` and `total-phases` down; a prompt without phases sets
+# neither, so both stay false and the check is decided per task.
+os-earlier-phase: "{{ phase && total-phases && phase < total-phases ? true : false }}"
+os-final-phase: "{{ phase && total-phases && total-phases > 1 && phase >= total-phases ? true : false }}"
 ---
 # OS Testing
 
 All functionality must work across Windows, macOS, Linux, and WSL2/Ubuntu. Your current host runs **{{ ctx.os }}**: get your tests passing here first, and test no other OS until they do. Then decide whether the work needs a cross-OS check, using the criteria below and not your impression of the risk.
 
+::block when="os-earlier-phase"
+## Does Phase {{ phase }} of {{ total-phases }} Need a Cross-OS Check?
+
+The other OSes are tested once for the whole plan, by its final phase, on the tree every phase has finished changing. This phase needs its own check only when **either** of these is true:
+
+- it adds or changes OS-specific code (`#[cfg(...)]`, an OS-specific crate)
+- it changes path handling, file-system access, or process spawning
+
+Later phases build on that code, so a design that is wrong on another OS must be found before they do. Use the 'os' agent skill to learn about OS variance before you change code of either kind.
+
+Say in your report which of these applied. When neither does, stay on **{{ ctx.os }}** and say that the check was left to the final phase.
+::end-block
+::block when="!os-earlier-phase"
 ## Does This Work Need a Cross-OS Check?
 
 It does when **any** of these is true:
@@ -18,7 +36,12 @@ It does when **any** of these is true:
 
 Use the 'os' agent skill to learn about OS variance before you change code of the first three kinds.
 
+::block when="os-final-phase"
+This is the plan's final phase, and earlier phases left their cross-OS check to it. Apply these criteria to everything the plan changed in **all** of its phases, and where the check below says "every package you changed", read it as every package any phase of the plan changed.
+
+::end-block
 Say in your report which of these applied. When none does, stay on **{{ ctx.os }}**: the CI/CD pipeline tests the other OSes later.
+::end-block
 
 ::block when="env.BUILD_LINUX || env.BUILD_WIN || env.BUILD_WSL || env.BUILD_MACOS"
 ## Cross-OS Check

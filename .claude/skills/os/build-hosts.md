@@ -201,14 +201,15 @@ as a `git diff --cached --binary <base>` built with a temporary
   whenever a login-shell remote command reports a failure that the output
   contradicts.
 - **A `macos` leg builds its archive, then fails with `just: command not
-  found`.** On bolt, `just` is installed only at `/opt/homebrew/bin/just`, and
-  the bash login profile that `cross-check`'s `bash -lc` reads leaves
-  `/opt/homebrew/bin` off `PATH`; `~/.cargo/bin` is on it. The leg prints
-  `macos FAIL` without running a test. Every package fails the same way, so it
-  is the rig, not the change; check with `ssh bolt 'bash -lc "command -v
-  just"'`. The fix is on the rig: put `eval "$(/opt/homebrew/bin/brew
-  shellenv)"` in bolt's `~/.bash_profile`, or install `just` into
-  `~/.cargo/bin`. Seen 2026-11-23. Until then, the area's own recipe runs in
+  found`.** Fixed on bolt on 2026-12-07 by installing `just` into
+  `~/.cargo/bin` (the Homebrew copy was removed). Before that, `just` was only
+  at `/opt/homebrew/bin/just`, and the bash login profile that `cross-check`'s
+  `bash -lc` reads leaves `/opt/homebrew/bin` off `PATH`; `~/.cargo/bin` is on
+  it. The leg prints `macos FAIL` without running a test. Every package fails
+  the same way, so it is the rig, not the change; check with `ssh bolt 'bash
+  -lc "command -v just"'`. Any tool a leg needs must be in `~/.cargo/bin` or
+  another directory on that bash `PATH`: a Homebrew-only tool fails the same
+  way. Seen 2026-11-23 and 2026-12-07. If it recurs, the area's own recipe runs in
   the standing clone with the path set:
   `ssh -o BatchMode=yes bolt 'export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH; cd ~/coding/<local host>--<worktree>/rusty-biscuit/<area> && just test --no-fail-fast'`.
   The clone is at the tree the failed leg printed as `cross-check-tree`.
