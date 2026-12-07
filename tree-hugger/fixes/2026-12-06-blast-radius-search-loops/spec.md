@@ -1,11 +1,14 @@
 ---
 kind: fix
 created: 2026-12-06
-status: draft-spec
+status: finalized-spec
 area: tree-hugger
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
-reviewed: false
+reviewed: true
+reviewed-by: "codex/gpt-6.2-sol"
+reviewed-on: "2026-12-06"
+review-iterations: 0
 implemented: false
 next-spec: 2026-12-04-runnable-test-dependents
 related:
@@ -30,27 +33,34 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+open-rulings: []
 ---
 
-# Blast radius: search each file once, not once per changed symbol
+# Blast radius search with one evidence index per file and level
 
 ## Why this exists
 
-`hug blast-radius` with dependents is too slow to run at the start of every
-implementation phase, which is what `2026-12-04-blast-radius` needs. On a
-large change, most of a warm run is spent in two loops whose cost is the
-number of files multiplied by the number of changed symbols. Neither loop is
-reference resolution, and neither needs a stored reference graph to fix.
+`hug blast-radius` lists changed declarations and follows references back
+to the code that uses them. That search is too slow over large changes to
+run at the start of every implementation phase, as the planned Claudine
+blast-radius command needs (`2026-12-04-blast-radius`). This fix batches the
+cache lookups that select files to search and indexes each eligible file's
+evidence by name once per search level. A search level covers direct uses of
+the declarations being searched at that step. At the next level, the
+search looks for uses of the declarations that own the proven references
+from the previous level.
 
-This spec removes the two multiplications. The report does not change.
+The change is internal to Tree Hugger's package reference search, which
+also supplies incoming references to `hug refs`. Both commands keep their
+existing results.
 
 ## What was measured
 
 Measured on 2026-12-06 against base `ae1fd0fea` (the last commit before the
 final phase of `2026-11-30-log-entries`), compared with the working tree:
 1,459 changed files, 799 of them Rust. The machine had a load average of 10
-to 17 throughout, so the absolute times are pessimistic; the proportions are
-what matter.
+to 17 throughout. Use the timings to identify where time was spent on that
+run.
 
 Warm runs with `--depth 2`, every file's analysis already cached:
 
@@ -65,8 +75,8 @@ Warm runs with `--depth 2`, every file's analysis already cached:
 | `renderable` | 4 | 85 | 0.3 s |
 | **Sum** | 5,398 | 3,465 | **about 133 s** |
 
-The same seven packages take about 11 s with `--count`, which skips the
-dependent search. So about 120 s is the search.
+The same seven packages took about 11 s with `--count`, which skips the
+dependent search. Searching for dependents added about 120 s in this run.
 
 Where the 83 s in `darkmatter/lib` goes, from sampling the main thread every
 0.4 s (212 samples; `perf` is not installed on the host):
@@ -80,11 +90,11 @@ Where the 83 s in `darkmatter/lib` goes, from sampling the main thread every
 | Search, level 2 | 42% | 35 s |
 | Decoding candidates, ordering, output | 2% | 2 s |
 
-Within the 54 s of search, about 31 s is rescanning files once per changed
-symbol, about 19 s is resolver lookups (mostly
-`rust::members::written_form`), and about 4 s is re-parsing candidate files
-on one thread. `claudine/cli` has the same shape: selection 43%, rescanning
-30%.
+Within the 54 s of search, about 31 s went to repeated file scans, about
+19 s to resolving references (mostly interpreting how Rust code writes
+member names), and about 4 s to parsing candidate files again on one
+thread. In `claudine/cli`, candidate selection took 43% of the run and
+repeated scans took 30%.
 
 At this change size the name indexes prune almost nothing: 1,044 of the
 1,133 files in `darkmatter/lib` were level 1 candidates.
@@ -93,120 +103,208 @@ At this change size the name indexes prune almost nothing: 1,044 of the
 
 ### Candidate selection asks one question per file and name
 
-`lookup` in `tree-hugger/lib/src/cache/store/reader.rs` decides which files
-can mention a changed name. For each file it runs one
-`SELECT EXISTS (… WHERE analysis_key = ?1 AND name = ?2)` per name, on the
-single reader connection. With 1,133 files and a few thousand names that is
-millions of statements; the fitted cost is about 6 µs each.
+In the `tree-hugger` library, the cache reader's
+[`lookup`](tree-hugger/lib/src/cache/store/reader.rs) checks the stored
+names a file uses or imports. For each trusted file index it runs one
+existence query per requested name. With 1,133 files and a few thousand
+names that is millions of statement executions. Their estimated cost is
+about 6 µs each.
 
-The caller then repeats the multiplication in memory: `mentions` in
-`tree-hugger/lib/src/package/references/search.rs` checks every seed's names
-against a file's matched names by scanning a `Vec`.
+The library's [`search_level`](tree-hugger/lib/src/package/references/search.rs)
+also rebuilds the overall name set by walking all declarations being
+searched, called seeds, for every relevant file. It then checks each
+file's returned names by walking the seeds again and scanning the list of
+matches for each name.
 
 ### The search walks each file once per changed symbol
 
-`search_level` in the same file loops over the candidate files, and for each
-file calls `collect_sites` once per seed. Every call walks the file's whole
-import list, its module-bound locals, its impl clauses, and its whole
-occurrence list (twice), computing a name key for each entry, to find the
-few entries that carry that one seed's name. With 1,044 files and 1,741
-seeds, a file's occurrences are walked millions of times in total.
-
-The file loop itself runs on one thread.
+For every candidate file, the `tree-hugger` library's
+[`collect_sites`](tree-hugger/lib/src/package/references/search.rs) repeats
+the same walks for each compatible seed. It looks at imports, locals
+bound to module members, Rust trait implementations, declared type
+relations, and recorded uses of names. It walks the recorded uses twice,
+once for ordinary uses and once for fields. Most entries examined on each
+walk belong to other names.
 
 ## What changes
 
-1. **Candidate selection is one set-based query per level.** The names of a
-   level are matched against the name index in one pass (a temporary table
-   joined to the index, or `name IN (…)` in batches), returning for each
-   file the names it holds. The trust checks per file (generation and
-   projection marker) stay as they are. A file whose index cannot be trusted
-   is still `Unknown` and still analyzed.
-2. **Name matching in memory uses a set.** `search_level` builds, once per
-   level and language family, the set of name keys the seeds can be written
-   as, and tests a file's names against it.
-3. **Each candidate file is walked once per level.** Before any seed is
-   considered, the file's imports, module-bound locals, impl clauses, and
-   occurrences are keyed by name once. Each seed then reads only the entries
-   under its own name and aliases. A seed whose names the file does not hold
-   costs one lookup, not a walk.
-4. **Measure, then decide on threads.** With 1 to 3 in place, measure again.
-   If the per-file search is still the largest stage, run candidate files in
-   parallel, as the analysis step before it already does. This item is
-   skipped if it does not pay or if `Side` cannot be shared across threads
-   without restructuring.
+### Select candidate files
 
-Nothing here changes which sites are found, their tier, their route, or
-their order.
+Build a map from normalized names to seed positions once per level for
+each file language present. Include each seed's declared name and its
+re-export names. Use the current language compatibility and name
+normalization rules. For example, a TypeScript seed can match a JavaScript
+file, and a Rust declaration written `r#type` can match the key `type`.
+Keep every seed position under a shared key, since two declarations with
+the same name can have different dependents.
+
+Send one bulk lookup for the level's distinct analysis keys and union of
+requested names. Return the matching names from both the use-name and
+import-name indexes. Use the existing SQLite indexes with set-based
+queries over requested keys and names. Bound any parameter batches so
+large changes fit SQLite's bind limit. Match stored rows against the
+request without enumerating all file/name pairs or scanning unrelated
+analyses. Trust checks may still do work per distinct key. Return sorted,
+distinct names in the original source order, including separate answers
+for files that share an analysis key.
+
+Check the generation, marker revision and row count for each index in the
+same database snapshot as its name lookup. A known empty result requires
+both trusted indexes. If either cannot answer or the cache read fails, use
+the existing fallback to full analysis. Keep the repair and diagnostic
+behavior and use the same eligibility rule on cached names and freshly
+analyzed names.
+
+Check each file's names against the map for its own language. For
+JavaScript and TypeScript, keep the current candidate rule for `require`
+and dynamic `import()`. Include `require` in the requested names for
+these files and keep the source check for dynamic imports. The indexes
+can miss the original member in
+`const { read: parse } = require("./api")`. In a file with either loader,
+retain the existing substring check for a compatible seed's declared
+name or re-export spelling as written.
+
+### Judge candidate coverage before resolving sites
+
+Complete the candidate pass in inventory order before resolving any
+sites. Use the existing name or loader check before recording parse
+recovery from a candidate's full analysis. Keep the current unreadable
+and recovery reports. A file parsed with recovery can hold a route or a
+competing declaration, so those limits must be known before judging what
+a lookup from another file proves.
+
+### Index evidence in each eligible file
+
+Walk imports, module-bound locals, Rust impl clauses, declared type
+relations, and name occurrences a fixed number of times per eligible file
+at each level. Reuse the file's name groups for all seeds and release the
+groups after processing the file. Use the groups to find relevant seeds
+and evidence, so the search skips seeds with no evidence in that file and
+never scans an entire collection to find entries for one seed.
+
+- Keep re-export spellings, renamed imports, and locals bound to module
+  members distinct. `use a::parse as p` makes `p` eligible for seeds
+  named or re-exported as `parse`, subject to the existing binding rules.
+  A local for a computed module member remains
+  eligible for every compatible seed, and still needs the same proof of
+  where it binds. A field use still matches the seed's declared name.
+- Process a seed's evidence in the current order. Authored Rust impl
+  clauses come first, then declared relations (non-members before
+  members, and extends before implements for each declaration), ordinary
+  occurrences, and field occurrences. Keep the original order within
+  each group even when several spellings lead to it. Visit an entry once
+  per seed when several spellings select it. At a shared source position,
+  stronger evidence still replaces weaker evidence and the first site
+  wins a tie. This preserves which evidence owns the site and which
+  declaration can be followed at the next depth. Keep the existing
+  clause rules for suppressing ordinary uses at trait terminals and
+  excluding qualifiers of proven relations.
+- Keep access to the full occurrence list by source position for evidence
+  that needs context from a different name. For example, identifying the
+  qualifier in `demo::parse::parse()` needs the nearby longer path. Use
+  the existing position order to restrict that check to its current
+  search window, with the same matching rule.
+
+Name grouping decides what to examine. The same resolver rules decide
+which declaration a use refers to, whether a reference to a removed
+declaration is dangling, and which evidence to report.
+
+> **Review note.** The profile already identifies the repeated work this
+> fix targets. Carrying out the changes on the existing file loop keeps
+> the evidence order and recovery rules easy to verify. Any later
+> consideration of parallel search can start from the measured cost of
+> the remaining work.
 
 ## What must not change
 
-- The JSON, JSON Lines, and listing output is byte-identical before and
-  after, for every existing fixture and for the large change above.
-- The order in which candidates are judged before any lookup settles (a
-  candidate parsed with recovery limits what the others prove) is kept.
-- Files with no trusted index are still analyzed in full.
-- The resolver, the cache schema, and `EXTRACTOR_REVISION` are untouched, so
-  no cached analysis is invalidated.
+- On identical inputs, JSON, JSON Lines, and the plain listing match byte
+  for byte. Preserve the library's evidence order, confidence tiers,
+  routes, limits, dangling uses, and the declarations followed at deeper
+  levels. Keep CLI exit status and existing cache fallback notices.
+- The same reports are produced with cold, warm, disabled, and unusable
+  caches. The existing cache schema, projection format, stored analysis,
+  and extractor revision continue to serve existing cache entries.
+- The package scope, compatible languages, and search depth keep their
+  current meaning for both commands. `--count` and `--no-dependents`
+  continue to bypass the dependent search.
 
 ## Acceptance
 
-- **Same output.** A test compares the full report from the old and new
-  paths on the existing blast-radius fixtures. Before the old path is
-  deleted, the report for the large change (base `ae1fd0fea`, each of the
-  seven packages, `--depth 2 --json`) is captured and compared with the new
-  one.
-- **Work is counted, not timed, in tests.** A test with many seeds and many
-  files asserts through `WorkCounters` that index statements per level do
-  not grow with the number of names, and that occurrence visits per file do
-  not grow with the number of seeds. No test asserts a wall time.
-- **Time is reported.** The implementation log gives warm times for the
-  seven packages before and after, measured on a quiet machine with at least
-  three runs each, and a stage breakdown for `darkmatter/lib`.
-- **Target.** The warm sum for the seven packages at `--depth 2` falls from
-  about 133 s to 55 s or less. This figure is an estimate from the stage
-  shares, not a measurement; if the implementation reaches the structural
-  goals above and misses it, the log says where the remaining time is.
+- **Report parity.** Use the existing CLI fixtures and comparisons for
+  `hug blast-radius` and incoming `hug refs`, including the existing
+  cache-mode and worker-count checks. Capture a baseline with the old
+  binary for any new parity fixture. Compare the seven large-change
+  `--depth 2 --json` reports before and after on the same frozen input.
+  Record the base commit and preserve the Git index and working-tree
+  bytes, including selected untracked files. Run both binaries at the
+  same path with the same settings. If the measured snapshot is gone,
+  record that and capture the available large change with the old binary
+  before using it for both sides of the comparison.
+- **Work bounds.** Use the repository's work-counter approach to compare
+  the same fixture before and after adding many seeds whose names are
+  absent from the candidate files. Keep the matching seeds, candidate
+  files, and their evidence fixed. Count executions of name
+  match queries separately from per-key trust checks. A many-name
+  request can add batches, with a number of queries bounded by the
+  projections and batches. Count the entries examined in candidate
+  evidence indexing and matching, so a whole-list scan inside the seed
+  loop fails the test even if the index was built once. Work for
+  genuinely matched seed and site pairs can still grow. Use an isolated
+  test database and deterministic counts.
+- **Warm timing.** Record one warm before-and-after sample for the
+  already measured `darkmatter/lib` case on the same host, using
+  `--depth 2 --json`. Reuse the fixed input from the report comparison
+  and record the command, input, and timings in the implementation log.
+  This documents the size of the improvement. Acceptance uses the
+  report and work checks.
 
 ## Tests
 
-- Seeds that share a name, a seed with aliases, and an import alias of a
-  seed in the same file each still produce their own sites.
-- A JavaScript file that binds a module member through `require` still
-  reaches the seed (the `MODULE_LOADER` path).
-- A file with an untrusted index and a file with a trusted index that holds
-  none of the names are still treated differently.
-- A level with no seeds and a package with no candidate files still return
-  an empty result without querying.
+- Exercise same-name seeds, re-export spellings, renamed imports, and a
+  name matched through multiple spellings. Each seed keeps its own
+  evidence without listing the same site twice.
+- Cover renamed module members from `require` and dynamic `import()`,
+  including a computed member. Check the loader fallback on warm and
+  uncached runs, including when the text names the member and the name
+  indexes do not.
+- Reuse the cache damage tests for missing, stale, or miscounted markers.
+  Check that a trusted empty answer prunes a file, an untrusted answer
+  triggers analysis and repair, and identical source bytes at different
+  paths still keep their own report attribution.
+- Preserve evidence at a shared position, including an authored trait
+  or base clause and an ordinary use, and field shorthand that also reads
+  a local. Reuse the existing recovery, removed declaration, and depth
+  fixtures to check which sites become dependents.
+- A level with no seeds or no compatible files returns without a name
+  lookup. When trusted indexes rule out all relevant files, skip full
+  analysis.
 
 ## Documentation
 
-- `tree-hugger/docs/blast-radius.md` and `tree-hugger/docs/cache-design.md`:
-  correct any description of candidate selection that the change makes
-  wrong, and state the measured cost of a large change.
-- The `tree-hugger` repo skill, if it describes the search loop.
+- Update the cache section of [Blast Radius](tree-hugger/docs/blast-radius.md)
+  and the [Cache Design name index section](tree-hugger/docs/cache-design/entry-format.md#name-indexes).
+  Explain what an empty result from trusted indexes can skip and when a
+  file still needs analysis.
+- Update the `tree-hugger` repo skill's description of the search and
+  cache lookup. Put the measured cost of the large change in the
+  implementation log with its workload.
 
 ## Non-goals
 
-- References from other packages. Rust lookups into another crate return
-  "outside" today; that is separate work.
-- Storing resolved references. Whether that is needed is decided after this
-  lands, from the new timings.
-- The resolver lookups themselves (about 19 s of the 83 s). They are the
-  next thing to measure once the loops are gone.
-- Any change to what the report contains.
+- Cross-package reference search and a persistent store for resolved
+  references.
+- Changing how the resolver binds a use, how it parses a candidate, or
+  how it assigns search work to threads.
+- Changing public options or report content.
 
 ## Rulings
 
-Decided by the author on 2026-12-06.
+On 2026-12-06 the author decided this fix lands before the feature that
+reports runnable tests (`2026-12-04-runnable-test-dependents`). That
+feature follows dependents through additional levels to reach tests.
+Landing the search change first gives the test walk the same per-level
+indexing and lets the two changes be verified independently.
 
-1. **This fix lands before `2026-12-04-runnable-test-dependents` is
-   implemented.** Both change `search_level` and `collect_sites`, and that
-   feature adds a walk from dependents back to tests, which adds levels and
-   so multiplies the cost this fix removes. Its test walk is built on a
-   search that visits each file once. That spec carries the `depends-on`.
+## Open Questions
 
-    Rejected: the feature first (the new walk is written against loops that
-    are then restructured), and both as one change (a behavior change and a
-    no-behavior-change refactor share a diff, which makes "the output is
-    identical" harder to prove).
+None.
