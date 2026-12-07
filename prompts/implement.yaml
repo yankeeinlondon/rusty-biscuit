@@ -15,7 +15,8 @@ description: |-
 
     The run is resumable: a rerun continues at the next unimplemented phase,
     or in the review/fix cycle, according to the plan's and the spec's
-    frontmatter.
+    frontmatter. A run that stops at a hold on the plan fails, so that a chain
+    of runs does not continue past an unfinished spec.
 
     Choose other providers with setters, for example
     `implement-agent=codex implement-model=gpt-6.2-sol`.
@@ -63,5 +64,7 @@ sequence:
 success:
     - when: "frontmatter(spec-path, 'implemented') != true"
       then:
-          - warn: "`{{ parent_dir(spec) }}` is not marked as implemented, so the review/fix cycle and the summary did not run; see the plan and the implementation log beside the spec"
           - message: "⏸️ the implementation of `{{ parent_dir(spec) }}` stopped before the spec was marked implemented; the review/fix cycle did not run"
+          # A hold ends the implementation task successfully; failing here
+          # stops a chain of runs from continuing past an unfinished spec.
+          - error: "`{{ parent_dir(spec) }}` is not marked as implemented, so the review/fix cycle and the summary did not run; see the plan and the implementation log beside the spec"
