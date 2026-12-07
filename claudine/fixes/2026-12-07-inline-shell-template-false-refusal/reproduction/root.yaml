@@ -1,0 +1,8 @@
+kind: sequence
+$schema:
+    input: file(required) -> any existing file
+sequence:
+    - name: first
+      shell: "echo first"
+    - name: nested
+      sequence: ./nested.yaml
