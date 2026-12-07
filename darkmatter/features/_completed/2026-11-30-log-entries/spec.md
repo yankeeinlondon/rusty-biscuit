@@ -36,7 +36,7 @@ $schema:
 implemented: true
 os-failing: windows
 implemented-by: codex/gpt-6.1-sol
-ready: false
+ready: true
 human-review: false
 ---
 
