@@ -1,0 +1,6 @@
+kind: sequence
+sequence:
+    - name: agent-task
+      compose: ./task.md
+failure:
+    - info: "sequence failure: code={{ err.code }} disposition={{ err.disposition }} cause={{ err.cause.code }}"
