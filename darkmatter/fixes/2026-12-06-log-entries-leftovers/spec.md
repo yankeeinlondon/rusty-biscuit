@@ -1,144 +1,145 @@
 ---
 kind: fix
 created: 2026-12-06
-status: draft-spec
+status: finalized-spec
 area: darkmatter
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
-reviewed: false
+reviewed: true
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-06
 review-iterations: 0
 implemented: false
 depends-on:
-- 2026-12-05-event-templates-own-their-messages
+    - 2026-12-05-event-templates-own-their-messages
 related:
-- 2026-11-30-log-entries
-- 2026-12-05-event-templates-own-their-messages
+    - 2026-11-30-log-entries
+    - 2026-12-05-event-templates-own-their-messages
 $schema:
-  status: |-
-    enum(
-        draft-spec,
-        finalized-spec,
-        planned,
-        implemented,
-        review-findings,
-        human-in-the-loop,
-        completed,
-        on-hold,
-        abandoned
-    ) -> an indicator of progress for this specification
-  reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
-  reviewed-by: string -> the agent and model used in the spec review
-  reviewed-on: date -> the date the spec was reviewed
-  review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
-  clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
-  implemented: boolean -> indicates whether this spec's plan has been implemented
-  implemented-by: string -> the agent who implemented the plan
+    status: |-
+        enum(
+            draft-spec,
+            finalized-spec,
+            planned,
+            implemented,
+            review-findings,
+            human-in-the-loop,
+            completed,
+            on-hold,
+            abandoned
+        ) -> an indicator of progress for this specification
+    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+    reviewed-by: string -> the agent and model used in the spec review
+    reviewed-on: date -> the date the spec was reviewed
+    review-iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+    implemented: boolean -> indicates whether this spec's plan has been implemented
+    implemented-by: string -> the agent who implemented the plan
 ready: false
 human-review: false
 open-rulings: []
 ---
 
-# Log entries: the work left after its first review
+# Log entries follow-up
 
-`2026-11-30-log-entries` is being closed without a second review. This spec
-holds the part of it that is still open and that
-`2026-12-05-event-templates-own-their-messages` does not do. It is small on
-purpose: one test-speed repair, one platform run, one documentation link, and
-a fixed list of checks that takes minutes to run.
+Finish the Windows test verification left by `2026-11-30-log-entries`,
+reduce repeated test setup where it costs the most, fix a stale component
+documentation link, and verify the public behavior after
+`2026-12-05-event-templates-own-their-messages` lands.
 
-## Why log-entries is closed here
+The first log-entries review on December 4 reported 12 high and two low
+findings. Repairs landed on December 5 in `7c8c77870` and `c4e2c620d`.
+The review's repair ledger has 625 rows, of which six remain pending. All
+six belong to the Windows timing finding and its five follow-up entries.
+The event-templates fix owns the message and detail changes that accounted
+for most of the earlier review. This follow-up supplies the missing evidence
+for the earlier work without reopening its design or repeating that review.
 
-- Review 1 of log-entries (2026-12-04) reported 12 high and 2 low findings.
-  Its repair was committed on 2026-12-05 (`7c8c77870`, `c4e2c620d`). The
-  repair ledger in that review has 625 rows: 557 fixed, 1 already fixed, 61
-  clean, 6 pending. All six pending rows belong to one finding, R1-F10
-  (Windows test timing).
-- The repair never wrote its closing record, and no second review ran.
-- The implementation and the review each took more than a day. A second
-  review would spend most of that time on code that
-  `2026-12-05-event-templates-own-their-messages` is rewriting: the templates,
-  every producer's `detail`, snapshot restoration, the nested editor schemas,
-  the remedy assertions, and the error documentation (findings F2, F3, F4,
-  F5, F6, F8, and F11, and parts of F1 and F7).
+## Order of work
 
-What that fix leaves alone is listed below. Each item says what is true today
-and what done looks like.
+1. Use the existing Windows timings to choose the fixture repairs in
+   section 1. The test repairs and the documentation update can start while
+   the event-templates fix is in progress.
+2. Once the event-templates fix is in the tree, map the public checks in
+   section 4 to existing tests, fill any gaps, and run focused tests while
+   making changes.
+3. Run the final Linux and native Windows suites for correctness and use
+   their timing output for section 1. Reuse qualifying passes for the same
+   tree, platform, package, and test selection. After a failed run, resolve
+   the failure and rerun the required scope. Avoid repeating a full suite
+   solely to collect timing data.
 
-## Limits on this work
+Use the package area's `just test-slice` while iterating locally. On the
+Windows rig, use `just cross-check <package> --os windows <test-name fragments>`
+for focused runs and confirm the intended tests executed. CI scheduling and
+required checks stay under the existing repository rules.
 
-These limits are requirements. They exist because the previous runs were too
-long.
+## 1. Slow Level 1 tests on native Windows
 
-- No review of the log-entries design, its classification tree, or its
-  templates. A defect found outside the four items below is fixed if it takes
-  minutes, and otherwise reported in the implementation log.
-- Each package's full L1 suite runs at most once per operating system, after
-  the last source change. Work between those runs uses `just test-slice`.
-- No new CI cell, matrix entry, or gate.
-- Items 2 and 4 are checked on the tree that contains the finished
-  event-templates fix, because that fix changes the code they exercise. Item
-  3 and the repairs in item 1 do not wait for it; item 1's list of tests
-  that are still slow comes from item 2's run.
+Level 1 tests run without a real terminal or external service. For this
+follow-up, target the repeated test setup and subprocess work identified in
+the existing records.
 
-## 1. Slow L1 tests on native Windows
-
-This is log-entries finding R1-F10, which is still open. An L1 test that
-takes five seconds or more is slow. Three groups are slow on native Windows.
-
-| Group | Windows evidence | Cause |
+| Group | Existing evidence | Work |
 | --- | --- | --- |
-| `darkmatter-lsp::l1` tests that start a language server (the `claudine_*`, `current_member_diagnostics`, and `registered_error_codes` modules) | 152 tests at or above 5 s, maximum 7.774 s, in the log-entries baseline (R1-F10.45); 59 tests, up to 8.49 s, in the event-templates Phase 4 cross-check | 41 of them (`claudine_schema_discovery::*`, 35 tests, and `claudine_schema_key_parity::*`, 6 tests) each start a server that prepares the installed Claudine bundle from source; the rest is server startup |
-| `claudine-cli::l1` tests that spawn `claudine` several times | 76 tests at 5.0 to 6.48 s in the Phase 4 cross-check, 20 of them in `initialize_state_matrix` and 4 in `dry_run_body_mode`; run as one module, 7 of the 129 `dry_run_body_mode` tests took 5.0 to 5.68 s. The only whole-package figure in log-entries (R1-F10.46) was taken at 100 percent processor load | process spawns; no repair has been tried |
-| `darkmatter-cli::l1` tests that spawn `md` several times | the depth-four batch and occurrence-matrix cases (R1-F10.47 and R1-F10.48) took 5.03 s and 5.07 s at four workers, 4.40 s and 4.58 s alone, and were split into smaller tests that have not been timed on Windows; the Phase 4 cross-check recorded 4 slow tests, up to 5.48 s, in `compose_after_initialize` and `supplied_section_recovery` | process spawns |
+| Darkmatter's Markdown language server (`darkmatter-lsp`) | The log-entries baseline had 152 tests at or above 5 s, up to 7.774 s. The event-templates Phase 4 run had 59, up to 8.49 s. The 35 cases in `claudine_schema_discovery` and six in `claudine_schema_key_parity` identified in Phase 5 repeatedly prepare an installed Claudine bundle. | Share the unchanged bundle's preparation in the test fixtures where it can be reused without changing what the server is being asked to prove. The earlier work used its two attempts on general session startup. Record any remaining startup cost. |
+| Claudine CLI | The event-templates Phase 4 run reported 76 tests at 5.0–6.48 s, including 20 in `initialize_state_matrix` and four in `dry_run_body_mode`. Seven of 129 cases in the focused `dry_run_body_mode` run took 5.0–5.68 s. The earlier full run at 100% processor load is historical context. | Count subprocesses in the affected tests and reduce repeated setup or combine calls that answer the same question. Split cases when they exercise independent inputs and still need separate runs. |
+| Darkmatter CLI | The earlier depth-four schema batch and child policy-stop occurrence matrix took 5.03 s and 5.07 s at four workers and 4.40 s and 4.58 s alone. Both have since been split. The event-templates Phase 4 run reported four slow tests in `compose_after_initialize` and `supplied_section_recovery`, up to 5.48 s. | Check the already-split replacements in the final Windows suite. Reduce redundant subprocess work in the other affected tests while preserving the tested inputs and outcomes. |
 
-**Linux needs no repair.** The event-templates Phase 5 run recorded the 41
-DMLS tests at 5.0 to 9.1 s and two `dry_run_body_mode` tests at 5.01 s and
-5.65 s, while the host's load average was 10 to 22. Alone they take 3.0 to
-3.5 s. Under the loaded-run rule in
-`.claude/skills/rust-testing/test-speed.md`, a test between 5 and 10 s in a
-loaded run is slow only if it is also 5 s or longer alone, so these pass.
-The same DMLS group was slow at earlier commits (54 tests, up to 11.7 s), so
-its cost is in the fixture and not in a recent change.
+For the language-server tests, keep each test's session, documents, and
+writable files private. Share only immutable preparation for the same bundle
+contents, format, and resolution inputs. The format with the
+`markdown-sequence-states` descriptor needs its own preparation. Tests of
+installation, discovery, reload, or edited members must still exercise the
+real load from their private fixture. Nextest starts each test in a separate
+process, so an in-memory singleton alone cannot share preparation across
+cases. If the fixture can safely reuse a prepared result across processes,
+invalidate it when its inputs change and publish it atomically so parallel
+tests can only read complete results. Keep this change in test infrastructure.
+If sharing prepared state would bypass behavior a test is meant to prove,
+preserve that path and record the remaining cost under the attempt limit.
 
-**Required.** The repository's rule applies as written: at most two attempts
-for a group of slow tests that share one cause, then report and move on.
+Use the repository's [test-speed rules](.claude/skills/rust-testing/test-speed.md).
+A test is slow at 5 s or more under ordinary load. On a demonstrably
+loaded host, a result from 5 s up to but under 10 s requires a run of that
+test alone. At 10 s or more the original result is slow. The Linux Phase 5
+record gives isolated examples around 3 s for the language-server fixture
+and the two affected Claudine CLI cases. Use the final Linux evidence to
+assess any remaining cases instead of opening a Linux performance project
+on the strength of those loaded results.
 
-- **Claudine bundle (one cause).** The 41 DMLS tests prepare the Claudine
-  bundle once and share the result, instead of once per test. Every test
-  keeps its own assertions and its own server session; only the prepared
-  bundle is shared. A test that changes the bundle keeps a private copy.
-- **Server startup.** The event-templates fix already made two attempts on
-  it and reverted both. Make no further attempt; report what remains slow.
-- **Process spawns in `claudine-cli` and in `darkmatter-cli` (one cause
-  each).** Reduce the number of processes a test starts, or split the test,
-  keeping every input and every assertion.
-- No deadline is raised, no retry is added, and no test is removed, ignored,
-  or moved to another tier.
-- Time each attempt on the Windows rig with a narrow slice, not a package
-  run. The complete run is item 2's.
+Make at most two repair attempts per shared cause, counting documented
+attempts for that same cause. For each new attempt, use existing before
+figures where comparable and take a quick, focused sample on the native
+Windows rig. Use section 2's final suite for in-package timings. Keep
+inputs, assertions, positive controls, deadlines, and test tiers intact.
 
-**Done when** the 41 tests share one prepared bundle, each cause above has
-had its attempts, and the implementation log lists every test that is still
-at or above five seconds in item 2's Windows run: its name, its time before
-and after, alone and in the package run, and what each attempt changed. A
-test that is still slow after its attempts does not block this spec.
+Record the final cases at or above 5 s with their full package and test
+names, host load, available before and after timings, any isolated timings
+required by the loaded-host rule, and what each applicable attempt changed.
+Mark unavailable or noncomparable timings explicitly. A documented slow
+case can remain after the bounded work. An assertion failure, timeout, or
+missing required run still needs resolution or an explicit outstanding
+entry in the implementation log.
 
-## 2. A complete Windows run on record
+## 2. Complete native Windows results
 
-Log-entries carries `os-failing: windows`. Three things were never recorded.
+The log-entries feature carries `os-failing: windows` because its last
+timing check stopped after a 7.200 s run of the Claudine CLI test
+`launch_refusal_blocks::sequence_tasks::a_provider_tail_mismatch_decided_at_launch_names_the_task`.
+It had passed below five seconds in an earlier serial run. The event-templates
+Phase 4 Windows run also exposed eight Claudine CLI failures caused by a
+line-wrap assertion. The fix passed its 129-case module rerun, leaving a
+complete passing Claudine CLI suite to record on the final tree.
 
-- **Claudine CLI has no complete native Windows L1 run.** The log-entries
-  implementation ran selected tests there. Its only whole-package measurement
-  was taken at 100 percent processor load and recorded 843 tests at or above
-  five seconds (maximum 9.856 s), which says nothing about an idle rig.
-- **Nine Darkmatter tests failed on native Windows on 2026-12-04.** They were
-  added to the log-entries review brief after review 1 was written, so the
-  review never looked at them. The event-templates fix later recorded complete
-  Windows passes for `darkmatter`, `darkmatter-cli`, and `darkmatter-lsp`,
-  which contain all nine, but nobody recorded the nine by name.
-- **macOS** was not run by either spec's implementation.
-
-The nine tests:
+From the repository root, use `just cross-check <package> --os windows` for
+`darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, and
+`claudine-cli`. Load the repository's [OS skill](.claude/skills/os/SKILL.md)
+for the rig procedure. Reuse any complete qualifying run from the
+event-templates fix on the same tree. Record the tested revision, package
+totals, and actual passes for the original timing case above and the nine
+historical Windows failures below. A filtered run or a test that did not
+execute cannot establish a package pass.
 
 - `darkmatter::l1 declined_path_transclusion::fail_fast_surfaces_the_declined_child_link_as_an_error`
 - `darkmatter::l1 findings::reported_codes::pending_section_target`
@@ -150,105 +151,123 @@ The nine tests:
 - `darkmatter-lsp::l1 claudine_editor_parity::the_cli_accepted_depth3_raises_no_schema_diagnostic`
 - `darkmatter-lsp::l1 recursive_schema_editor::claudine_loop_and_bundle_keep_their_completion_hover_and_diagnostics`
 
-**Required.** One complete L1 run per package on native Windows, on the final
-tree, for `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, and
-`claudine-cli`, using `just cross-check <package> --os windows`. A complete run
-that the event-templates fix already made on the same tree counts; do not
-repeat it. Load the `os` skill first for how to reach the rig.
+Also record the Windows results and durations for the depth-four sequence
+and group cases in the Darkmatter CLI's
+[schema bundle tests](darkmatter/cli/tests/l1/claudine_schema_bundle.rs), and
+the `human_reports` and `lifecycle_reports` cases for
+`recoveries_before_a_childs_own_policy_stop` in its
+[occurrence matrix](darkmatter/cli/tests/l1/finding_identity_matrix.rs).
 
-**Done when** the implementation log names each of the nine tests as passing,
-records the Claudine CLI totals, and states for macOS either a run or the
-reason one could not be made from the available hosts.
+For macOS, reuse qualifying evidence for the final tree if available.
+Otherwise verify the changed tests with a focused run on a configured host,
+or record the specific tool or host failure that prevented it. The OS skill
+documents the previous `just` lookup failure and how to check for it. WSL2
+has its own evidence under the normal repository process. Its results do
+not establish a native Windows pass.
 
-## 3. A documentation page that links to a feature
+## 3. Document the component layout and style contract
 
-`biscuit-terminal/docs/components/index.md` line 3 links to
-`renderable/features/2026-06-30-style-everywhere/matrix.md` through
-`../../../`. A `docs/` page may not name a feature or fix, and a link may not
-climb two or more levels. The log-entries repair recorded "zero current or
-retired spec names" in documentation; this page still has one.
+The introduction in `biscuit-terminal/docs/components/index.md` sends
+readers up three directories to a feature's design matrix. It also calls the
+terminal trait `Renderable`, although the Biscuit Terminal library exposes
+[TerminalRenderable](biscuit-terminal/lib/src/components/renderable.rs), the
+trait components use for terminal rendering and fallbacks.
 
-**Required.** The page states the layout and style contract in its own words,
-or links to a page under `renderable/docs/` that does. If no such page exists,
-the matrix content moves into one. The feature directory is not edited.
+Replace that introduction's feature link with a short explanation of where
+layout and style apply. Explain which visual properties Terminal and Browser
+honor, how target limitations are documented, and how plain Markdown
+preserves structure when it cannot express the styling. Use
+[the Renderable layout and style guide](renderable/docs/layout-and-style.md)
+to check the wording. Update the trait name and use a repository-root path
+for its source link. The component index should be readable on its own.
 
-**Done when** a search of every `docs/` tree for a dated `{date}-{name}`
-feature or fix reference finds only generic command examples (such as the
-completion example in `claudine/docs/topics/completions/auto-complete.md`).
+> **Review note.** A repository-wide search already finds dated feature
+> references on other pages. The acceptance check is scoped to the component
+> index so this fix can close the broken reference without turning into a
+> repository-wide documentation rewrite. Keep the feature matrix as a
+> historical record.
 
-## 4. Checks of the public contract after the event-templates fix
+## 4. Public behavior after the event-templates fix
 
-The event-templates fix promises to preserve the parts of log-entries below
-and does not test that it has. Each check is one command and one comparison.
-All of them passed on 2026-12-06 against binaries built from the tree holding
-that fix's Phases 1 to 5.
+The event-templates fix moves message wording into templates. These checks
+preserve the surrounding behavior that callers rely on, including exit
+status, output streams, and the event a lifecycle handler sees. Use the
+December 6 command checks on the tree through Phase 5 as a baseline and
+judge the assertions below on the final tree.
 
-Run them again on the final tree. Each one that has no L1 test at the shipped
-binary gets one; name the test in the implementation log. A check that fails
-is repaired in this spec.
+Use the shipped command paths with isolated fixtures and the existing Level
+1 test helpers. Reuse an existing test when it verifies the expected
+outcome, and extend it or add a focused case for any missing assertion.
+Record the test names alongside the checks they cover. The source audit in
+the last row is a review check. Tests cannot infer an absence of side
+effects from a warning string alone. For the ping and provider-refusal
+cases, verify dispatch with Darkmatter's
+[scripted probe tests](darkmatter/lib/src/markdown/compose/tests/icmp.rs)
+and Claudine CLI's
+[selection conflict tests](claudine/cli/tests/l1/restored_events.rs), which
+check for a fake provider's launch marker.
 
-| # | Input | Expected |
+| Check | Input | Expected |
 | --- | --- | --- |
-| 1 | `md compose` of `Hello {{ nmae }}` with `--output json` | exit 0, nothing on stderr, one event `interpolate/undefined-untyped` with `severity: warn`, `type` and `subtype` equal to the code's segments, `trail` and `related` present as lists |
-| 2 | the same with `--deny all` | exit 1, nothing on stderr, the same event still `warn` |
-| 3 | the same with a `failed` handler printing `{{ err.code }} {{ err.at }}` | the handler's code and `at` equal the report's, character for character |
-| 4 | the same with `--deny interpolate/undefined-untyped` | exit 1 |
-| 5 | `::file ./child.md mystery=true` | `directive/invalid-option`, `warn`, exit 0; with `--deny directive/invalid-option`, exit 1 |
-| 6 | `{{ ping("10.99.1.5") }}` with no grant | `expression/not-allowed`; no packet is sent |
-| 7 | `[x](./gone.md)` | `link/missing-file`; with `--allow missing-hyperlinks`, exit 0 |
-| 8 | `claudine compose p.md --model one model=two` | exit 2 and one classified entry `command/invalid-value` with a rectangle marker and a template title; no provider starts |
-| 9 | `md compose --timestamps` of check 1, without color | the header carries the entry's local time, and the severity appears as text |
-| 10 | a search of production source for `user_events::migration::replacement` and `CROSSWALK` | the only readers are the `--allow`/`--deny` selector code in `darkmatter/cli/src/args/policy.rs` and `darkmatter/lib/src/markdown/compose/policy.rs`; nothing classifies an event from the table |
+| Default warning | `md compose doc.md --output json` with `Hello {{ nmae }}` and no declaration for `nmae` | Exit 0, empty stderr, one row in `diagnostics` with code `interpolate/undefined-untyped`, severity `warn`, type `interpolate`, subtype `undefined-untyped`, and array-valued `trail` and `related`. |
+| Deny all | Same input with `--deny all` | Exit 1, empty stderr, `document: null`, and one row with the same code and `warn` severity. |
+| Lifecycle identity | The deny-all case with a `failed` handler that records `{{ err.code }}` and `{{ err.at }}` through `info` | The handler runs once. Its two values in `lifecycle_output` match the diagnostic's `code` and `at` exactly within that invocation. The warning-only run does not enter `failed`. |
+| Deny one code | The default warning case with `--deny interpolate/undefined-untyped` | Exit 1 with the selected diagnostic still at `warn`. |
+| Unknown inclusion option | `::file ./child.md mystery=true` with a readable `child.md` beside the document | Exit 0, the child text remains in the document, and `directive/invalid-option` is a `warn`. With `--deny directive/invalid-option`, exit 1 and keep the same code and severity. |
+| Ping without a grant | `{{ ping("10.99.1.5") }}` with an isolated config that grants no ICMP access | Exit 0 with one `expression/not-allowed` warning whose reason is `icmp_not_granted`. The call resolves to null and the probe backend is never invoked. |
+| Missing hyperlink | `[x](./gone.md)` where `gone.md` is absent | Exit 1 with `link/missing-file`. With `--allow missing-hyperlinks`, exit 0 and preserve the link in the composed document. |
+| Conflicting model inputs | `claudine compose p.md --model one model=two` with a readable prompt | Exit 2 and one classified stderr entry with the ■ marker, the template title `Invalid Command Argument: --model`, and code `command/invalid-value`. No provider starts. |
+| Human timestamp | `md --timestamps compose doc.md --output markdown` with the warning document and color disabled | The warning header spells out `Warning` and shows the local time with its offset. Use the existing deny-all case with a `failed` handler to compare the header against the same event's observation time. The JSON output contract is the same with or without the flag. |
+| Migration table use | Audit production references to the migration table and its lookup, including imported names | The lookup supports policy selectors in the `darkmatter-cli` argument parser and the `darkmatter` library's blocking policy. Producers, restorers, and renderers obtain classifications from the captured event or typed facts. |
 
-Two further facts were observed while running these and are correct as they
-stand. They are recorded so a later reader does not report them:
+Keep these two existing command contracts when interpreting the results.
 
-- A retired selector such as `--deny dm.expression.undeclared_property` is
-  refused as an unknown identifier with exit 2. Log-entries retired the old
-  selectors at the public switch.
-- `md schema validate` reports each problem in its own per-file shape
-  (`kind`, `path`, `line`, `column`, `message`) without a classification. It
-  is a command result, which log-entries leaves on its existing contract. The
-  same violation in `md compose` is `parameters/invalid-type`.
+- `--deny dm.expression.undeclared_property` is a retired selector for the
+  undefined interpolation event. It is refused as an unknown identifier
+  with exit 2. Use the registered `interpolate/undefined-untyped` code.
+- `md schema validate doc.md --output json` keeps its per-file validation
+  results. For example, a document declaring `count: number(required)`
+  under `$schema` and supplying `count: hello` produces a problem with
+  `kind`, `path`, `line`, `column`, and `message` in that result.
+  Composing that document reports the type error as
+  `parameters/invalid-type` in the classified diagnostic envelope.
 
-## Closing record for log-entries
+## Closing record
 
-When this spec's work is complete:
+Record how sections 1 and 2 resolve the original Windows timing finding
+(`R1-F10` in the first log-entries review) and its five pending entries.
+Mark native Windows evidence as passing, failing, or missing. Use
+`os-failing: windows` on this follow-up for a confirmed unresolved Windows
+test failure, and name the tests. A blocked run is missing evidence and
+does not establish a test failure. Leave the earlier feature's artifacts
+as the historical record.
 
-- if item 2 did not pass, set `os-failing: windows` on this spec and name
-  the failing tests;
-- note in the implementation log that log-entries finding R1-F10 and its
-  five pending child rows (R1-F10.44 to R1-F10.48) are settled by items 1
-  and 2.
-
-The log-entries spec, plan, review, and implementation log are not edited.
-
-## Not in this spec
-
-- **Handler, human-in-the-loop, and agent-stream entries.** Log-entries listed
-  these as its fourth slice and its plan built slices 0 to 3. Nothing is
-  broken; the entries do not exist yet. They need a feature spec of their own
-  when the work is wanted, as does the handler design that log-entries refers
-  to as `2026-12-01-event-handling`, which has not been written.
-- **Anything the event-templates fix owns:** template wording, `detail`
-  declarations, excerpts, snapshot restoration, nested editor schemas, the
-  error documentation and caller skills, and the real-terminal regressions it
-  runs in its last phase.
-- **The review/fix sequence in `prompts/fix.yaml`,** which stops after its
-  `initialize` step and names task files that do not exist. That is why the
-  log-entries cycle did not continue on its own. It is a tooling defect and
-  belongs with the prompts.
+This fix leaves handler, human-in-the-loop, and agent-stream entries for
+future feature work. Template wording, detail declarations, excerpts,
+snapshot restoration, editor schemas, error documentation, caller skills,
+and real-terminal coverage belong to the event-templates fix. The
+`prompts/fix.yaml` review workflow is a separate tooling concern.
 
 ## Acceptance criteria
 
-1. A full L1 run of `darkmatter` and `claudine` on Linux reports no failure
-   and no slow test under the loaded-run rule named in item 1.
-2. A complete L1 run of the five packages in item 2 on native Windows
-   reports no failure, the nine named tests pass, and every test still at or
-   above five seconds is listed with its attempts as item 1 requires.
-3. The 41 DMLS tests in item 1 share one prepared Claudine bundle, and none
-   lost an assertion.
-4. No `docs/` page names a feature or fix.
-5. All ten checks in item 4 pass on the final tree, and each binary-level
-   check has a named L1 test.
-6. `just lint` passes in `darkmatter`, `claudine`, and `biscuit-terminal`.
+1. Final `just test` runs from the Darkmatter and Claudine areas on Linux
+   pass. Timing findings follow section 1's loaded-host and attempt rules.
+2. All five native Windows L1 suites pass on the final tree. The named
+   cases in section 2 have explicit pass evidence and the timing record
+   accounts for the split tests and any remaining slow cases. The log
+   records macOS evidence or the specific blocker.
+3. The language-server fixture shares preparation where that preserves the
+   behavior under test. Private sessions and all assertions are preserved.
+   The implementation log records any remaining setup cost and the
+   applicable attempts or prior evidence described in section 1.
+4. The component index explains the contract and points readers to the
+   terminal trait's source using the path convention in section 3.
+5. Section 4's public behavior holds on the final tree, with named Level 1
+   coverage for each command check and a recorded migration-table audit.
+6. `just lint` passes in the Darkmatter and Claudine areas. The
+   documentation-only update is verified by checking the rendered links
+   and wording.
+
+## Open Questions
+
+None.
