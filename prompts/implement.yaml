@@ -4,7 +4,7 @@ description: |-
     review, then writes a summary of the whole process.
 
     ```sh
-    claudine sequence @prompts/implement.yaml spec=<path to spec.md> --yolo
+    claudine sequence @prompts/implement.yaml spec=<path to spec.md>
     ```
 
     1. **Implementation**: every phase of the plan beside the spec

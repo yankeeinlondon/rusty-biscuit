@@ -4,7 +4,7 @@ description: |-
     review marks it production ready.
 
     ```sh
-    claudine sequence @prompts/fix.yaml spec=<path to spec.md> --yolo
+    claudine sequence @prompts/fix.yaml spec=<path to spec.md>
     ```
 
     Each round clears the spec's `cycle-verdict`, then runs two tasks:
