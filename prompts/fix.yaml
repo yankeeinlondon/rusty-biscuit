@@ -1,36 +1,100 @@
 kind: sequence
-$schema:
-    spec: file(required;eager;match(**/*.md)) -> the specification file that we ground the review/fix cycle
-    plan: file(required)
-    implementation-log: file(required)
-    implemented: boolean(required)
-    ready: boolean(required;default(false)) -> whether the implementation of the specification is seen as "production ready"
 description: |-
-    A sequence which brings a specification -- _which has not been implemented_ -- through the review/fix lifecycle until we reach a "production ready" state.
+    Brings an _implemented_ specification through the review/fix cycle until a
+    review marks it production ready.
 
-    This sequence will leverage the following tasks to achieve it's outcome:
+    ```sh
+    claudine sequence @prompts/fix.yaml spec=<path to spec.md> --yolo
+    ```
 
-    1. `_fix/cycle.yaml`
-        - this is the primary loop where we _review_ and then _fix_
-        - this process of _reviewing_ and then _fixing_ will loop for up to
-          five times before finally stopping if production readiness can't be
-          achieved in those
-    2. `_fix/handler.md`
-plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
-implementation-log: "{{ spec ? dirname(spec) + '/implementation-log.md'  : null }}"
+    Each round runs two tasks:
+
+    1. `_fix/cycle.yaml`: review, then repair, for up to five passes
+    2. `_fix/handler.md`: only when the round ended without a ready review; it
+       records a `cycle-verdict` on the spec
+
+    A verdict of `extend` starts another round (three rounds at most).
+    `needs-human` and `stop` end the run as a failure.
+
+    The run is resumable: it reads the spec and the latest `review-N.md`, so a
+    rerun continues with pending rulings, an unrepaired review, or a new
+    review, whichever is next.
+
+    Choose other providers with setters, for example
+    `implement-agent=codex implement-model=gpt-6.2-sol`.
+$schema:
+    spec: file(required;eager;match(**/*spec*.md)) -> the implemented specification the review/fix cycle is run for
+    implement-agent: string(required) -> the provider that repairs findings and hosts the rulings session
+    implement-model: string(required) -> the model that provider runs
+    review-agent: string(required) -> the provider that reviews and that decides the verdict of a round
+    review-model: string(required) -> the model that provider runs
+    implemented: boolean(required;isolated) -> whether the spec was implemented when this run started
+    ready: boolean(required;isolated) -> whether the spec was production ready when this run started
 implemented: "{{ frontmatter(spec, 'implemented') ? true : false }}"
 ready: "{{ frontmatter(spec, 'ready') ? true : false }}"
-human-review: "{{ frontmatter(spec, 'human-review') ? true : false }}"
+implement-agent: claude
+implement-model: opus
+review-agent: codex
+review-model: gpt-6.2-sol
 
+# `implemented` and `ready` are `isolated` so that they stay here: the cycle's
+# prompts derive properties of the same names for themselves. Both hold the
+# value from the start of a pass, and a task's `when:` and the loop's `until:`
+# do not read them at all, so everything after `initialize` reads the spec's
+# file instead.
 initialize:
+    # A task's `when:` reads a relative `spec=` setter as it was typed and then
+    # fails to find the file; writing the prepared (absolute) path back makes
+    # every later read agree.
+    - set: { spec: "{{ spec }}" }
     - when: "!implemented"
       then:
-          - message: "💥 the spec `{{parent_dir(spec)}}` entered into the review/fix cycle but the spec was **not** marked as implemented!"
-          - error: "The spec `{{parent_dir(spec)}}` is not marked as implemented! This spec **must** be implemented to start the review/fix cycle!"
+          - message: "💥 `{{ parent_dir(spec) }}` entered the review/fix cycle but is **not** marked as implemented!"
+          - error: "The spec `{{ parent_dir(spec) }}` is not marked as implemented; implement it before starting the review/fix cycle."
     - when: "ready"
       then:
-          - message: |-
-                🤷 the `{{parent_dir(spec)}}` spec entered the review/fix cycle already being marked as **production ready**. This spec will be considered completed.
+          - message: "🤷 `{{ parent_dir(spec) }}` entered the review/fix cycle already marked **production ready**; nothing to do."
           - info: |-
-                The `{{parent_dir(spec)}}` spec entered the review/fix cycle but it is already marked as **production ready**. If you had intended for a full review/fix cycle then set the `ready` property on {{ link(spec,relative(spec)) }} to `false` and rerun this prompt.
-          - stop
+                `{{ parent_dir(spec) }}` is already marked **production ready**. For a full review/fix cycle, set `ready` to `false` in {{ link(spec) }} and rerun.
+          - skip
+    # A verdict belongs to the round that reached it.
+    - delete_frontmatter: ["{{ spec }}", "cycle-verdict"]
+    - info: |-
+          review/fix cycle for `{{ parent_dir(spec) }}`: review with {{ review-agent }}/{{ review-model }}, repair with {{ implement-agent }}/{{ implement-model }}
+
+sequence:
+    - name: cycle
+      sequence: ./_fix/cycle.yaml
+    - name: verdict
+      when: "frontmatter(spec, 'ready') != true"
+      compose: ./_fix/handler.md
+      with:
+          agent: "{{ review-agent }}"
+          model: "{{ review-model }}"
+
+loop:
+    until: "frontmatter(spec, 'ready') == true || frontmatter(spec, 'cycle-verdict') != 'extend'"
+    max: 3
+    # A failure raised here does not reach this document's `failure` event,
+    # so each one sends its own message.
+    gate:
+        - when: "frontmatter(spec, 'ready') != true && frontmatter(spec, 'cycle-verdict') != 'extend'"
+          then:
+              - message: "💥 the review/fix cycle for `{{ parent_dir(spec) }}` ended without a production-ready review (cycle-verdict: **{{ frontmatter(spec, 'cycle-verdict') || 'none recorded' }}**)"
+              - error: "the review/fix cycle for `{{ parent_dir(spec) }}` ended without a production-ready review (cycle-verdict: {{ frontmatter(spec, 'cycle-verdict') || 'none recorded' }})"
+        - when: "frontmatter(spec, 'ready') != true && loop.count >= 3"
+          then:
+              - message: "💥 the review/fix cycle for `{{ parent_dir(spec) }}` ran three rounds without a production-ready review"
+              - error: "the review/fix cycle for `{{ parent_dir(spec) }}` ran three rounds without a production-ready review; the last verdict asked for another"
+        - when: "frontmatter(spec, 'ready') != true"
+          then:
+              - message: "🔁 the review/fix cycle for `{{ parent_dir(spec) }}` was extended by another round"
+
+# No `ctx.*` in these events: run as a task of `implement.yaml`, this
+# document's events cannot read the Git values (`ctx.repo`, `ctx.branch`).
+success:
+    - when: "frontmatter(spec, 'ready') == true"
+      then:
+          - message: "👍 the review/fix cycle for `{{ parent_dir(spec) }}` completed and the spec is **production ready**"
+failure:
+    - message: "💥 the review/fix cycle for `{{ parent_dir(spec) }}` did not reach production ready: {{ err.message }}"

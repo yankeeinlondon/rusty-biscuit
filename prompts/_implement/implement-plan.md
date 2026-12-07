@@ -8,7 +8,6 @@ $schema:
     total-phases: number(required) -> the total number of phases the plan has
     plan: file(eager; required; match(**/*plan*.md)) -> the _plan file_ which is being implemented
     spec: file(eager; match(**/*spec*.md)) -> the _specification file_ which the plan was based on
-    pass-icon: string
     commit-message: string -> if you pass in a git commit message then it will be used as the git message instead of using AI to calcuate it
     log: file -> the implementation's log file
     stop-before-phase: number -> read from the plan; the first phase that must not start (a hold placed on the plan)
@@ -19,7 +18,6 @@ commit-message: ""
 plan: "{{ spec ? dirname(spec) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || frontmatter(plan, 'start-phase') || 1 : null }}"
 area: "{{ ctx.area ? '**area:** ' + ctx.area + ', ' : '' }}"
-pass-icon: "{{ loop.is_last ? '✅' : '🧑‍💻' }}"
 total-phases: |-
     {{
         file_exists(plan)
@@ -103,7 +101,7 @@ start:
                 {{file_exists(log) ? frontmatter(log, 'message-to-agent') : null}}
 success: 
     - success: "Completed the implementation of <b>phase <yellow>{{phase}}</yellow></b> of the {{link(plan)}} plan (_on **{{ctx.hostname}}** host)"
-    - message: "{{pass-icon}}  phase **{{phase}}** (_of {{total-phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
+    - message: "{{ loop.is_last ? '✅' : '🧑‍💻' }}  phase **{{phase}}** (_of {{total-phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
     - say: "Phase {{phase}} of the plan in the {{area}} {{ctx.area_description}}, was implemented successfully"
     # The agent writes the completion flags; this only surfaces a final
     # phase that exited without them, since marking them here could claim
