@@ -10,9 +10,8 @@ examples live in `darkmatter/lib/tests/fixtures/user_event_gallery.md`.
 - Starting inventory: 154 templates in 30 families (2026-12-05, commit `dde17074b`).
 - Final target: 156 templates (adds `lifecycle/not-allowed/resume` and
   `lifecycle/not-allowed/shell`).
-- Every unmigrated template is named in `LEGACY_DETAIL_USAGE`
-  (`darkmatter/lib/src/user_events/catalog.rs`). A template leaves that set in
-  the change that migrates it; the set is removed in Phase 6.
+- Final verifier inventory: 156 templates, with no `LEGACY_DETAIL_USAGE`
+  exemption set. All families enforce unread-declaration checks.
 
 ## Family checklist
 
@@ -23,8 +22,15 @@ examples live in `darkmatter/lib/tests/fixtures/user_event_gallery.md`.
 | 2 | `config`, `integration` | 10 | strict |
 | 3 | `expression`, `interpolate`, `condition`, `collection` | 16 | strict |
 | 3 | `directive`, `transclude`, `data`, `link`, `image`, `code-block`, `heading`, `style`, `body` | 43 | strict |
-| 4 | remaining `lifecycle`, `sequence`, `loop`, `command`, `changes`, `output` | 22 | legacy |
-| 5 | `agent`, `session`, `shell`, `system`, `internal` | 33 | legacy |
+| 4 | remaining `lifecycle`, `sequence`, `loop`, `command`, `changes`, `output` | 22 | strict |
+| 5 | `agent`, `session`, `shell`, `system`, `internal` | 33 | strict |
+
+Review correction (2026-12-06): this inventory still described the Phase 3
+state after the later phases landed. The exemption set is absent from
+`catalog.rs` and `template/usage.rs`; `just user-event-catalog --check`
+verified 156 templates and 170 active classifications. “Strict” describes
+declaration verification, not a verdict on message ownership. The Phase 4–6
+implementation record is in `./implementation-log.md`.
 
 ## Mechanical changes applied to every template (Phase 1, Wave 2)
 
@@ -273,7 +279,9 @@ Claudine produces none of these codes.
 - `style/invalid-value` gains `malformed_css_import`; an invalid `style.markdown` rule names the rule (`style.markdown.<rule>`) as `property`.
 - Claudine: `TaskWhenInvalid`, `LifecycleNestedSpanInLiteral`, and `InlinePromptDirectiveFailed` fall back to their document file as the location; a selected task's `when` uses the authored trail address as `property`.
 
-## Remaining families
+## Later families
 
-Each later phase adds its own section here in the same shape when it
-migrates a family.
+The Phase 4–6 family changes and final checks are recorded in
+`./implementation-log.md`. Review correction (2026-12-06): the earlier text
+said these migrations were still to come; the source and catalog check above
+show that their verifier migration has landed.

@@ -9,7 +9,8 @@ reviewed: true
 reviewed-by: codex/gpt-6.1-sol
 reviewed-on: 2026-12-05
 review-iterations: 0
-implemented: false
+implemented: true
+implemented-by: "claude/opus"
 related:
     - 2026-11-30-log-entries
 $schema:

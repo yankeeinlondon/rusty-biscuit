@@ -87,7 +87,9 @@ decisions-for-review:
     - |-
         Phase 5: a provider's own words are sent as `provider_message` (with `line_shown: true` when the provider already printed them, so the message does not repeat them) on the agent, session, shell, and system templates, as the plan names it. The `parameters/missing` and `parameters/invalid-value` templates migrated in Phase 2 still call the same quotation `native_line`. I left those two alone because they are outside this phase. A reviewer who wants one name should rename `native_line` to `provider_message` on those two templates, in `from_runtime_kind`, and in their tests.
     - |-
-        Phase 5: `internal/bug` carries an `invariant` token (an open string naming the check that failed, such as `schema_failure_without_problems` or `unclassified_warning`) plus typed operands, and no `reason`. Its message says the tool reached a state it should never reach and names the check; the native error sentence is no longer shown. The plan said internal prose becomes typed invariant and operation facts. Two consequences a reviewer may not want: (a) failures that were classified `internal/bug` only because no better code existed now tell the user it is a tool defect and hide the cause, namely a shell command that was not pre-approved because a file it reads changed after approval (`shell_not_pre_approved`), `LinkingError`, `Sqlite`, `PolicyApplyFailed`, `TemplateError`, `ReportingPathUnavailable`, and an untyped pre-flight failure; (b) Claudine's top-level handler, for an error with no classification at all, prints the `internal/bug` entry and then the error's own text as a second, unclassified entry, so that text is not lost. Alternatives: enumerate the invariants as a closed enum (every new site must then edit the template), or give each of the author-reachable cases in (a) its own classification. Reclassifying means new producer arms and tests per case; nothing else depends on the current choice.
+        Phase 5: `internal/bug` carries an `invariant` token (an open string naming the check that failed, such as `schema_failure_without_problems` or `unclassified_warning`) plus typed operands, and no `reason`. Its message says the tool reached a state it should never reach and names the check; the native error sentence is no longer shown. The plan said internal prose becomes typed invariant and operation facts. Two consequences a reviewer may not want: (a) failures that were classified `internal/bug` only because no better code existed now tell the user it is a tool defect and hide the cause, namely a shell command that was not pre-approved because a file it reads changed after approval (`shell_not_pre_approved`), `TemplateError`, `ReportingPathUnavailable`, and an untyped pre-flight failure; (b) Claudine's top-level handler, for an error with no classification at all, prints the `internal/bug` entry and then the error's own text as a second, unclassified entry, so that text is not lost. Alternatives: enumerate the invariants as a closed enum (every new site must then edit the template), or give each of the author-reachable cases in (a) its own classification. Reclassifying means new producer arms and tests per case; nothing else depends on the current choice.
+
+        Review correction (2026-12-06): this item also listed `LinkingError`, `Sqlite`, and `PolicyApplyFailed` as `internal/bug`. The current `claudine/lib/src/diagnostics/user_events.rs::from_claudine_error` match instead assigns them `system/file/not-writable`, `system/file/not-readable`, and `system/file/not-writable`, respectively. Verified by reading those match arms; they do not send an invariant. The other statements in this item have not been broadened by this correction.
     - |-
         Phase 5: I reclassified one warning rather than let it lose its text. A customized inline guardrails file that still contains retired response-harvesting instructions used to reach the user as `internal/bug` with the full sentence as its reason; after migration it would have said only that an internal check failed. It is now `config/invalid-value` with `reason: retired_guardrails` and `consequence: preserved`, at warning grade, located at the guardrails file, and the template gives the migration advice. The plan adds no classifications and I added none; I added one token to an existing template. The alternative is to leave it on `internal/bug` (wrong: it is the author's file, not a defect) or add a dedicated code. Reverting touches `claudine/lib/src/composition/guardrails.rs::retired_guardrails_warning`, one template block, one producer-index entry, and two tests.
     - |-
@@ -98,21 +100,32 @@ decisions-for-review:
         Phase 5: a few test expectations now assert less than before because the fact they checked is no longer in the message: two `sequence_frozen_graph` tests no longer assert the prompt file name (the `agent/missing` message names the task), `dry_run_discovery_shapes` asserts `topic` instead of `frontmatter.topic`, `implement_plan_commit_message` asserts only that approval is needed, and one DMLS hover test checks a nested `string` member because no shipped template has a nested list member any more. The half of `user_event_templates`' legacy test that proved unread declarations are downgraded for a legacy template was replaced by a check that no shipped template is legacy; the downgrade code path is now unreachable and goes away with the constant in Phase 6. If a reviewer wants the dropped facts asserted, they must first be restored as typed facts (see the previous item).
     - |-
         Phase 5: `SessionTainted` sends its `cause` as `provider_message`, which the template introduces as the provider's words. The cause is normally the provider's earlier error text, but two detectors fall back to Claudine's own wording (`result.is_error=true on success envelope`, `stream error frame`) when the provider gave none. I kept one field. The alternative is to omit the quotation when the detector had no provider text, which needs the signal to say which case it is (a change to `claudine-catalog-types`).
-message-to-agent: |-
-    Phase 5 migrated the last 33 templates (agent, session, shell, system, internal). `LEGACY_DETAIL_USAGE` is now an empty list, so every one of the 156 templates is strict; Darkmatter (19,957) and Claudine (16,832) L1 are green on Linux and both lints are clean. Carry forward:
-    - Remove what the empty set leaves dead: the `LEGACY_DETAIL_USAGE` constant and its doc comment in `darkmatter/lib/src/user_events/catalog.rs`, the downgrade branch in `template/usage.rs::account`, the legacy branch of `findings/sink.rs::blocking_reason`, and the now-vacuous legacy half of `user_event_catalog::legacy_templates_carry_migration_findings_and_strict_templates_refuse_unread_detail`.
-    - `document.rs` has three family lists (`template_owns_remedy`, `template_owns_reference_evidence`, `template_states_all_evidence`). With every family migrated they can become universal rules; check each list's exact effect before merging them.
-    - `parameters/missing` and `parameters/invalid-value` still name a provider's words `native_line`; every Phase 5 template uses `provider_message` (see decisions-for-review).
-    - Claudine routes runtime facts through `claudine/lib/src/diagnostics/user_events/runtime_facts.rs` (`owns`, `admitted`, `retained`) and the composition fact modules `agent_facts.rs` and `system_facts.rs`, hooked once in `attach_classified`. `runtime_facts::admitted` is a hand-kept allowlist per template: a field added to a template must be added there or it is filtered out.
-    - The gallery's only fallback entry is the intentional "Template refusal: literal fallback". After any template edit run `just user-event-catalog --write` from `darkmatter/`, then `just shipped-schemas` from the root (it rewrites `claudine/lib/generated/globals.lifecycle.json`).
-    - Producer-index entries without a real-producer proof: none known. `darkmatter_cli`'s `style_file_read` proof is unix-only and returns early for root; a portable proof needs a reader seam in `load_style_file`.
-    - 41 DMLS tests in `claudine_schema_discovery` and `claudine_schema_key_parity` take about 3 s alone and 5 to 9 s in a loaded package run: each starts a server that prepares an installed Claudine bundle from source. They were slow before this phase too.
-    - `claudine/docs/providers/dispatch-inventory.json` is regenerated whenever CLI test files shift line numbers: `CLAUDINE_UPDATE_INVENTORY=1 just test-slice 'test(=dispatch_inventory::dispatch_inventory_matches_committed_file)'` from `claudine/`.
-    - `just check-tier-coverage <area>` is a root recipe. A full Claudine `just test` took 13 minutes with the host loaded. `just cross-check` Windows and WSL share one machine: run them one after another.
-    - A second run of Phase 5 reran the gates and the cross-OS check. Windows and WSL pass for `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, and `claudine-cli`. macOS ran nothing: bolt's bash login `PATH` lacks `/opt/homebrew/bin`, so `just cross-check … --os macos` stops with `just: command not found` after building. That needs a change on the rig, not in the repository.
-    - Template-written messages and their path facts spell paths with forward slashes on every OS. A test that looks for a path in a message must build it with `biscuit_file::to_forward_slash_string(path)`; `path.display()` fails on Windows only (22 Claudine CLI tests did).
-    - Three Darkmatter files were edited in this worktree by something other than this fix's phases (`findings/identity.rs`, `report_diagnostics.rs`'s `error_diagnostics`, and the test `inclusion_target_sites::a_symlinked_repository_reports_a_failed_inclusion_once`), and another fix, `2026-12-06-log-entries-leftovers`, is being planned in the same worktree. Check `git status` for files you did not change before you rely on a green build, and leave the slow-test splits that fix's plan names (`supplied_section_recovery`, `initialize_state_matrix`, `dry_run_body_mode`) to it.
-    - About 150 L1 tests take 5 to 9.5 s on Windows only (Claudine CLI spawn-per-case modules, the DMLS Claudine-bundle servers); the list is under `## Phase 5`, "Slow tests (this run)". None is slow on Linux.
+    - |-
+        Phase 6: an unread declared fact is now a hard error for every template, with no exemption list. A template that declares a detail field and never reads it (and gives no `detail-usage` reason) fails to load and falls back to the literal "could not be prepared" text. The plan asked for exactly this; the alternative was to keep an empty exemption list as a migration aid. Redoing it means restoring the list and the downgrade branch in `template/usage.rs`.
+    - |-
+        Phase 6: a classified entry no longer shows source text on its own. Before, every entry with a known line printed that one line under the message. Now source text appears only where the template writes `::code {{ err.location }}`; an entry whose template places nothing keeps only its `file:line` link. This is what the spec decided. It also applies to the literal fallback entry, which now shows the fallback sentence and the location link but no source line; the alternative was to keep the automatic line for fallback entries only, which would cost a second code path in `presentation.rs`.
+    - |-
+        Phase 6: when a producer captured only a single source line (not the whole surrounding site), that line still fills the template's placement. The plan's Phase 1 test assumed a placement with no captured site shows nothing; with the automatic line removed, that reading would have dropped the source line from every producer that has not been moved to site capture (most link, image, and expression producers). I kept the line and rewrote the test to "a one-line capture fills the placement; no capture places nothing". Redoing it the strict way means deleting the `CapturedSite::from_excerpt` fallback in `catalog.rs::source_for` and accepting that those entries show no source text until their producers capture a site.
+    - |-
+        Phase 6: producer-written `hint:` lines and free-text record notes never reach a classified entry now; the template's own sentences are the only guidance. Some specific advice was lost because no typed fact carried it and I did not add one: where to supply a missing sequence input ("add `topic` to `with:` beside `prompt:` in review.yaml"), the reason a file picker refused ("autocomplete requires an interactive terminal", "no files matched autocomplete query"), the name of the supplier ("a lifecycle set earlier in the run" now reads "The value comes from a setter."), which flag sets a model ("pass --model"), an example repair line ("prompt: Review this draft."), "a real run skips it", "such as spec=deep/spec.md", and in Darkmatter "or set doc in the frontmatter", "between the leading --- markers", and "(or baseline schema)". One result is arguably wrong rather than merely shorter: in a redirected (non-interactive) run where the picker could not open, the message now says the document "does not exist". Restoring any of these means adding a typed fact to the producer and a `::block` to the template; the picker case is the one I would do first.
+    - |-
+        Phase 6: the short producer rows under a message (`failure: no-match`, `allowed by: …`, `property: …`, the resolver's source row, Claudine's notes) are kept for every family except references (`transclude`, `link`, `image`) and `shell`, `system`, `internal`, whose templates state that evidence themselves. I first removed them everywhere and put them back, because the rows carry facts that are not in typed detail (for example which rule allowed a command). They now print after a placed excerpt rather than before it. The alternative is to type each of those facts and drop the rows, which is a per-producer migration of roughly the size of one earlier phase.
+    - |-
+        Phase 6: `find_files()` and the other glob-reading functions reported the literal fallback text when a pattern was refused, because their producer still sent an English sentence as `reason`. I typed the refusal instead of leaving it: `expression/arguments/invalid-value` gained the reasons `invalid_glob`, `malformed_prefix`, `no_positive_pattern` and `expression/not-allowed` gained `rejected_prefix`, `relative_tree_escape`, `outside_repository`, `unresolvable`, `invalid_context`, with one sentence each, a producer contract (`darkmatter.expression_glob`), and two tests through the real producer. This adds reason tokens the plan's ledger did not list. Redoing it means choosing different codes for these refusals; the tokens are only read by these two templates.
+    - |-
+        Phase 6: the `md` file-argument advice about sigils moved from a `hint:` row written by the CLI into the two parameter templates (`parameters/missing-file`, `parameters/malformed-path`), so it is now part of the JSON `message` and of `err.message` too. The sentence appears whenever a file argument is missing, including a plain misspelled path with no sigil, where it is slightly off topic. The alternative is a typed `sigil` fact so the sentence shows only for `@`, `&`, `^` arguments; that is a small producer change in `darkmatter/cli/src/io/mod.rs`.
+    - |-
+        Phase 6: a placed excerpt's link keeps the heading anchor (`doc.md#usage`) from the proven location even when the line and column come from a different, column-bearing source. Without this, four reference-report tests and two Markdown baselines lost their anchors. No alternative was considered; it restores earlier behavior.
+    - |-
+        Phase 6: the gallery (`darkmatter/lib/tests/fixtures/user_event_gallery.md`) shows six views per entry (terminal, HTML, editor Markdown, editor plain text, JSON, lifecycle `err`) and 182 entries: one per template plus focused cases. No shipped template places an excerpt at a related or cause location (all 130 placements target `err.location`), so the gallery's related and cause placement cases use test-only templates. If a shipped related placement is wanted, a template has to be chosen for it.
+    - |-
+        Phase 6: three presentation oddities are left as they are and visible in the gallery. A multi-line value (such as command stderr) written by `{{ … }}` collapses to one paragraph; the editor Markdown view escapes backticks that a template builds by string concatenation; and terminal wrapping can break inside a code span after a hyphen. Fixing the first needs a decision on how a template asks for a literal block.
+    - |-
+        Phase 6: two Claudine test names still describe a hint that is no longer shown (`a_referenced_task_names_the_file_that_accepts_its_missing_input`, `a_group_prompt_leg_accepts_the_mapping_named_in_the_missing_input_hint`). Their bodies were changed to assert the template message and typed detail. I did not rename them, to keep the diff reviewable; renaming is a two-line change each.
+    - |-
+        Phase 6: macOS evidence was gathered by running each area's `just test` directly in the rig's standing clone over SSH, not by `just cross-check --os macos`, which stops on that rig with `just: command not found` before any test (the rig's login PATH lacks Homebrew). The repository's `os` skill documents this direct run. It tests the same tree but skips the archive and verifier steps the cross-check adds. The alternative was to report macOS as untested, as Phase 5 did; because macOS had never run for this fix, that would have hidden twelve failing tests.
+    - |-
+        Phase 6: twelve tests failed on macOS only, and I changed the tests, not the product. Six looked for a sentence in 80-column terminal output and macOS's longer temp path moved the line break into the sentence; they now collapse line breaks and the bar before looking. Five compared a reported path with an expectation in the other spelling (`/var/…` against `/private/var/…`). One (`http_connection_failure_is_unreachable`) expected a refused connection from a port that is bound but not listening, which macOS times out on; it now connects to a port that was just closed, which leaves a very small chance that another process takes the port first. One of the path fixes deserves a look: `a_disappeared_executable_names_its_selected_row` showed that on macOS the reported file of a re-read sourced sequence keeps the `/var/…` spelling while the test expected the canonical one; I made the test compare canonical forms on both sides instead of deciding which spelling the product should report. Deciding that would mean choosing a spelling rule for `SequenceSite.file` and is outside this fix.
 source_files_during_phase_1:
     - "claudine/cli/src/commands/document_check/outcome.rs"
     - "claudine/cli/src/commands/wrap/harness_orch/loop_control.rs"
@@ -1337,6 +1350,1080 @@ skills_files_updated_during_phase_5:
     - ".claude/skills/claudine/SKILL.md"
     - ".claude/skills/darkmatter/user-events.md"
     - ".claude/skills/os/SKILL.md"
+source_files_during_phase_6:
+    - claudine/cli/src/output/error_walker/tests.rs
+    - claudine/cli/tests/fixtures/lifecycle_traces/resume-incompatible.md
+    - claudine/cli/tests/fixtures/lifecycle_traces/resume-incompatible.trace
+    - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+    - claudine/cli/tests/l1/contextual_errors.rs
+    - claudine/cli/tests/l1/dry_run_body_sections.rs
+    - claudine/cli/tests/l1/dry_run_check.rs
+    - claudine/cli/tests/l1/dry_run_file_choices.rs
+    - claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs
+    - claudine/cli/tests/l1/dry_run_missing_inputs.rs
+    - claudine/cli/tests/l1/inline_completion_lifecycle.rs
+    - claudine/cli/tests/l1/launch_trigger_schemas.rs
+    - claudine/cli/tests/l1/lifecycle_traces.rs
+    - claudine/cli/tests/l1/registrations_command.rs
+    - claudine/cli/tests/l1/section_value_origin.rs
+    - claudine/cli/tests/l1/sequence_cli.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/l1/setup_command.rs
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__01-undeclared-property.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__02-expression-parse-error.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__03-missing-file-transclusion.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__04-missing-prologue.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__05-frontmatter-yaml-syntax.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__06-unterminated-block.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__07-invalid-block-condition.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__08-required-input-missing.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__09-schema-type-mismatch.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt-live.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo-live.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name-live.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name.snap
+    - claudine/cli/tests/l1/supplied_launch_origin.rs
+    - claudine/cli/tests/level2/level2_inline_compose_mismatch_capture.rs
+    - claudine/cli/tests/level2/level2_removed_validation_key_capture.rs
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/src/composition/sequence/preflight/tests/scoped_graph.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/diagnostics/user_events/tests.rs
+    - darkmatter/cli/src/io/mod.rs
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-01-undeclared-property.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-02-expression-parse-error.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-03-missing-file-transclusion.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-04-missing-prologue.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-05-frontmatter-yaml-syntax.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-06-unterminated-block.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-07-invalid-block-condition.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-08-required-input-missing.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-09-schema-type-mismatch.stderr.txt
+    - darkmatter/cli/tests/fixtures/findings/notes_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_markdown.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_markdown.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_listing_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_missing_input_json.txt
+    - darkmatter/cli/tests/l1/clean_fidelity.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/compose_data_output.rs
+    - darkmatter/cli/tests/l1/compose_expression_failures.rs
+    - darkmatter/cli/tests/l1/compose_file_interpolate.rs
+    - darkmatter/cli/tests/l1/compose_interpolation.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs
+    - darkmatter/cli/tests/l1/compose_schema.rs
+    - darkmatter/cli/tests/l1/compose_schema_enhancements.rs
+    - darkmatter/cli/tests/l1/compose_shared_observations.rs
+    - darkmatter/cli/tests/l1/compose_value_provenance.rs
+    - darkmatter/cli/tests/l1/error_renderer_corpus.rs
+    - darkmatter/cli/tests/l1/get_set_rm.rs
+    - darkmatter/cli/tests/l1/link_titles.rs
+    - darkmatter/cli/tests/l1/output_envelope.rs
+    - darkmatter/cli/tests/l1/reference_report.rs
+    - darkmatter/cli/tests/l1/schema_key_hints.rs
+    - darkmatter/cli/tests/l1/standalone_baseline.rs
+    - darkmatter/lib/examples/user_event_gallery.rs
+    - darkmatter/lib/src/findings/presentation/entry.rs
+    - darkmatter/lib/src/findings/sink.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/document.rs
+    - darkmatter/lib/src/user_events/presentation.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/src/user_events/template/mod.rs
+    - darkmatter/lib/src/user_events/template/usage.rs
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/document_user_events.rs
+    - darkmatter/lib/tests/l1/findings_portable_paths.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_near_miss_key_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_removed_key_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_unknown_key_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_failure_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_pending_section_target_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_remote_needs_approval_plain.snap
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_occurrences.rs
+    - darkmatter/lib/tests/l1/user_event_presentation.rs
+    - darkmatter/lib/tests/l1/user_event_templates.rs
+    - darkmatter/user-events/condition/undefined-untyped/event.md
+    - darkmatter/user-events/expression/arguments/invalid-value/event.md
+    - darkmatter/user-events/expression/not-allowed/event.md
+    - darkmatter/user-events/interpolate/undefined-untyped/event.md
+    - darkmatter/user-events/parameters/malformed-path/event.md
+    - darkmatter/user-events/parameters/missing-file/event.md
+docs_updated_during_phase_6:
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/error-architecture.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/schemas.md
+    - darkmatter/docs/cli/clean.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/cli/graph.md
+    - darkmatter/docs/cli/index.md
+    - darkmatter/docs/cli/render.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/cli/validate.md
+    - darkmatter/docs/darkmatter-rendering-pipeline.md
+    - darkmatter/docs/errors/README.md
+    - darkmatter/docs/errors/composition-problems.md
+    - darkmatter/docs/errors/file-reference-failures.md
+    - darkmatter/docs/errors/message-standard.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/call-check.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/lifecycle/host-artifact.md
+    - darkmatter/docs/topics/loading-data.md
+    - darkmatter/docs/topics/schemas/schema-slots.md
+    - darkmatter/docs/topics/schemas/schema-triggers.md
+    - simplified-schema/docs/topics/diagnostics.md
+    - simplified-schema/docs/topics/language-core.md
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/claudine/architecture.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/errors.md
+    - .claude/skills/darkmatter/schema.md
+    - .claude/skills/darkmatter/user-events.md
+    - .claude/skills/os/build-hosts.md
+    - .claude/skills/os/macos.md
+    - .claude/skills/simplified-schema/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/use-skills/use-darkmatter/authoring.md
+    - darkmatter/docs/use-skills/use-darkmatter/cli.md
+    - darkmatter/docs/use-skills/use-darkmatter/library.md
+    - darkmatter/docs/use-skills/use-dmls/features.md
+source-code:
+    - 'claudine/cli/tests/l1/snapshots/ (45 insta snapshots: dry_run_check, error_renderer_corpus)'
+    - 'darkmatter/user-events/**/event.md (all other 153 templates: mechanical `err.` root prefix)'
+    - claudine/cli/src/commands/compose/mod.rs
+    - claudine/cli/src/commands/compose/setters.rs
+    - claudine/cli/src/commands/document_check/choice.rs
+    - claudine/cli/src/commands/document_check/keys.rs
+    - claudine/cli/src/commands/document_check/mod.rs
+    - claudine/cli/src/commands/document_check/outcome.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/src/commands/document_check/selection.rs
+    - claudine/cli/src/commands/document_check/tasks.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/flags.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/error_routing.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/terminal_routing.rs
+    - claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/profile/opencode.rs
+    - claudine/cli/src/commands/wrap/profile/resolve.rs
+    - claudine/cli/src/commands/wrap/profile/tests/apply_yolo.rs
+    - claudine/cli/src/commands/wrap/resume.rs
+    - claudine/cli/src/commands/wrap/selection_trace.rs
+    - claudine/cli/src/commands/wrap/system_prompt.rs
+    - claudine/cli/src/commands/wrap/system_prompt/tests.rs
+    - claudine/cli/src/commands/wrap/tests.rs
+    - claudine/cli/src/main.rs
+    - claudine/cli/src/output/error_report.rs
+    - claudine/cli/src/output/error_report/tests.rs
+    - claudine/cli/src/output/error_walker.rs
+    - claudine/cli/src/output/error_walker/tests.rs
+    - claudine/cli/src/output/mod.rs
+    - claudine/cli/tests/common/mutation_paths.rs
+    - claudine/cli/tests/fixtures/lifecycle_traces/resume-incompatible.md
+    - claudine/cli/tests/fixtures/lifecycle_traces/resume-incompatible.trace
+    - claudine/cli/tests/l1/agent_cwd.rs
+    - claudine/cli/tests/l1/agent_text_is_data.rs
+    - claudine/cli/tests/l1/characterization_error_routes.rs
+    - claudine/cli/tests/l1/codex_app_server.rs
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/compose_cli.rs
+    - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+    - claudine/cli/tests/l1/compose_interactive_timeout_cli.rs
+    - claudine/cli/tests/l1/compose_named_type_import.rs
+    - claudine/cli/tests/l1/compose_presence_parity.rs
+    - claudine/cli/tests/l1/compose_prompt_tiers.rs
+    - claudine/cli/tests/l1/compose_removed_validation_keys.rs
+    - claudine/cli/tests/l1/compose_schema_cli.rs
+    - claudine/cli/tests/l1/contamination_probes.rs
+    - claudine/cli/tests/l1/contextual_errors.rs
+    - claudine/cli/tests/l1/ctx_per_run.rs
+    - claudine/cli/tests/l1/current_boundaries.rs
+    - claudine/cli/tests/l1/current_pid.rs
+    - claudine/cli/tests/l1/document_environment_routes.rs
+    - claudine/cli/tests/l1/dry_run_authored_trails.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - claudine/cli/tests/l1/dry_run_body_sections.rs
+    - claudine/cli/tests/l1/dry_run_body_source.rs
+    - claudine/cli/tests/l1/dry_run_check.rs
+    - claudine/cli/tests/l1/dry_run_discovery_shapes.rs
+    - claudine/cli/tests/l1/dry_run_duration_flags.rs
+    - claudine/cli/tests/l1/dry_run_empty_inline_prompt.rs
+    - claudine/cli/tests/l1/dry_run_file_choices.rs
+    - claudine/cli/tests/l1/dry_run_independent_references.rs
+    - claudine/cli/tests/l1/dry_run_inline_prompt_declarations.rs
+    - claudine/cli/tests/l1/dry_run_interactive_session.rs
+    - claudine/cli/tests/l1/dry_run_invocation_prerequisites.rs
+    - claudine/cli/tests/l1/dry_run_launch_values.rs
+    - claudine/cli/tests/l1/dry_run_loop_caps.rs
+    - claudine/cli/tests/l1/dry_run_missing_inputs.rs
+    - claudine/cli/tests/l1/dry_run_network_approval.rs
+    - claudine/cli/tests/l1/dry_run_one_row_per_cause.rs
+    - claudine/cli/tests/l1/dry_run_portable_paths.rs
+    - claudine/cli/tests/l1/dry_run_recovery_wrappers.rs
+    - claudine/cli/tests/l1/dry_run_root_independent.rs
+    - claudine/cli/tests/l1/dry_run_root_probe.rs
+    - claudine/cli/tests/l1/dry_run_schema_key_occurrences.rs
+    - claudine/cli/tests/l1/dry_run_schema_reference_template.rs
+    - claudine/cli/tests/l1/effective_diagnostic_render.rs
+    - claudine/cli/tests/l1/entry_point_parity.rs
+    - claudine/cli/tests/l1/error_guards.rs
+    - claudine/cli/tests/l1/error_renderer_corpus.rs
+    - claudine/cli/tests/l1/guarded_shell_values.rs
+    - claudine/cli/tests/l1/handoff_owners.rs
+    - claudine/cli/tests/l1/implement_plan_commit_message.rs
+    - claudine/cli/tests/l1/inline_completion_lifecycle.rs
+    - claudine/cli/tests/l1/inline_compose_indented_frontmatter.rs
+    - claudine/cli/tests/l1/inline_compose_sequence_mismatch.rs
+    - claudine/cli/tests/l1/inline_prompt_shell_preflight.rs
+    - claudine/cli/tests/l1/invalid_setter_events.rs
+    - claudine/cli/tests/l1/invalid_trigger_warnings.rs
+    - claudine/cli/tests/l1/launch_refusal_blocks.rs
+    - claudine/cli/tests/l1/launch_trigger_schemas.rs
+    - claudine/cli/tests/l1/level1_compose_autocomplete_failure_pty.rs
+    - claudine/cli/tests/l1/level1_inline_compose_mismatch_pty.rs
+    - claudine/cli/tests/l1/level1_ownership_prompt_pty.rs
+    - claudine/cli/tests/l1/level1_provided_partial_file_pty.rs
+    - claudine/cli/tests/l1/level1_review_router_partial_pty.rs
+    - claudine/cli/tests/l1/lifecycle_directive_matrix.rs
+    - claudine/cli/tests/l1/lifecycle_downgrade_outcome.rs
+    - claudine/cli/tests/l1/lifecycle_edit_action.rs
+    - claudine/cli/tests/l1/lifecycle_initialize_zero_attempts.rs
+    - claudine/cli/tests/l1/lifecycle_mixed_span_validation.rs
+    - claudine/cli/tests/l1/lifecycle_mutation_root.rs
+    - claudine/cli/tests/l1/lifecycle_prep.rs
+    - claudine/cli/tests/l1/lifecycle_refusal_reports.rs
+    - claudine/cli/tests/l1/lifecycle_renamed_events.rs
+    - claudine/cli/tests/l1/lifecycle_root_preparation.rs
+    - claudine/cli/tests/l1/lifecycle_set_shell_values.rs
+    - claudine/cli/tests/l1/lifecycle_traces.rs
+    - claudine/cli/tests/l1/lifecycle_wrapper_identity.rs
+    - claudine/cli/tests/l1/literal_glob_hint.rs
+    - claudine/cli/tests/l1/live_recovered_warnings.rs
+    - claudine/cli/tests/l1/loop_break.rs
+    - claudine/cli/tests/l1/loop_cli.rs
+    - claudine/cli/tests/l1/loop_config_matrix.rs
+    - claudine/cli/tests/l1/loop_initialize_state.rs
+    - claudine/cli/tests/l1/loop_primitives.rs
+    - claudine/cli/tests/l1/loop_startup_source.rs
+    - claudine/cli/tests/l1/mcp_cli.rs
+    - claudine/cli/tests/l1/pi_managed_rpc.rs
+    - claudine/cli/tests/l1/preflight_execution_parity.rs
+    - claudine/cli/tests/l1/provider_tail_launch.rs
+    - claudine/cli/tests/l1/provider_tail_notice.rs
+    - claudine/cli/tests/l1/provider_tail_ownership.rs
+    - claudine/cli/tests/l1/registrations_command.rs
+    - claudine/cli/tests/l1/research_sequence_artifacts.rs
+    - claudine/cli/tests/l1/restored_events.rs
+    - claudine/cli/tests/l1/retry_unknown_agent.rs
+    - claudine/cli/tests/l1/section_value_origin.rs
+    - claudine/cli/tests/l1/sequence_cli.rs
+    - claudine/cli/tests/l1/sequence_containers.rs
+    - claudine/cli/tests/l1/sequence_dry_run_parity.rs
+    - claudine/cli/tests/l1/sequence_errors_cli.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_grammar_matrix.rs
+    - claudine/cli/tests/l1/sequence_initialize_include_preflight.rs
+    - claudine/cli/tests/l1/sequence_list_parity.rs
+    - claudine/cli/tests/l1/sequence_live_empty_prompt.rs
+    - claudine/cli/tests/l1/sequence_preflight_baselines.rs
+    - claudine/cli/tests/l1/sequence_prompt_property.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/sequence_schema.rs
+    - claudine/cli/tests/l1/sequence_selected_source.rs
+    - claudine/cli/tests/l1/sequence_shell_templates.rs
+    - claudine/cli/tests/l1/sequence_sources_cli.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/l1/setter_after_switch.rs
+    - claudine/cli/tests/l1/setup_command.rs
+    - claudine/cli/tests/l1/shell_approval_prompt.rs
+    - claudine/cli/tests/l1/shell_missing_values.rs
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_conditional_set_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_agent_unverifiable_target_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_default_values_invalid_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_file_choice_pending_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_interactive_unsupported_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_inline_sequence_mismatch_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_interactive_timeout_conflict_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_invalid_arguments_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_list_not_runnable_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_row_action_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_markdown_sequence_without_action_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_missing_properties_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_model_required_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_multiple_executables_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_no_executable_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_operation_mismatch_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_optional_dropped_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_not_installed_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_tail_mismatch_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unknown_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_provider_unresolved_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_selection_key_as_data_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_shape_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_sequence_undefined_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_shell_approval_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_option_invalid_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_target_invalid_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__code_task_with_reserved_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run1_reports_every_problem_and_previews_the_composable_task.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__fleet_run2_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_exclusive_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_missing_prompt_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_human.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_unknown_field_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__dry_run_check__seq_site_yaml_json.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__01-undeclared-property.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__02-expression-parse-error.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__03-missing-file-transclusion.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__04-missing-prologue.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__05-frontmatter-yaml-syntax.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__06-unterminated-block.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__07-invalid-block-condition.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__08-required-input-missing.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__09-schema-type-mismatch.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt-live.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__10-sequence-missing-prompt.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo-live.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__11-sequence-with-key-typo.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name-live.snap
+    - claudine/cli/tests/l1/snapshots/l1__error_renderer_corpus__12-sequence-step-missing-name.snap
+    - claudine/cli/tests/l1/supplied_launch_origin.rs
+    - claudine/cli/tests/l1/supplied_value_origin.rs
+    - claudine/cli/tests/l1/task_guards.rs
+    - claudine/cli/tests/l1/task_input_precedence.rs
+    - claudine/cli/tests/l1/with_file_provenance.rs
+    - claudine/cli/tests/l1/wrap_basics.rs
+    - claudine/cli/tests/l1/wrap_compose_agent.rs
+    - claudine/cli/tests/l1/wrap_compose_preflight.rs
+    - claudine/cli/tests/l1/wrap_compose_validation.rs
+    - claudine/cli/tests/l1/wrap_inline_compose.rs
+    - claudine/cli/tests/l1/wrap_inline_compose_interactive.rs
+    - claudine/cli/tests/l1/wrap_opencode.rs
+    - claudine/cli/tests/l1/wrap_perf.rs
+    - claudine/cli/tests/l1/wrap_provider_flags.rs
+    - claudine/cli/tests/l1/wrap_sequence_composition.rs
+    - claudine/cli/tests/level2/level2_inline_compose_mismatch_capture.rs
+    - claudine/cli/tests/level2/level2_invalid_file_reference_capture.rs
+    - claudine/cli/tests/level2/level2_lifecycle_control.rs
+    - claudine/cli/tests/level2/level2_removed_validation_key_capture.rs
+    - claudine/cli/tests/level2/level2_typed_error_render_capture.rs
+    - claudine/cli/tests/prompts/shipped_prompt_contract.rs
+    - claudine/docs/providers/dispatch-inventory.json
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/closure.rs
+    - claudine/lib/src/composition/closure/persist.rs
+    - claudine/lib/src/composition/closure/tests.rs
+    - claudine/lib/src/composition/completion.rs
+    - claudine/lib/src/composition/coordinator/active.rs
+    - claudine/lib/src/composition/coordinator/mod.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/empty_prompt.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/render/lifecycle.rs
+    - claudine/lib/src/composition/error/render/provider.rs
+    - claudine/lib/src/composition/error/render/sequence_loop.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/agent_facts.rs
+    - claudine/lib/src/composition/error/user_events/agent_facts/tests.rs
+    - claudine/lib/src/composition/error/user_events/lifecycle_facts.rs
+    - claudine/lib/src/composition/error/user_events/lifecycle_facts/tests.rs
+    - claudine/lib/src/composition/error/user_events/result_facts.rs
+    - claudine/lib/src/composition/error/user_events/result_facts/tests.rs
+    - claudine/lib/src/composition/error/user_events/sequence_facts.rs
+    - claudine/lib/src/composition/error/user_events/sequence_facts/tests.rs
+    - claudine/lib/src/composition/error/user_events/system_facts.rs
+    - claudine/lib/src/composition/error/user_events/system_facts/tests.rs
+    - claudine/lib/src/composition/error/user_events/tests.rs
+    - claudine/lib/src/composition/frontmatter_excerpt.rs
+    - claudine/lib/src/composition/guardrails.rs
+    - claudine/lib/src/composition/lifecycle/context.rs
+    - claudine/lib/src/composition/lifecycle/context/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor.rs
+    - claudine/lib/src/composition/lifecycle/mod.rs
+    - claudine/lib/src/composition/lifecycle/report.rs
+    - claudine/lib/src/composition/lifecycle/runtime.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/looping/engine/tests/gate_action_errors.rs
+    - claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/tests.rs
+    - claudine/lib/src/composition/registration/published.rs
+    - claudine/lib/src/composition/report_diagnostics/failure.rs
+    - claudine/lib/src/composition/report_diagnostics/tests.rs
+    - claudine/lib/src/composition/report_diagnostics/warning.rs
+    - claudine/lib/src/composition/schema/translate.rs
+    - claudine/lib/src/composition/sequence/grammar.rs
+    - claudine/lib/src/composition/sequence/preflight/containers.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/providers.rs
+    - claudine/lib/src/composition/sequence/preflight/reapproval.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/scoped_graph.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/sequence/task/templates.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/composition/sequence/tests.rs
+    - claudine/lib/src/config/json_conversion.rs
+    - claudine/lib/src/config/load.rs
+    - claudine/lib/src/diagnostics/restored.rs
+    - claudine/lib/src/diagnostics/restored/tests.rs
+    - claudine/lib/src/diagnostics/user_events.rs
+    - claudine/lib/src/diagnostics/user_events/runtime_facts.rs
+    - claudine/lib/src/diagnostics/user_events/tests.rs
+    - claudine/lib/src/harness/error.rs
+    - claudine/lib/src/harness/error/tests.rs
+    - claudine/lib/src/harness/shell.rs
+    - claudine/lib/src/invocation_context/tests.rs
+    - claudine/lib/tests/l1/host_catalog.rs
+    - darkmatter/cli/src/approval.rs
+    - darkmatter/cli/src/commands/clean.rs
+    - darkmatter/cli/src/commands/compose.rs
+    - darkmatter/cli/src/commands/compose/combined.rs
+    - darkmatter/cli/src/commands/compose/lifecycle.rs
+    - darkmatter/cli/src/commands/frontmatter.rs
+    - darkmatter/cli/src/commands/init.rs
+    - darkmatter/cli/src/commands/render.rs
+    - darkmatter/cli/src/commands/schema/detect.rs
+    - darkmatter/cli/src/commands/schema/triggers.rs
+    - darkmatter/cli/src/io/mod.rs
+    - darkmatter/cli/src/io/tests.rs
+    - darkmatter/cli/src/render_style.rs
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-01-undeclared-property.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-02-expression-parse-error.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-03-missing-file-transclusion.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-04-missing-prologue.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-05-frontmatter-yaml-syntax.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-06-unterminated-block.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-07-invalid-block-condition.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-08-required-input-missing.stderr.txt
+    - darkmatter/cli/tests/fixtures/error_renderer/md-compose-09-schema-type-mismatch.stderr.txt
+    - darkmatter/cli/tests/fixtures/findings/notes_json.json
+    - darkmatter/cli/tests/fixtures/findings/notes_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_json.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_markdown.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/graph_validate_broken_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_json.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_markdown.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_broken_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_listing_json.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_listing_plain.txt
+    - darkmatter/cli/tests/fixtures/reference_baselines/validate_refs_missing_input_json.txt
+    - darkmatter/cli/tests/l1/approval_prompt.rs
+    - darkmatter/cli/tests/l1/clean_fidelity.rs
+    - darkmatter/cli/tests/l1/clean_frontmatter.rs
+    - darkmatter/cli/tests/l1/collection_blocks.rs
+    - darkmatter/cli/tests/l1/compose_after_initialize.rs
+    - darkmatter/cli/tests/l1/compose_call_warnings.rs
+    - darkmatter/cli/tests/l1/compose_collection_controls.rs
+    - darkmatter/cli/tests/l1/compose_combined_report.rs
+    - darkmatter/cli/tests/l1/compose_data_output.rs
+    - darkmatter/cli/tests/l1/compose_diagnostic_identity.rs
+    - darkmatter/cli/tests/l1/compose_edit_action.rs
+    - darkmatter/cli/tests/l1/compose_expression_failures.rs
+    - darkmatter/cli/tests/l1/compose_file_interpolate.rs
+    - darkmatter/cli/tests/l1/compose_file_predicates.rs
+    - darkmatter/cli/tests/l1/compose_foreign_documents.rs
+    - darkmatter/cli/tests/l1/compose_host_scope.rs
+    - darkmatter/cli/tests/l1/compose_inclusion_failure_findings.rs
+    - darkmatter/cli/tests/l1/compose_interpolation.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_approval.rs
+    - darkmatter/cli/tests/l1/compose_lifecycle_refusals.rs
+    - darkmatter/cli/tests/l1/compose_member_warnings.rs
+    - darkmatter/cli/tests/l1/compose_missing_target_recovery.rs
+    - darkmatter/cli/tests/l1/compose_nested_markdown.rs
+    - darkmatter/cli/tests/l1/compose_portable_paths.rs
+    - darkmatter/cli/tests/l1/compose_refs_and_missing.rs
+    - darkmatter/cli/tests/l1/compose_remedy_matrix.rs
+    - darkmatter/cli/tests/l1/compose_remote_caching.rs
+    - darkmatter/cli/tests/l1/compose_report_diagnostics.rs
+    - darkmatter/cli/tests/l1/compose_schema.rs
+    - darkmatter/cli/tests/l1/compose_schema_enhancements.rs
+    - darkmatter/cli/tests/l1/compose_setters.rs
+    - darkmatter/cli/tests/l1/compose_shared_observations.rs
+    - darkmatter/cli/tests/l1/compose_shell.rs
+    - darkmatter/cli/tests/l1/compose_shell_template.rs
+    - darkmatter/cli/tests/l1/compose_state_set.rs
+    - darkmatter/cli/tests/l1/compose_terminal_detection.rs
+    - darkmatter/cli/tests/l1/compose_transclusion.rs
+    - darkmatter/cli/tests/l1/compose_unknown_identifiers.rs
+    - darkmatter/cli/tests/l1/compose_value_provenance.rs
+    - darkmatter/cli/tests/l1/config_notices.rs
+    - darkmatter/cli/tests/l1/diagnostic_positions.rs
+    - darkmatter/cli/tests/l1/dynamic_schema_slots.rs
+    - darkmatter/cli/tests/l1/editor_service.rs
+    - darkmatter/cli/tests/l1/entry_point_parity.rs
+    - darkmatter/cli/tests/l1/error_renderer_corpus.rs
+    - darkmatter/cli/tests/l1/expression_recovery.rs
+    - darkmatter/cli/tests/l1/get_set_rm.rs
+    - darkmatter/cli/tests/l1/hash_entry_precedence.rs
+    - darkmatter/cli/tests/l1/host_registration.rs
+    - darkmatter/cli/tests/l1/invalid_trigger_warnings.rs
+    - darkmatter/cli/tests/l1/layout_style_frontmatter.rs
+    - darkmatter/cli/tests/l1/link_titles.rs
+    - darkmatter/cli/tests/l1/list_data.rs
+    - darkmatter/cli/tests/l1/literal_glob_hint.rs
+    - darkmatter/cli/tests/l1/load_data.rs
+    - darkmatter/cli/tests/l1/output_commands.rs
+    - darkmatter/cli/tests/l1/output_envelope.rs
+    - darkmatter/cli/tests/l1/policy_verbs.rs
+    - darkmatter/cli/tests/l1/property_paths.rs
+    - darkmatter/cli/tests/l1/reference_report.rs
+    - darkmatter/cli/tests/l1/render_basic.rs
+    - darkmatter/cli/tests/l1/render_dispatch.rs
+    - darkmatter/cli/tests/l1/render_style_acceptance.rs
+    - darkmatter/cli/tests/l1/render_style_carried_warnings.rs
+    - darkmatter/cli/tests/l1/render_style_wiring.rs
+    - darkmatter/cli/tests/l1/rm.rs
+    - darkmatter/cli/tests/l1/schema_key_hints.rs
+    - darkmatter/cli/tests/l1/schema_recursive.rs
+    - darkmatter/cli/tests/l1/schema_trigger_rename.rs
+    - darkmatter/cli/tests/l1/schema_triggers.rs
+    - darkmatter/cli/tests/l1/schema_validate_baseline_selection.rs
+    - darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+    - darkmatter/cli/tests/l1/standalone_baseline.rs
+    - darkmatter/cli/tests/l1/supplied_section_recovery.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - darkmatter/cli/tests/l1/validate_refs.rs
+    - darkmatter/cli/tests/level2/level2_errors.rs
+    - darkmatter/cli/tests/level2/level2_reference_report.rs
+    - darkmatter/dmls/src/diagnostics/call_check.rs
+    - darkmatter/dmls/src/diagnostics/document_events.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/src/diagnostics/nested_span.rs
+    - darkmatter/dmls/src/diagnostics/observed.rs
+    - darkmatter/dmls/src/diagnostics/yaml_document.rs
+    - darkmatter/dmls/src/overlay/analysis.rs
+    - darkmatter/dmls/src/overlay/directives.rs
+    - darkmatter/dmls/src/overlay/error_codes.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/overlay/sequence_states.rs
+    - darkmatter/dmls/src/providers/collections.rs
+    - darkmatter/dmls/src/providers/diagnostics.rs
+    - darkmatter/dmls/src/providers/dsl.rs
+    - darkmatter/dmls/src/providers/frontmatter.rs
+    - darkmatter/dmls/src/providers/frontmatter/event_template.rs
+    - darkmatter/dmls/src/providers/mod.rs
+    - darkmatter/dmls/src/providers/wiki.rs
+    - darkmatter/dmls/src/workspace/documents.rs
+    - darkmatter/dmls/tests/common/mod.rs
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_diagnostics.json
+    - darkmatter/dmls/tests/fixtures/response_contracts/a3_lifecycle_faults.json
+    - darkmatter/dmls/tests/fixtures/shared_type_editor/claudine_lifecycle.json
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/document_user_events.rs
+    - darkmatter/dmls/tests/l1/lifecycle_event_views.rs
+    - darkmatter/dmls/tests/l1/lifecycle_list_errors.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/registered_host_views.rs
+    - darkmatter/dmls/tests/l1/suggest_constraint_phase1.rs
+    - darkmatter/dmls/tests/l1/typed_load_data_editor.rs
+    - darkmatter/dmls/tests/l1/user_event_occurrences.rs
+    - darkmatter/dmls/tests/l1/user_event_templates.rs
+    - darkmatter/dmls/tests/l1/yaml_document_catalog_editor.rs
+    - darkmatter/lib/examples/user_event_gallery.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/config/init.rs
+    - darkmatter/lib/src/config/load.rs
+    - darkmatter/lib/src/config/load/entries.rs
+    - darkmatter/lib/src/config/load/error.rs
+    - darkmatter/lib/src/config/load/reference.rs
+    - darkmatter/lib/src/config/migration.rs
+    - darkmatter/lib/src/config/network.rs
+    - darkmatter/lib/src/config/permissions.rs
+    - darkmatter/lib/src/config/permissions/persist.rs
+    - darkmatter/lib/src/config/registration.rs
+    - darkmatter/lib/src/config/registration/bundle.rs
+    - darkmatter/lib/src/config/registration/manifest.rs
+    - darkmatter/lib/src/config/registration/namespaces.rs
+    - darkmatter/lib/src/config/registration/selection.rs
+    - darkmatter/lib/src/config/schema.rs
+    - darkmatter/lib/src/config/write.rs
+    - darkmatter/lib/src/editor/mod.rs
+    - darkmatter/lib/src/editor/service.rs
+    - darkmatter/lib/src/effects/fs_write.rs
+    - darkmatter/lib/src/findings/identity.rs
+    - darkmatter/lib/src/findings/mod.rs
+    - darkmatter/lib/src/findings/presentation/entry.rs
+    - darkmatter/lib/src/findings/presentation/mod.rs
+    - darkmatter/lib/src/findings/reference.rs
+    - darkmatter/lib/src/findings/sink.rs
+    - darkmatter/lib/src/lifecycle/action_shape.rs
+    - darkmatter/lib/src/lifecycle/cancellation.rs
+    - darkmatter/lib/src/lifecycle/context.rs
+    - darkmatter/lib/src/lifecycle/context/tests.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/md_host.rs
+    - darkmatter/lib/src/lifecycle/md_host/tests.rs
+    - darkmatter/lib/src/lifecycle/mod.rs
+    - darkmatter/lib/src/lifecycle/preflight/shell_walk.rs
+    - darkmatter/lib/src/lifecycle/run_guard.rs
+    - darkmatter/lib/src/lifecycle/runtime.rs
+    - darkmatter/lib/src/lifecycle/validate.rs
+    - darkmatter/lib/src/markdown/cleanup/link_titles.rs
+    - darkmatter/lib/src/markdown/compose/call_precheck.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/analysis.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/engine.rs
+    - darkmatter/lib/src/markdown/compose/collection_blocks/error.rs
+    - darkmatter/lib/src/markdown/compose/context/capture/changes.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/expression/binding.rs
+    - darkmatter/lib/src/markdown/compose/expression/call_check.rs
+    - darkmatter/lib/src/markdown/compose/expression/current_member_check.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/contract.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/error.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/load.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/options.rs
+    - darkmatter/lib/src/markdown/compose/expression/data/parse.rs
+    - darkmatter/lib/src/markdown/compose/expression/diagnostics.rs
+    - darkmatter/lib/src/markdown/compose/expression/error.rs
+    - darkmatter/lib/src/markdown/compose/expression/functions/mod.rs
+    - darkmatter/lib/src/markdown/compose/expression/member_check.rs
+    - darkmatter/lib/src/markdown/compose/expression/mod.rs
+    - darkmatter/lib/src/markdown/compose/icmp.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/evaluator.rs
+    - darkmatter/lib/src/markdown/compose/interpolation/rewrite.rs
+    - darkmatter/lib/src/markdown/compose/link_normalization.rs
+    - darkmatter/lib/src/markdown/compose/link_title_warnings.rs
+    - darkmatter/lib/src/markdown/compose/remote_fetch.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics.rs
+    - darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs
+    - darkmatter/lib/src/markdown/compose/setters.rs
+    - darkmatter/lib/src/markdown/compose/shell_expansion/mod.rs
+    - darkmatter/lib/src/markdown/compose/shell_expansion/template/mod.rs
+    - darkmatter/lib/src/markdown/compose/shell_expansion/template/target.rs
+    - darkmatter/lib/src/markdown/compose/shell_expansion/types.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/mod.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/parser.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/types.rs
+    - darkmatter/lib/src/markdown/compose/unknown_identifiers.rs
+    - darkmatter/lib/src/markdown/compose/value_origin.rs
+    - darkmatter/lib/src/markdown/errors/blocks.rs
+    - darkmatter/lib/src/markdown/hash/mod.rs
+    - darkmatter/lib/src/markdown/hash/write.rs
+    - darkmatter/lib/src/markdown/lists/declaration.rs
+    - darkmatter/lib/src/markdown/lists/error.rs
+    - darkmatter/lib/src/markdown/lists/render.rs
+    - darkmatter/lib/src/markdown/mod.rs
+    - darkmatter/lib/src/markdown/normalize/mod.rs
+    - darkmatter/lib/src/markdown/normalize/types.rs
+    - darkmatter/lib/src/markdown/output/code_block.rs
+    - darkmatter/lib/src/markdown/reference/validate.rs
+    - darkmatter/lib/src/markdown/schemas/slots/grants/gate.rs
+    - darkmatter/lib/src/markdown/types.rs
+    - darkmatter/lib/src/style/layer.rs
+    - darkmatter/lib/src/style/mod.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/document.rs
+    - darkmatter/lib/src/user_events/document_reference.rs
+    - darkmatter/lib/src/user_events/document_schema.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/interpolation.rs
+    - darkmatter/lib/src/user_events/mod.rs
+    - darkmatter/lib/src/user_events/presentation.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/src/user_events/record.rs
+    - darkmatter/lib/src/user_events/source.rs
+    - darkmatter/lib/src/user_events/template/completion.rs
+    - darkmatter/lib/src/user_events/template/directives.rs
+    - darkmatter/lib/src/user_events/template/expressions.rs
+    - darkmatter/lib/src/user_events/template/mod.rs
+    - darkmatter/lib/src/user_events/template/schema.rs
+    - darkmatter/lib/src/user_events/template/usage.rs
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/captured_excerpts.rs
+    - darkmatter/lib/tests/l1/current_root_migration_guard.rs
+    - darkmatter/lib/tests/l1/diagnostic_excerpts.rs
+    - darkmatter/lib/tests/l1/diagnostic_projection.rs
+    - darkmatter/lib/tests/l1/diagnostic_source_provenance.rs
+    - darkmatter/lib/tests/l1/document_data_events.rs
+    - darkmatter/lib/tests/l1/document_reference_events.rs
+    - darkmatter/lib/tests/l1/document_schema_events.rs
+    - darkmatter/lib/tests/l1/document_user_events.rs
+    - darkmatter/lib/tests/l1/effects_integration.rs
+    - darkmatter/lib/tests/l1/error_snapshots/deferred_set.rs
+    - darkmatter/lib/tests/l1/error_snapshots/transclusion.rs
+    - darkmatter/lib/tests/l1/execution_user_events.rs
+    - darkmatter/lib/tests/l1/findings.rs
+    - darkmatter/lib/tests/l1/findings_portable_paths.rs
+    - darkmatter/lib/tests/l1/inclusion_target_sites.rs
+    - darkmatter/lib/tests/l1/inline_document_text.rs
+    - darkmatter/lib/tests/l1/list_error_catalog.rs
+    - darkmatter/lib/tests/l1/load_data_execution.rs
+    - darkmatter/lib/tests/l1/load_data_options.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/recursive_schema_types.rs
+    - darkmatter/lib/tests/l1/reference_report.rs
+    - darkmatter/lib/tests/l1/schema_aggregate_events.rs
+    - darkmatter/lib/tests/l1/schema_expression_syntax_checks.rs
+    - darkmatter/lib/tests/l1/schema_grammar_descriptors.rs
+    - darkmatter/lib/tests/l1/schemas_alphanumeric_check_cache.rs
+    - darkmatter/lib/tests/l1/schemas_named_type_merge.rs
+    - darkmatter/lib/tests/l1/schemas_union_postfix.rs
+    - darkmatter/lib/tests/l1/shared_acyclic_selection.rs
+    - darkmatter/lib/tests/l1/shell_permissions.rs
+    - darkmatter/lib/tests/l1/slot_permissions.rs
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_compose_warning_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_reference_missing_document_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_near_miss_key_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_near_miss_key_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_removed_key_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_removed_key_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_slot_network_denied_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_slot_network_denied_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_unknown_key_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_schema_unknown_key_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_failure_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_failure_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_pending_section_target_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_pending_section_target_plain.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_remote_needs_approval_json.snap
+    - darkmatter/lib/tests/l1/snapshots/l1__findings__reported_codes__reported_dm_transclusion_remote_needs_approval_plain.snap
+    - darkmatter/lib/tests/l1/trigger_spelling_guard.rs
+    - darkmatter/lib/tests/l1/user_event_authoring.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_config_producers.rs
+    - darkmatter/lib/tests/l1/user_event_document_producers.rs
+    - darkmatter/lib/tests/l1/user_event_expression_producers.rs
+    - darkmatter/lib/tests/l1/user_event_lifecycle_refusals.rs
+    - darkmatter/lib/tests/l1/user_event_occurrences.rs
+    - darkmatter/lib/tests/l1/user_event_orchestration_producers.rs
+    - darkmatter/lib/tests/l1/user_event_parameters_producers.rs
+    - darkmatter/lib/tests/l1/user_event_presentation.rs
+    - darkmatter/lib/tests/l1/user_event_records.rs
+    - darkmatter/lib/tests/l1/user_event_reference_producers.rs
+    - darkmatter/lib/tests/l1/user_event_result_producers.rs
+    - darkmatter/lib/tests/l1/user_event_runtime_producers.rs
+    - darkmatter/lib/tests/l1/user_event_schema_producers.rs
+    - darkmatter/lib/tests/l1/user_event_sequence_producers.rs
+    - darkmatter/lib/tests/l1/user_event_templates.rs
+    - darkmatter/schemas/partials/classification.yaml
+    - darkmatter/schemas/partials/error.yaml
+    - darkmatter/schemas/partials/user-event-template.yaml
+    - darkmatter/schemas/partials/user-event.yaml
+    - darkmatter/user-events/agent/exited/event.md
+    - darkmatter/user-events/agent/launch-failed/event.md
+    - darkmatter/user-events/agent/malformed/event.md
+    - darkmatter/user-events/agent/missing/event.md
+    - darkmatter/user-events/agent/not-authorized/event.md
+    - darkmatter/user-events/agent/not-installed/event.md
+    - darkmatter/user-events/agent/out-of-credit/event.md
+    - darkmatter/user-events/agent/plan-capped/event.md
+    - darkmatter/user-events/agent/plan-capped/weekly/event.md
+    - darkmatter/user-events/agent/rate-limited/event.md
+    - darkmatter/user-events/agent/unknown/event.md
+    - darkmatter/user-events/agent/unsupported/event.md
+    - darkmatter/user-events/body/empty/event.md
+    - darkmatter/user-events/changes/missing/event.md
+    - darkmatter/user-events/changes/unexpected/event.md
+    - darkmatter/user-events/code-block/unknown/event.md
+    - darkmatter/user-events/collection/invalid-type/event.md
+    - darkmatter/user-events/collection/not-iterable/event.md
+    - darkmatter/user-events/collection/untyped-source/event.md
+    - darkmatter/user-events/command/invalid-type/event.md
+    - darkmatter/user-events/command/invalid-value/event.md
+    - darkmatter/user-events/command/malformed-url/event.md
+    - darkmatter/user-events/command/malformed/event.md
+    - darkmatter/user-events/condition/undefined-untyped/event.md
+    - darkmatter/user-events/config/invalid-value/event.md
+    - darkmatter/user-events/config/malformed-path/event.md
+    - darkmatter/user-events/config/malformed/event.md
+    - darkmatter/user-events/config/missing-file/event.md
+    - darkmatter/user-events/data/ambiguous/event.md
+    - darkmatter/user-events/data/invalid-option/event.md
+    - darkmatter/user-events/data/invalid-type/event.md
+    - darkmatter/user-events/data/malformed/event.md
+    - darkmatter/user-events/data/not-allowed/event.md
+    - darkmatter/user-events/data/unsupported/event.md
+    - darkmatter/user-events/directive/invalid-option/event.md
+    - darkmatter/user-events/directive/malformed/event.md
+    - darkmatter/user-events/directive/not-allowed/event.md
+    - darkmatter/user-events/directive/unclosed/event.md
+    - darkmatter/user-events/directive/unknown/event.md
+    - darkmatter/user-events/directive/unopened/event.md
+    - darkmatter/user-events/expression/arguments/ambiguous/event.md
+    - darkmatter/user-events/expression/arguments/invalid-type/event.md
+    - darkmatter/user-events/expression/arguments/invalid-value/event.md
+    - darkmatter/user-events/expression/arguments/missing/event.md
+    - darkmatter/user-events/expression/arguments/too-many/event.md
+    - darkmatter/user-events/expression/invalid-type/event.md
+    - darkmatter/user-events/expression/malformed/event.md
+    - darkmatter/user-events/expression/not-allowed/event.md
+    - darkmatter/user-events/expression/runaway/event.md
+    - darkmatter/user-events/expression/unknown/event.md
+    - darkmatter/user-events/frontmatter/malformed/event.md
+    - darkmatter/user-events/heading/conflict/event.md
+    - darkmatter/user-events/heading/invalid-value/event.md
+    - darkmatter/user-events/image/empty/event.md
+    - darkmatter/user-events/image/malformed-url/event.md
+    - darkmatter/user-events/image/missing-file/event.md
+    - darkmatter/user-events/image/unsupported/event.md
+    - darkmatter/user-events/integration/always-true/event.md
+    - darkmatter/user-events/integration/ambiguous/event.md
+    - darkmatter/user-events/integration/conflict/event.md
+    - darkmatter/user-events/integration/malformed/event.md
+    - darkmatter/user-events/integration/missing-file/event.md
+    - darkmatter/user-events/integration/not-approved/event.md
+    - darkmatter/user-events/internal/bug/event.md
+    - darkmatter/user-events/interpolate/not-allowed/event.md
+    - darkmatter/user-events/interpolate/undefined-untyped/event.md
+    - darkmatter/user-events/lifecycle/conflict/event.md
+    - darkmatter/user-events/lifecycle/failed/event.md
+    - darkmatter/user-events/lifecycle/invalid-type/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/shell/event.md
+    - darkmatter/user-events/lifecycle/removed/event.md
+    - darkmatter/user-events/lifecycle/unknown/event.md
+    - darkmatter/user-events/link/deprecated/event.md
+    - darkmatter/user-events/link/empty/event.md
+    - darkmatter/user-events/link/malformed-url/event.md
+    - darkmatter/user-events/link/malformed/event.md
+    - darkmatter/user-events/link/missing-anchor/event.md
+    - darkmatter/user-events/link/missing-file/event.md
+    - darkmatter/user-events/link/not-portable/event.md
+    - darkmatter/user-events/list/cycle/event.md
+    - darkmatter/user-events/list/empty/event.md
+    - darkmatter/user-events/list/invalid-type/event.md
+    - darkmatter/user-events/list/invalid-value/event.md
+    - darkmatter/user-events/list/malformed/event.md
+    - darkmatter/user-events/list/missing/event.md
+    - darkmatter/user-events/list/not-allowed/event.md
+    - darkmatter/user-events/list/runaway/event.md
+    - darkmatter/user-events/list/unknown/event.md
+    - darkmatter/user-events/loop/never-ends/event.md
+    - darkmatter/user-events/output/empty/event.md
+    - darkmatter/user-events/output/invalid-value/event.md
+    - darkmatter/user-events/output/missing/event.md
+    - darkmatter/user-events/output/unchanged/event.md
+    - darkmatter/user-events/parameters/ambiguous/event.md
+    - darkmatter/user-events/parameters/invalid-type/event.md
+    - darkmatter/user-events/parameters/invalid-value/event.md
+    - darkmatter/user-events/parameters/malformed-path/event.md
+    - darkmatter/user-events/parameters/missing-file/event.md
+    - darkmatter/user-events/parameters/missing/event.md
+    - darkmatter/user-events/parameters/removed/event.md
+    - darkmatter/user-events/parameters/unknown/event.md
+    - darkmatter/user-events/schema/conflict/event.md
+    - darkmatter/user-events/schema/cycle/event.md
+    - darkmatter/user-events/schema/empty/event.md
+    - darkmatter/user-events/schema/invalid-type/event.md
+    - darkmatter/user-events/schema/malformed-path/event.md
+    - darkmatter/user-events/schema/malformed/event.md
+    - darkmatter/user-events/schema/missing-file/event.md
+    - darkmatter/user-events/schema/not-allowed/event.md
+    - darkmatter/user-events/schema/not-approved/event.md
+    - darkmatter/user-events/schema/not-readable/event.md
+    - darkmatter/user-events/schema/unknown/event.md
+    - darkmatter/user-events/sequence/conflict/event.md
+    - darkmatter/user-events/sequence/invalid-type/event.md
+    - darkmatter/user-events/sequence/missing-file/event.md
+    - darkmatter/user-events/sequence/missing/event.md
+    - darkmatter/user-events/sequence/not-allowed/event.md
+    - darkmatter/user-events/session/conflict/event.md
+    - darkmatter/user-events/session/context/low/event.md
+    - darkmatter/user-events/session/incomplete/event.md
+    - darkmatter/user-events/session/interrupted/event.md
+    - darkmatter/user-events/session/runaway/event.md
+    - darkmatter/user-events/session/timed-out/event.md
+    - darkmatter/user-events/shell/allowlist/malformed/event.md
+    - darkmatter/user-events/shell/allowlist/missing-file/event.md
+    - darkmatter/user-events/shell/failed/event.md
+    - darkmatter/user-events/shell/malformed/event.md
+    - darkmatter/user-events/shell/not-approved/event.md
+    - darkmatter/user-events/shell/timed-out/event.md
+    - darkmatter/user-events/style/conflict/event.md
+    - darkmatter/user-events/style/deprecated/event.md
+    - darkmatter/user-events/style/empty/event.md
+    - darkmatter/user-events/style/invalid-type/event.md
+    - darkmatter/user-events/style/invalid-value/event.md
+    - darkmatter/user-events/style/unknown/event.md
+    - darkmatter/user-events/system/file/not-allowed/event.md
+    - darkmatter/user-events/system/file/not-readable/event.md
+    - darkmatter/user-events/system/file/not-writable/event.md
+    - darkmatter/user-events/system/network/error-response/event.md
+    - darkmatter/user-events/system/network/failed/event.md
+    - darkmatter/user-events/system/network/slow/event.md
+    - darkmatter/user-events/system/network/unreachable/event.md
+    - darkmatter/user-events/system/program/launch-failed/event.md
+    - darkmatter/user-events/transclude/conflict/event.md
+    - darkmatter/user-events/transclude/cycle/event.md
+    - darkmatter/user-events/transclude/invalid-option/event.md
+    - darkmatter/user-events/transclude/malformed-path/event.md
+    - darkmatter/user-events/transclude/malformed-url/event.md
+    - darkmatter/user-events/transclude/missing-file/event.md
+    - darkmatter/user-events/transclude/missing/event.md
+    - darkmatter/user-events/transclude/not-approved/event.md
+    - darkmatter/user-events/transclude/not-readable/event.md
+    - darkmatter/user-events/transclude/not-ready/event.md
+    - renderable/src/output/link_metadata.rs
+    - simplified-schema/lib/src/coercion/engine.rs
+    - simplified-schema/lib/src/coercion/mod.rs
+    - simplified-schema/lib/src/envelope.rs
+    - simplified-schema/lib/src/errors.rs
+    - simplified-schema/lib/src/lib.rs
+    - simplified-schema/lib/src/positions.rs
+    - simplified-schema/lib/src/resolve.rs
+    - simplified-schema/lib/src/resolve/inspect.rs
+    - simplified-schema/lib/src/resolve/recursive.rs
+    - simplified-schema/lib/src/resolve/select.rs
+    - simplified-schema/lib/src/schema/layer.rs
+    - simplified-schema/lib/src/schema/mod.rs
+    - simplified-schema/lib/src/simplified/convert.rs
+    - simplified-schema/lib/src/simplified/source.rs
+    - simplified-schema/lib/src/simplified/standalone.rs
+    - simplified-schema/lib/src/triggers/assemble.rs
+    - simplified-schema/lib/src/triggers/envelope.rs
+    - simplified-schema/lib/src/validate.rs
+    - simplified-schema/lib/src/validation.rs
+    - simplified-schema/lib/src/yaml_documents/load.rs
+    - simplified-schema/lib/src/yaml_documents/registry.rs
+    - simplified-schema/lib/tests/l1/exact_ranges.rs
+    - simplified-schema/lib/tests/l1/isolated_constraint.rs
+    - simplified-schema/lib/tests/l1/main.rs
+    - simplified-schema/lib/tests/l1/object_composition.rs
+    - simplified-schema/lib/tests/l1/shared_error_order.rs
+documentation:
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/argv-normalization.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/configuration.md
+    - claudine/docs/topics/error-architecture.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/flow-control.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/flow-control/looping.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/repo-isolation.md
+    - claudine/docs/topics/schemas.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/docs/cli/clean.md
+    - darkmatter/docs/cli/compose.md
+    - darkmatter/docs/cli/data-contracts.md
+    - darkmatter/docs/cli/graph.md
+    - darkmatter/docs/cli/hash.md
+    - darkmatter/docs/cli/index.md
+    - darkmatter/docs/cli/init.md
+    - darkmatter/docs/cli/policy.md
+    - darkmatter/docs/cli/render.md
+    - darkmatter/docs/cli/schema.md
+    - darkmatter/docs/cli/validate.md
+    - darkmatter/docs/darkmatter-rendering-pipeline.md
+    - darkmatter/docs/errors/README.md
+    - darkmatter/docs/errors/composition-problems.md
+    - darkmatter/docs/errors/file-reference-failures.md
+    - darkmatter/docs/errors/message-standard.md
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/inline/call-check.md
+    - darkmatter/docs/inline/preflight-checks.md
+    - darkmatter/docs/inline/toc-linking.md
+    - darkmatter/docs/lsp/features.md
+    - darkmatter/docs/topics/configuration.md
+    - darkmatter/docs/topics/host-registration.md
+    - darkmatter/docs/topics/hyperlinking.md
+    - darkmatter/docs/topics/lifecycle/error-handling.md
+    - darkmatter/docs/topics/lifecycle/host-artifact.md
+    - darkmatter/docs/topics/lifecycle/index.md
+    - darkmatter/docs/topics/list-documents.md
+    - darkmatter/docs/topics/loading-data.md
+    - darkmatter/docs/topics/permissions.md
+    - darkmatter/docs/topics/schemas/definition.md
+    - darkmatter/docs/topics/schemas/schema-slots.md
+    - darkmatter/docs/topics/schemas/schema-triggers.md
+    - simplified-schema/docs/topics/diagnostics.md
+    - simplified-schema/docs/topics/language-core.md
+    - simplified-schema/docs/topics/language/objects-and-named-types.md
+    - simplified-schema/docs/topics/simplified-schema-struct.md
+completed-phase: 6
+implemented: true
 ---
 
 # Implementation Log for 2026-12-05-event-templates-own-their-messages (6 phases)
@@ -1709,3 +2796,138 @@ Attempts: one, and it changed no test. I read the two Darkmatter CLI tests and t
 | A failed inclusion reached through a symbolic link is one finding with the reference check's row (the unrecorded late edit) | `inclusion_target_sites::a_symlinked_repository_reports_a_failed_inclusion_once` (made to compile; passes) |
 | The edit refusal names the whole long target and root, whatever the temp directory's length | `compose_lifecycle_refusals::*` (6, fixture lengthened) |
 | The `system/file/not-allowed` message names target and root with forward slashes on Windows | `lifecycle_refusal_reports::*` (34; Linux, WSL, and the Windows rerun) |
+
+## Phase 6
+
+- Started from a clean `feat/fix-sequence` tree on the Linux host (Phases 1 to 5 were already committed), so this phase's file lists are the working tree's uncommitted changes.
+- Final state: implementation complete, ready for review. Nothing was committed or staged, and the fix stays in its active directory.
+
+### What changed
+
+- **Strict accounting has no exemption.** `LEGACY_DETAIL_USAGE`, the template's `migration` findings, and the downgrade branch in `template/usage.rs::account` are gone. A declared detail leaf that the body never reads, with no `detail-usage` reason, is a `schema/not-allowed` template error with `detail.reason: unread_detail`.
+- **The template is the only writer of guidance.** `document.rs` no longer copies a record's `hint` or `notes` into a classified entry or its detail, and `template_owns_remedy` is deleted. `findings/sink.rs::blocking_reason` always takes the first rendered paragraph.
+- **The template is the only placer of source text.** `LogEntry::new` builds its evidence with `without_excerpt()` unconditionally. A `::code {{ err.location }}` placement shows the captured site, or the producer's one-line capture when no site was captured (`catalog.rs::source_for`); with neither, the placement shows nothing and the location link stays.
+- **Display notes follow one rule per family.** Reference families (`transclude`, `link`, `image`) reduce reference rows to name suggestions, and `shell`, `system`, `internal` clear display notes because their templates state that evidence. Every other family keeps the producer's short rows (`failure:`, `allowed by:`, `property:`, the resolver's source row).
+- **A placed excerpt's link keeps its heading anchor** (`findings/presentation/entry.rs`, `presentation.rs`): line and column come from a column-bearing proving source, the section from any proving source.
+- **Glob refusals are typed.** `document_events.rs::glob_placement` sends a reason token for every `GlobReferenceError` variant through `glob_refusal_placement`; `expression/arguments/invalid-value` and `expression/not-allowed` each gained the reasons, fields, and one sentence per reason; the producer index gained `darkmatter.expression_glob`. Before this, `find_files()` with a refused pattern printed the literal preparation-failure text.
+- **The `md` file-argument sigil advice is in the templates.** `parameters/missing-file` and `parameters/malformed-path` write it; `DocumentArgumentError::entry()` in `darkmatter/cli/src/io/mod.rs` no longer adds a `hint:` row.
+- **Two templates now place their source line**: `interpolate/undefined-untyped` and `condition/undefined-untyped` ended without `::code {{ err.location }}` and lost the line when the automatic excerpt was removed.
+
+### Drift found and resolved
+
+- `darkmatter/docs/errors/composition-problems.md` still described a `hint` carried by every problem, printed as a `hint:` line and a JSON `hint` field. The code has neither for classified entries; the section now describes the remedy sentence inside the message.
+- Four doc examples (`errors/file-reference-failures.md` twice, `cli/render.md`, `cli/index.md`) showed the CLI's `hint:` row. They now show the template's sentence in its real position.
+- Doc comments on `PlacedExcerpt::new` and `LogEntry::new` described the automatic one-line excerpt; they were rewritten with the behavior change.
+
+### Regenerated outputs
+
+- Gallery: `darkmatter/lib/tests/fixtures/user_event_gallery.md`, 182 entries, each in six views (terminal, HTML, editor Markdown, editor plain text, JSON, lifecycle `err`). `darkmatter/lib/examples/user_event_gallery.rs` gained the Markdown and plain views and 15 focused cases: typed remedies, an absent optional fact, a map of zero, one, and many items, both applications' guidance, primary, related, and cause placements, a missing capture, a multiline value, and the two real refusal payloads.
+- Chain, run twice from the worktree: `just user-event-catalog --write` (in `darkmatter/`), root `just shipped-schemas`, then `just user-event-catalog --check` and `just shipped-schemas --check` in `darkmatter/` and `claudine/`. The second run changed no file (the `git status` listing and the hash of `git diff` were identical), and every check passed: 156 embedded templates, 170 active classifications.
+- The gallery's only fallback entry is still the intentional "Template refusal: literal fallback".
+
+### Notes for the reviewer
+
+- No shipped template places an excerpt at a related or cause location; all 130 placements target `err.location`. The related and cause placement cases in the gallery and tests use test-only templates.
+- A multi-line value written by `{{ … }}` collapses to one paragraph in every view.
+- The editor Markdown view escapes backticks that a template builds by string concatenation.
+- Terminal wrapping can break inside a code span after a hyphen.
+- A near-miss `parameters/unknown` captures no source line (it did not before this phase either).
+- `level2_wezterm_removed_key_renders_yaml_codeblock` had its expectation updated with its tmux twin but was not executed: this host has no WezTerm backend. It is missing evidence, not a pass.
+
+### Requirements and the tests that prove them
+
+| Behavior | Test |
+| --- | --- |
+| Every shipped template refuses a declared fact it never reads | `user_event_catalog::every_template_refuses_an_unread_detail_declaration` (lib L1) |
+| An unread declaration is a hard template error, and `detail-usage` entries are themselves checked | `user_event_templates::an_unread_declaration_fails_strictly_and_usage_entries_are_checked` (lib L1) |
+| A one-line capture fills a placement; no capture places nothing and keeps the location link | `user_event_presentation::placed_excerpts::a_one_line_excerpt_fills_the_placement_when_no_site_was_captured`, `::no_excerpt_and_no_site_places_nothing_and_keeps_the_location_link` |
+| A template without a placement shows no source text | `placed_excerpts::a_template_without_a_placement_shows_no_source_text` |
+| A record's `hint` and `notes` never reach a classified entry | `placed_excerpts::a_record_hint_and_notes_never_reach_a_classified_entry` |
+| A placed excerpt's link keeps its heading anchor | `reference_report` (lib L1, 4 tests) and the `reference_baselines` Markdown baselines |
+| Every glob refusal variant selects a typed reason, through the real producer | `document_user_events::a_function_glob_refusal_selects_a_typed_reason_for_every_native_variant`, `::a_composed_find_files_with_a_malformed_reference_reports_its_template_message` |
+| A real `md` run reports a removed key from its shipped template in plain and JSON, with the excerpt placed for people and excluded for machines, and no fallback | `schema_key_hints::compose_reports_a_removed_key_from_its_shipped_template_in_plain_and_json` (CLI L1, spawns `md`) |
+| A real `md` file-argument failure carries the template's sigil sentence and no `hint:` row | `output_envelope` (CLI L1), `reference_report_baselines::validate_refs_missing_input_json` |
+| Claudine's resume refusal reports shipped wording, code, typed detail, and no fallback through the real binary | `lifecycle_traces::resume_incompatible` (CLI L1, fixture `lifecycle_traces/resume-incompatible.md`) |
+| Claudine's initialize-shell refusal does the same | `compose_initialize_staged_boot::an_unapproved_initialize_shell_is_refused_before_the_body_is_discovered` |
+| The same refusals in a real terminal | the ten `claudine-cli::level2` cases the plan names: 10 run, 10 passed on tmux, none skipped |
+| Every view of every template, and the focused cases | the gallery fixture, checked by `just user-event-catalog --check` |
+
+Test doubles: none added. The boundary tests spawn the real `md` and `claudine` binaries; the library tests drive the real producers.
+
+The migration of existing expectations (58 in Darkmatter, 59 in Claudine, 39 insta snapshots, the `error_renderer` corpus, and the `reference_baselines`) changed expected text only where the message, the excerpt rule, or the `hint:` row changed. Two Claudine tests keep names that mention a hint no longer shown (see `decisions-for-review`).
+
+### Gates (Linux, this host)
+
+| Area | `just test` | `just lint` |
+| --- | --- | --- |
+| Darkmatter (library, CLI, DMLS) | 19,962 run, 19,962 passed, 10 skipped | clean |
+| Claudine (library, CLI, catalog, contract, generator) | 16,832 run, 16,832 passed, 16 skipped | clean |
+| Simplified Schema | 2,804 and 2,327 run, all passed | clean |
+
+- `just check-tier-coverage darkmatter claudine simplified-schema`: no stranded tests.
+- `just publish-skills` ran in `darkmatter/` and `claudine/`; the published `use-darkmatter`, `use-dmls`, and `use-claudine` skills were read for the new message rules and for literal examples (fenced examples are verbatim; no directive leaked into prose).
+- A first full Claudine run was cut off by a 10-minute limit on my own background command after 11,229 tests; the 14 tests it reported as failed were killed by that limit. The rerun above is the gate.
+- Before the final Darkmatter run, one test failed once: `reference_report_baselines::validate_refs_missing_input_json`, whose baseline lacked the new sigil sentence. The baseline was regenerated and the diff is that one sentence.
+
+#### Slow tests
+
+| Test | OS | In the package run | Alone |
+| --- | --- | --- | --- |
+| `claudine-cli::l1 lifecycle_prep::a_helper_called_on_every_outer_pass_runs_each_time` | Linux | 5.6 s | 2.3 s |
+| 98 `darkmatter-lsp` tests (`claudine_schema_discovery`, `claudine_schema_key_parity`, `claudine_task_guards`, `claudine_editor_parity`, `current_member_diagnostics`, `registered_error_codes`) | Linux | 5.0 to 9.7 s in one loaded run; none in the next quiet run; two in the final run (`current_member_diagnostics::sequence_task_guard_known` 5.11 s, `::sequence_task_guard_unknown` 5.07 s) | about 3 s |
+
+Attempts: one for each, and neither changed a test. The Claudine test was slow only while the host's load average was above 30 (the full suite ran beside a cross-check build); it spawns the real binary several times. The DMLS group was slow in one Darkmatter run that overlapped other work on the host, had no slow test in the next quiet run (277 s), and had two just over the line in the final run (263 s). The Claudine test was not slow in the final run. Each of those tests starts a server that prepares an installed Claudine bundle; sharing that preparation is the fix if they become slow on a quiet host.
+
+### Departures from the spec and plan
+
+- The plan's Phase 1 premise "a placement with no captured site shows nothing" became "a one-line capture fills the placement" (see `decisions-for-review`).
+- Display notes were not made a universal rule; the per-family rule stays.
+- New reason tokens on `expression/arguments/invalid-value` and `expression/not-allowed` that the ledger did not list.
+- The plan names `implementation.md` for this record; it is written here, in `implementation-log.md`.
+- Docs were corrected to match; the spec is unchanged apart from its `implemented` flags.
+
+### Cross-OS evidence
+
+Bracket 3: the change alters text that tests compare and reaches more than three packages, so every OS was run for `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, and `claudine-cli`.
+
+| Package | Windows | WSL | macOS |
+| --- | --- | --- | --- |
+| `darkmatter` | 14,225 passed | 14,292 passed | in the area run below |
+| `darkmatter-cli` | 3,165 passed | 3,185 passed | in the area run below |
+| `darkmatter-lsp` | 2,458 passed | 2,462 passed | in the area run below |
+| `claudine` | 7,932 passed | 8,031 passed | in the area run below |
+| `claudine-cli` | 7,324 passed | 8,480 passed | in the area run below |
+
+- Windows and WSL: `just cross-check <package> --os windows`, then `--os wsl`, one leg at a time. No failure, no fix round, and no slow test on either.
+- macOS: every `just cross-check … --os macos` leg built its archive and stopped with `just: command not found` (the rig's login `PATH` lacks `/opt/homebrew/bin`), so no test ran through it. Following the `os` skill, each area's `just test --no-fail-fast` was then run directly in the rig's standing clone over SSH, at the tree the cross-check had checked out.
+    - Darkmatter area: 19,966 run, 19,964 passed, 2 failed.
+    - Claudine area: 16,831 run, 16,821 passed, 10 failed, 38 slow.
+- macOS fix round 1 (of at most three), tests only; no product code changed:
+
+    | Tests | Cause | Change |
+    | --- | --- | --- |
+    | `error_renderer_corpus::malformed_compose_baseline_is_a_document_failure`, `::unreadable_compose_baseline_is_a_document_failure` (Darkmatter CLI) | the record names `/private/var/…`; the test expected `/var/…` | the expectation is canonicalized, as the neighboring tests do |
+    | `group_definitions::an_external_group_set_failure_keeps_its_authored_document_and_property`, `::an_externalized_group_task_set_failure_uses_the_task_document_root` (Claudine library) | `reported_source` tried the raw spelling first, and `/var/…` is a substring of `/private/var/…` | it tries the canonical spelling first |
+    | `scoped_graph_tests::a_disappeared_executable_names_its_selected_row` (Claudine library) | the site keeps `/var/…`; the test expected the canonical path | both sides are canonicalized (see `decisions-for-review`) |
+    | `diagnostics::user_events::tests::http_connection_failure_is_unreachable` (Claudine library) | macOS times out (error 60, 7.9 s) on a port that is bound but not listening | the test connects to a port it has just closed |
+    | `dry_run_body_sections::{a_nested_raw_yaml_list_still_requires_a_markdown_body_source, nested_body_in_referenced_yaml, nested_body_in_yaml_invocation}`, `inline_completion_lifecycle::a_failed_rollback_reports_the_typed_cause_and_keeps_the_initiating_error`, `registrations_command::registrations_publish_failure_exits_nonzero_with_the_cause_on_stderr`, `setup_command::setup_refuses_a_newer_claudines_registration_and_changes_nothing` (Claudine CLI) | the longer macOS temp path moved the 80-column wrap into the sentence the test looks for | the output is searched with the bar removed and whitespace collapsed |
+
+- After the round: the 12 tests and their modules passed on the macOS rig (2 of 2 in Darkmatter, 94 of 94 in Claudine, with the eight changed test files copied into the clone, which was then restored). The full macOS suites were not rerun after the fix. The same modules passed again on Windows (33, 70, 108 tests) and WSL (33, 70, 133 tests) through `scripts/cross-check.sh` with plain name filters, and on Linux in slices; `just lint` was rerun clean in both areas. Both Linux full suites were then rerun on the final tree and are the figures in the gate table.
+- None of the twelve was touched by this phase before the round. Phase 5's macOS legs stopped the same way and ran nothing, so this is the first macOS run for this fix; `scoped_graph.rs` is not one of this fix's files at all.
+- No `os-failing` flag was set on the spec: no known failure remains on any OS.
+- No rig observation was published: the plan and log were edited while legs ran, so the tested trees are not the final tree.
+
+#### Slow tests on macOS
+
+| Tests | In the Claudine area run | Alone |
+| --- | --- | --- |
+| `claudine-cli::l1 initialize_state_matrix` (29) | up to 6.4 s | not measured |
+| `claudine doctor` (3), `claudine::l1 installed_registration` (2) | up to 5.9 s and 7.8 s | not measured |
+| `claudine-cli::l1` `pi_managed_rpc`, `loop_gate_ambient`, `context_command`, `codex_app_server` (1 each) | 5.1 to 6.4 s | not measured |
+
+Attempts: one, and it changed no test. The `os` skill already records that on this rig every `CliProcessFixture` spawn of `claudine` takes about 5 s where the same command takes 1 s outside the fixture, cause not diagnosed; these are spawn-per-case tests. None is slow on Linux, Windows, or WSL. Darkmatter had no slow test on macOS.
+
+### Lessons recorded in the `os` skill
+
+- `macos.md`: `/var/…` is a substring of `/private/var/…`; a macOS temp path is long enough to move an 80-column wrap into an asserted sentence; a bound, non-listening port times out instead of refusing.
+- `build-hosts.md`: the direct `just test` run on the macOS rig, and that a `-E 'test(…)'` filterset does not survive a cross-check leg while plain name filters do.
