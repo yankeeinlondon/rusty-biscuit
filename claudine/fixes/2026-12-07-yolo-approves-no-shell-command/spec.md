@@ -15,6 +15,8 @@ reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-07"
 review-iterations: 0
 implemented: false
+depends-on:
+    - 2026-12-06-one-state-passing-rule
 $schema:
     status: |-
         enum(
@@ -48,24 +50,22 @@ runs for a document, including sequence `shell:` tasks, `::shell` and
 `::shell-block` directives, `$( … )` values, lifecycle `shell` actions, and
 shell-valued lifecycle `set` actions.
 
-The author ruled on 2026-12-07 that YOLO never grants Claudine shell approval
-and that `--yolo` (including `-y`), `CLAUDINE_YOLO=true`, and
-`yolo: true` in frontmatter all request the same provider behavior.
+The author ruled on 2026-12-07 that YOLO never grants Claudine shell approval,
+that `--yolo` (including `-y`), `CLAUDINE_YOLO=true`, and
+`yolo: true` in frontmatter all request the same provider behavior, and that
+the frontmatter setting passes from a document to the documents it calls.
 
 | Setting | Requests provider permission bypass | Grants Claudine shell approval |
 | --- | --- | --- |
 | `--yolo` or `-y` | Yes, for the invocation's provider launches | No |
 | `CLAUDINE_YOLO=true` | Yes, for the invocation's provider launches | No |
-| `yolo: true` | Yes, for a launch from that document | No |
+| `yolo: true` | Yes, for a launch from that document and from the documents it calls | No |
 
 An enabled flag or environment setting still requests bypass when the active
 prompt document has `yolo: false`. An absent, null, or false document value
-leaves the invocation setting in effect. The schema's `isolated` constraint
-limits each frontmatter setting to its declaring document. For example, a
-`prompt:` task uses the referenced prompt's own launch setting. A shell-only
-sequence has no provider to launch. Keep the provider's existing support
-checks and continue to report whether the provider actually received the
-bypass.
+leaves the invocation setting in effect. A shell-only sequence has no
+provider to launch. Keep the provider's existing support checks and continue
+to report whether the provider actually received the bypass.
 
 ## The defect
 
@@ -74,6 +74,11 @@ answer to Claudine's own shell prompt. Frontmatter `yolo: true` supplies no
 such answer. A caller who adds `--yolo` to let an agent work unattended
 therefore also grants one-time shell approvals for commands that would
 otherwise need the caller's consent.
+
+The frontmatter setting also stops at the document that wrote it. The shared
+registration schema declares it `boolean(isolated)`, so `yolo: true` on a
+sequence reaches none of its tasks, and every unattended prompt has to repeat
+it.
 
 ### Reproduction
 
@@ -147,6 +152,56 @@ rules still uses the normal policy there. Keep dry runs passive.
 > prompt or grant at that point. At the earlier approval pass the caller
 > can still approve a specific command or a typed command shape, so
 > commands with values filled in later keep their existing approval path.
+
+### The frontmatter setting passes down
+
+Remove `isolated` from `yolo` in the [shared registration schema](claudine/registration/shared.yaml).
+The setting then follows the precedence that
+`2026-12-06-one-state-passing-rule` defines for every property, with nothing
+specific to YOLO, wherever a parent reaches a child: a sequence task, a
+`proxy` or `prep` hand-off, and a transclusion. From highest to lowest:
+
+1. the flag or the environment setting, for the whole invocation
+2. `with: { yolo: … }` on the call
+3. the child's own authored `yolo`
+4. the parent's `yolo` at the point of the call
+
+```yaml
+# pipeline.yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+- A child that authors `yolo: false` keeps it under a `yolo: true` parent,
+  and a child that authors `yolo: true` keeps it under a `yolo: false`
+  parent. Only a child that leaves `yolo` unset, or authors `null`, takes the
+  parent's value.
+- A child that received the setting passes it on to its own children. A
+  document that wants its value to go no further declares
+  `yolo: boolean(isolated)` in its own `$schema`: isolation is decided by
+  the sender.
+- The setting is read for the launch from the document's effective state,
+  on the first launch and on a retry, resume, or proxy launch.
+
+> **Reader's note.** `2026-12-06-one-state-passing-rule` lists `yolo` among
+> the run controls the shared schema isolates, and tells a router to pass it
+> in `with:`. The author's ruling here changes that one entry. The other
+> isolated run controls stay as that spec leaves them, and this fix is
+> implemented after it.
+
+Audit the internal `prompts/` trees for a document that sets `yolo: true`
+and reaches, by task, hand-off, or transclusion, an interactive or otherwise
+supervised child that leaves `yolo` unset. Give each such child an authored
+`yolo: false` in this change, and list them in the implementation log. No
+prompt has `yolo: true` removed because a parent now supplies it.
 
 ### Preparing an unattended run
 
@@ -225,6 +280,9 @@ guide for the corrected table and the unattended example. Correct the
 Darkmatter permissions guide's reference to `--yolo` as a shell grant.
 Review other non-research guides and caller skills for the same claim.
 
+Describe the inheritance of `yolo` in the frontmatter, composition, and
+sequences guides, with the example of keeping one task supervised.
+
 Update the `yolo` description in the shared Claudine registration schema,
 including the description shown in the editor. Regenerate the shipped
 schemas and update the Claudine repo skill and the `use-claudine` caller
@@ -262,7 +320,14 @@ skill sources.
    Check DMLS completion and validation for that field and the revised
    frontmatter description. Verify the unchanged reason for a command
    refused after the approval window closes.
-6. Inspect the approval paths for any remaining decisions that depend on
+6. A sequence that sets `yolo: true` launches a referenced prompt that does
+   not set it with the bypass requested. The same holds through a `proxy`
+   hand-off and a nested sequence. A child that authors `yolo: false`, and
+   a task called with `with: { yolo: false }`, launch without it. A child
+   that authors `yolo: true` keeps it under a parent that authors `false`.
+   A sender whose schema isolates `yolo` passes nothing. A dry run predicts
+   the same launch settings.
+7. Inspect the approval paths for any remaining decisions that depend on
    YOLO. The handler that answers automatically is gone. The implementation
    log records the impact on unattended runs, and the docs, schemas, and
    skills reflect the new rule. Run the Claudine L1 suite and lint with
