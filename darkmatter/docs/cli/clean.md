@@ -142,8 +142,10 @@ output prints the [version-1 envelope](#version-1-json-envelope) instead.
   cleanup continues with the valid triggers:
 
   ```text
-  ■ Warning (schema/malformed)
-  ┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, and `types`; found unknown keys: title, notes
+  ■ Warning: Malformed Schema (schema/malformed)
+  ┃ A field of this schema-trigger file is malformed. The file may hold only `kind`, `name`, `description`, `match`, `$schema`, and `types`, and `match` must follow the trigger match grammar. Remove any other key, and correct the field the location names.
+  ┃
+  ┃ schemas/memory.yaml
   ```
 
 - A file that cannot be loaded or parsed is one error entry on stderr, the

@@ -112,8 +112,8 @@ and exits 1:
 
 ```text
 $ md schema validate good.md --schema ./missing-schema.md
-■ Error (schema/malformed)
-┃ baseline schema is invalid: could not load baseline from `./missing-schema.md`: Failed to load file: "./missing-schema.md"
+■ Error: Missing Schema File: ./missing-schema.md (schema/missing-file)
+┃ No file matches the schema reference `./missing-schema.md`. Check the path, or create the schema file it names.
 ```
 
 A data output carries the same record:
@@ -122,7 +122,7 @@ A data output carries the same record:
 {
   "files": [],
   "outcome": "failure",
-  "diagnostics": [{ "code": "schema/malformed", "severity": "error", "...": "..." }]
+  "diagnostics": [{ "code": "schema/missing-file", "severity": "error", "...": "..." }]
 }
 ```
 
@@ -234,11 +234,8 @@ slot on line 3 of `provider.md` loads a data file that does not exist:
 ```text
 $ md schema validate provider.md
 - ✗ the document provider.md could not be checked: its schema's slots did not resolve:
-    ■ Error (expression/malformed)
-    ┃ invalid file path: ./data/gone.yaml
-    ┃
-    ┃ load_data() ./data/gone.yaml
-    ┃ failure: no-match
+    ■ Error: Missing File for Transclusion: ./data/gone.yaml (transclude/missing-file)
+    ┃ No file exists at `./data/gone.yaml`, which `load_data()` reads. Create the file, or correct the reference.
     ┃
     ┃ provider.md:3:12
 ```

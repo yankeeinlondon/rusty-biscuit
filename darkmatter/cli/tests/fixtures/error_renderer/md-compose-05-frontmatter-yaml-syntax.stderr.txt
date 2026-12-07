@@ -6,8 +6,6 @@
 ┃ A plain value that contains `: ` or ` #`, or starts with a character such as
 ┃ `@` or `*`, must be quoted.
 ┃
-┃ check the YAML between the leading `---` markers for syntax errors
-┃
 ┃ doc.md:4:1
-┃ 4 │ ---
-┃   │ ^
+┃ ▶ ---
+┃   ^

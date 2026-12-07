@@ -176,8 +176,8 @@ impl DiagnosticEntry {
         self
     }
 
-    /// Leaves out the legacy one-line excerpt, which a template's placed
-    /// excerpt replaces.
+    /// Leaves out the one-line excerpt: a classified entry shows source text
+    /// only where its template places it.
     #[must_use]
     pub(crate) fn without_excerpt(mut self) -> Self {
         self.excerpt = None;
@@ -405,7 +405,8 @@ impl PlacedExcerpt {
     /// `context` lines around `site`, with paths under `launch_dir` shown
     /// relative to it; `linked` says whether to show the site's location.
     /// `proven` is a location the record proves inside the site: the link
-    /// then names its line and column, since only the excerpt drops numbers.
+    /// keeps its section and, when it has a column, names its line and
+    /// column, since only the excerpt drops numbers.
     pub(crate) fn new(
         site: &CapturedSite,
         context: usize,
@@ -417,11 +418,12 @@ impl PlacedExcerpt {
         let location = linked
             .then(|| {
                 let proven = proven.filter(|source| site.proves(source.file.as_deref(), source.line));
+                let positioned = proven.filter(|source| source.column.is_some());
                 let source = DiagnosticSource {
                     file: site.file().map(Path::to_path_buf),
-                    line: Some(proven.and_then(|source| source.line).unwrap_or(cut.link_line)),
-                    column: proven.and_then(|source| source.column),
-                    section: None,
+                    line: Some(positioned.and_then(|source| source.line).unwrap_or(cut.link_line)),
+                    column: positioned.and_then(|source| source.column),
+                    section: proven.and_then(|source| source.section.clone()),
                     inserted: false,
                 };
                 location(&source, &|path| launch_relative(path, launch_dir))

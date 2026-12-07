@@ -358,11 +358,12 @@ report's first entry. If preflight passes, new warnings (a step's own
 `agent:`/`model:`, a near-miss key) print once before task one.
 
 In the human report each finding is an entry, the same one `md` prints: a
-`■ Error (<code>)` (or `Warning`, `Info`) header, then the message, its
-evidence, the location, and `hint:` last, beside a `┃` bar. A check that
+`■ Error: <Title> (<code>)` (or `Warning`, `Info`) header, then the message,
+which says what is wrong and how to fix it, its evidence, and the location,
+beside a `┃` bar. A check that
 could not run is a one-line `ℹ not checked` row after the entries.
 
-Follow the hint at the named task. A `task:` reference can supply prompt
+Follow the message's fix at the named task. A `task:` reference can supply prompt
 inputs inside the referenced file beside its `prompt:`. Set a body step's
 provider or model on the document whose body runs. Spelling advice suggests
 a same-object rename only when the task accepts the corrected key and the
@@ -378,7 +379,7 @@ already states the failure that stopped the run. The handler still receives
 the original typed `err.*`, including its cause. A document problem during a
 task uses the same entry renderer; provider failures retain their own output.
 For example, a missing required input is a
-`■ Error (parameters/missing)` entry under its task, while
+`■ Error: Missing Parameter: topic (parameters/missing)` entry under its task, while
 `--dry-run --json` keeps that record in the `diagnostics` array.
 
 ## Removed spellings

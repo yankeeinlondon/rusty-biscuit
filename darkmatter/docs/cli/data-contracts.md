@@ -263,13 +263,13 @@ file coordinates. There is one ordered trail, including on reference commands.
 
 Classification-specific facts live in `detail`: for example `reference`,
 `property`, `expected_type`, `actual_type`, `data_location`, `schema_default`
-and `grants_needed`. Checked candidates and spelling suggestions remain in
-`detail.reference_details` for codes whose template declares it, such as
-`link/*` and `transclude/*`. The `parameters/*`, `schema/*`, `list/*`,
-`sequence/*`, `frontmatter/malformed`, `config/*`, and `integration/*` codes declare no
-`reference_details`, `hint`, or `notes`: they carry the reference as written
-in `detail.reference`, its failure class in `detail.failure` and the
-checked candidates in `detail.resolution` where the code declares them, and a
+and `grants_needed`. No code declares a nested `reference_details` object, a
+`hint`, or `notes`. A reference problem carries the reference as written in
+`detail.reference` and its failure class in `detail.failure`. The `link/*`,
+`transclude/*`, and `image/*` codes add the checked candidates and spelling
+suggestions as `detail.base`, `detail.resolved`, `detail.searched`, and
+`detail.suggestions`; other codes that keep the resolver's probe list its
+candidates in `detail.resolution`. Every code that distinguishes cases has a
 snake_case token in `detail.reason` (`no_match`, `unknown_key`,
 `yaml_syntax`). Optional detail fields are absent when unknown;
 an explicitly supplied null is valid only where the declaration permits it.
@@ -608,15 +608,10 @@ the missing file produces a diagnostic on line 7. Relevant fields:
   ],
   "related": [],
   "detail": {
+    "reason": "not_found",
     "name": "frontmatter",
     "reference": "./missing.md",
-    "failure": "not_found",
-    "reference_details": {
-      "reason": "file not found",
-      "construct": "frontmatter()",
-      "reference": "./missing.md",
-      "failure": "no-match"
-    }
+    "failure": "no-match"
   }
 }
 ```
@@ -1171,34 +1166,30 @@ and a line `data: /work/data.yaml:4:8 (/1/age)`. See
 ### File errors
 
 Reading a file can fail before the data parser runs. A missing data file
-reports `transclude/missing-file`, whose `detail.reference_details`
-identifies the specific reference and how resolution failed:
+reports `transclude/missing-file`, whose `detail` identifies the specific
+reference and how resolution failed (abridged):
 
 ```json
 {
   "code": "transclude/missing-file",
   "location": { "file": "/work/doc.md", "line": 1, "column": 1 },
   "detail": {
+    "reason": "not_found",
     "name": "load_data",
     "reference": "./gone.yaml",
-    "failure": "not_found",
-    "reference_details": {
-      "reason": "file not found",
-      "construct": "load_data()",
-      "reference": "./gone.yaml",
-      "failure": "no-match"
-    }
+    "failure": "no-match"
   }
 }
 ```
 
-When available, the nested resolver evidence also describes an unreadable
-file or a remote read. Its failure class can distinguish refused network
+An unreadable file or a remote read has a code of its own
+(`transclude/not-readable`, `transclude/not-approved/*`). The code and its
+`detail.reason` distinguish refused network
 access from an attempted fetch that failed. File resolution failures omit
 `detail.data_location` because validation reached no data value.
 
-A missing type import in `as` reports `schema/missing-file`. It has no
-`reference_details`: `detail.reference` is the import as written,
+A missing type import in `as` reports `schema/missing-file`:
+`detail.reference` is the import as written,
 `detail.reason` is a token (`no_match` for a file that does not exist,
 `found_elsewhere` when a file of that name exists nearby), and, when the
 resolver kept its probe, `detail.resolution` lists the checked candidates:

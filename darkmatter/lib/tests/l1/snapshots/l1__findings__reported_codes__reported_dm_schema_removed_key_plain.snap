@@ -15,5 +15,3 @@ doc.md
   ┃   name: x
   ┃ ▶ setup: 1
   ┃   ---
-  ┃
-  ┃ use a preceding `side_effect:` task

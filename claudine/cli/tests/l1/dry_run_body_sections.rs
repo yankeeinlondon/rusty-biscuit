@@ -79,7 +79,10 @@ fn assert_live_prompt(fixture: &CliProcessFixture, file: &str, expected: &str) {
 fn assert_live_refusal(fixture: &CliProcessFixture, file: &str, args: &[&str], cause: &str) {
     let output = run(fixture, file, args);
     assert_eq!(output.status.code(), Some(1), "{output:?}");
-    assert!(String::from_utf8_lossy(&output.stderr).contains(cause), "{output:?}");
+    // A long temp path moves the terminal's wrap point into the cause.
+    let stderr = String::from_utf8_lossy(&output.stderr).replace('┃', " ");
+    let stderr = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(stderr.contains(cause), "{output:?}");
     assert!(!fixture.cwd().join("launches").exists());
 }
 

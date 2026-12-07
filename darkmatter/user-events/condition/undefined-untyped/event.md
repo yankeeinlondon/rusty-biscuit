@@ -42,3 +42,5 @@ Check the spelling. If an absent value is intended, declare the variable as opti
 ::block when="err.detail.consequence == 'null'"
 The read produced `null`, which a condition treats as false.
 ::end-block
+
+::code {{ err.location }}

@@ -6,9 +6,10 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(context_not_captured, function_context_not_captured, execution_nonce_unavailable, unavailable_global, reserved_name, invalid_root, duplicate_global, unknown_global, omitted_declared_global, contradicts_declaration, invalid_reason_code, deferred_key_read, nested_span_in_literal, slot_forbidden_binding, slot_forbidden_function, effectful_call, host_call, coordinate_read, unsafe_substitution, err_not_available, with_whole_mapping, with_dynamic_key, shell_template_refused, shell_late_binding, shell_target_identity, provider_circular, icmp_not_granted; required) -> why the expression cannot run here, as a token a lifecycle handler can match
+        reason: enum(context_not_captured, function_context_not_captured, execution_nonce_unavailable, unavailable_global, reserved_name, invalid_root, duplicate_global, unknown_global, omitted_declared_global, contradicts_declaration, invalid_reason_code, deferred_key_read, nested_span_in_literal, slot_forbidden_binding, slot_forbidden_function, effectful_call, host_call, coordinate_read, unsafe_substitution, err_not_available, with_whole_mapping, with_dynamic_key, shell_template_refused, shell_late_binding, shell_target_identity, provider_circular, icmp_not_granted, rejected_prefix, relative_tree_escape, outside_repository, unresolvable, invalid_context; required) -> why the expression cannot run here, as a token a lifecycle handler can match
         name: string -> the variable, global, function, or key the refusal concerns
-        reference: string -> the address a refused probe names
+        reference: string -> the address a refused probe names, or the glob reference a function was given
+        base_dir: string -> the directory a relative glob is resolved from
         permission: enum(icmp) -> the permission the refused probe needed
         consequence: enum(null) -> what the refused call evaluated to instead
         property: string -> the authored path that holds the expression
@@ -17,7 +18,7 @@ $schema:
         suggestion: string -> an equivalent expression that is allowed here
         group: string -> the context capture group the read needs
         scope: string -> the evaluation scope of the global
-        value: string -> the host's unavailability reason code, or the reason code a registration declared
+        value: string -> the host's unavailability reason code, the reason code a registration declared, or the repository sigil a glob reference starts with
         expected_type: string -> what the global's declaration says
         actual_type: string -> what the runtime entry supplied
         os_error: string -> the operating system's own words, quoted
@@ -108,6 +109,26 @@ The setting `{{ err.detail.property }}` of {{ err.detail.task }} reads `{{ err.d
 
 ::block when="err.detail.reason == 'icmp_not_granted'"
 `{{ err.detail.name }}()` did not probe `{{ err.detail.reference }}`, because no `--allow host=…` entry grants the `{{ err.detail.permission }}` permission for that address, so the call evaluated to `{{ err.detail.consequence }}`. Grant the address or a range that contains it with `--allow host=`, or remove the call.
+::end-block
+
+::block when="err.detail.reason == 'rejected_prefix'"
+`{{ err.detail.name }}` was given the glob reference `{{ err.detail.reference }}`, which starts with a form a glob cannot search: a remote URL has no local directory to list, and the `%` recursive modifier is redundant because a glob already searches recursively. Write a local pattern without that prefix.
+::end-block
+
+::block when="err.detail.reason == 'relative_tree_escape'"
+`{{ err.detail.name }}` was given the glob reference `{{ err.detail.reference }}`, which climbs out of the file tree it is resolved in{{ err.detail.base_dir ? ", " + err.detail.base_dir : "" }}. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with `&`.
+::end-block
+
+::block when="err.detail.reason == 'outside_repository'"
+`{{ err.detail.name }}` was given the glob reference `{{ err.detail.reference }}`, which starts with `{{ err.detail.value }}` and so searches from a repository, but no repository contains this document. Write the pattern relative to the document, or compose it inside a repository.
+::end-block
+
+::block when="err.detail.reason == 'unresolvable'"
+`{{ err.detail.name }}` was given the glob reference `{{ err.detail.reference }}`, which cannot be resolved to a directory to search. Check the part of the pattern before its first wildcard.
+::end-block
+
+::block when="err.detail.reason == 'invalid_context'"
+`{{ err.detail.name }}` cannot resolve a glob reference here, because this document has no file location to search from. Compose the document from a file, or use an absolute pattern.
 ::end-block
 
 ::block when="err.detail.via == 'condition'"

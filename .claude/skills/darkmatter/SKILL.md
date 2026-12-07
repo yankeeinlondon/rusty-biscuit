@@ -739,10 +739,12 @@ the composed document (`report_diagnostics::with_document_fallback`, applied by
 `ReportSink`), a warning's file is stamped from `ComposeReport::document`, and
 only `ComposeWarning::location` (never `line_number`, a current-body count) is
 published. `DiagnosticSource::inserted` marks a construct that wrote the
-text for display. The event's `detail.reference_details` carries resolver
-evidence where the template declares it (not on `parameters/*` or
-`schema/*`, which take `reference`, `failure`, and `resolution` instead), and
-its `trail` carries inclusions. Skipped-trigger
+text for display. The event carries resolver evidence as flat facts its
+template declares (`reference`, `construct`, `failure`, and on
+`transclude/*`, `link/*`, `image/*` also `base`, `resolved`, `searched`,
+`suggestions`; `parameters/*` and `schema/*` take `reference`, `failure`,
+and `resolution`); no template declares a nested `reference_details`. Its
+`trail` carries inclusions. Skipped-trigger
 warnings found by a pass that runs ahead of the delivering report (reference
 validation via `ReferenceValidationReport::trigger_warnings`, which prepares
 each transcluded child in its own context; the lifecycle call check via
@@ -818,12 +820,14 @@ captured occurrence. Schema semantic regions do not receive Markdown link checks
 Token event hovers retain expression/type help after the classified entry;
 a contained authoring range keeps its existing help.
 
-`Diagnostic::with_note` adds published supporting context to both the captured
-`detail.notes` (only when the code's template declares `notes`;
-`user_events::document::attach_with_origin` drops undeclared `hint`, `notes`,
-and `reference_details`, so the strict families never carry them) and display
-evidence, retaining observation/cause/delivery
-identity even after the original view was prepared. Use `with_display_note`
-for human-only evidence. For list declarations classified by a typed schema
+`Diagnostic::with_note` and `with_display_note` add context to the
+`Diagnostic` only. They never reach a classified occurrence:
+`user_events::document::attach_with_origin` copies no `hint`, `notes`, or
+`reference_details` into `detail` (no template declares them), and
+`document::evidence` clears display notes, so a classified `LogEntry` shows
+neither. Both calls still `refresh` the occurrence and retain its
+observation/cause/delivery identity. To tell the reader more, send a typed
+fact and write the sentence in the code's template
+([user-events.md](./user-events.md)). For list declarations classified by a typed schema
 cause, keep that cause's token and operands (notably `reference`); a list
 reason enum alone loses the schema reference in lifecycle messages.

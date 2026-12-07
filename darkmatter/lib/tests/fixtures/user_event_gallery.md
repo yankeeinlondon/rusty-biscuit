@@ -28,6 +28,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>codex exited unsuccessfully before finishing its work.</p><p>Its exit code was 1.</p><p>codex reported: <code>stream disconnected before completion</code>.</p><p>Correct what the provider reported, then run again.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Agent Exited Unsuccessfully (agent/exited) 02:34:00 -07:00
+> codex exited unsuccessfully before finishing its work.
+>
+> Its exit code was 1.
+>
+> codex reported: `stream disconnected before completion`.
+>
+> Correct what the provider reported, then run again.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Exited Unsuccessfully (agent/exited) 02:34:00 -07:00
+┃ codex exited unsuccessfully before finishing its work.
+┃
+┃ Its exit code was 1.
+┃
+┃ codex reported: `stream disconnected before completion`.
+┃
+┃ Correct what the provider reported, then run again.
+````
+
 ### JSON
 
 ````json
@@ -100,6 +126,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Could Not Start (agent/launch-failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Claudine could not prepare the settings overlay codex runs with (write-config), so the agent was not started.</p><p>The operating system reported: <code>Permission denied (os error 13)</code>.</p><p>Check that the provider's executable runs, that its files can be read and written, and that the launch arguments are valid.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Agent Could Not Start (agent/launch-failed) 02:34:00 -07:00
+> Claudine could not prepare the settings overlay codex runs with (write-config), so the agent was not started.
+>
+> The operating system reported: `Permission denied (os error 13)`.
+>
+> Check that the provider's executable runs, that its files can be read and written, and that the launch arguments are valid.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Could Not Start (agent/launch-failed) 02:34:00 -07:00
+┃ Claudine could not prepare the settings overlay codex runs with (write-config), so the agent was not started.
+┃
+┃ The operating system reported: `Permission denied (os error 13)`.
+┃
+┃ Check that the provider's executable runs, that its files can be read and written, and that the launch arguments are valid.
 ````
 
 ### JSON
@@ -175,6 +223,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>gemini kept returning stream errors, so its response could not be understood.</p><p>The stream failed 4 times in a row.</p><p>Retry. If the response stays invalid, check the provider's version and report the response to the provider.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Agent Response (agent/malformed) 02:34:00 -07:00
+> gemini kept returning stream errors, so its response could not be understood.
+>
+> The stream failed 4 times in a row.
+>
+> Retry. If the response stays invalid, check the provider's version and report the response to the provider.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Agent Response (agent/malformed) 02:34:00 -07:00
+┃ gemini kept returning stream errors, so its response could not be understood.
+┃
+┃ The stream failed 4 times in a row.
+┃
+┃ Retry. If the response stays invalid, check the provider's version and report the response to the provider.
+````
+
 ### JSON
 
 ````json
@@ -245,6 +315,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Model Selection Is Missing (agent/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>OpenCode needs a model in a non-interactive run, and none was given. Pass <code>-m &lt;model&gt;</code>, add <code>model:</code> to the prompt's frontmatter, or configure a default model in the provider's own settings.</p><p>These environment variables can also name the model:</p><ul><li><code>OPENCODE_MODEL</code></li></ul></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Model Selection Is Missing (agent/missing) 02:34:00 -07:00
+> OpenCode needs a model in a non-interactive run, and none was given. Pass `-m <model>`, add `model:` to the prompt's frontmatter, or configure a default model in the provider's own settings.
+>
+> These environment variables can also name the model:
+>
+> - `OPENCODE_MODEL`
+````
+
+### Plain hover
+
+````text
+■ Error: Model Selection Is Missing (agent/missing) 02:34:00 -07:00
+┃ OpenCode needs a model in a non-interactive run, and none was given. Pass `-m <model>`, add `model:` to the prompt's frontmatter, or configure a default model in the provider's own settings.
+┃
+┃ These environment variables can also name the model:
+┃
+┃ - `OPENCODE_MODEL`
 ````
 
 ### JSON
@@ -322,6 +414,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The sign-in for claude has expired or was signed out. Sign in to the provider again, then run again.</p><p>The credential in use is <code>oauth</code>.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Agent Authorization Required (agent/not-authorized/logged-out) 02:34:00 -07:00
+> The sign-in for claude has expired or was signed out. Sign in to the provider again, then run again.
+>
+> The credential in use is `oauth`.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Authorization Required (agent/not-authorized/logged-out) 02:34:00 -07:00
+┃ The sign-in for claude has expired or was signed out. Sign in to the provider again, then run again.
+┃
+┃ The credential in use is `oauth`.
+````
+
 ### JSON
 
 ````json
@@ -393,6 +503,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Is Not Installed: codex (agent/not-installed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>codex</code> provider is not installed: <code>codex</code> is not on <code>PATH</code>. Install it, or choose an installed provider.</p><p>Installation instructions: https://developers.openai.com/codex/cli</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Agent Is Not Installed: codex (agent/not-installed) 02:34:00 -07:00
+> The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.
+>
+> Installation instructions: https://developers.openai.com/codex/cli
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Is Not Installed: codex (agent/not-installed) 02:34:00 -07:00
+┃ The `codex` provider is not installed: `codex` is not on `PATH`. Install it, or choose an installed provider.
+┃
+┃ Installation instructions: https://developers.openai.com/codex/cli
 ````
 
 ### JSON
@@ -469,6 +597,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude reported that the account has no billing credit left. Add credit or fix the account's billing, then run again. Waiting does not help: credit does not return when a usage window resets.</p><p>Add credit at https://console.anthropic.com/settings/billing</p><p>claude reported: <code>Credit balance is too low</code>.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Agent Credit Exhausted (agent/out-of-credit) 02:34:00 -07:00
+> claude reported that the account has no billing credit left. Add credit or fix the account's billing, then run again. Waiting does not help: credit does not return when a usage window resets.
+>
+> Add credit at https://console.anthropic.com/settings/billing
+>
+> claude reported: `Credit balance is too low`.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Credit Exhausted (agent/out-of-credit) 02:34:00 -07:00
+┃ claude reported that the account has no billing credit left. Add credit or fix the account's billing, then run again. Waiting does not help: credit does not return when a usage window resets.
+┃
+┃ Add credit at https://console.anthropic.com/settings/billing
+┃
+┃ claude reported: `Credit balance is too low`.
+````
+
 ### JSON
 
 ````json
@@ -538,6 +688,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Plan Limit Reached (agent/plan-capped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude reported that the plan's usage allowance is used up. Wait for the allowance to reset, or use another provider or plan.</p><p>The provider says the allowance resets at 2026-11-30T14:00:00+00:00.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Agent Plan Limit Reached (agent/plan-capped) 02:34:00 -07:00
+> claude reported that the plan's usage allowance is used up. Wait for the allowance to reset, or use another provider or plan.
+>
+> The provider says the allowance resets at 2026-11-30T14:00:00+00:00.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Plan Limit Reached (agent/plan-capped) 02:34:00 -07:00
+┃ claude reported that the plan's usage allowance is used up. Wait for the allowance to reset, or use another provider or plan.
+┃
+┃ The provider says the allowance resets at 2026-11-30T14:00:00+00:00.
 ````
 
 ### JSON
@@ -614,6 +782,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>example-provider reported that the plan's weekly usage allowance is used up. The allowance returns only when the week resets, so a short wait does not help: use another provider or plan until then.</p><p>The provider says the allowance resets at 2026-12-04T09:00:00+00:00.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Weekly Agent Allowance Reached (agent/plan-capped/weekly) 02:34:00 -07:00
+> example-provider reported that the plan's weekly usage allowance is used up. The allowance returns only when the week resets, so a short wait does not help: use another provider or plan until then.
+>
+> The provider says the allowance resets at 2026-12-04T09:00:00+00:00.
+````
+
+### Plain hover
+
+````text
+■ Error: Weekly Agent Allowance Reached (agent/plan-capped/weekly) 02:34:00 -07:00
+┃ example-provider reported that the plan's weekly usage allowance is used up. The allowance returns only when the week resets, so a short wait does not help: use another provider or plan until then.
+┃
+┃ The provider says the allowance resets at 2026-12-04T09:00:00+00:00.
+````
+
 ### JSON
 
 ````json
@@ -687,6 +873,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude is throttling requests for now (HTTP 429). Retry after the delay it asks for. A short throttle like this does not mean the plan's usage allowance is used up.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Agent Request Throttled (agent/rate-limited) 02:34:00 -07:00
+> claude is throttling requests for now (HTTP 429). Retry after the delay it asks for. A short throttle like this does not mean the plan's usage allowance is used up.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Request Throttled (agent/rate-limited) 02:34:00 -07:00
+┃ claude is throttling requests for now (HTTP 429). Retry after the delay it asks for. A short throttle like this does not mean the plan's usage allowance is used up.
+````
+
 ### JSON
 
 ````json
@@ -757,6 +957,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>cluade</code>, set by <code>agent</code>, is not a provider Claudine knows.</p><p>Did you mean <code>claude</code>?</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unknown Agent: cluade (agent/unknown) 02:34:00 -07:00
+> `cluade`, set by `agent`, is not a provider Claudine knows.
+>
+> Did you mean `claude`?
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Agent: cluade (agent/unknown) 02:34:00 -07:00
+┃ `cluade`, set by `agent`, is not a provider Claudine knows.
+┃
+┃ Did you mean `claude`?
+````
+
 ### JSON
 
 ````json
@@ -825,6 +1043,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Does Not Support This Request (agent/unsupported) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The forwarded argument <code>--sandbox</code>, supplied on the command line before <code>--</code>, does not fit codex: the switch takes a value, and none was forwarded with it. Pass the provider arguments after <code>--</code> to forward them as written.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Agent Does Not Support This Request (agent/unsupported) 02:34:00 -07:00
+> The forwarded argument `--sandbox`, supplied on the command line before `--`, does not fit codex: the switch takes a value, and none was forwarded with it. Pass the provider arguments after `--` to forward them as written.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Does Not Support This Request (agent/unsupported) 02:34:00 -07:00
+┃ The forwarded argument `--sandbox`, supplied on the command line before `--`, does not fit codex: the switch takes a value, and none was forwarded with it. Pass the provider arguments after `--` to forward them as written.
 ````
 
 ### JSON
@@ -903,6 +1135,36 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Document Body (body/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The body is empty, so there is nothing to render or send.</p><p>Every block was left out because its condition was false:</p><ul><li><code>env == "prod"</code> at line 3</li></ul><p>Supply values that make a condition true, or add text outside the conditional blocks.</p><p>prompt.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Empty Document Body (body/empty) 02:34:00 -07:00
+> The body is empty, so there is nothing to render or send.
+>
+> Every block was left out because its condition was false:
+>
+> - `env == "prod"` at line 3
+>
+> Supply values that make a condition true, or add text outside the conditional blocks.
+>
+> prompt.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Empty Document Body (body/empty) 02:34:00 -07:00
+┃ The body is empty, so there is nothing to render or send.
+┃
+┃ Every block was left out because its condition was false:
+┃
+┃ - `env == "prod"` at line 3
+┃
+┃ Supply values that make a condition true, or add text outside the conditional blocks.
+┃
+┃ prompt.md:3
 ````
 
 ### JSON
@@ -993,6 +1255,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run finished without the repository changes it was expected to make. Check what the task asked for, and run it again or make the changes yourself before accepting the result.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Expected Changes Are Missing (changes/missing) 02:34:00 -07:00
+> The run finished without the repository changes it was expected to make. Check what the task asked for, and run it again or make the changes yourself before accepting the result.
+````
+
+### Plain hover
+
+````text
+■ Error: Expected Changes Are Missing (changes/missing) 02:34:00 -07:00
+┃ The run finished without the repository changes it was expected to make. Check what the task asked for, and run it again or make the changes yourself before accepting the result.
+````
+
 ### JSON
 
 ````json
@@ -1058,6 +1334,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unexpected Repository Changes (changes/unexpected) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run changed the repository outside what it was expected to change. Review the changed files and commits, and undo what does not belong, before keeping the result.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unexpected Repository Changes (changes/unexpected) 02:34:00 -07:00
+> The run changed the repository outside what it was expected to change. Review the changed files and commits, and undo what does not belong, before keeping the result.
+````
+
+### Plain hover
+
+````text
+■ Error: Unexpected Repository Changes (changes/unexpected) 02:34:00 -07:00
+┃ The run changed the repository outside what it was expected to change. Review the changed files and commits, and undo what does not belong, before keeping the result.
 ````
 
 ### JSON
@@ -1132,6 +1422,32 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Code Block Language: rsut (code-block/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>rsut</code> is not a language the highlighter knows, so this code block is shown without highlighting. Correct the language after the opening fence, or write <code>text</code> for a block with no language.</p><p>Did you mean:</p><ul><li><code>rust</code></li></ul><p>guide.md:14</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Code Block Language: rsut (code-block/unknown) 02:34:00 -07:00
+> `rsut` is not a language the highlighter knows, so this code block is shown without highlighting. Correct the language after the opening fence, or write `text` for a block with no language.
+>
+> Did you mean:
+>
+> - `rust`
+>
+> guide.md:14
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Code Block Language: rsut (code-block/unknown) 02:34:00 -07:00
+┃ `rsut` is not a language the highlighter knows, so this code block is shown without highlighting. Correct the language after the opening fence, or write `text` for a block with no language.
+┃
+┃ Did you mean:
+┃
+┃ - `rust`
+┃
+┃ guide.md:14
 ````
 
 ### JSON
@@ -1221,6 +1537,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.</p><p>The collection check reported: the entry `string` declares no field `title`</p><p>doc.md:6</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type) 02:34:00 -07:00
+> A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.
+>
+> The collection check reported: the entry \`string\` declares no field \`title\`
+>
+> doc.md:6
+````
+
+### Plain hover
+
+````text
+■ Error: Collection Pattern Does Not Fit Its Items (collection/invalid-type) 02:34:00 -07:00
+┃ A collection callback destructures its items with a pattern that the items cannot satisfy. Use a plain parameter name, or destructure only fields that every item declares.
+┃
+┃ The collection check reported: the entry `string` declares no field `title`
+┃
+┃ doc.md:6
+````
+
 ### JSON
 
 ````json
@@ -1299,6 +1637,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>::map</code> source <code>fm.title</code> is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.</p><p>The collection check reported: `fm.title` is a string, not a list or object</p><p>doc.md:6</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable) 02:34:00 -07:00
+> The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.
+>
+> The collection check reported: \`fm.title\` is a string, not a list or object
+>
+> doc.md:6
+````
+
+### Plain hover
+
+````text
+■ Error: Collection Source Cannot Be Iterated: fm.title (collection/not-iterable) 02:34:00 -07:00
+┃ The `::map` source `fm.title` is not a list or an object, so there is nothing to iterate. Point the directive at a list or object value, or convert the value first.
+┃
+┃ The collection check reported: `fm.title` is a string, not a list or object
+┃
+┃ doc.md:6
 ````
 
 ### JSON
@@ -1384,6 +1744,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The <code>::map</code> source <code>fm.items</code> has no declared iterable type, so its items cannot be checked before the document runs. Declare the source in the document's <code>$schema</code> as a list (for example <code>items: string[]</code>) or an object.</p><p>doc.md:6</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Warning: Untyped Collection Source: fm.items (collection/untyped-source) 02:34:00 -07:00
+> The `::map` source `fm.items` has no declared iterable type, so its items cannot be checked before the document runs. Declare the source in the document's `$schema` as a list (for example `items: string[]`) or an object.
+>
+> doc.md:6
+````
+
+### Plain hover
+
+````text
+■ Warning: Untyped Collection Source: fm.items (collection/untyped-source) 02:34:00 -07:00
+┃ The `::map` source `fm.items` has no declared iterable type, so its items cannot be checked before the document runs. Declare the source in the document's `$schema` as a list (for example `items: string[]`) or an object.
+┃
+┃ doc.md:6
+````
+
 ### JSON
 
 ````json
@@ -1461,6 +1839,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>--set</code> takes an object, such as <code>{"name": "Alice"}</code>, but it received an array. Pass the values as one object, or use <code>key=value</code> setters after the file.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Command Argument Type: --set (command/invalid-type) 02:34:00 -07:00
+> `--set` takes an object, such as `{"name": "Alice"}`, but it received an array. Pass the values as one object, or use `key=value` setters after the file.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Command Argument Type: --set (command/invalid-type) 02:34:00 -07:00
+┃ `--set` takes an object, such as `{"name": "Alice"}`, but it received an array. Pass the values as one object, or use `key=value` setters after the file.
+````
+
 ### JSON
 
 ````json
@@ -1531,6 +1923,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Document Is a Sequence (command/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>claudine inline-compose</code> cannot run this document: its <code>sequence</code> key makes it an inline sequence, which runs its prompt once for each state. Run it with <code>claudine sequence</code> instead.</p><p>plan.md:4:1</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Document Is a Sequence (command/invalid-value) 02:34:00 -07:00
+> `claudine inline-compose` cannot run this document: its `sequence` key makes it an inline sequence, which runs its prompt once for each state. Run it with `claudine sequence` instead.
+>
+> plan.md:4:1
+````
+
+### Plain hover
+
+````text
+■ Error: Document Is a Sequence (command/invalid-value) 02:34:00 -07:00
+┃ `claudine inline-compose` cannot run this document: its `sequence` key makes it an inline sequence, which runs its prompt once for each state. Run it with `claudine sequence` instead.
+┃
+┃ plan.md:4:1
 ````
 
 ### JSON
@@ -1614,6 +2024,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The setter <code>style={ width: 4, width: 6 }</code> writes the key <code>width</code> twice in the value it gives <code>style</code>. Keep one of them.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Duplicate Key in Setter: width (command/malformed) 02:34:00 -07:00
+> The setter `style={ width: 4, width: 6 }` writes the key `width` twice in the value it gives `style`. Keep one of them.
+````
+
+### Plain hover
+
+````text
+■ Error: Duplicate Key in Setter: width (command/malformed) 02:34:00 -07:00
+┃ The setter `style={ width: 4, width: 6 }` writes the key `width` twice in the value it gives `style`. Keep one of them.
+````
+
 ### JSON
 
 ````json
@@ -1685,6 +2109,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unsupported URL Scheme: ftp (command/malformed-url) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A post effect cannot send to <code>ftp://example.com/hook</code>: only <code>http</code> and <code>https</code> URLs are supported, not <code>ftp</code>. Use an HTTP or HTTPS URL.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unsupported URL Scheme: ftp (command/malformed-url) 02:34:00 -07:00
+> A post effect cannot send to `ftp://example.com/hook`: only `http` and `https` URLs are supported, not `ftp`. Use an HTTP or HTTPS URL.
+````
+
+### Plain hover
+
+````text
+■ Error: Unsupported URL Scheme: ftp (command/malformed-url) 02:34:00 -07:00
+┃ A post effect cannot send to `ftp://example.com/hook`: only `http` and `https` URLs are supported, not `ftp`. Use an HTTP or HTTPS URL.
 ````
 
 ### JSON
@@ -1762,6 +2200,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Condition Variable: enablde (condition/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A condition reads <code>enablde</code>, which has no value at run time and no type in the document's <code>$schema</code>. Did you mean `enabled`?</p><p>Check the spelling. If an absent value is intended, declare the variable as optional in the <code>$schema</code> and handle the absent case in the condition.</p><p>doc.md:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Undefined Condition Variable: enablde (condition/undefined-untyped) 02:34:00 -07:00
+> A condition reads `enablde`, which has no value at run time and no type in the document's `$schema`. Did you mean \`enabled\`?
+>
+> Check the spelling. If an absent value is intended, declare the variable as optional in the `$schema` and handle the absent case in the condition.
+>
+> doc.md:5
+````
+
+### Plain hover
+
+````text
+■ Warning: Undefined Condition Variable: enablde (condition/undefined-untyped) 02:34:00 -07:00
+┃ A condition reads `enablde`, which has no value at run time and no type in the document's `$schema`. Did you mean `enabled`?
+┃
+┃ Check the spelling. If an absent value is intended, declare the variable as optional in the `$schema` and handle the absent case in the condition.
+┃
+┃ doc.md:5
 ````
 
 ### JSON
@@ -1842,6 +2302,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The pattern <code>/etc/passwd</code> is an absolute path; a repository configuration may only name files relative to the repository. Correct the pattern, or move it to the user configuration.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Configuration Value (config/invalid-value) 02:34:00 -07:00
+> The pattern `/etc/passwd` is an absolute path; a repository configuration may only name files relative to the repository. Correct the pattern, or move it to the user configuration.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Configuration Value (config/invalid-value) 02:34:00 -07:00
+┃ The pattern `/etc/passwd` is an absolute path; a repository configuration may only name files relative to the repository. Correct the pattern, or move it to the user configuration.
+````
+
 ### JSON
 
 ````json
@@ -1913,6 +2387,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The configuration file is not valid YAML. The YAML parser reported: `did not find expected node content at line 1 column 14`. Fix the file so it is one YAML mapping.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Configuration Cannot Be Parsed (config/malformed) 02:34:00 -07:00
+> The configuration file is not valid YAML. The YAML parser reported: \`did not find expected node content at line 1 column 14\`. Fix the file so it is one YAML mapping.
+````
+
+### Plain hover
+
+````text
+■ Error: Configuration Cannot Be Parsed (config/malformed) 02:34:00 -07:00
+┃ The configuration file is not valid YAML. The YAML parser reported: `did not find expected node content at line 1 column 14`. Fix the file so it is one YAML mapping.
+````
+
 ### JSON
 
 ````json
@@ -1980,6 +2468,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Permissions Reference (config/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>https://example.com/policy.yaml</code> is a URL, but the <code>permissions</code> block must be a local file. Copy the block into a local file and reference that file.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Malformed Permissions Reference (config/malformed-path) 02:34:00 -07:00
+> `https://example.com/policy.yaml` is a URL, but the `permissions` block must be a local file. Copy the block into a local file and reference that file.
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Permissions Reference (config/malformed-path) 02:34:00 -07:00
+┃ `https://example.com/policy.yaml` is a URL, but the `permissions` block must be a local file. Copy the block into a local file and reference that file.
 ````
 
 ### JSON
@@ -2053,6 +2555,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Permissions Reference Names a Missing File (config/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>permissions</code> reference <code>./policy.yaml</code> names <code>/home/dev/policy.yaml</code>, which does not exist. Create that file with a <code>permissions</code> mapping, or point <code>permissions</code> at another file, or run `md init --inline` to write the block back inline.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Permissions Reference Names a Missing File (config/missing-file) 02:34:00 -07:00
+> The `permissions` reference `./policy.yaml` names `/home/dev/policy.yaml`, which does not exist. Create that file with a `permissions` mapping, or point `permissions` at another file, or run \`md init --inline\` to write the block back inline.
+````
+
+### Plain hover
+
+````text
+■ Error: Permissions Reference Names a Missing File (config/missing-file) 02:34:00 -07:00
+┃ The `permissions` reference `./policy.yaml` names `/home/dev/policy.yaml`, which does not exist. Create that file with a `permissions` mapping, or point `permissions` at another file, or run `md init --inline` to write the block back inline.
 ````
 
 ### JSON
@@ -2136,6 +2652,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>CSV and TSV data is read as rows, and the contract <code>{ name: string }[] | string[][]</code> must say whether each row is an object (named columns) or a list (columns by position).</p><p>Its arm <code>{ name: string }[]</code> reads rows as objects, but <code>string[][]</code> reads them as lists. Keep arms of one row shape.</p><p>report.md:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Contract Cannot Describe Table Rows: { name: string }\[\] | string\[\]\[\] (data/ambiguous) 02:34:00 -07:00
+> CSV and TSV data is read as rows, and the contract `{ name: string }[] | string[][]` must say whether each row is an object (named columns) or a list (columns by position).
+>
+> Its arm `{ name: string }[]` reads rows as objects, but `string[][]` reads them as lists. Keep arms of one row shape.
+>
+> report.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Contract Cannot Describe Table Rows: { name: string }[] | string[][] (data/ambiguous) 02:34:00 -07:00
+┃ CSV and TSV data is read as rows, and the contract `{ name: string }[] | string[][]` must say whether each row is an object (named columns) or a list (columns by position).
+┃
+┃ Its arm `{ name: string }[]` reads rows as objects, but `string[][]` reads them as lists. Keep arms of one row shape.
+┃
+┃ report.md:4
+````
+
 ### JSON
 
 ````json
@@ -2217,6 +2755,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid load_data Option: delimiter (data/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>delimiter</code> option applies only to CSV and TSV data, but this call reads json. Remove the option, or select <code>format: "csv"</code> or <code>format: "tsv"</code>.</p><p>The call was checked before <code>load_data()</code> ran.</p><p>report.md:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid load_data Option: delimiter (data/invalid-option) 02:34:00 -07:00
+> The `delimiter` option applies only to CSV and TSV data, but this call reads json. Remove the option, or select `format: "csv"` or `format: "tsv"`.
+>
+> The call was checked before `load_data()` ran.
+>
+> report.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid load_data Option: delimiter (data/invalid-option) 02:34:00 -07:00
+┃ The `delimiter` option applies only to CSV and TSV data, but this call reads json. Remove the option, or select `format: "csv"` or `format: "tsv"`.
+┃
+┃ The call was checked before `load_data()` ran.
+┃
+┃ report.md:4
 ````
 
 ### JSON
@@ -2303,6 +2863,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Data Does Not Match Its Contract: { name: string, age: number }[] (data/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>data/people.yaml</code> does not match its contract <code>{ name: string, age: number }[]</code>: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.</p><p>The file was read as yaml.</p><p>report.md:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Data Does Not Match Its Contract: { name: string, age: number }\[\] (data/invalid-type) 02:34:00 -07:00
+> `data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.
+>
+> The file was read as yaml.
+>
+> report.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Data Does Not Match Its Contract: { name: string, age: number }[] (data/invalid-type) 02:34:00 -07:00
+┃ `data/people.yaml` does not match its contract `{ name: string, age: number }[]`: the contract expects number at /1/age, and the data holds string (line 5 of the file). Correct the data, or the contract, so they agree.
+┃
+┃ The file was read as yaml.
+┃
+┃ report.md:4
 ````
 
 ### JSON
@@ -2407,6 +2989,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> read <code>data/people.json</code> as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the <code>format</code> option that matches its contents.</p><p>The json parser reported: <code>expected `,` or `}` at line 3 column 5</code></p><p>The parser stopped at line 3 of the data file.</p><p>report.md:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed Data File: data/people.json (data/malformed) 02:34:00 -07:00
+> `load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.
+>
+> The json parser reported: ``expected `,` or `}` at line 3 column 5``
+>
+> The parser stopped at line 3 of the data file.
+>
+> report.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Data File: data/people.json (data/malformed) 02:34:00 -07:00
+┃ `load_data()` read `data/people.json` as json, and the file is not valid json. Correct the file at the place the parser names, or read it with the `format` option that matches its contents.
+┃
+┃ The json parser reported: ``expected `,` or `}` at line 3 column 5``
+┃
+┃ The parser stopped at line 3 of the data file.
+┃
+┃ report.md:4
+````
+
 ### JSON
 
 ````json
@@ -2501,6 +3109,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The contract <code>Person[]</code> names the type <code>Person</code> from this document, but an inline <code>as</code> contract has no document of its own to declare types in. Import the type from a file instead, such as <code>Person@./types.yaml</code>.</p><p>The call was checked before <code>load_data()</code> ran.</p><p>report.md:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Inline Contract Names a Local Type: Person (data/not-allowed) 02:34:00 -07:00
+> The contract `Person[]` names the type `Person` from this document, but an inline `as` contract has no document of its own to declare types in. Import the type from a file instead, such as `Person@./types.yaml`.
+>
+> The call was checked before `load_data()` ran.
+>
+> report.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Inline Contract Names a Local Type: Person (data/not-allowed) 02:34:00 -07:00
+┃ The contract `Person[]` names the type `Person` from this document, but an inline `as` contract has no document of its own to declare types in. Import the type from a file instead, such as `Person@./types.yaml`.
+┃
+┃ The call was checked before `load_data()` ran.
+┃
+┃ report.md:4
+````
+
 ### JSON
 
 ````json
@@ -2585,6 +3215,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>load_data()</code> cannot tell how to read <code>data/people.xlsx</code>: its extension <code>.xlsx</code> names no data format.</p><p>Read a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV file, or name its format with the <code>format</code> option, such as <code>load_data("data/people.xlsx", null, {format: "csv"})</code>.</p><p>report.md:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unsupported Data Format: .xlsx (data/unsupported) 02:34:00 -07:00
+> `load_data()` cannot tell how to read `data/people.xlsx`: its extension `.xlsx` names no data format.
+>
+> Read a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV file, or name its format with the `format` option, such as `load_data("data/people.xlsx", null, {format: "csv"})`.
+>
+> report.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Unsupported Data Format: .xlsx (data/unsupported) 02:34:00 -07:00
+┃ `load_data()` cannot tell how to read `data/people.xlsx`: its extension `.xlsx` names no data format.
+┃
+┃ Read a YAML, JSON, JSON5, JSON Lines, TOML, CSV, or TSV file, or name its format with the `format` option, such as `load_data("data/people.xlsx", null, {format: "csv"})`.
+┃
+┃ report.md:4
+````
+
 ### JSON
 
 ````json
@@ -2661,6 +3313,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Directive Option: depth (directive/invalid-option) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>deep</code> is not a depth. Write <code>depth</code> as a whole number of zero or more.</p><p>index.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Directive Option: depth (directive/invalid-option) 02:34:00 -07:00
+> `deep` is not a depth. Write `depth` as a whole number of zero or more.
+>
+> index.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Directive Option: depth (directive/invalid-option) 02:34:00 -07:00
+┃ `deep` is not a depth. Write `depth` as a whole number of zero or more.
+┃
+┃ index.md:3
 ````
 
 ### JSON
@@ -2746,6 +3416,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.</p><p>The parser reported: <code>expected a file reference after `::toc-linking`</code></p><p>guide.md:9</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed Directive: ::toc-linking (directive/malformed) 02:34:00 -07:00
+> This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.
+>
+> The parser reported: `` expected a file reference after `::toc-linking` ``
+>
+> guide.md:9
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Directive: ::toc-linking (directive/malformed) 02:34:00 -07:00
+┃ This ::toc-linking directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.
+┃
+┃ The parser reported: `` expected a file reference after `::toc-linking` ``
+┃
+┃ guide.md:9
+````
+
 ### JSON
 
 ````json
@@ -2825,6 +3517,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Directive Not Allowed Here: ../../outside/*.md (directive/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The glob reference <code>../../outside/*.md</code> climbs out of the file tree it is resolved in, docs. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with <code>&amp;</code>.</p><p>index.md:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Directive Not Allowed Here: ../../outside/\*.md (directive/not-allowed) 02:34:00 -07:00
+> The glob reference `../../outside/*.md` climbs out of the file tree it is resolved in, docs. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with `&`.
+>
+> index.md:5
+````
+
+### Plain hover
+
+````text
+■ Error: Directive Not Allowed Here: ../../outside/*.md (directive/not-allowed) 02:34:00 -07:00
+┃ The glob reference `../../outside/*.md` climbs out of the file tree it is resolved in, docs. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with `&`.
+┃
+┃ index.md:5
 ````
 
 ### JSON
@@ -2910,6 +3620,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The region opened by <code>::block when="draft"</code> is never closed, so the document ends inside it. Add <code>::end-block</code> where the block should end.</p><p>guide.md:12</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unclosed Directive: ::block (directive/unclosed) 02:34:00 -07:00
+> The region opened by `::block when="draft"` is never closed, so the document ends inside it. Add `::end-block` where the block should end.
+>
+> guide.md:12
+````
+
+### Plain hover
+
+````text
+■ Error: Unclosed Directive: ::block (directive/unclosed) 02:34:00 -07:00
+┃ The region opened by `::block when="draft"` is never closed, so the document ends inside it. Add `::end-block` where the block should end.
+┃
+┃ guide.md:12
+````
+
 ### JSON
 
 ````json
@@ -2989,6 +3717,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>::fiel</code> is not a directive Darkmatter knows. Correct its spelling (such as <code>::file</code>, <code>::code</code>, <code>::block</code>, or <code>::map</code>), or escape the line if it is meant as text.</p><p>guide.md:7</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unknown Directive: ::fiel (directive/unknown) 02:34:00 -07:00
+> `::fiel` is not a directive Darkmatter knows. Correct its spelling (such as `::file`, `::code`, `::block`, or `::map`), or escape the line if it is meant as text.
+>
+> guide.md:7
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Directive: ::fiel (directive/unknown) 02:34:00 -07:00
+┃ `::fiel` is not a directive Darkmatter knows. Correct its spelling (such as `::file`, `::code`, `::block`, or `::map`), or escape the line if it is meant as text.
+┃
+┃ guide.md:7
+````
+
 ### JSON
 
 ````json
@@ -3065,6 +3811,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Closing Directive Without an Opener: ::end-block (directive/unopened) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This <code>::end-block</code> closes no open region: every <code>::block</code> above it is already closed. Remove it, or add the <code>::block when="…"</code> it was meant to close.</p><p>guide.md:18</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Closing Directive Without an Opener: ::end-block (directive/unopened) 02:34:00 -07:00
+> This `::end-block` closes no open region: every `::block` above it is already closed. Remove it, or add the `::block when="…"` it was meant to close.
+>
+> guide.md:18
+````
+
+### Plain hover
+
+````text
+■ Error: Closing Directive Without an Opener: ::end-block (directive/unopened) 02:34:00 -07:00
+┃ This `::end-block` closes no open region: every `::block` above it is already closed. Remove it, or add the `::block when="…"` it was meant to close.
+┃
+┃ guide.md:18
 ````
 
 ### JSON
@@ -3148,6 +3912,34 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Function Call: pick (expression/arguments/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>More than one signature of <code>pick</code> accepts these arguments unchanged, so the call cannot choose between them. Convert an argument to the exact type of the signature you mean.</p><p><code>pick</code> declares:</p><ul><li><code>pick(a: string, b: string): string</code></li><li><code>pick(a: string, b: string | number): string</code></li></ul><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Ambiguous Function Call: pick (expression/arguments/ambiguous) 02:34:00 -07:00
+> More than one signature of `pick` accepts these arguments unchanged, so the call cannot choose between them. Convert an argument to the exact type of the signature you mean.
+>
+> `pick` declares:
+>
+> - `pick(a: string, b: string): string`
+> - `pick(a: string, b: string | number): string`
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Ambiguous Function Call: pick (expression/arguments/ambiguous) 02:34:00 -07:00
+┃ More than one signature of `pick` accepts these arguments unchanged, so the call cannot choose between them. Convert an argument to the exact type of the signature you mean.
+┃
+┃ `pick` declares:
+┃
+┃ - `pick(a: string, b: string): string`
+┃ - `pick(a: string, b: string | number): string`
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -3244,6 +4036,36 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Argument Type: min (expression/arguments/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>An argument of <code>min</code> has a type the function cannot accept, so the call can never succeed. Convert the value, or pass one of the declared type.</p><ul><li>argument 1 (`values`) expects number[] but is string; the value does not convert (in `min(values: number[]): number`)</li></ul><p><code>min</code> declares:</p><ul><li><code>min(values: number[]): number</code></li></ul><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Wrong Argument Type: min (expression/arguments/invalid-type) 02:34:00 -07:00
+> An argument of `min` has a type the function cannot accept, so the call can never succeed. Convert the value, or pass one of the declared type.
+>
+> - argument 1 (\`values\`) expects number\[\] but is string; the value does not convert (in \`min(values: number\[\]): number\`)
+>
+> `min` declares:
+>
+> - `min(values: number[]): number`
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Argument Type: min (expression/arguments/invalid-type) 02:34:00 -07:00
+┃ An argument of `min` has a type the function cannot accept, so the call can never succeed. Convert the value, or pass one of the declared type.
+┃
+┃ - argument 1 (`values`) expects number[] but is string; the value does not convert (in `min(values: number[]): number`)
+┃
+┃ `min` declares:
+┃
+┃ - `min(values: number[]): number`
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -3354,6 +4176,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>pr_list</code> was called with a value outside what it accepts, so the document is rejected. Correct the argument.</p><p>The reported rule: count must be at least 1</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value) 02:34:00 -07:00
+> `pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.
+>
+> The reported rule: count must be at least 1
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Argument Value: pr_list (expression/arguments/invalid-value) 02:34:00 -07:00
+┃ `pr_list` was called with a value outside what it accepts, so the document is rejected. Correct the argument.
+┃
+┃ The reported rule: count must be at least 1
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -3440,6 +4284,38 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Function Arguments: min (expression/arguments/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>min</code> was called with 0 arguments, fewer than any of its signatures takes. Supply the missing arguments.</p><p>The fewest arguments any signature takes is 1.</p><p><code>min</code> declares:</p><ul><li><code>min(values: number[]): number</code></li><li><code>min(a: number, b: number, ...rest: number[]): number</code></li></ul><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing Function Arguments: min (expression/arguments/missing) 02:34:00 -07:00
+> `min` was called with 0 arguments, fewer than any of its signatures takes. Supply the missing arguments.
+>
+> The fewest arguments any signature takes is 1.
+>
+> `min` declares:
+>
+> - `min(values: number[]): number`
+> - `min(a: number, b: number, ...rest: number[]): number`
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing Function Arguments: min (expression/arguments/missing) 02:34:00 -07:00
+┃ `min` was called with 0 arguments, fewer than any of its signatures takes. Supply the missing arguments.
+┃
+┃ The fewest arguments any signature takes is 1.
+┃
+┃ `min` declares:
+┃
+┃ - `min(values: number[]): number`
+┃ - `min(a: number, b: number, ...rest: number[]): number`
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -3542,6 +4418,40 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>lower</code> was called with 2 arguments, more than any of its signatures takes. Remove the extra arguments.</p><p>The fewest arguments any signature takes is 1.</p><p>The most arguments any signature takes is 1.</p><p><code>lower</code> declares:</p><ul><li><code>lower(text: string): string</code></li></ul><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Too Many Function Arguments: lower (expression/arguments/too-many) 02:34:00 -07:00
+> `lower` was called with 2 arguments, more than any of its signatures takes. Remove the extra arguments.
+>
+> The fewest arguments any signature takes is 1.
+>
+> The most arguments any signature takes is 1.
+>
+> `lower` declares:
+>
+> - `lower(text: string): string`
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Too Many Function Arguments: lower (expression/arguments/too-many) 02:34:00 -07:00
+┃ `lower` was called with 2 arguments, more than any of its signatures takes. Remove the extra arguments.
+┃
+┃ The fewest arguments any signature takes is 1.
+┃
+┃ The most arguments any signature takes is 1.
+┃
+┃ `lower` declares:
+┃
+┃ - `lower(text: string): string`
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -3636,6 +4546,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Multiplication needs number operands, and one operand is not a number. Convert the operand first, for example with <code>number(value, 0)</code>.</p><p>The expression is <code>true * 2</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Wrong Type in Expression: Multiplication (expression/invalid-type) 02:34:00 -07:00
+> Multiplication needs number operands, and one operand is not a number. Convert the operand first, for example with `number(value, 0)`.
+>
+> The expression is `true * 2`.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Type in Expression: Multiplication (expression/invalid-type) 02:34:00 -07:00
+┃ Multiplication needs number operands, and one operand is not a number. Convert the operand first, for example with `number(value, 0)`.
+┃
+┃ The expression is `true * 2`.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -3720,6 +4652,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The expression `title +` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.</p><p>The expression parser reported: <code>expected an expression after `+` at position 7</code></p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed Expression (expression/malformed) 02:34:00 -07:00
+> The expression \`title +\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.
+>
+> The expression parser reported: ``expected an expression after `+` at position 7``
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Expression (expression/malformed) 02:34:00 -07:00
+┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.
+┃
+┃ The expression parser reported: ``expected an expression after `+` at position 7``
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -3801,6 +4755,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>ctx.branch</code> reads the <code>git</code> context group, which this composition request did not capture. This is a problem with the program that started the composition, not the document: it must capture the document's context requirements before composing.</p><p>doc.md:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Expression Not Allowed Here: ctx.branch (expression/not-allowed) 02:34:00 -07:00
+> `ctx.branch` reads the `git` context group, which this composition request did not capture. This is a problem with the program that started the composition, not the document: it must capture the document's context requirements before composing.
+>
+> doc.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Expression Not Allowed Here: ctx.branch (expression/not-allowed) 02:34:00 -07:00
+┃ `ctx.branch` reads the `git` context group, which this composition request did not capture. This is a problem with the program that started the composition, not the document: it must capture the document's context requirements before composing.
+┃
+┃ doc.md:4
+````
+
 ### JSON
 
 ````json
@@ -3880,6 +4852,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Expression Work Limit Exceeded (expression/runaway) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document's collections used up their allowance of 100000 item visits: 100000 were already used and the next step needed 1 more. Nothing recovers from this limit. Narrow the collections with a <code>filter</code>, read a smaller source, or avoid mapping over the same data repeatedly.</p><p>doc.md:7</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Expression Work Limit Exceeded (expression/runaway) 02:34:00 -07:00
+> The document's collections used up their allowance of 100000 item visits: 100000 were already used and the next step needed 1 more. Nothing recovers from this limit. Narrow the collections with a `filter`, read a smaller source, or avoid mapping over the same data repeatedly.
+>
+> doc.md:7
+````
+
+### Plain hover
+
+````text
+■ Error: Expression Work Limit Exceeded (expression/runaway) 02:34:00 -07:00
+┃ The document's collections used up their allowance of 100000 item visits: 100000 were already used and the next step needed 1 more. Nothing recovers from this limit. Narrow the collections with a `filter`, read a smaller source, or avoid mapping over the same data repeatedly.
+┃
+┃ doc.md:7
 ````
 
 ### JSON
@@ -3969,6 +4959,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No expression function is named <code>minn</code>, so the call can never run. Did you mean `min`?</p><p><code>md</code> provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example <code>claudine compose</code>) instead of <code>md</code>, or use a built-in function.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unknown Function: minn (expression/unknown) 02:34:00 -07:00
+> No expression function is named `minn`, so the call can never run. Did you mean \`min\`?
+>
+> `md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Function: minn (expression/unknown) 02:34:00 -07:00
+┃ No expression function is named `minn`, so the call can never run. Did you mean `min`?
+┃
+┃ `md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -4051,6 +5063,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: <code>mapping values are not allowed in this context at line 2 column 10</code></p><p>A plain value that contains <code>: </code> or <code> #</code>, or starts with a character such as <code>@</code> or <code>*</code>, must be quoted.</p><p>notes.md:2</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed Frontmatter (frontmatter/malformed) 02:34:00 -07:00
+> The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context at line 2 column 10`
+>
+> A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.
+>
+> notes.md:2
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Frontmatter (frontmatter/malformed) 02:34:00 -07:00
+┃ The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `mapping values are not allowed in this context at line 2 column 10`
+┃
+┃ A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.
+┃
+┃ notes.md:2
+````
+
 ### JSON
 
 ````json
@@ -4128,6 +5162,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document has 2 H1 headings, and its structure allows one. Keep one H1 as the title, and make the others H2 or deeper.</p><p>guide.md</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Conflicting Headings (heading/conflict) 02:34:00 -07:00
+> The document has 2 H1 headings, and its structure allows one. Keep one H1 as the title, and make the others H2 or deeper.
+>
+> guide.md
+````
+
+### Plain hover
+
+````text
+■ Error: Conflicting Headings (heading/conflict) 02:34:00 -07:00
+┃ The document has 2 H1 headings, and its structure allows one. Keep one H1 as the title, and make the others H2 or deeper.
+┃
+┃ guide.md
+````
+
 ### JSON
 
 ````json
@@ -4201,6 +5253,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Heading Level: Options (heading/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The heading <code>Options</code> is H4, but the heading before it is H2, so the levels in between are skipped. Make it H3, or add the missing levels above it.</p><p>guide.md:9</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Heading Level: Options (heading/invalid-value) 02:34:00 -07:00
+> The heading `Options` is H4, but the heading before it is H2, so the levels in between are skipped. Make it H3, or add the missing levels above it.
+>
+> guide.md:9
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Heading Level: Options (heading/invalid-value) 02:34:00 -07:00
+┃ The heading `Options` is H4, but the heading before it is H2, so the levels in between are skipped. Make it H3, or add the missing levels above it.
+┃
+┃ guide.md:9
 ````
 
 ### JSON
@@ -4286,6 +5356,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The image names no source. Write the path or URL of the image file, or remove the image.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Empty Image (image/empty) 02:34:00 -07:00
+> The image names no source. Write the path or URL of the image file, or remove the image.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Empty Image (image/empty) 02:34:00 -07:00
+┃ The image names no source. Write the path or URL of the image file, or remove the image.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -4368,6 +5456,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The image source <code>https://exa mple.com/logo.png</code> is not a valid URL. Correct its spelling.</p><p>The URL parser reported: invalid domain character</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed Image Source: https://exa mple.com/logo.png (image/malformed-url) 02:34:00 -07:00
+> The image source `https://exa mple.com/logo.png` is not a valid URL. Correct its spelling.
+>
+> The URL parser reported: invalid domain character
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Image Source: https://exa mple.com/logo.png (image/malformed-url) 02:34:00 -07:00
+┃ The image source `https://exa mple.com/logo.png` is not a valid URL. Correct its spelling.
+┃
+┃ The URL parser reported: invalid domain character
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -4447,6 +5557,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Image: ./img/logo.png (image/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at the image source <code>./img/logo.png</code>. Add the image file, or correct the source.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing File for Image: ./img/logo.png (image/missing-file) 02:34:00 -07:00
+> No file exists at the image source `./img/logo.png`. Add the image file, or correct the source.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Image: ./img/logo.png (image/missing-file) 02:34:00 -07:00
+┃ No file exists at the image source `./img/logo.png`. Add the image file, or correct the source.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -4535,6 +5663,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The image source <code>ftp://example.com/logo.png</code> uses a scheme that cannot be checked. Use a local path, or an <code>http</code> or <code>https</code> URL.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unsupported Image Source: ftp://example.com/logo.png (image/unsupported) 02:34:00 -07:00
+> The image source `ftp://example.com/logo.png` uses a scheme that cannot be checked. Use a local path, or an `http` or `https` URL.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Unsupported Image Source: ftp://example.com/logo.png (image/unsupported) 02:34:00 -07:00
+┃ The image source `ftp://example.com/logo.png` uses a scheme that cannot be checked. Use a local path, or an `http` or `https` URL.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -4615,6 +5761,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` identifies its documents with a rule in `triggers/claude.trigger.yaml` that every document satisfies, so it cannot tell this host's documents apart from any other. Narrow the rule to the document properties that establish this host.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Host Identification Matches Every Document (integration/always-true) 02:34:00 -07:00
+> The host registration \`./hosts/claude/host.yaml\` identifies its documents with a rule in \`triggers/claude.trigger.yaml\` that every document satisfies, so it cannot tell this host's documents apart from any other. Narrow the rule to the document properties that establish this host.
+````
+
+### Plain hover
+
+````text
+■ Error: Host Identification Matches Every Document (integration/always-true) 02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` identifies its documents with a rule in `triggers/claude.trigger.yaml` that every document satisfies, so it cannot tell this host's documents apart from any other. Narrow the rule to the document properties that establish this host.
+````
+
 ### JSON
 
 ````json
@@ -4687,6 +5847,30 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Host Integration (integration/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>More than one registered host identifies this document:</p><ul><li><code>claude</code></li><li><code>codex</code></li></ul><p>No host's schema applies until exactly one does. Narrow the hosts' identification rules, or remove the registration that should not apply here.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Ambiguous Host Integration (integration/ambiguous) 02:34:00 -07:00
+> More than one registered host identifies this document:
+>
+> - `claude`
+> - `codex`
+>
+> No host's schema applies until exactly one does. Narrow the hosts' identification rules, or remove the registration that should not apply here.
+````
+
+### Plain hover
+
+````text
+■ Error: Ambiguous Host Integration (integration/ambiguous) 02:34:00 -07:00
+┃ More than one registered host identifies this document:
+┃
+┃ - `claude`
+┃ - `codex`
+┃
+┃ No host's schema applies until exactly one does. Narrow the hosts' identification rules, or remove the registration that should not apply here.
 ````
 
 ### JSON
@@ -4767,6 +5951,32 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Two Manifests Claim One Host (integration/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` conflicts with another declaration.</p><p>It claims the host <code>claude</code>, which these manifests also claim with different content:</p><ul><li><code>vendor/claude/host.yaml</code></li></ul><p>Neither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay available, but a kind both define differently cannot be selected. Register only one of them.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Two Manifests Claim One Host (integration/conflict) 02:34:00 -07:00
+> The host registration \`./hosts/claude/host.yaml\` conflicts with another declaration.
+>
+> It claims the host `claude`, which these manifests also claim with different content:
+>
+> - `vendor/claude/host.yaml`
+>
+> Neither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay available, but a kind both define differently cannot be selected. Register only one of them.
+````
+
+### Plain hover
+
+````text
+■ Error: Two Manifests Claim One Host (integration/conflict) 02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` conflicts with another declaration.
+┃
+┃ It claims the host `claude`, which these manifests also claim with different content:
+┃
+┃ - `vendor/claude/host.yaml`
+┃
+┃ Neither manifest's triggers apply to Markdown documents. Each one's YAML kinds stay available, but a kind both define differently cannot be selected. Register only one of them.
 ````
 
 ### JSON
@@ -4851,6 +6061,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` is not loaded at `schemas/prompt.schema.yaml`.</p><p>The member <code>schemas/prompt.schema.yaml</code> has changed since the manifest was written: the manifest records <code>blake3:4f1c0d</code>, but the file hashes to <code>blake3:9a77e2</code>. Regenerate the manifest, or restore the file.</p><p>Fix the host's manifest or bundle at the location below; the rest of its registrations still load.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Host Integration Is Malformed (integration/malformed) 02:34:00 -07:00
+> The host registration \`./hosts/claude/host.yaml\` is not loaded at \`schemas/prompt.schema.yaml\`.
+>
+> The member `schemas/prompt.schema.yaml` has changed since the manifest was written: the manifest records `blake3:4f1c0d`, but the file hashes to `blake3:9a77e2`. Regenerate the manifest, or restore the file.
+>
+> Fix the host's manifest or bundle at the location below; the rest of its registrations still load.
+````
+
+### Plain hover
+
+````text
+■ Error: Host Integration Is Malformed (integration/malformed) 02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` is not loaded at `schemas/prompt.schema.yaml`.
+┃
+┃ The member `schemas/prompt.schema.yaml` has changed since the manifest was written: the manifest records `blake3:4f1c0d`, but the file hashes to `blake3:9a77e2`. Regenerate the manifest, or restore the file.
+┃
+┃ Fix the host's manifest or bundle at the location below; the rest of its registrations still load.
+````
+
 ### JSON
 
 ````json
@@ -4926,6 +6158,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` names no existing manifest. Correct the <code>register</code> entry, or remove it.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Host Manifest Is Missing (integration/missing-file) 02:34:00 -07:00
+> The host registration \`./hosts/claude/host.yaml\` names no existing manifest. Correct the `register` entry, or remove it.
+````
+
+### Plain hover
+
+````text
+■ Error: Host Manifest Is Missing (integration/missing-file) 02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` names no existing manifest. Correct the `register` entry, or remove it.
+````
+
 ### JSON
 
 ````json
@@ -4992,6 +6238,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Host Integration Is Not Approved (integration/not-approved) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The host registration `./hosts/claude/host.yaml` needs approval that this run does not have. Review what the host's integration requests, and approve it through the permission settings of `md`.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Host Integration Is Not Approved (integration/not-approved) 02:34:00 -07:00
+> The host registration \`./hosts/claude/host.yaml\` needs approval that this run does not have. Review what the host's integration requests, and approve it through the permission settings of \`md\`.
+````
+
+### Plain hover
+
+````text
+■ Error: Host Integration Is Not Approved (integration/not-approved) 02:34:00 -07:00
+┃ The host registration `./hosts/claude/host.yaml` needs approval that this run does not have. Review what the host's integration requests, and approve it through the permission settings of `md`.
 ````
 
 ### JSON
@@ -5065,6 +6325,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Darkmatter reached a state it should never reach: its <code>schema_failure_without_problems</code> check failed during `schema_validation`. This is a defect in the tool, not in your document.</p><p>Report it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Internal Error: schema_failure_without_problems (internal/bug) 02:34:00 -07:00
+> Darkmatter reached a state it should never reach: its `schema_failure_without_problems` check failed during \`schema_validation\`. This is a defect in the tool, not in your document.
+>
+> Report it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way.
+````
+
+### Plain hover
+
+````text
+■ Error: Internal Error: schema_failure_without_problems (internal/bug) 02:34:00 -07:00
+┃ Darkmatter reached a state it should never reach: its `schema_failure_without_problems` check failed during `schema_validation`. This is a defect in the tool, not in your document.
+┃
+┃ Report it to the maintainers with the command and input that produced it and the name of the check above. Running again with the same input is likely to fail the same way.
+````
+
 ### JSON
 
 ````json
@@ -5131,6 +6409,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Unavailable Host Value: agent.model (interpolate/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>agent.model</code> is supplied by the <code>claudine</code> host, which is not running this composition, so the value could not be substituted. Run the document through <code>claudine</code>, or supply a value that is available here.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Unavailable Host Value: agent.model (interpolate/not-allowed) 02:34:00 -07:00
+> `agent.model` is supplied by the `claudine` host, which is not running this composition, so the value could not be substituted. Run the document through `claudine`, or supply a value that is available here.
+````
+
+### Plain hover
+
+````text
+■ Warning: Unavailable Host Value: agent.model (interpolate/not-allowed) 02:34:00 -07:00
+┃ `agent.model` is supplied by the `claudine` host, which is not running this composition, so the value could not be substituted. Run the document through `claudine`, or supply a value that is available here.
 ````
 
 ### JSON
@@ -5205,6 +6497,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>. Did you mean `name`?</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>doc.md:5</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped) 02:34:00 -07:00
+> A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`. Did you mean \`name\`?
+>
+> Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+>
+> doc.md:5
+````
+
+### Plain hover
+
+````text
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped) 02:34:00 -07:00
+┃ A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`. Did you mean `name`?
+┃
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+┃
+┃ doc.md:5
 ````
 
 ### JSON
@@ -5284,6 +6598,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This lifecycle dictionary holds both <code>say</code> and <code>speak</code>. They are two names for the same action, and a dictionary may hold each action once; keep one of them.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Conflicting Lifecycle Actions: success\[0\] (lifecycle/conflict) 02:34:00 -07:00
+> This lifecycle dictionary holds both `say` and `speak`. They are two names for the same action, and a dictionary may hold each action once; keep one of them.
+````
+
+### Plain hover
+
+````text
+■ Error: Conflicting Lifecycle Actions: success[0] (lifecycle/conflict) 02:34:00 -07:00
+┃ This lifecycle dictionary holds both `say` and `speak`. They are two names for the same action, and a dictionary may hold each action once; keep one of them.
+````
+
 ### JSON
 
 ````json
@@ -5348,6 +6676,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Error Raised (lifecycle/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The document's start event raised an <code>error</code>: the release notes are missing</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Lifecycle Error Raised (lifecycle/failed) 02:34:00 -07:00
+> The document's start event raised an `error`: the release notes are missing
+````
+
+### Plain hover
+
+````text
+■ Error: Lifecycle Error Raised (lifecycle/failed) 02:34:00 -07:00
+┃ The document's start event raised an `error`: the release notes are missing
 ````
 
 ### JSON
@@ -5421,6 +6763,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>set</code> takes a mapping of property names to values, but this one was written as number. Write it as <code>set: {property: value}</code>.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Lifecycle Shape: start\[0\].set (lifecycle/invalid-type) 02:34:00 -07:00
+> `set` takes a mapping of property names to values, but this one was written as number. Write it as `set: {property: value}`.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Lifecycle Shape: start[0].set (lifecycle/invalid-type) 02:34:00 -07:00
+┃ `set` takes a mapping of property names to values, but this one was written as number. Write it as `set: {property: value}`.
+````
+
 ### JSON
 
 ````json
@@ -5491,6 +6847,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>set</code> has the destination key <code>{{ key }}</code>, which is computed rather than written out. Destination keys are literal property names; write the key itself, as in <code>set: {property: value}</code>.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Lifecycle Value: start\[0\].set (lifecycle/invalid-value) 02:34:00 -07:00
+> `set` has the destination key `{{ key }}`, which is computed rather than written out. Destination keys are literal property names; write the key itself, as in `set: {property: value}`.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Lifecycle Value: start[0].set (lifecycle/invalid-value) 02:34:00 -07:00
+┃ `set` has the destination key `{{ key }}`, which is computed rather than written out. Destination keys are literal property names; write the key itself, as in `set: {property: value}`.
+````
+
 ### JSON
 
 ````json
@@ -5558,6 +6928,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Not Allowed: retry (lifecycle/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>retry</code> action cannot run in the <code>start</code> event. Each event accepts only some actions; move this one to an event that supports it, such as <code>failure</code> for a recovery.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Lifecycle Action Not Allowed: retry (lifecycle/not-allowed) 02:34:00 -07:00
+> The `retry` action cannot run in the `start` event. Each event accepts only some actions; move this one to an event that supports it, such as `failure` for a recovery.
+````
+
+### Plain hover
+
+````text
+■ Error: Lifecycle Action Not Allowed: retry (lifecycle/not-allowed) 02:34:00 -07:00
+┃ The `retry` action cannot run in the `start` event. Each event accepts only some actions; move this one to an event that supports it, such as `failure` for a recovery.
 ````
 
 ### JSON
@@ -5637,6 +7021,30 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>resume</code> was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:</p><ul><li>the model: <code>claude-sonnet</code> became <code>claude-opus</code></li><li>the system prompt</li></ul><p>A live session keeps the settings it was opened with, so it cannot continue under these. Use <code>retry</code> instead of <code>resume</code> to start a new session with the refreshed settings.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume) 02:34:00 -07:00
+> `resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:
+>
+> - the model: `claude-sonnet` became `claude-opus`
+> - the system prompt
+>
+> A live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings.
+````
+
+### Plain hover
+
+````text
+■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume) 02:34:00 -07:00
+┃ `resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:
+┃
+┃ - the model: `claude-sonnet` became `claude-opus`
+┃ - the system prompt
+┃
+┃ A live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings.
 ````
 
 ### JSON
@@ -5734,6 +7142,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> action at <code>initialize[0].shell</code> runs in the <code>initialize</code> event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.</p><p>Move the command to <code>start</code> or a later event.</p><p>If a <code>proxy</code> overlay installed the action, change the overlay in the document that wrote it; the location below names that document.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Shell Not Allowed in Initialize: initialize\[0\].shell (lifecycle/not-allowed/shell) 02:34:00 -07:00
+> The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.
+>
+> Move the command to `start` or a later event.
+>
+> If a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Not Allowed in Initialize: initialize[0].shell (lifecycle/not-allowed/shell) 02:34:00 -07:00
+┃ The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.
+┃
+┃ Move the command to `start` or a later event.
+┃
+┃ If a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document.
+````
+
 ### JSON
 
 ````json
@@ -5804,6 +7234,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Removed Lifecycle Syntax: composed (lifecycle/removed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This host names the <code>composed</code> event <code>start</code>. Write <code>start:</code> instead.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Removed Lifecycle Syntax: composed (lifecycle/removed) 02:34:00 -07:00
+> This host names the `composed` event `start`. Write `start:` instead.
+````
+
+### Plain hover
+
+````text
+■ Error: Removed Lifecycle Syntax: composed (lifecycle/removed) 02:34:00 -07:00
+┃ This host names the `composed` event `start`. Write `start:` instead.
 ````
 
 ### JSON
@@ -5877,6 +7321,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Lifecycle Action: seet (lifecycle/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>seet</code> is not a lifecycle action. Check its spelling against the actions the document's host supports.</p><p>Did you mean <code>set</code>?</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Lifecycle Action: seet (lifecycle/unknown) 02:34:00 -07:00
+> `seet` is not a lifecycle action. Check its spelling against the actions the document's host supports.
+>
+> Did you mean `set`?
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Lifecycle Action: seet (lifecycle/unknown) 02:34:00 -07:00
+┃ `seet` is not a lifecycle action. Check its spelling against the actions the document's host supports.
+┃
+┃ Did you mean `set`?
 ````
 
 ### JSON
@@ -5954,6 +7416,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The link to ./guide.md has a title in the removed <code>key=value</code> form, so it is read as plain text and none of its attributes apply.</p><p>Run <code>md clean</code> to rewrite the title as a JSON5 object, such as <code>{ class: "button" }</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Warning: Deprecated Link Title: ./guide.md (link/deprecated) 02:34:00 -07:00
+> The link to ./guide.md has a title in the removed `key=value` form, so it is read as plain text and none of its attributes apply.
+>
+> Run `md clean` to rewrite the title as a JSON5 object, such as `{ class: "button" }`.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Warning: Deprecated Link Title: ./guide.md (link/deprecated) 02:34:00 -07:00
+┃ The link to ./guide.md has a title in the removed `key=value` form, so it is read as plain text and none of its attributes apply.
+┃
+┃ Run `md clean` to rewrite the title as a JSON5 object, such as `{ class: "button" }`.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -6029,6 +7513,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Link (link/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Empty Link (link/empty) 02:34:00 -07:00
+> The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Empty Link (link/empty) 02:34:00 -07:00
+┃ The hyperlink names no target. Write the file, heading, or URL it should open, or remove the link.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -6113,6 +7615,34 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Link: ./guide.md (link/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The link to ./guide.md has a title that starts with <code>{</code> but some of its properties have values a title cannot hold, so they were ignored:</p><ul><li><code>qp.page</code></li><li><code>qp.tags</code></li></ul><p>Write the title as a JSON5 object whose values are strings, numbers, or booleans.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Malformed Link: ./guide.md (link/malformed) 02:34:00 -07:00
+> The link to ./guide.md has a title that starts with `{` but some of its properties have values a title cannot hold, so they were ignored:
+>
+> - `qp.page`
+> - `qp.tags`
+>
+> Write the title as a JSON5 object whose values are strings, numbers, or booleans.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Link: ./guide.md (link/malformed) 02:34:00 -07:00
+┃ The link to ./guide.md has a title that starts with `{` but some of its properties have values a title cannot hold, so they were ignored:
+┃
+┃ - `qp.page`
+┃ - `qp.tags`
+┃
+┃ Write the title as a JSON5 object whose values are strings, numbers, or booleans.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -6204,6 +7734,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The hyperlink destination <code>https://exa mple.com</code> is not a valid URL.</p><p>Correct the URL's spelling.</p><p>The URL parser reported: invalid domain character</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed URL for Link: https://exa mple.com (link/malformed-url) 02:34:00 -07:00
+> The hyperlink destination `https://exa mple.com` is not a valid URL.
+>
+> Correct the URL's spelling.
+>
+> The URL parser reported: invalid domain character
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed URL for Link: https://exa mple.com (link/malformed-url) 02:34:00 -07:00
+┃ The hyperlink destination `https://exa mple.com` is not a valid URL.
+┃
+┃ Correct the URL's spelling.
+┃
+┃ The URL parser reported: invalid domain character
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -6286,6 +7842,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Heading for Link: ./guide.md#instalation (link/missing-anchor) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The hyperlink <code>./guide.md#instalation</code> names the heading <code>#instalation</code>, and no heading of the target matches it.</p><p>Correct the anchor to a heading the target has, or add that heading.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing Heading for Link: ./guide.md#instalation (link/missing-anchor) 02:34:00 -07:00
+> The hyperlink `./guide.md#instalation` names the heading `#instalation`, and no heading of the target matches it.
+>
+> Correct the anchor to a heading the target has, or add that heading.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing Heading for Link: ./guide.md#instalation (link/missing-anchor) 02:34:00 -07:00
+┃ The hyperlink `./guide.md#instalation` names the heading `#instalation`, and no heading of the target matches it.
+┃
+┃ Correct the anchor to a heading the target has, or add that heading.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -6371,6 +7949,32 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Link: ./guide.md (link/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at the hyperlink destination <code>./guide.md</code>. Create the file, or correct the link.</p><p>Files with a similar name:</p><ul><li><code>/work/docs/guides.md</code></li></ul><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing File for Link: ./guide.md (link/missing-file) 02:34:00 -07:00
+> No file exists at the hyperlink destination `./guide.md`. Create the file, or correct the link.
+>
+> Files with a similar name:
+>
+> - `/work/docs/guides.md`
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Link: ./guide.md (link/missing-file) 02:34:00 -07:00
+┃ No file exists at the hyperlink destination `./guide.md`. Create the file, or correct the link.
+┃
+┃ Files with a similar name:
+┃
+┃ - `/work/docs/guides.md`
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -6469,6 +8073,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>No relative, repository, environment, or home reference reaches <code>/external/guide.md</code>, so the composed document still links to a path tied to this host.</p><p>The link was left exactly as written. To make it portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Warning: Link Has No Portable Destination: /external/guide.md (link/not-portable) 02:34:00 -07:00
+> No relative, repository, environment, or home reference reaches `/external/guide.md`, so the composed document still links to a path tied to this host.
+>
+> The link was left exactly as written. To make it portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Warning: Link Has No Portable Destination: /external/guide.md (link/not-portable) 02:34:00 -07:00
+┃ No relative, repository, environment, or home reference reaches `/external/guide.md`, so the composed document still links to a path tied to this host.
+┃
+┃ The link was left exactly as written. To make it portable, choose a destination under a repository, home, or portable environment anchor. If the original destination is intentional, keep the link as it is.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -6554,6 +8180,40 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Circular List (list/cycle) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The list reads itself through <code>load_data</code>, directly or through other lists, so it can never finish:</p><ul><li><code>lists/tasks.yaml</code></li><li><code>lists/subtasks.yaml</code></li><li><code>lists/tasks.yaml</code></li></ul><p>Remove the read that leads back to a list already being read.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Circular List (list/cycle) 02:34:00 -07:00
+> The list reads itself through `load_data`, directly or through other lists, so it can never finish:
+>
+> - `lists/tasks.yaml`
+> - `lists/subtasks.yaml`
+> - `lists/tasks.yaml`
+>
+> Remove the read that leads back to a list already being read.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Circular List (list/cycle) 02:34:00 -07:00
+┃ The list reads itself through `load_data`, directly or through other lists, so it can never finish:
+┃
+┃ - `lists/tasks.yaml`
+┃ - `lists/subtasks.yaml`
+┃ - `lists/tasks.yaml`
+┃
+┃ Remove the read that leads back to a list already being read.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### JSON
@@ -6650,6 +8310,36 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The value at <code>/tasks/0/name</code> is empty or only whitespace. Write a nonblank value.</p><p>The failing key is <code>name</code>.</p><p>This is row 1 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Empty List Value: /tasks/0/name (list/empty) 02:34:00 -07:00
+> The value at `/tasks/0/name` is empty or only whitespace. Write a nonblank value.
+>
+> The failing key is `name`.
+>
+> This is row 1 of the list.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Empty List Value: /tasks/0/name (list/empty) 02:34:00 -07:00
+┃ The value at `/tasks/0/name` is empty or only whitespace. Write a nonblank value.
+┃
+┃ The failing key is `name`.
+┃
+┃ This is row 1 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
+````
+
 ### JSON
 
 ````json
@@ -6735,6 +8425,32 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type in List: /tasks/1 (list/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The value at <code>/tasks/1</code> has the wrong type for its place. Write a value of the type the list expects.</p><p>This is row 2 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Wrong Type in List: /tasks/1 (list/invalid-type) 02:34:00 -07:00
+> The value at `/tasks/1` has the wrong type for its place. Write a value of the type the list expects.
+>
+> This is row 2 of the list.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Type in List: /tasks/1 (list/invalid-type) 02:34:00 -07:00
+┃ The value at `/tasks/1` has the wrong type for its place. Write a value of the type the list expects.
+┃
+┃ This is row 2 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### JSON
@@ -6826,6 +8542,40 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A finished row does not satisfy the list's <code>$state</code>.</p><p>The schema refused the value at <code>/tasks/0/priority</code>. Correct the value or the declaration so they agree.</p><p>The failing key is <code>priority</code>.</p><p>This is row 1 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid List Value: /tasks/0/priority (list/invalid-value) 02:34:00 -07:00
+> A finished row does not satisfy the list's `$state`.
+>
+> The schema refused the value at `/tasks/0/priority`. Correct the value or the declaration so they agree.
+>
+> The failing key is `priority`.
+>
+> This is row 1 of the list.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid List Value: /tasks/0/priority (list/invalid-value) 02:34:00 -07:00
+┃ A finished row does not satisfy the list's `$state`.
+┃
+┃ The schema refused the value at `/tasks/0/priority`. Correct the value or the declaration so they agree.
+┃
+┃ The failing key is `priority`.
+┃
+┃ This is row 1 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
+````
+
 ### JSON
 
 ````json
@@ -6915,6 +8665,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema refused the value at <code>/$schema</code>. Correct the value or the declaration so they agree.</p><p>The failing key is <code>$schema</code>.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed List: /$schema (list/malformed) 02:34:00 -07:00
+> The schema refused the value at `/$schema`. Correct the value or the declaration so they agree.
+>
+> The failing key is `$schema`.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed List: /$schema (list/malformed) 02:34:00 -07:00
+┃ The schema refused the value at `/$schema`. Correct the value or the declaration so they agree.
+┃
+┃ The failing key is `$schema`.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
+````
+
 ### JSON
 
 ````json
@@ -6999,6 +8775,36 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing List Value: /tasks/2/name (list/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A required value is missing at <code>/tasks/2/name</code>. Add it.</p><p>The failing key is <code>name</code>.</p><p>This is row 3 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing List Value: /tasks/2/name (list/missing) 02:34:00 -07:00
+> A required value is missing at `/tasks/2/name`. Add it.
+>
+> The failing key is `name`.
+>
+> This is row 3 of the list.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Missing List Value: /tasks/2/name (list/missing) 02:34:00 -07:00
+┃ A required value is missing at `/tasks/2/name`. Add it.
+┃
+┃ The failing key is `name`.
+┃
+┃ This is row 3 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### JSON
@@ -7090,6 +8896,36 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>index</code> at <code>/tasks/0/index</code> is generated for every row, so it cannot be written. Remove it.</p><p>The failing key is <code>index</code>.</p><p>This is row 1 of the list.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: List Key Not Allowed: /tasks/0/index (list/not-allowed) 02:34:00 -07:00
+> `index` at `/tasks/0/index` is generated for every row, so it cannot be written. Remove it.
+>
+> The failing key is `index`.
+>
+> This is row 1 of the list.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: List Key Not Allowed: /tasks/0/index (list/not-allowed) 02:34:00 -07:00
+┃ `index` at `/tasks/0/index` is generated for every row, so it cannot be written. Remove it.
+┃
+┃ The failing key is `index`.
+┃
+┃ This is row 1 of the list.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
+````
+
 ### JSON
 
 ````json
@@ -7177,6 +9013,38 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: List Nesting Too Deep (list/runaway) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Lists read other lists more than 8 levels deep:</p><ul><li><code>lists/l1.yaml</code></li><li><code>lists/l9.yaml</code></li></ul><p>Flatten the chain of nested <code>load_data</code> reads.</p><p>The list is <code>lists/l9.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: List Nesting Too Deep (list/runaway) 02:34:00 -07:00
+> Lists read other lists more than 8 levels deep:
+>
+> - `lists/l1.yaml`
+> - `lists/l9.yaml`
+>
+> Flatten the chain of nested `load_data` reads.
+>
+> The list is `lists/l9.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: List Nesting Too Deep (list/runaway) 02:34:00 -07:00
+┃ Lists read other lists more than 8 levels deep:
+┃
+┃ - `lists/l1.yaml`
+┃ - `lists/l9.yaml`
+┃
+┃ Flatten the chain of nested `load_data` reads.
+┃
+┃ The list is `lists/l9.yaml`.
+┃
+┃ lists/tasks.yaml:4
 ````
 
 ### JSON
@@ -7269,6 +9137,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>task</code> at <code>/task</code> is not a key this list declares. Remove it, or correct its spelling.</p><p>The list is <code>lists/tasks.yaml</code>.</p><p>lists/tasks.yaml:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unknown List Key: /task (list/unknown) 02:34:00 -07:00
+> `task` at `/task` is not a key this list declares. Remove it, or correct its spelling.
+>
+> The list is `lists/tasks.yaml`.
+>
+> lists/tasks.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown List Key: /task (list/unknown) 02:34:00 -07:00
+┃ `task` at `/task` is not a key this list declares. Remove it, or correct its spelling.
+┃
+┃ The list is `lists/tasks.yaml`.
+┃
+┃ lists/tasks.yaml:4
+````
+
 ### JSON
 
 ````json
@@ -7349,6 +9239,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The loop ran 10 passes, its limit of 10, and its <code>while</code> or <code>until</code> condition still asked for another, so it stopped without finishing. Check that each pass changes the values the condition reads; raise <code>loop.max</code> only when the work needs more passes.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Loop Reached Its Iteration Limit: 10 (loop/never-ends) 02:34:00 -07:00
+> The loop ran 10 passes, its limit of 10, and its `while` or `until` condition still asked for another, so it stopped without finishing. Check that each pass changes the values the condition reads; raise `loop.max` only when the work needs more passes.
+````
+
+### Plain hover
+
+````text
+■ Error: Loop Reached Its Iteration Limit: 10 (loop/never-ends) 02:34:00 -07:00
+┃ The loop ran 10 passes, its limit of 10, and its `while` or `until` condition still asked for another, so it stopped without finishing. Check that each pass changes the values the condition reads; raise `loop.max` only when the work needs more passes.
+````
+
 ### JSON
 
 ````json
@@ -7419,6 +9323,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Output Is Empty (output/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent left the body of <code>notes/plan.md</code> empty, so nothing was saved and the document keeps its earlier content. Ask the agent to write the body, or check that the prompt asks for it.</p><p>notes/plan.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Agent Output Is Empty (output/empty) 02:34:00 -07:00
+> The agent left the body of `notes/plan.md` empty, so nothing was saved and the document keeps its earlier content. Ask the agent to write the body, or check that the prompt asks for it.
+>
+> notes/plan.md
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Output Is Empty (output/empty) 02:34:00 -07:00
+┃ The agent left the body of `notes/plan.md` empty, so nothing was saved and the document keeps its earlier content. Ask the agent to write the body, or check that the prompt asks for it.
+┃
+┃ notes/plan.md
 ````
 
 ### JSON
@@ -7495,6 +9417,34 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Document Does Not Satisfy Its Schema (output/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>When the run finished, <code>notes/plan.md</code> did not satisfy the schema it is checked against:</p><ul><li><code>researched_by</code> is required but missing</li><li><code>price</code> breaks a rule of its declaration; the least value allowed is 0</li></ul><p>Ask the agent to supply the missing and corrected values, or relax the schema.</p><p>notes/plan.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Document Does Not Satisfy Its Schema (output/invalid-value) 02:34:00 -07:00
+> When the run finished, `notes/plan.md` did not satisfy the schema it is checked against:
+>
+> - `researched_by` is required but missing
+> - `price` breaks a rule of its declaration; the least value allowed is 0
+>
+> Ask the agent to supply the missing and corrected values, or relax the schema.
+>
+> notes/plan.md
+````
+
+### Plain hover
+
+````text
+■ Error: Document Does Not Satisfy Its Schema (output/invalid-value) 02:34:00 -07:00
+┃ When the run finished, `notes/plan.md` did not satisfy the schema it is checked against:
+┃
+┃ - `researched_by` is required but missing
+┃ - `price` breaks a rule of its declaration; the least value allowed is 0
+┃
+┃ Ask the agent to supply the missing and corrected values, or relax the schema.
+┃
+┃ notes/plan.md
 ````
 
 ### JSON
@@ -7594,6 +9544,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent finished without producing the document or property the task requires. Ask it again for the missing output, or check that the task says what to produce.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Required Agent Output Is Missing (output/missing) 02:34:00 -07:00
+> The agent finished without producing the document or property the task requires. Ask it again for the missing output, or check that the task says what to produce.
+````
+
+### Plain hover
+
+````text
+■ Error: Required Agent Output Is Missing (output/missing) 02:34:00 -07:00
+┃ The agent finished without producing the document or property the task requires. Ask it again for the missing output, or check that the task says what to produce.
+````
+
 ### JSON
 
 ````json
@@ -7660,6 +9624,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Output Is Unchanged (output/unchanged) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent did not change the body of <code>notes/plan.md</code>: it is the same as before the run, so nothing was saved. Ask the agent to update the body, or check that the prompt asks for a change.</p><p>notes/plan.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Agent Output Is Unchanged (output/unchanged) 02:34:00 -07:00
+> The agent did not change the body of `notes/plan.md`: it is the same as before the run, so nothing was saved. Ask the agent to update the body, or check that the prompt asks for a change.
+>
+> notes/plan.md
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Output Is Unchanged (output/unchanged) 02:34:00 -07:00
+┃ The agent did not change the body of `notes/plan.md`: it is the same as before the run, so nothing was saved. Ask the agent to update the body, or check that the prompt asks for a change.
+┃
+┃ notes/plan.md
 ````
 
 ### JSON
@@ -7733,6 +9715,30 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Ambiguous Parameter: agent (parameters/ambiguous) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The agent <code>cl</code> matches more than one provider. Name one of them exactly.</p><p>The candidates are:</p><ul><li><code>claude</code></li><li><code>claudish</code></li></ul></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Ambiguous Parameter: agent (parameters/ambiguous) 02:34:00 -07:00
+> The agent `cl` matches more than one provider. Name one of them exactly.
+>
+> The candidates are:
+>
+> - `claude`
+> - `claudish`
+````
+
+### Plain hover
+
+````text
+■ Error: Ambiguous Parameter: agent (parameters/ambiguous) 02:34:00 -07:00
+┃ The agent `cl` matches more than one provider. Name one of them exactly.
+┃
+┃ The candidates are:
+┃
+┃ - `claude`
+┃ - `claudish`
 ````
 
 ### JSON
@@ -7818,6 +9824,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/count</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The validator reported: <code>"three" is not of type "integer"</code></p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Wrong Type for Parameter: /count (parameters/invalid-type) 02:34:00 -07:00
+> `/count` has the wrong type for its declaration. Change the value to the declared type.
+>
+> The validator reported: `"three" is not of type "integer"`
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Type for Parameter: /count (parameters/invalid-type) 02:34:00 -07:00
+┃ `/count` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The validator reported: `"three" is not of type "integer"`
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -7899,6 +9931,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Value for Parameter: /count (parameters/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/count</code> breaks a rule its declaration sets: the least value allowed is 1. Change the value so it meets the rule.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Value for Parameter: /count (parameters/invalid-value) 02:34:00 -07:00
+> `/count` breaks a rule its declaration sets: the least value allowed is 1. Change the value so it meets the rule.
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Value for Parameter: /count (parameters/invalid-value) 02:34:00 -07:00
+┃ `/count` breaks a rule its declaration sets: the least value allowed is 1. Change the value so it meets the rule.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -7983,6 +10037,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Path for Parameter: /source (parameters/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/source</code> names <code>https://example.com/a.md</code>, which cannot be used as a file: it names a remote location, which is not supported here. Write a path to a local file.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Malformed Path for Parameter: /source (parameters/malformed-path) 02:34:00 -07:00
+> `/source` names `https://example.com/a.md`, which cannot be used as a file: it names a remote location, which is not supported here. Write a path to a local file.
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Path for Parameter: /source (parameters/malformed-path) 02:34:00 -07:00
+┃ `/source` names `https://example.com/a.md`, which cannot be used as a file: it names a remote location, which is not supported here. Write a path to a local file.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -8070,6 +10146,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema requires <code>/title</code>, but no value was given for it. Supply a value, or give its declaration a default.</p><p>The value was expected from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Missing Parameter: /title (parameters/missing) 02:34:00 -07:00
+> The schema requires `/title`, but no value was given for it. Supply a value, or give its declaration a default.
+>
+> The value was expected from the document's frontmatter.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing Parameter: /title (parameters/missing) 02:34:00 -07:00
+┃ The schema requires `/title`, but no value was given for it. Supply a value, or give its declaration a default.
+┃
+┃ The value was expected from the document's frontmatter.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -8149,6 +10247,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Parameter: /source (parameters/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/source</code> names <code>notes/missing.md</code>, and no file exists there. Create the file, or correct the path.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing File for Parameter: /source (parameters/missing-file) 02:34:00 -07:00
+> `/source` names `notes/missing.md`, and no file exists there. Create the file, or correct the path.
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Parameter: /source (parameters/missing-file) 02:34:00 -07:00
+┃ `/source` names `notes/missing.md`, and no file exists there. Create the file, or correct the path.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -8234,6 +10354,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>pre_checks</code> has been removed. Run checks in the initialize or start lifecycle event instead.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Removed Parameter: pre_checks (parameters/removed) 02:34:00 -07:00
+> `pre_checks` has been removed. Run checks in the initialize or start lifecycle event instead.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Removed Parameter: pre_checks (parameters/removed) 02:34:00 -07:00
+┃ `pre_checks` has been removed. Run checks in the initialize or start lifecycle event instead.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -8311,6 +10449,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Parameter: /titel (parameters/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema does not declare titel (at <code>/titel</code>). Remove each undeclared key, or rename it to a key the schema declares.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Parameter: /titel (parameters/unknown) 02:34:00 -07:00
+> The schema does not declare titel (at `/titel`). Remove each undeclared key, or rename it to a key the schema declares.
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Parameter: /titel (parameters/unknown) 02:34:00 -07:00
+┃ The schema does not declare titel (at `/titel`). Remove each undeclared key, or rename it to a key the schema declares.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -8399,6 +10559,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The property <code>status</code> declares different defaults at schema location <code>/properties/status</code>, usually on different union arms. A default is never chosen by arm, so a property may declare only one; keep one default.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Conflicting Schema: status (schema/conflict) 02:34:00 -07:00
+> The property `status` declares different defaults at schema location `/properties/status`, usually on different union arms. A default is never chosen by arm, so a property may declare only one; keep one default.
+>
+> schemas/task.yaml:3
+````
+
+### Plain hover
+
+````text
+■ Error: Conflicting Schema: status (schema/conflict) 02:34:00 -07:00
+┃ The property `status` declares different defaults at schema location `/properties/status`, usually on different union arms. A default is never chosen by arm, so a property may declare only one; keep one default.
+┃
+┃ schemas/task.yaml:3
+````
+
 ### JSON
 
 ````json
@@ -8479,6 +10657,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>$schema</code> file references lead back to a file already being resolved: <code>schemas/a.yaml -&gt; schemas/b.yaml -&gt; schemas/a.yaml</code>. Break the loop by making one file define its schema instead of referencing another.</p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Circular Schema (schema/cycle) 02:34:00 -07:00
+> The `$schema` file references lead back to a file already being resolved: `schemas/a.yaml -> schemas/b.yaml -> schemas/a.yaml`. Break the loop by making one file define its schema instead of referencing another.
+>
+> schemas/task.yaml:3
+````
+
+### Plain hover
+
+````text
+■ Error: Circular Schema (schema/cycle) 02:34:00 -07:00
+┃ The `$schema` file references lead back to a file already being resolved: `schemas/a.yaml -> schemas/b.yaml -> schemas/a.yaml`. Break the loop by making one file define its schema instead of referencing another.
+┃
+┃ schemas/task.yaml:3
+````
+
 ### JSON
 
 ````json
@@ -8555,6 +10751,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Empty Schema: status (schema/empty) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The slot <code>enum_values("states")</code> at status produced no element, and the list it fills has no literal element, so the schema would be empty. Make the slot produce at least one element, or write one in the list beside it.</p><p>schemas/task.yaml:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Empty Schema: status (schema/empty) 02:34:00 -07:00
+> The slot `enum_values("states")` at status produced no element, and the list it fills has no literal element, so the schema would be empty. Make the slot produce at least one element, or write one in the list beside it.
+>
+> schemas/task.yaml:3
+````
+
+### Plain hover
+
+````text
+■ Error: Empty Schema: status (schema/empty) 02:34:00 -07:00
+┃ The slot `enum_values("states")` at status produced no element, and the list it fills has no literal element, so the schema would be empty. Make the slot produce at least one element, or write one in the list beside it.
+┃
+┃ schemas/task.yaml:3
 ````
 
 ### JSON
@@ -8634,6 +10848,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Schema: status (schema/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The slot <code>shape("status")</code> at status produced a array, but its position takes a string. Change the slot so its value has that shape.</p><p>schemas/task.yaml:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Wrong Type for Schema: status (schema/invalid-type) 02:34:00 -07:00
+> The slot `shape("status")` at status produced a array, but its position takes a string. Change the slot so its value has that shape.
+>
+> schemas/task.yaml:3
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Type for Schema: status (schema/invalid-type) 02:34:00 -07:00
+┃ The slot `shape("status")` at status produced a array, but its position takes a string. Change the slot so its value has that shape.
+┃
+┃ schemas/task.yaml:3
 ````
 
 ### JSON
@@ -8719,6 +10951,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The type string for count does not parse. The SimplifiedSchema parser reported: <code>unknown type `integr`</code></p><p>schemas/task.yaml:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed Schema: count (schema/malformed) 02:34:00 -07:00
+> The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``
+>
+> schemas/task.yaml:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Schema: count (schema/malformed) 02:34:00 -07:00
+┃ The type string for count does not parse. The SimplifiedSchema parser reported: `` unknown type `integr` ``
+┃
+┃ schemas/task.yaml:3
+````
+
 ### JSON
 
 ````json
@@ -8797,6 +11047,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Schema Path: $schema (schema/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema reference <code>~other/task.yaml</code> at $schema is not a valid file reference, so no file was looked for. Write a relative path, a repository path, or a bare schema name.</p><p>task.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Malformed Schema Path: $schema (schema/malformed-path) 02:34:00 -07:00
+> The schema reference `~other/task.yaml` at $schema is not a valid file reference, so no file was looked for. Write a relative path, a repository path, or a bare schema name.
+>
+> task.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Schema Path: $schema (schema/malformed-path) 02:34:00 -07:00
+┃ The schema reference `~other/task.yaml` at $schema is not a valid file reference, so no file was looked for. Write a relative path, a repository path, or a bare schema name.
+┃
+┃ task.md:3
 ````
 
 ### JSON
@@ -8878,6 +11146,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file matches the schema reference <code>./schemas/task.yaml</code> at $schema. Check the path, or create the schema file it names.</p><p>task.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Missing Schema File: $schema (schema/missing-file) 02:34:00 -07:00
+> No file matches the schema reference `./schemas/task.yaml` at $schema. Check the path, or create the schema file it names.
+>
+> task.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing Schema File: $schema (schema/missing-file) 02:34:00 -07:00
+┃ No file matches the schema reference `./schemas/task.yaml` at $schema. Check the path, or create the schema file it names.
+┃
+┃ task.md:3
+````
+
 ### JSON
 
 ````json
@@ -8957,6 +11243,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Schema Not Allowed: https://example.com/task.yaml (schema/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema reference <code>https://example.com/task.yaml</code> is a remote URL; a schema can only be read from a local file. Copy the schema into the repository and reference that file.</p><p>task.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Schema Not Allowed: https://example.com/task.yaml (schema/not-allowed) 02:34:00 -07:00
+> The schema reference `https://example.com/task.yaml` is a remote URL; a schema can only be read from a local file. Copy the schema into the repository and reference that file.
+>
+> task.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Schema Not Allowed: https://example.com/task.yaml (schema/not-allowed) 02:34:00 -07:00
+┃ The schema reference `https://example.com/task.yaml` is a remote URL; a schema can only be read from a local file. Copy the schema into the repository and reference that file.
+┃
+┃ task.md:3
 ````
 
 ### JSON
@@ -9043,6 +11347,36 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Schema Read Not Approved: data/states.yaml (schema/not-approved/non-interactive) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Building this schema needs a read of data/states.yaml that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in <code>permissions</code>.</p><p>The read was requested by <code>load_data</code>.</p><p>Approving needs these grants:</p><ul><li>file <code>data/states.yaml</code>, once</li></ul><p>task.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Schema Read Not Approved: data/states.yaml (schema/not-approved/non-interactive) 02:34:00 -07:00
+> Building this schema needs a read of data/states.yaml that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in `permissions`.
+>
+> The read was requested by `load_data`.
+>
+> Approving needs these grants:
+>
+> - file `data/states.yaml`, once
+>
+> task.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Schema Read Not Approved: data/states.yaml (schema/not-approved/non-interactive) 02:34:00 -07:00
+┃ Building this schema needs a read of data/states.yaml that this run has not approved, and there is no terminal to ask on. Run it interactively to approve the read, or grant it in `permissions`.
+┃
+┃ The read was requested by `load_data`.
+┃
+┃ Approving needs these grants:
+┃
+┃ - file `data/states.yaml`, once
+┃
+┃ task.md:3
 ````
 
 ### JSON
@@ -9140,6 +11474,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema file <code>schemas/task.yaml</code> cannot be read. The operating system reported: <code>Permission denied (os error 13)</code></p><p>task.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unreadable Schema (schema/not-readable) 02:34:00 -07:00
+> The schema file `schemas/task.yaml` cannot be read. The operating system reported: `Permission denied (os error 13)`
+>
+> task.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Unreadable Schema (schema/not-readable) 02:34:00 -07:00
+┃ The schema file `schemas/task.yaml` cannot be read. The operating system reported: `Permission denied (os error 13)`
+┃
+┃ task.md:3
+````
+
 ### JSON
 
 ````json
@@ -9217,6 +11569,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Schema Type: Priorty (schema/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>Priorty</code>, used at <code>priority</code>, is not a named type the schema defines or imports. Correct the name, define the type, or import it with <code>Name@file</code>.</p><p>schemas/task.yaml:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Schema Type: Priorty (schema/unknown) 02:34:00 -07:00
+> `Priorty`, used at `priority`, is not a named type the schema defines or imports. Correct the name, define the type, or import it with `Name@file`.
+>
+> schemas/task.yaml:3
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Schema Type: Priorty (schema/unknown) 02:34:00 -07:00
+┃ `Priorty`, used at `priority`, is not a named type the schema defines or imports. Correct the name, define the type, or import it with `Name@file`.
+┃
+┃ schemas/task.yaml:3
 ````
 
 ### JSON
@@ -9297,6 +11667,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Sequence Executables (sequence/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Step 1 declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own.</p><p>seq.yaml:2</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Conflicting Sequence Executables (sequence/conflict) 02:34:00 -07:00
+> Step 1 declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own.
+>
+> seq.yaml:2
+````
+
+### Plain hover
+
+````text
+■ Error: Conflicting Sequence Executables (sequence/conflict) 02:34:00 -07:00
+┃ Step 1 declares more than one executable: shell, prompt. A task runs exactly one executable, or the document's body when it declares none. Keep one, and move each of the others into a task of its own.
+┃
+┃ seq.yaml:2
 ````
 
 ### JSON
@@ -9386,6 +11774,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The sequence offset <code>steps.first</code> selects object, not a list. Point the <code>-&gt;</code> path at a list.</p><p>seq.yaml:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Sequence Value Type (sequence/invalid-type) 02:34:00 -07:00
+> The sequence offset `steps.first` selects object, not a list. Point the `->` path at a list.
+>
+> seq.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Sequence Value Type (sequence/invalid-type) 02:34:00 -07:00
+┃ The sequence offset `steps.first` selects object, not a list. Point the `->` path at a list.
+┃
+┃ seq.yaml:4
+````
+
 ### JSON
 
 ````json
@@ -9466,6 +11872,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>Step 2 has no <code>name</code>. Add a <code>name:</code> to the step.</p><p>seq.yaml:2</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Required Sequence Value Is Missing (sequence/missing) 02:34:00 -07:00
+> Step 2 has no `name`. Add a `name:` to the step.
+>
+> seq.yaml:2
+````
+
+### Plain hover
+
+````text
+■ Error: Required Sequence Value Is Missing (sequence/missing) 02:34:00 -07:00
+┃ Step 2 has no `name`. Add a `name:` to the step.
+┃
+┃ seq.yaml:2
+````
+
 ### JSON
 
 ````json
@@ -9544,6 +11968,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Sequence Target Is Missing: ./steps/draft.md (sequence/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>prompt:</code> reference <code>./steps/draft.md</code> names no file. Create the file, or correct the reference.</p><p>seq.yaml:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Sequence Target Is Missing: ./steps/draft.md (sequence/missing-file) 02:34:00 -07:00
+> The `prompt:` reference `./steps/draft.md` names no file. Create the file, or correct the reference.
+>
+> seq.yaml:3
+````
+
+### Plain hover
+
+````text
+■ Error: Sequence Target Is Missing: ./steps/draft.md (sequence/missing-file) 02:34:00 -07:00
+┃ The `prompt:` reference `./steps/draft.md` names no file. Create the file, or correct the reference.
+┃
+┃ seq.yaml:3
 ````
 
 ### JSON
@@ -9628,6 +12070,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>sort</code> is not a sequence source operator. Use <code>map</code>, <code>name</code>, or <code>template</code>.</p><p>seq.yaml:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed) 02:34:00 -07:00
+> `sort` is not a sequence source operator. Use `map`, `name`, or `template`.
+>
+> seq.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Sequence Option Is Not Allowed Here (sequence/not-allowed) 02:34:00 -07:00
+┃ `sort` is not a sequence source operator. Use `map`, `name`, or `template`.
+┃
+┃ seq.yaml:4
+````
+
 ### JSON
 
 ````json
@@ -9706,6 +12166,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>--timeout</code> cannot apply to an interactive session, which never ends on a timer.</p><p>Drop the timeout, or run it without <code>--interactive</code>.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Conflicting Session Settings (session/conflict) 02:34:00 -07:00
+> `--timeout` cannot apply to an interactive session, which never ends on a timer.
+>
+> Drop the timeout, or run it without `--interactive`.
+````
+
+### Plain hover
+
+````text
+■ Error: Conflicting Session Settings (session/conflict) 02:34:00 -07:00
+┃ `--timeout` cannot apply to an interactive session, which never ends on a timer.
+┃
+┃ Drop the timeout, or run it without `--interactive`.
+````
+
 ### JSON
 
 ````json
@@ -9771,6 +12249,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Session Context Is Low (session/context/low) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>claude reported that the session has little context left. Have the agent summarize its progress, or start a fresh session, before more work uses up the rest.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Session Context Is Low (session/context/low) 02:34:00 -07:00
+> claude reported that the session has little context left. Have the agent summarize its progress, or start a fresh session, before more work uses up the rest.
+````
+
+### Plain hover
+
+````text
+■ Warning: Session Context Is Low (session/context/low) 02:34:00 -07:00
+┃ claude reported that the session has little context left. Have the agent summarize its progress, or start a fresh session, before more work uses up the rest.
 ````
 
 ### JSON
@@ -9840,6 +12332,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>claude stopped at its turn limit of 20 turns before the work was done. Resume the session to continue, or raise the limit and run again.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Session Did Not Finish (session/incomplete) 02:34:00 -07:00
+> claude stopped at its turn limit of 20 turns before the work was done. Resume the session to continue, or raise the limit and run again.
+````
+
+### Plain hover
+
+````text
+■ Error: Session Did Not Finish (session/incomplete) 02:34:00 -07:00
+┃ claude stopped at its turn limit of 20 turns before the work was done. Resume the session to continue, or raise the limit and run again.
+````
+
 ### JSON
 
 ````json
@@ -9907,6 +12413,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The run was interrupted at the user's request before it finished. Review any partial result, then run again to continue.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Session Was Interrupted (session/interrupted) 02:34:00 -07:00
+> The run was interrupted at the user's request before it finished. Review any partial result, then run again to continue.
+````
+
+### Plain hover
+
+````text
+■ Error: Session Was Interrupted (session/interrupted) 02:34:00 -07:00
+┃ The run was interrupted at the user's request before it finished. Review any partial result, then run again to continue.
+````
+
 ### JSON
 
 ````json
@@ -9969,6 +12489,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Session Stopped by a Runaway Guard (session/runaway/repeating) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The session was stopped because the agent kept repeating the same output: a cycle of length 2 repeated 30 times. Start again with a prompt that gives the agent a way forward.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Session Stopped by a Runaway Guard (session/runaway/repeating) 02:34:00 -07:00
+> The session was stopped because the agent kept repeating the same output: a cycle of length 2 repeated 30 times. Start again with a prompt that gives the agent a way forward.
+````
+
+### Plain hover
+
+````text
+■ Error: Session Stopped by a Runaway Guard (session/runaway/repeating) 02:34:00 -07:00
+┃ The session was stopped because the agent kept repeating the same output: a cycle of length 2 repeated 30 times. Start again with a prompt that gives the agent a way forward.
 ````
 
 ### JSON
@@ -10043,6 +12577,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The session was stopped because gemini went silent for longer than the step timeout allows. Run again, or raise the limit with <code>--step-timeout</code> if the work needs longer pauses.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Session Timed Out (session/timed-out/silence) 02:34:00 -07:00
+> The session was stopped because gemini went silent for longer than the step timeout allows. Run again, or raise the limit with `--step-timeout` if the work needs longer pauses.
+````
+
+### Plain hover
+
+````text
+■ Error: Session Timed Out (session/timed-out/silence) 02:34:00 -07:00
+┃ The session was stopped because gemini went silent for longer than the step timeout allows. Run again, or raise the limit with `--step-timeout` if the work needs longer pauses.
+````
+
 ### JSON
 
 ````json
@@ -10114,6 +12662,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Shell Permission Rule: prefx git (shell/allowlist/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>permissions.shell-commands</code> entry <code>prefx git</code> (at `/permissions/shell-commands/0`) is not a rule. Start it with <code>exact</code>, <code>prefix</code>, or <code>template</code>, followed by the command; put <code>!</code> in front to exclude a command.</p><p>No shell command runs while this setting is invalid.</p><p>.darkmatter.yaml:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Shell Permission Rule: prefx git (shell/allowlist/malformed) 02:34:00 -07:00
+> The `permissions.shell-commands` entry `prefx git` (at \`/permissions/shell-commands/0\`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.
+>
+> No shell command runs while this setting is invalid.
+>
+> .darkmatter.yaml:4
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Shell Permission Rule: prefx git (shell/allowlist/malformed) 02:34:00 -07:00
+┃ The `permissions.shell-commands` entry `prefx git` (at `/permissions/shell-commands/0`) is not a rule. Start it with `exact`, `prefix`, or `template`, followed by the command; put `!` in front to exclude a command.
+┃
+┃ No shell command runs while this setting is invalid.
+┃
+┃ .darkmatter.yaml:4
 ````
 
 ### JSON
@@ -10199,6 +12769,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell policy file `./shell-policy.yaml` does not exist, so no command it would approve can run. Create the file, or correct the reference.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Shell Policy File Is Missing: ./shell-policy.yaml (shell/allowlist/missing-file) 02:34:00 -07:00
+> The shell policy file \`./shell-policy.yaml\` does not exist, so no command it would approve can run. Create the file, or correct the reference.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Policy File Is Missing: ./shell-policy.yaml (shell/allowlist/missing-file) 02:34:00 -07:00
+┃ The shell policy file `./shell-policy.yaml` does not exist, so no command it would approve can run. Create the file, or correct the reference.
+````
+
 ### JSON
 
 ````json
@@ -10265,6 +12849,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Failed (shell/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `git describe --tags` ran and exited with status 128.</p><p>The command wrote to stderr: fatal: No names found, cannot describe anything.</p><p>Run the command yourself to see why it fails, then correct it or the values it reads.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+> The shell command \`git describe --tags\` ran and exited with status 128.
+>
+> The command wrote to stderr: fatal: No names found, cannot describe anything.
+>
+> Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+┃ The shell command `git describe --tags` ran and exited with status 128.
+┃
+┃ The command wrote to stderr: fatal: No names found, cannot describe anything.
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
 ````
 
 ### JSON
@@ -10337,6 +12943,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Shell Command (shell/malformed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `cat notes.md | wc -l` holds a placeholder, so it runs directly rather than through a shell, and pipes (`|`) are not supported there. Rewrite the command without that construct, or remove the placeholder.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Malformed Shell Command (shell/malformed) 02:34:00 -07:00
+> The shell command \`cat notes.md | wc -l\` holds a placeholder, so it runs directly rather than through a shell, and pipes (\`|\`) are not supported there. Rewrite the command without that construct, or remove the placeholder.
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Shell Command (shell/malformed) 02:34:00 -07:00
+┃ The shell command `cat notes.md | wc -l` holds a placeholder, so it runs directly rather than through a shell, and pipes (`|`) are not supported there. Rewrite the command without that construct, or remove the placeholder.
 ````
 
 ### JSON
@@ -10412,6 +13032,30 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Is Not Approved (shell/not-approved) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `git status --short` needs approval, and this run could not ask for it, so the command did not run.</p><p>To approve it ahead of the run, add the rules of one of these alternatives to <code>permissions.shell-commands</code> in `/home/dev/.darkmatter.yaml`:</p><ul><li><code>exact git status --short</code></li><li><code>prefix git</code></li></ul></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Shell Command Is Not Approved (shell/not-approved) 02:34:00 -07:00
+> The shell command \`git status --short\` needs approval, and this run could not ask for it, so the command did not run.
+>
+> To approve it ahead of the run, add the rules of one of these alternatives to `permissions.shell-commands` in \`/home/dev/.darkmatter.yaml\`:
+>
+> - `exact git status --short`
+> - `prefix git`
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Command Is Not Approved (shell/not-approved) 02:34:00 -07:00
+┃ The shell command `git status --short` needs approval, and this run could not ask for it, so the command did not run.
+┃
+┃ To approve it ahead of the run, add the rules of one of these alternatives to `permissions.shell-commands` in `/home/dev/.darkmatter.yaml`:
+┃
+┃ - `exact git status --short`
+┃ - `prefix git`
 ````
 
 ### JSON
@@ -10509,6 +13153,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `npm test` was still running after its time limit of 30000 ms, so it was stopped and its output was not used.</p><p>Make the command finish sooner, or raise its time limit.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Shell Command Timed Out (shell/timed-out) 02:34:00 -07:00
+> The shell command \`npm test\` was still running after its time limit of 30000 ms, so it was stopped and its output was not used.
+>
+> Make the command finish sooner, or raise its time limit.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Command Timed Out (shell/timed-out) 02:34:00 -07:00
+┃ The shell command `npm test` was still running after its time limit of 30000 ms, so it was stopped and its output was not used.
+┃
+┃ Make the command finish sooner, or raise its time limit.
+````
+
 ### JSON
 
 ````json
@@ -10578,6 +13240,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Conflicting Style Keys: style.page.margin-left (style/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>style.ml</code> and <code>style.page.margin-left</code> are two spellings of <code>style.page.margin-left</code>, and one style layer sets both. Keep one.</p><p>guide.md:6</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Conflicting Style Keys: style.page.margin-left (style/conflict) 02:34:00 -07:00
+> `style.ml` and `style.page.margin-left` are two spellings of `style.page.margin-left`, and one style layer sets both. Keep one.
+>
+> guide.md:6
+````
+
+### Plain hover
+
+````text
+■ Error: Conflicting Style Keys: style.page.margin-left (style/conflict) 02:34:00 -07:00
+┃ `style.ml` and `style.page.margin-left` are two spellings of `style.page.margin-left`, and one style layer sets both. Keep one.
+┃
+┃ guide.md:6
 ````
 
 ### JSON
@@ -10666,6 +13346,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>style.ml</code> is deprecated. It still works for now, but a later release will drop it.</p><p>Write this instead:</p><ul><li><code>page.margin-left</code></li></ul><p>guide.md:5</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Warning: Deprecated Style Key: style.ml (style/deprecated) 02:34:00 -07:00
+> `style.ml` is deprecated. It still works for now, but a later release will drop it.
+>
+> Write this instead:
+>
+> - `page.margin-left`
+>
+> guide.md:5
+````
+
+### Plain hover
+
+````text
+■ Warning: Deprecated Style Key: style.ml (style/deprecated) 02:34:00 -07:00
+┃ `style.ml` is deprecated. It still works for now, but a later release will drop it.
+┃
+┃ Write this instead:
+┃
+┃ - `page.margin-left`
+┃
+┃ guide.md:5
+````
+
 ### JSON
 
 ````json
@@ -10752,6 +13458,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>This style file, passed with --style, sets no style value once unknown keys and <code>null</code> values are removed, so it changes nothing. Add the style keys it is meant to set, or stop passing it.</p><p>themes/print.yaml</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Empty Style File (style/empty) 02:34:00 -07:00
+> This style file, passed with --style, sets no style value once unknown keys and `null` values are removed, so it changes nothing. Add the style keys it is meant to set, or stop passing it.
+>
+> themes/print.yaml
+````
+
+### Plain hover
+
+````text
+■ Error: Empty Style File (style/empty) 02:34:00 -07:00
+┃ This style file, passed with --style, sets no style value once unknown keys and `null` values are removed, so it changes nothing. Add the style keys it is meant to set, or stop passing it.
+┃
+┃ themes/print.yaml
+````
+
 ### JSON
 
 ````json
@@ -10828,6 +13552,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Style File Is Not a Mapping: themes.yaml#print (style/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>themes.yaml#print</code> selects <code>print</code> in its style file, which holds a array, not a mapping of style keys. Select a mapping, or correct the offset after <code>#</code>.</p><p>themes.yaml</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Style File Is Not a Mapping: themes.yaml#print (style/invalid-type) 02:34:00 -07:00
+> `themes.yaml#print` selects `print` in its style file, which holds a array, not a mapping of style keys. Select a mapping, or correct the offset after `#`.
+>
+> themes.yaml
+````
+
+### Plain hover
+
+````text
+■ Error: Style File Is Not a Mapping: themes.yaml#print (style/invalid-type) 02:34:00 -07:00
+┃ `themes.yaml#print` selects `print` in its style file, which holds a array, not a mapping of style keys. Select a mapping, or correct the offset after `#`.
+┃
+┃ themes.yaml
 ````
 
 ### JSON
@@ -10908,6 +13650,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Style Value: style.page (style/invalid-value) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>2px</code> is not a length <code>style.page</code> accepts. Write a length in a supported unit.</p><p>The style validator reported: <code>unsupported unit `px`; allowed: ch, %</code></p><p>guide.md:4</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Style Value: style.page (style/invalid-value) 02:34:00 -07:00
+> `2px` is not a length `style.page` accepts. Write a length in a supported unit.
+>
+> The style validator reported: ``unsupported unit `px`; allowed: ch, %``
+>
+> guide.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Style Value: style.page (style/invalid-value) 02:34:00 -07:00
+┃ `2px` is not a length `style.page` accepts. Write a length in a supported unit.
+┃
+┃ The style validator reported: ``unsupported unit `px`; allowed: ch, %``
+┃
+┃ guide.md:4
 ````
 
 ### JSON
@@ -10997,6 +13761,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>style.page.lft-margin</code> is not a style key, so its value is ignored. Correct its spelling, or remove it.</p><p>Did you mean:</p><ul><li><code>page.left-margin</code></li></ul><p>guide.md:4</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unknown Style Key: style.page.lft-margin (style/unknown) 02:34:00 -07:00
+> `style.page.lft-margin` is not a style key, so its value is ignored. Correct its spelling, or remove it.
+>
+> Did you mean:
+>
+> - `page.left-margin`
+>
+> guide.md:4
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Style Key: style.page.lft-margin (style/unknown) 02:34:00 -07:00
+┃ `style.page.lft-margin` is not a style key, so its value is ignored. Correct its spelling, or remove it.
+┃
+┃ Did you mean:
+┃
+┃ - `page.left-margin`
+┃
+┃ guide.md:4
+````
+
 ### JSON
 
 ````json
@@ -11081,6 +13871,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>`/etc/hosts` is outside the folder this run may change (`/work/project`), so nothing was written. Name a file inside that folder.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: File Operation Is Not Allowed: /etc/hosts (system/file/not-allowed) 02:34:00 -07:00
+> \`/etc/hosts\` is outside the folder this run may change (\`/work/project\`), so nothing was written. Name a file inside that folder.
+````
+
+### Plain hover
+
+````text
+■ Error: File Operation Is Not Allowed: /etc/hosts (system/file/not-allowed) 02:34:00 -07:00
+┃ `/etc/hosts` is outside the folder this run may change (`/work/project`), so nothing was written. Name a file inside that folder.
+````
+
 ### JSON
 
 ````json
@@ -11154,6 +13958,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: File Could Not Be Read: notes/input.md (system/file/not-readable) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>`notes/input.md` could not be read.</p><p>The operating system reported: <code>Permission denied (os error 13)</code></p><p>Grant this user read permission on the file, then run again.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: File Could Not Be Read: notes/input.md (system/file/not-readable) 02:34:00 -07:00
+> \`notes/input.md\` could not be read.
+>
+> The operating system reported: `Permission denied (os error 13)`
+>
+> Grant this user read permission on the file, then run again.
+````
+
+### Plain hover
+
+````text
+■ Error: File Could Not Be Read: notes/input.md (system/file/not-readable) 02:34:00 -07:00
+┃ `notes/input.md` could not be read.
+┃
+┃ The operating system reported: `Permission denied (os error 13)`
+┃
+┃ Grant this user read permission on the file, then run again.
 ````
 
 ### JSON
@@ -11234,6 +14060,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>`notes/log.md` could not be written. Grant this user write permission on it, then run again.</p><p>The operating system reported: <code>Permission denied (os error 13)</code></p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: File Could Not Be Written: notes/log.md (system/file/not-writable) 02:34:00 -07:00
+> \`notes/log.md\` could not be written. Grant this user write permission on it, then run again.
+>
+> The operating system reported: `Permission denied (os error 13)`
+````
+
+### Plain hover
+
+````text
+■ Error: File Could Not Be Written: notes/log.md (system/file/not-writable) 02:34:00 -07:00
+┃ `notes/log.md` could not be written. Grant this user write permission on it, then run again.
+┃
+┃ The operating system reported: `Permission denied (os error 13)`
+````
+
 ### JSON
 
 ````json
@@ -11309,6 +14153,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A post effect's request to `https://example.com/hook` was answered with HTTP status 503. Check that the URL is right and that the service accepts the request.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Network Request Was Refused (system/network/error-response) 02:34:00 -07:00
+> A post effect's request to \`https://example.com/hook\` was answered with HTTP status 503. Check that the URL is right and that the service accepts the request.
+````
+
+### Plain hover
+
+````text
+■ Error: Network Request Was Refused (system/network/error-response) 02:34:00 -07:00
+┃ A post effect's request to `https://example.com/hook` was answered with HTTP status 503. Check that the URL is right and that the service accepts the request.
+````
+
 ### JSON
 
 ````json
@@ -11382,6 +14240,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A request to `https://example.com/guide.md` was answered, but the response ended before its body was read. Try again; if it keeps failing, check the service.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Network Request Failed (system/network/failed) 02:34:00 -07:00
+> A request to \`https://example.com/guide.md\` was answered, but the response ended before its body was read. Try again; if it keeps failing, check the service.
+````
+
+### Plain hover
+
+````text
+■ Error: Network Request Failed (system/network/failed) 02:34:00 -07:00
+┃ A request to `https://example.com/guide.md` was answered, but the response ended before its body was read. Try again; if it keeps failing, check the service.
+````
+
 ### JSON
 
 ````json
@@ -11451,6 +14323,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Network Request Timed Out (system/network/slow) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A request to `https://example.com/guide.md` got no answer within its time limit of 10000 ms. Try again later, or check the connection and that the service is up.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Network Request Timed Out (system/network/slow) 02:34:00 -07:00
+> A request to \`https://example.com/guide.md\` got no answer within its time limit of 10000 ms. Try again later, or check the connection and that the service is up.
+````
+
+### Plain hover
+
+````text
+■ Error: Network Request Timed Out (system/network/slow) 02:34:00 -07:00
+┃ A request to `https://example.com/guide.md` got no answer within its time limit of 10000 ms. Try again later, or check the connection and that the service is up.
 ````
 
 ### JSON
@@ -11526,6 +14412,20 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A request could not connect to `https://example.invalid/guide.md`. Check the address and the network connection, then try again.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Network Service Is Unreachable (system/network/unreachable) 02:34:00 -07:00
+> A request could not connect to \`https://example.invalid/guide.md\`. Check the address and the network connection, then try again.
+````
+
+### Plain hover
+
+````text
+■ Error: Network Service Is Unreachable (system/network/unreachable) 02:34:00 -07:00
+┃ A request could not connect to `https://example.invalid/guide.md`. Check the address and the network connection, then try again.
+````
+
 ### JSON
 
 ````json
@@ -11595,6 +14495,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Program Could Not Start (system/program/launch-failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>$EDITOR</code> names <code>nvmi</code>, which was not found. Correct the variable, or unset it to use another editor.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Program Could Not Start (system/program/launch-failed) 02:34:00 -07:00
+> `$EDITOR` names `nvmi`, which was not found. Correct the variable, or unset it to use another editor.
+````
+
+### Plain hover
+
+````text
+■ Error: Program Could Not Start (system/program/launch-failed) 02:34:00 -07:00
+┃ `$EDITOR` names `nvmi`, which was not found. Correct the variable, or unset it to use another editor.
 ````
 
 ### JSON
@@ -11673,6 +14587,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Property Assigned Twice on Transclusion: title (transclude/conflict) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>A <code>::file</code> directive assigns the property <code>title</code> more than once with <code>set.NAME=</code> or <code>set=</code>. Only the rightmost assignment would apply, so the directive is ambiguous.</p><p>Keep one assignment for each property.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Property Assigned Twice on Transclusion: title (transclude/conflict) 02:34:00 -07:00
+> A `::file` directive assigns the property `title` more than once with `set.NAME=` or `set=`. Only the rightmost assignment would apply, so the directive is ambiguous.
+>
+> Keep one assignment for each property.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Property Assigned Twice on Transclusion: title (transclude/conflict) 02:34:00 -07:00
+┃ A `::file` directive assigns the property `title` more than once with `set.NAME=` or `set=`. Only the rightmost assignment would apply, so the directive is ambiguous.
+┃
+┃ Keep one assignment for each property.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -11761,6 +14697,40 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The transclusion reaches a document that is already being included, so composing it would never finish.</p><p>The documents on the cycle, in inclusion order:</p><ul><li><code>guide.md</code></li><li><code>intro.md</code></li><li><code>guide.md</code></li></ul><p>Remove one of these inclusions, or move the shared content into a file that none of them includes.</p><p>guide.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Circular Transclusion: guide.md (transclude/cycle) 02:34:00 -07:00
+> The transclusion reaches a document that is already being included, so composing it would never finish.
+>
+> The documents on the cycle, in inclusion order:
+>
+> - `guide.md`
+> - `intro.md`
+> - `guide.md`
+>
+> Remove one of these inclusions, or move the shared content into a file that none of them includes.
+>
+> guide.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Circular Transclusion: guide.md (transclude/cycle) 02:34:00 -07:00
+┃ The transclusion reaches a document that is already being included, so composing it would never finish.
+┃
+┃ The documents on the cycle, in inclusion order:
+┃
+┃ - `guide.md`
+┃ - `intro.md`
+┃ - `guide.md`
+┃
+┃ Remove one of these inclusions, or move the shared content into a file that none of them includes.
+┃
+┃ guide.md:3
+````
+
 ### JSON
 
 ````json
@@ -11847,6 +14817,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>set=</code> value "draft" is not an object of properties. Write an object such as <code>set={ title: "Draft" }</code>, or assign one property with <code>set.title="Draft"</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Invalid Option for Transclusion: set (transclude/invalid-option) 02:34:00 -07:00
+> The `set=` value "draft" is not an object of properties. Write an object such as `set={ title: "Draft" }`, or assign one property with `set.title="Draft"`.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Option for Transclusion: set (transclude/invalid-option) 02:34:00 -07:00
+┃ The `set=` value "draft" is not an object of properties. Write an object such as `set={ title: "Draft" }`, or assign one property with `set.title="Draft"`.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -11926,6 +14914,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Malformed Path for Transclusion: @ (transclude/malformed-path) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The reference <code>@</code> in ::file cannot name a file.</p><p>Its syntax is not a file reference. Write a relative path such as <code>./notes.md</code>, a repository path such as <code>/docs/notes.md</code>, or another supported reference form.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Malformed Path for Transclusion: @ (transclude/malformed-path) 02:34:00 -07:00
+> The reference `@` in ::file cannot name a file.
+>
+> Its syntax is not a file reference. Write a relative path such as `./notes.md`, a repository path such as `/docs/notes.md`, or another supported reference form.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed Path for Transclusion: @ (transclude/malformed-path) 02:34:00 -07:00
+┃ The reference `@` in ::file cannot name a file.
+┃
+┃ Its syntax is not a file reference. Write a relative path such as `./notes.md`, a repository path such as `/docs/notes.md`, or another supported reference form.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -12012,6 +15022,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The URL <code>https://exa mple.com/guide.md</code> in ::file cannot be fetched as written.</p><p>It is not a valid <code>http</code> or <code>https</code> URL. Correct its spelling.</p><p>The URL parser reported: invalid domain character</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Malformed URL for Transclusion: https://exa mple.com/guide.md (transclude/malformed-url) 02:34:00 -07:00
+> The URL `https://exa mple.com/guide.md` in ::file cannot be fetched as written.
+>
+> It is not a valid `http` or `https` URL. Correct its spelling.
+>
+> The URL parser reported: invalid domain character
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Malformed URL for Transclusion: https://exa mple.com/guide.md (transclude/malformed-url) 02:34:00 -07:00
+┃ The URL `https://exa mple.com/guide.md` in ::file cannot be fetched as written.
+┃
+┃ It is not a valid `http` or `https` URL. Correct its spelling.
+┃
+┃ The URL parser reported: invalid domain character
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -12092,6 +15128,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Transclusion Target: chapter (transclude/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>::file</code> target <code>chapter</code> may be null when the document runs, and a null target includes nothing. Guard the directive with <code>::block when="file_exists(chapter)"</code>, give <code>chapter</code> a value that cannot be null, or make the parameter required.</p><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing Transclusion Target: chapter (transclude/missing) 02:34:00 -07:00
+> The `::file` target `chapter` may be null when the document runs, and a null target includes nothing. Guard the directive with `::block when="file_exists(chapter)"`, give `chapter` a value that cannot be null, or make the parameter required.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing Transclusion Target: chapter (transclude/missing) 02:34:00 -07:00
+┃ The `::file` target `chapter` may be null when the document runs, and a null target includes nothing. Guard the directive with `::block when="file_exists(chapter)"`, give `chapter` a value that cannot be null, or make the parameter required.
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -12176,6 +15230,32 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion: ./chapters/intro.md (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at <code>./chapters/intro.md</code>, which <code>::file</code> names. Create the file, or correct the reference.</p><p>Files with a similar name:</p><ul><li><code>/work/book/chapters/intro.mdx</code></li></ul><p>doc.md:3</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing File for Transclusion: ./chapters/intro.md (transclude/missing-file) 02:34:00 -07:00
+> No file exists at `./chapters/intro.md`, which `::file` names. Create the file, or correct the reference.
+>
+> Files with a similar name:
+>
+> - `/work/book/chapters/intro.mdx`
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Transclusion: ./chapters/intro.md (transclude/missing-file) 02:34:00 -07:00
+┃ No file exists at `./chapters/intro.md`, which `::file` names. Create the file, or correct the reference.
+┃
+┃ Files with a similar name:
+┃
+┃ - `/work/book/chapters/intro.mdx`
+┃
+┃ doc.md:3
 ````
 
 ### JSON
@@ -12272,6 +15352,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>https://example.com/guide.md</code> was not fetched.</p><p>The host <code>example.com</code> needs an approval, because <code>permissions.network</code> is <code>ask</code>, and nothing could ask for it. Allow it for this run with <code>--allow host=example.com</code>, or set <code>permissions.network: allow</code>.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Approval Required for Transclusion: https://example.com/guide.md (transclude/not-approved/non-interactive) 02:34:00 -07:00
+> `https://example.com/guide.md` was not fetched.
+>
+> The host `example.com` needs an approval, because `permissions.network` is `ask`, and nothing could ask for it. Allow it for this run with `--allow host=example.com`, or set `permissions.network: allow`.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Approval Required for Transclusion: https://example.com/guide.md (transclude/not-approved/non-interactive) 02:34:00 -07:00
+┃ `https://example.com/guide.md` was not fetched.
+┃
+┃ The host `example.com` needs an approval, because `permissions.network` is `ask`, and nothing could ask for it. Allow it for this run with `--allow host=example.com`, or set `permissions.network: allow`.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -12358,6 +15460,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The file ./private/notes.md, read by frontmatter(), exists or was expected, but could not be read. Check its permissions and that it is a readable file.</p><p>The operating system reported: Permission denied (os error 13)</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Unreadable Transclusion: ./private/notes.md (transclude/not-readable) 02:34:00 -07:00
+> The file ./private/notes.md, read by frontmatter(), exists or was expected, but could not be read. Check its permissions and that it is a readable file.
+>
+> The operating system reported: Permission denied (os error 13)
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Unreadable Transclusion: ./private/notes.md (transclude/not-readable) 02:34:00 -07:00
+┃ The file ./private/notes.md, read by frontmatter(), exists or was expected, but could not be read. Check its permissions and that it is a readable file.
+┃
+┃ The operating system reported: Permission denied (os error 13)
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -12439,6 +15563,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The reference names the environment variable <code>DOCS_HOME</code>, which is not set. Set it, or write the path without it.</p><p>doc.md:3</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Transclusion Not Ready (transclude/not-ready) 02:34:00 -07:00
+> The reference names the environment variable `DOCS_HOME`, which is not set. Set it, or write the path without it.
+>
+> doc.md:3
+````
+
+### Plain hover
+
+````text
+■ Error: Transclusion Not Ready (transclude/not-ready) 02:34:00 -07:00
+┃ The reference names the environment variable `DOCS_HOME`, which is not set. Set it, or write the path without it.
+┃
+┃ doc.md:3
+````
+
 ### JSON
 
 ````json
@@ -12518,6 +15660,32 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing Parameter: /name (parameters/missing) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The schema requires <code>/name</code>, but no value was given for it. Supply a value, or give its declaration a default.</p><p>The value was expected from the document's frontmatter.</p><p>doc.md:3:1</p><p>contract.yaml:2: The schema declares this input here.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing Parameter: /name (parameters/missing) 02:34:00 -07:00
+> The schema requires `/name`, but no value was given for it. Supply a value, or give its declaration a default.
+>
+> The value was expected from the document's frontmatter.
+>
+> doc.md:3:1
+>
+> contract.yaml:2: The schema declares this input here.
+````
+
+### Plain hover
+
+````text
+■ Error: Missing Parameter: /name (parameters/missing) 02:34:00 -07:00
+┃ The schema requires `/name`, but no value was given for it. Supply a value, or give its declaration a default.
+┃
+┃ The value was expected from the document's frontmatter.
+┃
+┃ doc.md:3:1
+┃
+┃ contract.yaml:2: The schema declares this input here.
 ````
 
 ### JSON
@@ -12616,6 +15784,32 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/port</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:4:1</p><p>contract.yaml:3: The schema declares this input here.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type) 02:34:00 -07:00
+> `/port` has the wrong type for its declaration. Change the value to the declared type.
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:4:1
+>
+> contract.yaml:3: The schema declares this input here.
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type) 02:34:00 -07:00
+┃ `/port` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:4:1
+┃
+┃ contract.yaml:3: The schema declares this input here.
+````
+
 ### JSON
 
 ````json
@@ -12712,6 +15906,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file exists at <code>./guid.md</code>, which <code>::file</code> names. Create the file, or correct the reference.</p><p>Files with a similar name:</p><ul><li><code>guide.md</code></li></ul></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Error: Missing File for Transclusion: ./guid.md (transclude/missing-file) 02:34:00 -07:00
+> No file exists at `./guid.md`, which `::file` names. Create the file, or correct the reference.
+>
+> Files with a similar name:
+>
+> - `guide.md`
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Transclusion: ./guid.md (transclude/missing-file) 02:34:00 -07:00
+┃ No file exists at `./guid.md`, which `::file` names. Create the file, or correct the reference.
+┃
+┃ Files with a similar name:
+┃
+┃ - `guide.md`
+````
+
 ### JSON
 
 ````json
@@ -12791,15 +16007,45 @@ The `err` view is the classified record shared by public handlers and machine re
 ┃ The read produced `null`, so the substitution rendered as empty text.
 ┃
 ┃ doc.md:1:10
-┃ 1 │ Hello {{ nmae }}
-┃   │          ^
+┃ ▶ Hello {{ nmae }}
+┃            ^
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md:1:10<br>▶ Hello {{ nmae }}<br>           ^</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped) 02:34:00 -07:00
+> A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.
+>
+> Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+>
+> The read produced `null`, so the substitution rendered as empty text.
+>
+> doc.md:1:10\
+> ▶ Hello {{ nmae }}\
+> &#32;          ^
+````
+
+### Plain hover
+
+````text
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped) 02:34:00 -07:00
+┃ A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.
+┃
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
+┃
+┃ doc.md:1:10
+┃ ▶ Hello {{ nmae }}
+┃            ^
 ````
 
 ### JSON
@@ -12879,15 +16125,45 @@ The `err` view is the classified record shared by public handlers and machine re
 ┃ The read produced `null`, so the substitution rendered as empty text.
 ┃
 ┃ doc.md:1:10
-┃ 1 │ Hello {{ nmae }}
-┃   │          ^
+┃ ▶ Hello {{ nmae }}
+┃            ^
 ````
 
 ### HTML
 
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Undefined Variable: nmae (interpolate/undefined-untyped) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md:1:10<br><span style="opacity:0.6">1 │</span> Hello {{ nmae }}<br><span style="opacity:0.6">  │</span>          ^</p></blockquote></div>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>nmae</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>The read produced <code>null</code>, so the substitution rendered as empty text.</p><p>doc.md:1:10<br>▶ Hello {{ nmae }}<br>           ^</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped) 02:34:00 -07:00
+> A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.
+>
+> Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+>
+> The read produced `null`, so the substitution rendered as empty text.
+>
+> doc.md:1:10\
+> ▶ Hello {{ nmae }}\
+> &#32;          ^
+````
+
+### Plain hover
+
+````text
+■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped) 02:34:00 -07:00
+┃ A substitution reads `nmae`, which has no value at run time and no type in the document's `$schema`.
+┃
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+┃
+┃ The read produced `null`, so the substitution rendered as empty text.
+┃
+┃ doc.md:1:10
+┃ ▶ Hello {{ nmae }}
+┃            ^
 ````
 
 ### JSON
@@ -12977,6 +16253,28 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>A substitution reads <code>[value](https://invalid.example) {{ untouched }} &lt;b&gt;literal&lt;/b&gt;</code>, which has no value at run time and no type in the document's <code>$schema</code>.</p><p>Check the spelling. If the value is optional, declare it in the document's <code>$schema</code> so an empty value is expected.</p><p>supplied.md</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Warning: Undefined Variable: \[value\](https://invalid.example) {{ untouched }} \<b>literal\</b> (interpolate/undefined-untyped) 02:34:00 -07:00
+> A substitution reads `[value](https://invalid.example) {{ untouched }} <b>literal</b>`, which has no value at run time and no type in the document's `$schema`.
+>
+> Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+>
+> supplied.md
+````
+
+### Plain hover
+
+````text
+■ Warning: Undefined Variable: [value](https://invalid.example) {{ untouched }} <b>literal</b> (interpolate/undefined-untyped) 02:34:00 -07:00
+┃ A substitution reads `[value](https://invalid.example) {{ untouched }} <b>literal</b>`, which has no value at run time and no type in the document's `$schema`.
+┃
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema` so an empty value is expected.
+┃
+┃ supplied.md
+````
+
 ### JSON
 
 ````json
@@ -13044,6 +16342,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Agent Plan Limit Reached (agent/plan-capped/5-hour) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>example-provider reported that the plan's five-hour usage allowance is used up. Wait for the window to reset, or use another provider or plan.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Agent Plan Limit Reached (agent/plan-capped/5-hour) 02:34:00 -07:00
+> example-provider reported that the plan's five-hour usage allowance is used up. Wait for the window to reset, or use another provider or plan.
+````
+
+### Plain hover
+
+````text
+■ Error: Agent Plan Limit Reached (agent/plan-capped/5-hour) 02:34:00 -07:00
+┃ example-provider reported that the plan's five-hour usage allowance is used up. Wait for the window to reset, or use another provider or plan.
 ````
 
 ### JSON
@@ -13118,6 +16430,24 @@ The `err` view is the classified record shared by public handlers and machine re
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>/token</code> is required and has no value. An interactive run asks for it; a non-interactive run fails here. Pass <code>/token=&lt;value&gt;</code> after the file, or give it a default.</p><p>The value was expected from the parent document.</p></blockquote></div>
 ````
 
+### Markdown
+
+````markdown
+■ Warning: Missing Parameter: /token (parameters/missing) 02:34:00 -07:00
+> `/token` is required and has no value. An interactive run asks for it; a non-interactive run fails here. Pass `/token=<value>` after the file, or give it a default.
+>
+> The value was expected from the parent document.
+````
+
+### Plain hover
+
+````text
+■ Warning: Missing Parameter: /token (parameters/missing) 02:34:00 -07:00
+┃ `/token` is required and has no value. An interactive run asks for it; a non-interactive run fails here. Pass `/token=<value>` after the file, or give it a default.
+┃
+┃ The value was expected from the parent document.
+````
+
 ### JSON
 
 ````json
@@ -13189,6 +16519,28 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>/retries</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The run discarded this optional value and goes on without it.</p><p>The value comes from a task's with: values.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) 02:34:00 -07:00
+> `/retries` has the wrong type for its declaration. Change the value to the declared type.
+>
+> The run discarded this optional value and goes on without it.
+>
+> The value comes from a task's with: values.
+````
+
+### Plain hover
+
+````text
+■ Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) 02:34:00 -07:00
+┃ `/retries` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The run discarded this optional value and goes on without it.
+┃
+┃ The value comes from a task's with: values.
 ````
 
 ### JSON
@@ -13266,6 +16618,24 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Failed: start[0].shell (lifecycle/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> lifecycle action could not complete. Check what the action needs, then run the document again.</p><p>The cause, <code>shell/failed</code>, says what went wrong underneath.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Lifecycle Action Failed: start\[0\].shell (lifecycle/failed) 02:34:00 -07:00
+> The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.
+>
+> The cause, `shell/failed`, says what went wrong underneath.
+````
+
+### Plain hover
+
+````text
+■ Error: Lifecycle Action Failed: start[0].shell (lifecycle/failed) 02:34:00 -07:00
+┃ The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.
+┃
+┃ The cause, `shell/failed`, says what went wrong underneath.
 ````
 
 ### JSON
@@ -13356,6 +16726,1712 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Typed remedy: action_order
+
+### Terminal
+
+````text
+■ Error: Lifecycle Action Not Allowed (lifecycle/not-allowed)            02:34:00 -07:00
+┃ The `success[0].stop` action ends its stack, so no action may follow it. Move it to
+┃ the end of the list, or remove the actions after it.
+┃
+┃ prompt.md
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Not Allowed (lifecycle/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>success[0].stop</code> action ends its stack, so no action may follow it. Move it to the end of the list, or remove the actions after it.</p><p>prompt.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Lifecycle Action Not Allowed (lifecycle/not-allowed) 02:34:00 -07:00
+> The `success[0].stop` action ends its stack, so no action may follow it. Move it to the end of the list, or remove the actions after it.
+>
+> prompt.md
+````
+
+### Plain hover
+
+````text
+■ Error: Lifecycle Action Not Allowed (lifecycle/not-allowed) 02:34:00 -07:00
+┃ The `success[0].stop` action ends its stack, so no action may follow it. Move it to the end of the list, or remove the actions after it.
+┃
+┃ prompt.md
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/not-allowed",
+  "type": "lifecycle",
+  "subtype": "not-allowed",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "prompt.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "action_order",
+    "property": "success[0].stop",
+    "certain": true
+  },
+  "title": "Lifecycle Action Not Allowed",
+  "message": "The `success[0].stop` action ends its stack, so no action may follow it. Move it to the end of the list, or remove the actions after it."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/not-allowed",
+    "type": "lifecycle",
+    "subtype": "not-allowed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "prompt.md"
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "action_order",
+      "property": "success[0].stop",
+      "certain": true
+    },
+    "title": "Lifecycle Action Not Allowed",
+    "message": "The `success[0].stop` action ends its stack, so no action may follow it. Move it to the end of the list, or remove the actions after it."
+  }
+}
+````
+
+## Typed remedy: break_outside_loop
+
+### Terminal
+
+````text
+■ Error: Lifecycle Action Not Allowed (lifecycle/not-allowed)            02:34:00 -07:00
+┃ `break` stops a `loop`, but this document is not running inside one. Remove the
+┃ `break`, or add a `loop` to the document.
+┃
+┃ prompt.md
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Not Allowed (lifecycle/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>break</code> stops a <code>loop</code>, but this document is not running inside one. Remove the <code>break</code>, or add a <code>loop</code> to the document.</p><p>prompt.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Lifecycle Action Not Allowed (lifecycle/not-allowed) 02:34:00 -07:00
+> `break` stops a `loop`, but this document is not running inside one. Remove the `break`, or add a `loop` to the document.
+>
+> prompt.md
+````
+
+### Plain hover
+
+````text
+■ Error: Lifecycle Action Not Allowed (lifecycle/not-allowed) 02:34:00 -07:00
+┃ `break` stops a `loop`, but this document is not running inside one. Remove the `break`, or add a `loop` to the document.
+┃
+┃ prompt.md
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/not-allowed",
+  "type": "lifecycle",
+  "subtype": "not-allowed",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "prompt.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "break_outside_loop",
+    "property": "start[0].break",
+    "certain": true
+  },
+  "title": "Lifecycle Action Not Allowed",
+  "message": "`break` stops a `loop`, but this document is not running inside one. Remove the `break`, or add a `loop` to the document."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/not-allowed",
+    "type": "lifecycle",
+    "subtype": "not-allowed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "prompt.md"
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "break_outside_loop",
+      "property": "start[0].break",
+      "certain": true
+    },
+    "title": "Lifecycle Action Not Allowed",
+    "message": "`break` stops a `loop`, but this document is not running inside one. Remove the `break`, or add a `loop` to the document."
+  }
+}
+````
+
+## Optional fact present: exit code
+
+### Terminal
+
+````text
+■ Error: Shell Command Failed (shell/failed)                             02:34:00 -07:00
+┃ The shell command `verify` ran and exited with status 2.
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Failed (shell/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `verify` ran and exited with status 2.</p><p>Run the command yourself to see why it fails, then correct it or the values it reads.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+> The shell command \`verify\` ran and exited with status 2.
+>
+> Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+┃ The shell command `verify` ran and exited with status 2.
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### JSON
+
+````json
+{
+  "code": "shell/failed",
+  "type": "shell",
+  "subtype": "failed",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "execution_failed",
+    "command": "verify",
+    "certain": true,
+    "exit_code": 2
+  },
+  "title": "Shell Command Failed",
+  "message": "The shell command \\`verify\\` ran and exited with status 2.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "shell/failed",
+    "type": "shell",
+    "subtype": "failed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "execution_failed",
+      "command": "verify",
+      "certain": true,
+      "exit_code": 2
+    },
+    "title": "Shell Command Failed",
+    "message": "The shell command \\`verify\\` ran and exited with status 2.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+  }
+}
+````
+
+## Optional fact absent: exit code
+
+### Terminal
+
+````text
+■ Error: Shell Command Failed (shell/failed)                             02:34:00 -07:00
+┃ The shell command `verify` ran and exited with a failure status.
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Failed (shell/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `verify` ran and exited with a failure status.</p><p>Run the command yourself to see why it fails, then correct it or the values it reads.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+> The shell command \`verify\` ran and exited with a failure status.
+>
+> Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+┃ The shell command `verify` ran and exited with a failure status.
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### JSON
+
+````json
+{
+  "code": "shell/failed",
+  "type": "shell",
+  "subtype": "failed",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "execution_failed",
+    "command": "verify",
+    "certain": true
+  },
+  "title": "Shell Command Failed",
+  "message": "The shell command \\`verify\\` ran and exited with a failure status.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "shell/failed",
+    "type": "shell",
+    "subtype": "failed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "execution_failed",
+      "command": "verify",
+      "certain": true
+    },
+    "title": "Shell Command Failed",
+    "message": "The shell command \\`verify\\` ran and exited with a failure status.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+  }
+}
+````
+
+## Map: zero items
+
+### Terminal
+
+````text
+■ Error: Missing File for Transclusion (transclude/missing-file)         02:34:00 -07:00
+┃ No file matches the target of `::toc-linking`. It tried, in order:
+┃
+┃ Create one of these files, or correct the directive's target.
+┃
+┃ doc.md:3:1
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file matches the target of <code>::toc-linking</code>. It tried, in order:</p><p>Create one of these files, or correct the directive's target.</p><p>doc.md:3:1</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing File for Transclusion (transclude/missing-file) 02:34:00 -07:00
+> No file matches the target of `::toc-linking`. It tried, in order:
+>
+> Create one of these files, or correct the directive's target.
+>
+> doc.md:3:1
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Transclusion (transclude/missing-file) 02:34:00 -07:00
+┃ No file matches the target of `::toc-linking`. It tried, in order:
+┃
+┃ Create one of these files, or correct the directive's target.
+┃
+┃ doc.md:3:1
+````
+
+### JSON
+
+````json
+{
+  "code": "transclude/missing-file",
+  "type": "transclude",
+  "subtype": "missing-file",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "unresolved_target",
+    "directive": "toc-linking",
+    "targets": [],
+    "certain": true
+  },
+  "title": "Missing File for Transclusion",
+  "message": "No file matches the target of `::toc-linking`. It tried, in order:\n\nCreate one of these files, or correct the directive's target."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "transclude/missing-file",
+    "type": "transclude",
+    "subtype": "missing-file",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 3,
+      "column": 1
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "unresolved_target",
+      "directive": "toc-linking",
+      "targets": [],
+      "certain": true
+    },
+    "title": "Missing File for Transclusion",
+    "message": "No file matches the target of `::toc-linking`. It tried, in order:\n\nCreate one of these files, or correct the directive's target."
+  }
+}
+````
+
+## Map: one item
+
+### Terminal
+
+````text
+■ Error: Missing File for Transclusion: toc.md (transclude/missing-file) 02:34:00 -07:00
+┃ No file matches the target of `::toc-linking`. It tried, in order:
+┃
+┃ - `toc.md`
+┃
+┃ Create one of these files, or correct the directive's target.
+┃
+┃ doc.md:3:1
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion: toc.md (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file matches the target of <code>::toc-linking</code>. It tried, in order:</p><ul><li><code>toc.md</code></li></ul><p>Create one of these files, or correct the directive's target.</p><p>doc.md:3:1</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing File for Transclusion: toc.md (transclude/missing-file) 02:34:00 -07:00
+> No file matches the target of `::toc-linking`. It tried, in order:
+>
+> - `toc.md`
+>
+> Create one of these files, or correct the directive's target.
+>
+> doc.md:3:1
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Transclusion: toc.md (transclude/missing-file) 02:34:00 -07:00
+┃ No file matches the target of `::toc-linking`. It tried, in order:
+┃
+┃ - `toc.md`
+┃
+┃ Create one of these files, or correct the directive's target.
+┃
+┃ doc.md:3:1
+````
+
+### JSON
+
+````json
+{
+  "code": "transclude/missing-file",
+  "type": "transclude",
+  "subtype": "missing-file",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "unresolved_target",
+    "directive": "toc-linking",
+    "targets": [
+      "toc.md"
+    ],
+    "certain": true
+  },
+  "title": "Missing File for Transclusion: toc.md",
+  "message": "No file matches the target of `::toc-linking`. It tried, in order:\n\n- `toc.md`\n\nCreate one of these files, or correct the directive's target."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "transclude/missing-file",
+    "type": "transclude",
+    "subtype": "missing-file",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 3,
+      "column": 1
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "unresolved_target",
+      "directive": "toc-linking",
+      "targets": [
+        "toc.md"
+      ],
+      "certain": true
+    },
+    "title": "Missing File for Transclusion: toc.md",
+    "message": "No file matches the target of `::toc-linking`. It tried, in order:\n\n- `toc.md`\n\nCreate one of these files, or correct the directive's target."
+  }
+}
+````
+
+## Map: many items
+
+### Terminal
+
+````text
+■ Error: Missing File for Transclusion: toc.md (transclude/missing-file) 02:34:00 -07:00
+┃ No file matches the target of `::toc-linking`. It tried, in order:
+┃
+┃ - `toc.md`
+┃ - `index.md`
+┃ - `README.md`
+┃
+┃ Create one of these files, or correct the directive's target.
+┃
+┃ doc.md:3:1
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Missing File for Transclusion: toc.md (transclude/missing-file) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No file matches the target of <code>::toc-linking</code>. It tried, in order:</p><ul><li><code>toc.md</code></li><li><code>index.md</code></li><li><code>README.md</code></li></ul><p>Create one of these files, or correct the directive's target.</p><p>doc.md:3:1</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Missing File for Transclusion: toc.md (transclude/missing-file) 02:34:00 -07:00
+> No file matches the target of `::toc-linking`. It tried, in order:
+>
+> - `toc.md`
+> - `index.md`
+> - `README.md`
+>
+> Create one of these files, or correct the directive's target.
+>
+> doc.md:3:1
+````
+
+### Plain hover
+
+````text
+■ Error: Missing File for Transclusion: toc.md (transclude/missing-file) 02:34:00 -07:00
+┃ No file matches the target of `::toc-linking`. It tried, in order:
+┃
+┃ - `toc.md`
+┃ - `index.md`
+┃ - `README.md`
+┃
+┃ Create one of these files, or correct the directive's target.
+┃
+┃ doc.md:3:1
+````
+
+### JSON
+
+````json
+{
+  "code": "transclude/missing-file",
+  "type": "transclude",
+  "subtype": "missing-file",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "unresolved_target",
+    "directive": "toc-linking",
+    "targets": [
+      "toc.md",
+      "index.md",
+      "README.md"
+    ],
+    "certain": true
+  },
+  "title": "Missing File for Transclusion: toc.md",
+  "message": "No file matches the target of `::toc-linking`. It tried, in order:\n\n- `toc.md`\n- `index.md`\n- `README.md`\n\nCreate one of these files, or correct the directive's target."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "transclude/missing-file",
+    "type": "transclude",
+    "subtype": "missing-file",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 3,
+      "column": 1
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "unresolved_target",
+      "directive": "toc-linking",
+      "targets": [
+        "toc.md",
+        "index.md",
+        "README.md"
+      ],
+      "certain": true
+    },
+    "title": "Missing File for Transclusion: toc.md",
+    "message": "No file matches the target of `::toc-linking`. It tried, in order:\n\n- `toc.md`\n- `index.md`\n- `README.md`\n\nCreate one of these files, or correct the directive's target."
+  }
+}
+````
+
+## Application guidance: md
+
+### Terminal
+
+````text
+■ Error: Unknown Function: minn (expression/unknown)                     02:34:00 -07:00
+┃ No expression function is named `minn`, so the call can never run. Did you mean `min`?
+┃
+┃ `md` provides only Darkmatter's built-in functions. A function that a host such as
+┃ Claudine adds exists only when that host composes the document: run the document
+┃ through that host (for example `claudine compose`) instead of `md`, or use a built-in
+┃ function.
+┃
+┃ doc.md:3:1
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Function: minn (expression/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No expression function is named <code>minn</code>, so the call can never run. Did you mean `min`?</p><p><code>md</code> provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example <code>claudine compose</code>) instead of <code>md</code>, or use a built-in function.</p><p>doc.md:3:1</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Function: minn (expression/unknown) 02:34:00 -07:00
+> No expression function is named `minn`, so the call can never run. Did you mean \`min\`?
+>
+> `md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function.
+>
+> doc.md:3:1
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Function: minn (expression/unknown) 02:34:00 -07:00
+┃ No expression function is named `minn`, so the call can never run. Did you mean `min`?
+┃
+┃ `md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function.
+┃
+┃ doc.md:3:1
+````
+
+### JSON
+
+````json
+{
+  "code": "expression/unknown",
+  "type": "expression",
+  "subtype": "unknown",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "unknown_function",
+    "name": "minn",
+    "suggestion": "min",
+    "certain": true
+  },
+  "title": "Unknown Function: minn",
+  "message": "No expression function is named `minn`, so the call can never run. Did you mean \\`min\\`?\n\n`md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "expression/unknown",
+    "type": "expression",
+    "subtype": "unknown",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 3,
+      "column": 1
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "unknown_function",
+      "name": "minn",
+      "suggestion": "min",
+      "certain": true
+    },
+    "title": "Unknown Function: minn",
+    "message": "No expression function is named `minn`, so the call can never run. Did you mean \\`min\\`?\n\n`md` provides only Darkmatter's built-in functions. A function that a host such as Claudine adds exists only when that host composes the document: run the document through that host (for example `claudine compose`) instead of `md`, or use a built-in function."
+  }
+}
+````
+
+## Application guidance: claudine
+
+### Terminal
+
+````text
+■ Error: Unknown Function: minn (expression/unknown)                     02:34:00 -07:00
+┃ No expression function is named `minn`, so the call can never run. Did you mean `min`?
+┃
+┃ Claudine documents can call Darkmatter's built-in functions plus the functions
+┃ Claudine registers as their host. If the function is meant to come from Claudine's
+┃ registration, run `claudine doctor --fix` to reinstall that registration, then run
+┃ the document again.
+┃
+┃ doc.md:3:1
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Unknown Function: minn (expression/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>No expression function is named <code>minn</code>, so the call can never run. Did you mean `min`?</p><p>Claudine documents can call Darkmatter's built-in functions plus the functions Claudine registers as their host. If the function is meant to come from Claudine's registration, run <code>claudine doctor --fix</code> to reinstall that registration, then run the document again.</p><p>doc.md:3:1</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Unknown Function: minn (expression/unknown) 02:34:00 -07:00
+> No expression function is named `minn`, so the call can never run. Did you mean \`min\`?
+>
+> Claudine documents can call Darkmatter's built-in functions plus the functions Claudine registers as their host. If the function is meant to come from Claudine's registration, run `claudine doctor --fix` to reinstall that registration, then run the document again.
+>
+> doc.md:3:1
+````
+
+### Plain hover
+
+````text
+■ Error: Unknown Function: minn (expression/unknown) 02:34:00 -07:00
+┃ No expression function is named `minn`, so the call can never run. Did you mean `min`?
+┃
+┃ Claudine documents can call Darkmatter's built-in functions plus the functions Claudine registers as their host. If the function is meant to come from Claudine's registration, run `claudine doctor --fix` to reinstall that registration, then run the document again.
+┃
+┃ doc.md:3:1
+````
+
+### JSON
+
+````json
+{
+  "code": "expression/unknown",
+  "type": "expression",
+  "subtype": "unknown",
+  "severity": "error",
+  "app": "claudine",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 3,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "unknown_function",
+    "name": "minn",
+    "suggestion": "min",
+    "certain": true
+  },
+  "title": "Unknown Function: minn",
+  "message": "No expression function is named `minn`, so the call can never run. Did you mean \\`min\\`?\n\nClaudine documents can call Darkmatter's built-in functions plus the functions Claudine registers as their host. If the function is meant to come from Claudine's registration, run `claudine doctor --fix` to reinstall that registration, then run the document again."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "expression/unknown",
+    "type": "expression",
+    "subtype": "unknown",
+    "severity": "error",
+    "app": "claudine",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 3,
+      "column": 1
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "unknown_function",
+      "name": "minn",
+      "suggestion": "min",
+      "certain": true
+    },
+    "title": "Unknown Function: minn",
+    "message": "No expression function is named `minn`, so the call can never run. Did you mean \\`min\\`?\n\nClaudine documents can call Darkmatter's built-in functions plus the functions Claudine registers as their host. If the function is meant to come from Claudine's registration, run `claudine doctor --fix` to reinstall that registration, then run the document again."
+  }
+}
+````
+
+## Placement: captured primary with context and a captured related site
+
+### Terminal
+
+````text
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type)       02:34:00 -07:00
+┃ `/port` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:4:1
+┃   title: Release notes
+┃   name: api
+┃ ▶ port: eighty
+┃   retries: 3
+┃   ---
+┃
+┃ contract.yaml:2:1: The schema declares this input here.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Parameter: /port (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/port</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:4:1<br>  title: Release notes<br>  name: api<br>▶ port: eighty<br>  retries: 3<br>  ---</p><p>contract.yaml:2:1: The schema declares this input here.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type) 02:34:00 -07:00
+> `/port` has the wrong type for its declaration. Change the value to the declared type.
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:4:1\
+> &#32; title: Release notes\
+> &#32; name: api\
+> ▶ port: eighty\
+> &#32; retries: 3\
+> &#32; ---
+>
+> contract.yaml:2:1: The schema declares this input here.
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type) 02:34:00 -07:00
+┃ `/port` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:4:1
+┃   title: Release notes
+┃   name: api
+┃ ▶ port: eighty
+┃   retries: 3
+┃   ---
+┃
+┃ contract.yaml:2:1: The schema declares this input here.
+````
+
+### JSON
+
+````json
+{
+  "code": "parameters/invalid-type",
+  "type": "parameters",
+  "subtype": "invalid-type",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 4,
+    "column": 1
+  },
+  "trail": [],
+  "related": [
+    {
+      "file": "contract.yaml",
+      "line": 2,
+      "column": 1,
+      "note": "The schema declares this input here."
+    }
+  ],
+  "detail": {
+    "reason": "type_mismatch",
+    "property": "/port",
+    "expected_type": "number",
+    "actual_type": "string",
+    "via": "frontmatter",
+    "certain": true
+  },
+  "title": "Wrong Type for Parameter: /port",
+  "message": "`/port` has the wrong type for its declaration. Change the value to the declared type.\n\nThe value comes from the document's frontmatter."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "parameters/invalid-type",
+    "type": "parameters",
+    "subtype": "invalid-type",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 4,
+      "column": 1
+    },
+    "trail": [],
+    "related": [
+      {
+        "file": "contract.yaml",
+        "line": 2,
+        "column": 1,
+        "note": "The schema declares this input here."
+      }
+    ],
+    "detail": {
+      "reason": "type_mismatch",
+      "property": "/port",
+      "expected_type": "number",
+      "actual_type": "string",
+      "via": "frontmatter",
+      "certain": true
+    },
+    "title": "Wrong Type for Parameter: /port",
+    "message": "`/port` has the wrong type for its declaration. Change the value to the declared type.\n\nThe value comes from the document's frontmatter."
+  }
+}
+````
+
+## Missing capture: location links only
+
+### Terminal
+
+````text
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type)       02:34:00 -07:00
+┃ `/port` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:4:1
+┃
+┃ contract.yaml:2:1: The schema declares this input here.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Wrong Type for Parameter: /port (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>/port</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The value comes from the document's frontmatter.</p><p>doc.md:4:1</p><p>contract.yaml:2:1: The schema declares this input here.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type) 02:34:00 -07:00
+> `/port` has the wrong type for its declaration. Change the value to the declared type.
+>
+> The value comes from the document's frontmatter.
+>
+> doc.md:4:1
+>
+> contract.yaml:2:1: The schema declares this input here.
+````
+
+### Plain hover
+
+````text
+■ Error: Wrong Type for Parameter: /port (parameters/invalid-type) 02:34:00 -07:00
+┃ `/port` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:4:1
+┃
+┃ contract.yaml:2:1: The schema declares this input here.
+````
+
+### JSON
+
+````json
+{
+  "code": "parameters/invalid-type",
+  "type": "parameters",
+  "subtype": "invalid-type",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "doc.md",
+    "line": 4,
+    "column": 1
+  },
+  "trail": [],
+  "related": [
+    {
+      "file": "contract.yaml",
+      "line": 2,
+      "column": 1,
+      "note": "The schema declares this input here."
+    }
+  ],
+  "detail": {
+    "reason": "type_mismatch",
+    "property": "/port",
+    "expected_type": "number",
+    "actual_type": "string",
+    "via": "frontmatter",
+    "certain": true
+  },
+  "title": "Wrong Type for Parameter: /port",
+  "message": "`/port` has the wrong type for its declaration. Change the value to the declared type.\n\nThe value comes from the document's frontmatter."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "parameters/invalid-type",
+    "type": "parameters",
+    "subtype": "invalid-type",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "doc.md",
+      "line": 4,
+      "column": 1
+    },
+    "trail": [],
+    "related": [
+      {
+        "file": "contract.yaml",
+        "line": 2,
+        "column": 1,
+        "note": "The schema declares this input here."
+      }
+    ],
+    "detail": {
+      "reason": "type_mismatch",
+      "property": "/port",
+      "expected_type": "number",
+      "actual_type": "string",
+      "via": "frontmatter",
+      "certain": true
+    },
+    "title": "Wrong Type for Parameter: /port",
+    "message": "`/port` has the wrong type for its declaration. Change the value to the declared type.\n\nThe value comes from the document's frontmatter."
+  }
+}
+````
+
+## Placement: captured primary and a cause with its own captured site
+
+### Terminal
+
+````text
+■ Error: Lifecycle Action Failed: start[0].shell (lifecycle/failed)      02:34:00 -07:00
+┃ The `shell` lifecycle action could not complete. Check what the action needs, then
+┃ run the document again.
+┃
+┃ The cause, `shell/failed`, says what went wrong underneath.
+┃
+┃ flow.md:4:1
+┃   prompt: Ship the release
+┃   start:
+┃ ▶   - shell: verify --strict
+┃   ---
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Lifecycle Action Failed: start[0].shell (lifecycle/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> lifecycle action could not complete. Check what the action needs, then run the document again.</p><p>The cause, <code>shell/failed</code>, says what went wrong underneath.</p><p>flow.md:4:1<br>  prompt: Ship the release<br>  start:<br>▶   - shell: verify --strict<br>  ---</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Lifecycle Action Failed: start\[0\].shell (lifecycle/failed) 02:34:00 -07:00
+> The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.
+>
+> The cause, `shell/failed`, says what went wrong underneath.
+>
+> flow.md:4:1\
+> &#32; prompt: Ship the release\
+> &#32; start:\
+> ▶   - shell: verify --strict\
+> &#32; ---
+````
+
+### Plain hover
+
+````text
+■ Error: Lifecycle Action Failed: start[0].shell (lifecycle/failed) 02:34:00 -07:00
+┃ The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.
+┃
+┃ The cause, `shell/failed`, says what went wrong underneath.
+┃
+┃ flow.md:4:1
+┃   prompt: Ship the release
+┃   start:
+┃ ▶   - shell: verify --strict
+┃   ---
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/failed",
+  "type": "lifecycle",
+  "subtype": "failed",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "flow.md",
+    "line": 4,
+    "column": 1
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "action_failed",
+    "property": "start[0].shell",
+    "action": "shell",
+    "certain": true
+  },
+  "title": "Lifecycle Action Failed: start[0].shell",
+  "message": "The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.\n\nThe cause, `shell/failed`, says what went wrong underneath.",
+  "cause": {
+    "code": "shell/failed",
+    "type": "shell",
+    "subtype": "failed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "flow.md",
+      "line": 4,
+      "column": 1
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "execution_failed",
+      "command": "verify --strict",
+      "exit_code": 2,
+      "certain": true
+    },
+    "title": "Shell Command Failed",
+    "message": "The shell command \\`verify --strict\\` ran and exited with status 2.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+  }
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/failed",
+    "type": "lifecycle",
+    "subtype": "failed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "flow.md",
+      "line": 4,
+      "column": 1
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "action_failed",
+      "property": "start[0].shell",
+      "action": "shell",
+      "certain": true
+    },
+    "title": "Lifecycle Action Failed: start[0].shell",
+    "message": "The `shell` lifecycle action could not complete. Check what the action needs, then run the document again.\n\nThe cause, `shell/failed`, says what went wrong underneath.",
+    "cause": {
+      "code": "shell/failed",
+      "type": "shell",
+      "subtype": "failed",
+      "severity": "error",
+      "app": "md",
+      "at": "2026-11-30T09:34:00Z",
+      "origin": "author",
+      "disposition": "correctable",
+      "location": {
+        "file": "flow.md",
+        "line": 4,
+        "column": 1
+      },
+      "trail": [],
+      "related": [],
+      "detail": {
+        "reason": "execution_failed",
+        "command": "verify --strict",
+        "exit_code": 2,
+        "certain": true
+      },
+      "title": "Shell Command Failed",
+      "message": "The shell command \\`verify --strict\\` ran and exited with status 2.\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+    }
+  }
+}
+````
+
+## Multiline value: stderr stays literal
+
+### Terminal
+
+````text
+■ Error: Shell Command Failed (shell/failed)                             02:34:00 -07:00
+┃ The shell command `verify` ran and exited with status 1.
+┃
+┃ The command wrote to stderr: error: 2 checks failed   - `lint`: **unused** import   -
+┃ [docs](https://invalid.example): {{ untouched }}
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Command Failed (shell/failed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The shell command `verify` ran and exited with status 1.</p><p>The command wrote to stderr: error: 2 checks failed   - `lint`: **unused** import   - [docs](https://invalid.example): {{ untouched }}</p><p>Run the command yourself to see why it fails, then correct it or the values it reads.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+> The shell command \`verify\` ran and exited with status 1.
+>
+> The command wrote to stderr: error: 2 checks failed   - \`lint\`: \*\*unused\*\* import   - \[docs\](https://invalid.example): {{ untouched }}
+>
+> Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Command Failed (shell/failed) 02:34:00 -07:00
+┃ The shell command `verify` ran and exited with status 1.
+┃
+┃ The command wrote to stderr: error: 2 checks failed   - `lint`: **unused** import   - [docs](https://invalid.example): {{ untouched }}
+┃
+┃ Run the command yourself to see why it fails, then correct it or the values it reads.
+````
+
+### JSON
+
+````json
+{
+  "code": "shell/failed",
+  "type": "shell",
+  "subtype": "failed",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "execution_failed",
+    "command": "verify",
+    "exit_code": 1,
+    "certain": true,
+    "stderr": "error: 2 checks failed\n  - `lint`: **unused** import\n  - [docs](https://invalid.example): {{ untouched }}"
+  },
+  "title": "Shell Command Failed",
+  "message": "The shell command \\`verify\\` ran and exited with status 1.\n\nThe command wrote to stderr: error: 2 checks failed   - \\`lint\\`: \\*\\*unused\\*\\* import   - \\[docs\\](https://invalid.example): {{ untouched }}\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "shell/failed",
+    "type": "shell",
+    "subtype": "failed",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "execution_failed",
+      "command": "verify",
+      "exit_code": 1,
+      "certain": true,
+      "stderr": "error: 2 checks failed\n  - `lint`: **unused** import\n  - [docs](https://invalid.example): {{ untouched }}"
+    },
+    "title": "Shell Command Failed",
+    "message": "The shell command \\`verify\\` ran and exited with status 1.\n\nThe command wrote to stderr: error: 2 checks failed   - \\`lint\\`: \\*\\*unused\\*\\* import   - \\[docs\\](https://invalid.example): {{ untouched }}\n\nRun the command yourself to see why it fails, then correct it or the values it reads."
+  }
+}
+````
+
+## Real refusal payload: lifecycle/not-allowed/shell
+
+### Terminal
+
+````text
+■ Error: Shell Not Allowed in Initialize: initialize[0].shell
+  (lifecycle/not-allowed/shell)
+  02:34:00 -07:00
+┃ The `shell` action at `initialize[0].shell` runs in the `initialize` event.
+┃ Initialization is shell-free: it runs before the shell preflight approves any
+┃ command, so no approval or whitelist can let a command run there.
+┃
+┃ Move the command to `start` or a later event.
+┃
+┃ If a `proxy` overlay installed the action, change the overlay in the document that
+┃ wrote it; the location below names that document.
+┃
+┃ prompt.md
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Shell Not Allowed in Initialize: initialize[0].shell (lifecycle/not-allowed/shell) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p>The <code>shell</code> action at <code>initialize[0].shell</code> runs in the <code>initialize</code> event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.</p><p>Move the command to <code>start</code> or a later event.</p><p>If a <code>proxy</code> overlay installed the action, change the overlay in the document that wrote it; the location below names that document.</p><p>prompt.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Shell Not Allowed in Initialize: initialize\[0\].shell (lifecycle/not-allowed/shell) 02:34:00 -07:00
+> The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.
+>
+> Move the command to `start` or a later event.
+>
+> If a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document.
+>
+> prompt.md
+````
+
+### Plain hover
+
+````text
+■ Error: Shell Not Allowed in Initialize: initialize[0].shell (lifecycle/not-allowed/shell) 02:34:00 -07:00
+┃ The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.
+┃
+┃ Move the command to `start` or a later event.
+┃
+┃ If a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document.
+┃
+┃ prompt.md
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/not-allowed/shell",
+  "type": "lifecycle",
+  "subtype": "not-allowed",
+  "kind": "shell",
+  "severity": "error",
+  "app": "claudine",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "prompt.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "initialize_shell",
+    "property": "initialize[0].shell",
+    "action": "shell",
+    "event": "initialize",
+    "certain": true
+  },
+  "title": "Shell Not Allowed in Initialize: initialize[0].shell",
+  "message": "The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.\n\nMove the command to `start` or a later event.\n\nIf a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/not-allowed/shell",
+    "type": "lifecycle",
+    "subtype": "not-allowed",
+    "kind": "shell",
+    "severity": "error",
+    "app": "claudine",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "prompt.md"
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "initialize_shell",
+      "property": "initialize[0].shell",
+      "action": "shell",
+      "event": "initialize",
+      "certain": true
+    },
+    "title": "Shell Not Allowed in Initialize: initialize[0].shell",
+    "message": "The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.\n\nMove the command to `start` or a later event.\n\nIf a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document."
+  }
+}
+````
+
+## Real refusal payload: lifecycle/not-allowed/resume
+
+### Terminal
+
+````text
+■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume)
+  02:34:00 -07:00
+┃ `resume` was refused: the refreshed document no longer matches the session it would
+┃ continue, because these launch settings changed:
+┃
+┃ - the model: `claude-sonnet` became `claude-opus`
+┃ - the system prompt
+┃ - the provider overlay
+┃
+┃ A live session keeps the settings it was opened with, so it cannot continue under
+┃ these. Use `retry` instead of `resume` to start a new session with the refreshed
+┃ settings.
+┃
+┃ prompt.md
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>resume</code> was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:</p><ul><li>the model: <code>claude-sonnet</code> became <code>claude-opus</code></li><li>the system prompt</li><li>the provider overlay</li></ul><p>A live session keeps the settings it was opened with, so it cannot continue under these. Use <code>retry</code> instead of <code>resume</code> to start a new session with the refreshed settings.</p><p>prompt.md</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume) 02:34:00 -07:00
+> `resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:
+>
+> - the model: `claude-sonnet` became `claude-opus`
+> - the system prompt
+> - the provider overlay
+>
+> A live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings.
+>
+> prompt.md
+````
+
+### Plain hover
+
+````text
+■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume) 02:34:00 -07:00
+┃ `resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:
+┃
+┃ - the model: `claude-sonnet` became `claude-opus`
+┃ - the system prompt
+┃ - the provider overlay
+┃
+┃ A live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings.
+┃
+┃ prompt.md
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/not-allowed/resume",
+  "type": "lifecycle",
+  "subtype": "not-allowed",
+  "kind": "resume",
+  "severity": "error",
+  "app": "claudine",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "location": {
+    "file": "prompt.md"
+  },
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "resume_incompatible",
+    "certain": true,
+    "changed": [
+      {
+        "property": "model",
+        "before": "claude-sonnet",
+        "after": "claude-opus"
+      },
+      {
+        "property": "system_prompt"
+      },
+      {
+        "property": "overlay"
+      }
+    ]
+  },
+  "title": "Resume Refused After Launch Settings Changed",
+  "message": "`resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:\n\n- the model: `claude-sonnet` became `claude-opus`\n- the system prompt\n- the provider overlay\n\nA live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/not-allowed/resume",
+    "type": "lifecycle",
+    "subtype": "not-allowed",
+    "kind": "resume",
+    "severity": "error",
+    "app": "claudine",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "location": {
+      "file": "prompt.md"
+    },
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "resume_incompatible",
+      "certain": true,
+      "changed": [
+        {
+          "property": "model",
+          "before": "claude-sonnet",
+          "after": "claude-opus"
+        },
+        {
+          "property": "system_prompt"
+        },
+        {
+          "property": "overlay"
+        }
+      ]
+    },
+    "title": "Resume Refused After Launch Settings Changed",
+    "message": "`resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:\n\n- the model: `claude-sonnet` became `claude-opus`\n- the system prompt\n- the provider overlay\n\nA live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings."
+  }
+}
+````
+
 ## Template refusal: literal fallback
 
 ### Terminal
@@ -13370,6 +18446,20 @@ The `err` view is the classified record shared by public handlers and machine re
 ````html
 <div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: interpolate/not-allowed (interpolate/not-allowed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
 <blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p>The message for this event could not be prepared.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: interpolate/not-allowed (interpolate/not-allowed) 02:34:00 -07:00
+> The message for this event could not be prepared.
+````
+
+### Plain hover
+
+````text
+■ Warning: interpolate/not-allowed (interpolate/not-allowed) 02:34:00 -07:00
+┃ The message for this event could not be prepared.
 ````
 
 ### JSON

@@ -16,13 +16,12 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
+  ┃ doc.md:5:8
+  ┃ ▶ topic: python
+  ┃          ^
+  ┃
   ┃ dropped optional schema property `topic` (from frontmatter, at pre-
   ┃ validation): "python" is not one of "rust" or "go"
-  ┃ give `topic` a value its schema accepts, or remove it
-  ┃
-  ┃ doc.md:5:8
-  ┃ 5 │ topic: python
-  ┃   │        ^
 
 doc.md uses Claude model default (provider default)
 

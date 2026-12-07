@@ -206,7 +206,6 @@ pub struct PreparedTemplate {
     /// Absent from the body and title, so instance markers cannot collide
     /// with authored text.
     instance_salt: usize,
-    migration: Vec<TemplateError>,
 }
 
 #[allow(missing_docs)]
@@ -219,9 +218,7 @@ impl PreparedTemplate {
     }
 
     pub(crate) fn parse_with_cause_severity(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
-        let mut prepared = Self::parse_unlocated(prefix, source, cause_severity).map_err(|error| schema::locate(error, source))?;
-        prepared.migration = schema::locate_all(std::mem::take(&mut prepared.migration), source);
-        Ok(prepared)
+        Self::parse_unlocated(prefix, source, cause_severity).map_err(|error| schema::locate(error, source))
     }
 
     fn parse_unlocated(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
@@ -231,14 +228,13 @@ impl PreparedTemplate {
         let (title, title_slots) = expressions::prepare(&prepared.title, &scope, true, &mut reads)?;
         let program = directives::compile(&prepared.body, &scope, &mut reads)?;
         let leaves = usage::declared_leaves(&prepared.detail)?;
-        let migration = usage::account(prefix, &leaves, &reads, prepared.detail_usage.as_ref())?;
+        usage::account(prefix, &leaves, &reads, prepared.detail_usage.as_ref())?;
         let mut instance_salt = 0;
         while source.contains(&format!("DMEVENTVALUE{instance_salt}X")) { instance_salt += 1; }
         prepared.title = title;
         prepared.title_slots = title_slots;
         prepared.program = program;
         prepared.instance_salt = instance_salt;
-        prepared.migration = migration;
         Ok(prepared)
     }
 
@@ -288,7 +284,7 @@ impl PreparedTemplate {
             Some(value) => Some(schema::detail_usage(value)?),
         };
         let prepared = Self { prefix: prefix.into(), severity, title, body, detail, detail_schema, facts_schema, facts_shape, example, detail_usage,
-            title_slots: Vec::new(), program: Vec::new(), instance_salt: 0, migration: Vec::new() };
+            title_slots: Vec::new(), program: Vec::new(), instance_salt: 0 };
         prepared.validate_facts(&prepared.example).map_err(|mut error| { error.path = if error.path.is_empty() { "example".into() } else { format!("example.{}", error.path) }; error })?;
         Ok(prepared)
     }
@@ -315,10 +311,6 @@ impl PreparedTemplate {
     }
     pub fn example(&self) -> &Value { &self.example }
     pub fn detail_usage(&self) -> Option<&std::collections::BTreeMap<String, UsageConsumer>> { self.detail_usage.as_ref() }
-    /// Unread-declaration findings of a template still in the migration set,
-    /// reported instead of failing preparation. Empty for every other template
-    /// and for a declaration-only preparation.
-    pub fn migration_findings(&self) -> &[TemplateError] { &self.migration }
 
     pub fn validate_facts(&self, facts: &Value) -> Result<(), TemplateError> {
         schema::validate_identity(facts)?;

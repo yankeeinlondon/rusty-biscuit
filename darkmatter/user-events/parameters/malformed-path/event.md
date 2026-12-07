@@ -88,6 +88,10 @@ The effect's file path `{{ err.detail.reference }}` is not a valid path. Write a
 The argument `{{ err.detail.reference }}` cannot be resolved: {{ err.detail.failure == "unsupported-remote" || err.detail.failure == "unsupported_remote" ? "it names a remote location, which is not supported here" : err.detail.failure == "missing-context" || err.detail.failure == "missing_context" ? "nothing gives it a base directory to resolve from" : "it is not a valid file reference" }}. Pass the path of a local file.
 ::end-block
 
+::block when="err.detail.reason == 'document_argument' && (err.detail.failure == 'invalid-reference' || err.detail.failure == 'invalid_reference')"
+A relative path stays inside the repository, and a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
+::end-block
+
 ::block when="err.detail.reason == 'non_absolute_hook_value' || err.detail.reason == 'non_absolute_entry_directory'"
 `{{ err.detail.property ? err.detail.property : "/" }}` must be {{ err.detail.expected_type ? "an " + err.detail.expected_type : "an absolute path" }}, but it is `{{ err.detail.value }}`. Set it to an absolute path.
 ::end-block

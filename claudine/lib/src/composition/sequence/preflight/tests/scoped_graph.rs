@@ -168,8 +168,9 @@ fn a_disappeared_executable_names_its_selected_row() {
     let error = reread(&graph, frozen).unwrap_err();
     assert!(matches!(&error, CompositionError::SequenceInvalid { message, .. } if message.contains("executable changed")));
     let site = error.sequence_site().unwrap();
+    // The site keeps the spelling the reread opened, which macOS's `/var` symlink re-spells.
     let file = biscuit_file::canonicalize_simplified(&dir.path().join("tasks.yaml")).unwrap();
-    assert_eq!(site.file.as_ref(), Some(&file));
+    assert_eq!(site.file.as_deref().map(|file| biscuit_file::canonicalize_simplified(file).unwrap()), Some(file));
     assert_eq!(site.property.as_deref(), Some("items[0].sequence"));
 }
 

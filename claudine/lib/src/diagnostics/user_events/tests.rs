@@ -442,13 +442,11 @@ async fn http_timeout_is_slow_without_guessing_from_the_message() {
 
 #[tokio::test]
 async fn http_connection_failure_is_unreachable() {
-    let reserved = tokio::net::TcpSocket::new_v4().unwrap();
-    reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let address = reserved.local_addr().unwrap();
+    // A closed port refuses on every OS; macOS times out on one that is bound but not listening.
+    let address = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     // Windows retries the loopback connection before reporting refusal.
     let client = reqwest::Client::builder().no_proxy().connect_timeout(std::time::Duration::from_secs(10)).build().unwrap();
     let error = client.get(format!("http://{address}/")).send().await.unwrap_err();
-    drop(reserved);
     assert!(error.is_connect() && !error.is_timeout(), "{error:#?}");
     assert_eq!(from_claudine_error(&ClaudineError::HttpError(error)).facts().classification.as_str(), "system/network/unreachable");
 }

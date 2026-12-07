@@ -50,39 +50,27 @@ run, because the document did not compose:
 ```text
 $ md compose doc.md
 doc.md
-  ■ Error (link/missing-file)
-  ┃ file not found in hyperlink
-  ┃
-  ┃ hyperlink ./missing-one.md
-  ┃ resolved to missing-one.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./missing-one.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing-one.md`. Create the file, or correct the link.
   ┃
   ┃ doc.md:1:1
-  ┃ 1 │ [one](./missing-one.md)
-  ┃   │ ^
-  ┃
-  ┃ hint: create missing-one.md, or correct the hyperlink reference
+  ┃ ▶ [one](./missing-one.md)
+  ┃   ^
 
-  ■ Error (link/missing-file)
-  ┃ file not found in hyperlink
-  ┃
-  ┃ hyperlink ./missing-two.md
-  ┃ resolved to missing-two.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Link: ./missing-two.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing-two.md`. Create the file, or correct the link.
   ┃
   ┃ doc.md:2:1
-  ┃ 2 │ [two](./missing-two.md)
-  ┃   │ ^
-  ┃
-  ┃ hint: create missing-two.md, or correct the hyperlink reference
+  ┃ ▶ [two](./missing-two.md)
+  ┃   ^
 
   ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)
 
 Checked doc.md: 2 errors, 0 warnings, 1 check not run
 ```
 
-Each problem is one log entry: its severity and code, the message, the
-evidence, the place with the line as you wrote it, and the fix (see
+Each problem is one log entry: its severity, title, and code, the message
+with the fix, and the place with the line as you wrote it (see
 [Error Rendering Conventions](./README.md#log-entries)). Only the reference
 check groups its problems under the document that holds them. Every other
 family prints its own entry, except where a reference stop combines them, as
@@ -111,25 +99,23 @@ draft: false
 ```text
 $ md compose notes.md
 notes.md
-  ■ Error (transclude/missing-file)
-  ┃ file not found in `::file`
-  ┃
-  ┃ ::file ./missing.md
-  ┃ resolved to missing.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Transclusion: ./missing.md (transclude/missing-file)
+  ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ notes.md:6:1
-  ┃ 6 │ ::file ./missing.md
-  ┃   │ ^
-  ┃
-  ┃ hint: create missing.md, or correct the `::file` reference
+  ┃ ▶ ::file ./missing.md
+  ┃   ^
 
-  ■ Warning (body/empty)
-  ┃ the body would be empty: the document rendered to nothing: every block was left out because its condition was false: `draft` (line 5)
+  ■ Warning: Empty Document Body (body/empty)
+  ┃ The body would be empty, so there is nothing to render or send.
+  ┃
+  ┃ Every block was left out because its condition was false:
+  ┃
+  ┃ - `draft` at line 5
+  ┃
+  ┃ Supply values that make a condition true, or add text outside the conditional blocks.
   ┃
   ┃ notes.md:5:1
-  ┃
-  ┃ hint: pass the values those conditions read, or add body content outside the conditional blocks
 
 Checked notes.md: 1 error, 1 warning
 ```
@@ -315,40 +301,30 @@ are in [Destination schema failures](../cli/data-contracts.md#destination-schema
 
 ## Every problem names its fix
 
-Each problem carries a `hint`: one next step, worded for what you wrote.
-It is the same text everywhere the problem appears: the `hint:` line of the
-plain report, the `hint` field of `--output json`, the last line of the
-log entry (or of a typed error block), and the warning a recovered failure becomes (`md compose`
-recovering a missing target, a lifecycle's earlier warnings, a policy stop
-from `--deny`, a host's dry run such as `claudine sequence --dry-run`, and
-the warning `claudine compose` prints during a real run).
+Each problem's message ends its opening paragraph with one next step, and the
+step is part of the message, not a separate line. It is the same text
+everywhere the problem appears: the body of the log entry, the `message`
+field of `--output json`, the editor's hover, and the warning a recovered
+failure becomes (`md compose` recovering a missing target, a lifecycle's
+earlier warnings, a policy stop from `--deny`, a host's dry run such as
+`claudine sequence --dry-run`, and the warning `claudine compose` prints
+during a real run). A log entry has no separate `hint:` line.
 
-A few recoveries make the failure's usual advice pointless, so their warning
-words its own. A shell command that timed out under `--allow shell-timeout`
-keeps running documents working, and its hint says how to give the command
-more time: a `::timeout:<seconds>` suffix on a `::shell` line or `$( … )`
-value, `timeout=<seconds>` on a `::shell-block`, or the run's shell timeout.
+The message is written in the event's template, which chooses its sentences
+from the typed facts in `detail`, so the same code reads differently for
+what you wrote:
 
-The hint names the construct that wrote the failing text, so the same
-failure reads differently in different places:
+| You wrote | What the message says |
+| --- | --- |
+| `::file ./notes.md`, and the file is missing | No file exists at `./notes.md`, which `::file` names. Create the file, or correct the reference. |
+| `::file ./note*.md` | the same, and: A file reference reads `*`, `?`, and `[` literally. To include a set of files, use `::file-links`, which accepts a glob. |
 
-| You wrote | The target is missing | The target is not Markdown |
-| --- | --- | --- |
-| `::file ./notes.md` (or `./notes.txt`) | create notes.md, or correct the `::file` reference | include a Markdown file (`.md` or `.markdown`) with `::file`, or include ./notes.txt as text with `::code` |
-| `::code ./gone.rs` | create gone.rs, or correct the `::code` reference | (any text file is accepted) |
-| `prologue: ./intro.md` (or `./intro.txt`) | create intro.md, or correct the `prologue:` reference | point `prologue:` at a Markdown file (`.md` or `.markdown`), or write its text inline |
-| a link `[x](./gone.md)` | create gone.md, or correct the hyperlink reference | |
-| Claudine `prompt: ./task.md` | create task.md before a real run, or correct the `prompt:` reference | |
-
-The advice never offers a fix that cannot work:
-
-- `::code` includes only UTF-8 text. For a binary file such as
-  `::file ./logo.png`, the hint asks for a Markdown file and says `::code`
-  cannot include it either; a binary section value is not told to write the
-  text inline.
-- A target that names a directory is not offered for creation:
-  `::file ./parts` says to correct the `::file` reference to name a file,
-  because `parts` is a directory.
+A recovery that makes the usual step pointless selects a different sentence
+the same way. A shell command that timed out under `--allow shell-timeout`
+keeps running documents working, and its message says how to give the
+command more time: a `::timeout:<seconds>` suffix on a `::shell` line or
+`$( … )` value, `timeout=<seconds>` on a `::shell-block`, or the run's shell
+timeout.
 
 A section key that holds neither a string nor a list (`prologue:` with no
 value) is fixed in that key: "write `prologue:` as a string (a file
@@ -360,8 +336,8 @@ body that composes empty asks
 for text after the frontmatter; a Claudine prompt file's empty body names
 the prompt file.
 
-To act on a problem in a script, read its `code`; the `hint` is for the
-person reading the report and its wording can change.
+To act on a problem in a script, read its `code` and `detail`; the `message`
+is for the person reading the report and its wording can change.
 
 ## How a problem is located
 
@@ -400,7 +376,7 @@ broken `::code` target on line 9, and `types.md` pulled it in on line 8:
 | `location.line`, `location.column` | The authored position. Both are 1-based and count the complete file, frontmatter included. For a reference, the column counts characters rather than bytes, and CRLF line endings do not change either number. A `prologue:` or `epilogue:` reference reports its own value, so each entry of a list has its own position: in `prologue: [./a.md, ./b.md]`, `./b.md` is at column 20, and an entry on a later line of a multi-line list is on that line. Omitted when no position is proven: the document has no authored positions (built in memory or fetched from a URL), or the producer knows only the file. Never a placeholder. |
 | display-only inserted-source evidence | `true` when an expression, a shell step, or a `replace:` value wrote the reference. It has no authored text of its own, so `line` and `column` name the construct that wrote it: the `{{ … }}`, the `$( … )`, or the replaced key. |
 | `location.section` | The composed anchor slug of the innermost heading at or before the problem. `# Intro {{ title }}` with `title: Root` gives `intro-root`, the anchor that exists in the composed document. |
-| `detail.reference_details` | Resolver evidence for a reference problem or file-reading expression, including the resolver's `reason`, `construct`, `reference`, and [failure class](./file-reference-failures.md) where available. For a missing file read by `frontmatter()`, the code is `transclude/missing-file` and the resolver's failure class is `no-match`. |
+| `detail.reference`, `detail.construct`, `detail.failure` | Resolver evidence for a reference problem or file-reading expression: the reference as written, the construct that wrote it, and the [failure class](./file-reference-failures.md), each where available. A missing file also carries `detail.base`, `detail.resolved`, `detail.searched`, and `detail.suggestions` when the resolver established them. For a missing file read by `frontmatter()`, the code is `transclude/missing-file`, `detail.name` is `frontmatter`, and the failure class is `no-match`. |
 | `trail` | Ordered context from the outside in. An inclusion frame can carry the including `file` and its authored `line`. A repeated body adds an iteration frame with its collection and original item label. |
 
 When a problem's position cannot be proven, `location` still names the file, when known and omits unproven coordinates. A line counted in text a stage rewrote is never published as
@@ -487,7 +463,7 @@ What each family reports:
 | A `::file`, `::code`, `::url`, or `::shell` directive that does not parse | the directive's opener in the file as written; the file alone when a stage wrote the opener or the body no longer matches the file |
 | A `::shell` command, or a `::shell-block` command, that fails while composing | the `::shell` directive's opener, or the block command's own line; the file alone when its position cannot be proven, and for a command the pre-flight approval check refuses |
 | A malformed `::block`, an `::end-block` with no opener, or a `::block` or `::shell-block` with no `::end-block` | the marker's line in the file as written; the file alone when its position cannot be proven |
-| A `prologue:` or `epilogue:` that is not a string or a list of strings (code `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened`, with a hint naming the section's own fix: a string, a list of strings, or `[]`) | the file and the line of its key; the column is `null`. A value a caller supplied (`--set`, a `key=value` setter, a lifecycle `set`, a Claudine task's `with:`) is reported at the file alone, and the message names the supplier. An inline prompt's section is reported in the file that wrote the frontmatter |
+| A `prologue:` or `epilogue:` that is not a string or a list of strings (code `directive/invalid-option`, `directive/malformed`, `directive/unclosed`, `directive/unopened`, with a message naming the section's own fix: a string, a list of strings, or `[]`) | the file and the line of its key; the column is `null`. A value a caller supplied (`--set`, a `key=value` setter, a lifecycle `set`, a Claudine task's `with:`) is reported at the file alone, and the message names the supplier. An inline prompt's section is reported in the file that wrote the frontmatter |
 | A `::file`, `::code`, `::url`, `prologue:`, or `epilogue:` whose target is invalid (a bare `@`), refused by its directive (a `::file`, `prologue:`, or `epilogue:` file that is not Markdown, a `::url` that is not an absolute URL), missing, unreadable, or refused by the network policy | the directive's opener, or the value (each list entry its own), in the file that wrote it, which may be a child rather than the named document; when a caller supplied the value instead (`--set`, a `key=value` setter, `--state` filling a key the document left out, a lifecycle `initialize` `set`, a Claudine task's `with:`), never the document's displaced value: the file alone, with the message ending `(the value came from …)` naming the supplier; the same from composition, its pre-flight check, `md graph`, and `md validate refs`, on the warning when a `::file` tolerates a child's failure, and on the warning, under the same code, when composition leaves the inclusion out instead (an absent target with `--allow missing-transclusions`, or any of these in a document that sets `ignore_invalid: true`); the file alone when its position cannot be proven |
 | A `::shell-block` with an invalid option, or a block command that does not parse | the opener's line (an option) or the command's line in the file that holds the block, which may be a child rather than the named document, also when the pre-flight approval check finds it; the file alone when its position cannot be proven |
 | A transclusion cycle | the document holding the directive that closes the cycle, which may be a child rather than the named document |
@@ -697,9 +673,9 @@ bare `@` names no file:
 
 ```json
 {
-  "code": "link/malformed",
-  "type": "link",
-  "subtype": "malformed",
+  "code": "transclude/malformed-path",
+  "type": "transclude",
+  "subtype": "malformed-path",
   "severity": "error",
   "at": "2026-11-30T09:34:00Z",
   "origin": "author",
@@ -711,7 +687,11 @@ bare `@` names no file:
   },
   "trail": [],
   "related": [],
-  "detail": {}
+  "detail": {
+    "reason": "invalid_syntax",
+    "failure": "invalid-reference",
+    "certain": true
+  }
 }
 ```
 
@@ -759,8 +739,7 @@ under such a mapping gives no line.
 When composition leaves such an inclusion out instead of failing (a missing
 `::code ./gone.rs` on line 6 under `--allow missing-transclusions`, or a
 `::file ./notes.txt` in a document that sets `ignore_invalid: true`), its
-warning has the code and the place the failure would have had, and keeps the
-failure's `hint`. A missing target's warning also keeps what the reference
+warning has the code, the place, and the message the failure would have had. A missing target's warning also keeps what the reference
 check knows about it:
 
 ```json
@@ -800,22 +779,20 @@ In a terminal, the entry for such a failure gives the place as
 
 ```text
 $ md compose doc.md
-■ Error (link/malformed)
-┃ Transclusion error: /work/repo/nested.md:7:1: File reference error: file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
+■ Error: Malformed Path for Transclusion (transclude/malformed-path)
+┃ The reference cannot name a file.
 ┃
-┃ failure: invalid-reference
+┃ Its syntax is not a file reference. Write a relative path such as `./notes.md`, a repository path such as `/docs/notes.md`, or another supported reference form.
 ┃
 ┃ nested.md:7:1
-┃ 7 │ ::file @
-┃   │ ^
-┃
-┃ hint: correct the `::file` reference's sigil: `@` magic, `&` repository root, `^` repository-scoped
+┃ ▶ ::file @
+┃   ^
 ```
 
 A link or image is not an inclusion: an invalid target such as `[setup](@)`
 does not stop the reference check part-way. The check reports it as a broken
-reference at the link's line and column, with the reason
-`invalid file reference`, beside every other broken reference it finds, and
+reference at the link's line and column, code `link/malformed`, beside
+every other broken reference it finds, and
 `md compose` then fails with status 1, as it does for a missing link target.
 
 Reference graphs keep a second set of numbers. `ReferenceOrigin::line` and `span`

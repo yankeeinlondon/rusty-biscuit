@@ -97,7 +97,7 @@ fn admitted_rich_body_keeps_literal_values_and_html_structure() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let body_at = source.find("\n---\n").unwrap() + 5;
     // The guarded block reads the facts the shipped body reads, so the cut-down body declares nothing unread.
-    let rich = format!("{}\n{{{{ err.detail.name }}}}\n\n::block when=\"err.detail.member\"\n{{{{ err.detail.member }}}} {{{{ err.detail.declared_type }}}} {{{{ err.detail.suggestion }}}} {{{{ err.detail.consequence }}}}\n::end-block\n\n- first\n- [help](https://example.com/help)\n\n```text\n{{{{ not_evaluated }}}}\n```\n", &source[..body_at]);
+    let rich = format!("{}\n{{{{ err.detail.name }}}}\n\n::block when=\"err.detail.member\"\n{{{{ err.detail.member }}}} {{{{ err.detail.declared_type }}}} {{{{ err.detail.suggestion }}}} {{{{ err.detail.consequence }}}}\n::end-block\n\n- first\n- [help](https://example.com/help)\n\n```text\n{{{{ not_evaluated }}}}\n```\n\n::code {{{{ err.location }}}}\n", &source[..body_at]);
     let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", rich.as_str())]).unwrap();
     let name = "[click](https://evil.example) <b>bad</b> {{ read_file('secret') }}\u{1b}[31m";
     darkmatter::user_events::catalog::test_hooks::with_catalog(catalog, || {
@@ -119,27 +119,59 @@ fn admitted_rich_body_keeps_literal_values_and_html_structure() {
         assert!(html.contains("read_file"), "{html}");
         let plain = entry.plain();
         assert!(plain.contains("proved note"));
-        assert!(plain.contains("4 │ Hello {{ nmae }}"), "{plain}");
+        assert!(plain.contains("doc.md:4:7\n┃ ▶ Hello {{ nmae }}\n┃         ^"), "{plain}");
+        assert!(!plain.contains("4 │"), "{plain}");
         assert!(!plain.contains('\u{1b}'));
         assert!(plain.contains("not_evaluated"));
     });
 }
 
+/// A message that cannot be prepared (a template that fails, or facts the
+/// shipped template refuses) leaves the occurrence as its producer observed
+/// it, and reports nothing about the preparation itself.
 #[test]
 fn failed_template_keeps_literal_fallback_and_original_severity() {
+    const FALLBACK: &str = "The message for this event could not be prepared.";
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let title = source.lines().find(|line| line.starts_with("title:")).unwrap();
     let broken = source.replacen(title, "title: \"{{ err.detail.suggestion }}\"", 1);
-    let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", broken.as_str())]).unwrap();
-    darkmatter::user_events::catalog::test_hooks::with_catalog(catalog, || {
-        let occurrence = EventOccurrence::new(facts("missing")).unwrap();
+    let assert_fallback = |detail: serde_json::Value| {
+        let at = DateTime::parse_from_rfc3339("2026-11-30T09:34:00Z").unwrap().with_timezone(&Utc);
+        let mut facts = EventFacts::new("interpolate/undefined-untyped".parse().unwrap(), detail.clone(), EventSeverity::Warn, at).unwrap();
+        facts.origin = Some(EventOrigin::Author);
+        facts.disposition = Some(EventDisposition::Correctable);
+        let cause = EventOccurrence::new(self::facts("cause")).unwrap();
+        let occurrence = EventOccurrence::new(facts).unwrap().with_cause(cause.clone());
         let entry = LogEntry::new(&occurrence, None);
-        assert_eq!(entry.event().severity(), EventSeverity::Warn);
-        assert_eq!(entry.event().title(), "interpolate/undefined-untyped");
-        assert!(entry.plain().contains("The message for this event could not be prepared."));
-        assert!(entry.render_html_fragment().render().contains("The message for this event could not be prepared."));
-        assert_eq!(serde_json::to_value(&entry).unwrap()["detail"]["name"], "missing");
-    });
+        let event = entry.event();
+        assert_eq!(event.severity(), EventSeverity::Warn);
+        assert_eq!(event.facts().classification.as_str(), "interpolate/undefined-untyped");
+        assert_eq!(event.facts().at, at);
+        assert_eq!(event.title(), "interpolate/undefined-untyped");
+        assert_eq!(event.message(), FALLBACK);
+        assert_eq!(serde_json::to_value(&event.cause).unwrap()["code"], "interpolate/undefined-untyped");
+        assert_eq!(serde_json::to_value(&event.cause).unwrap()["detail"]["name"], "cause");
+        assert!(Arc::ptr_eq(event, &occurrence.finished()));
+        let plain = entry.plain();
+        assert!(plain.contains(FALLBACK), "{plain}");
+        assert!(plain.starts_with("■ Warning: interpolate/undefined-untyped (interpolate/undefined-untyped)"), "{plain}");
+        assert_eq!(plain.matches('■').count(), 1, "one entry, none about the template: {plain}");
+        assert!(entry.render_html_fragment().render().contains(FALLBACK));
+        let record = serde_json::to_value(&entry).unwrap();
+        assert_eq!(record["code"], "interpolate/undefined-untyped");
+        assert_eq!(record["severity"], "warn");
+        assert_eq!(record["message"], FALLBACK);
+        assert_eq!(record["detail"], detail);
+        for text in [plain, record.to_string()] {
+            assert!(!text.contains("schema/") && !text.contains("internal/"), "{text}");
+        }
+        assert!(occurrence.claim_terminal_delivery(), "rendering claims no delivery");
+        assert!(!occurrence.claim_terminal_delivery());
+    };
+    let catalog = PreparedCatalog::parse([("interpolate/undefined-untyped", broken.as_str())]).unwrap();
+    darkmatter::user_events::catalog::test_hooks::with_catalog(catalog, || assert_fallback(json!({"name": "missing"})));
+    // The shipped template requires `name` and closes its detail.
+    assert_fallback(json!({"name": "missing", "undeclared": true}));
 }
 
 #[test]
@@ -207,8 +239,8 @@ fn anonymous_parse_evidence_keeps_its_line_without_a_serialized_file() {
     assert_eq!(value["code"], "frontmatter/malformed");
     assert!(value.get("location").is_none(), "anonymous input has no file: {value:#}");
     let text = LogEntry::new(occurrence, None).plain();
-    assert!(text.contains("4 │   - id: '@' magic lookup emits results"), "{text}");
-    assert!(text.contains('^'), "{text}");
+    assert!(text.contains("(unnamed input):4:13\n┃ ▶   - id: '@' magic lookup emits results\n┃               ^"), "{text}");
+    assert!(!text.contains("4 │"), "{text}");
 }
 
 /// A template's placed excerpts (`::code {{ err.location }}`) rendered from
@@ -342,19 +374,94 @@ mod placed_excerpts {
     }
 
     #[test]
-    fn a_missing_site_places_nothing_and_keeps_the_location_link() {
+    fn a_one_line_excerpt_fills_the_placement_when_no_site_was_captured() {
         let occurrence = EventOccurrence::new(shell_facts("doc.md", 4)).unwrap().with_evidence(DiagnosticDisplay {
             excerpt: Some(DiagnosticExcerpt::of_line(Some("doc.md".into()), MARKED, 4, None, None)),
             ..Default::default()
         });
-        let entry = LogEntry::new(&occurrence, None);
-        for view in views(&entry) {
+        for view in views(&LogEntry::new(&occurrence, None)) {
             assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
-            assert!(!view.contains("▶"), "{view}");
+            assert_eq!(view.matches(MARKED).count(), 1, "{view}");
+            assert!(view.contains(&format!("▶ {MARKED}")), "{view}");
+            assert!(position(&view, "doc.md:4") < position(&view, MARKED), "{view}");
+            assert!(!view.contains("4 │") && !view.contains("│"), "no line-number gutter: {view}");
+            assert!(!view.contains("title: demo"), "a captured line has no context: {view}");
             assert!(view.contains("Move the command"), "{view}");
         }
-        // With no placement the legacy excerpt is still the entry's evidence.
-        assert!(entry.plain().contains("4 │"), "{}", entry.plain());
+    }
+
+    #[test]
+    fn no_excerpt_and_no_site_places_nothing_and_keeps_the_location_link() {
+        let occurrence = EventOccurrence::new(shell_facts("doc.md", 4)).unwrap();
+        for view in views(&LogEntry::new(&occurrence, None)) {
+            assert_eq!(view.matches("doc.md:4").count(), 1, "{view}");
+            assert!(!view.contains("▶") && !view.contains("│"), "{view}");
+            assert!(!view.contains(MARKED), "{view}");
+            assert!(view.contains("Initialization is shell-free"), "{view}");
+            assert!(view.contains("Move the command"), "{view}");
+        }
+    }
+
+    #[test]
+    fn a_template_without_a_placement_shows_no_source_text() {
+        let template = include_str!("../../../user-events/interpolate/not-allowed/event.md");
+        assert!(!template.contains("::code"), "the template under test places no excerpt");
+        let mut facts = EventFacts::new(
+            "interpolate/not-allowed".parse().unwrap(),
+            json!({"reason": "host_unavailable", "name": "agent.model", "host": "claudine", "certain": true}),
+            EventSeverity::Warn,
+            DateTime::parse_from_rfc3339("2026-11-30T09:35:00Z").unwrap().with_timezone(&Utc),
+        ).unwrap();
+        facts.origin = Some(EventOrigin::Caller);
+        facts.disposition = Some(EventDisposition::Correctable);
+        facts.location = Some(EventLocation { file: "doc.md".into(), line: Some(4.try_into().unwrap()), column: Some(5.try_into().unwrap()), section: None });
+        let site = property("doc.md", DOC, "initialize.0.shell");
+        let occurrence = EventOccurrence::new_with_source(facts, primary(Arc::clone(&site))).unwrap().with_evidence(DiagnosticDisplay {
+            excerpt: Some(DiagnosticExcerpt::of_line(Some("doc.md".into()), MARKED, 4, Some(5), Some(4))),
+            captured: Some(site),
+            ..Default::default()
+        });
+        assert!(occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_some(), "the source was available to place");
+        assert!(!occurrence.finished().plan().is_some_and(|plan| plan.places_excerpt()));
+        for view in views(&LogEntry::new(&occurrence, None)) {
+            assert_eq!(view.matches("doc.md:4:5").count(), 1, "{view}");
+            assert!(view.contains("which is not running this composition"), "{view}");
+            assert!(!view.contains("echo") && !view.contains("title: demo"), "{view}");
+            assert!(!view.contains("▶") && !view.contains("│"), "{view}");
+        }
+        let plain = LogEntry::new(&occurrence, None).plain();
+        assert!(!plain.contains('^'), "{plain}");
+    }
+
+    #[test]
+    fn a_record_hint_and_notes_never_reach_a_classified_entry() {
+        const HINT: &str = "review the expression and the values it references";
+        const NOTE: &str = "the enclosing directive was skipped";
+        const LATE: &str = "a real run stops here";
+        let mut record = Diagnostic::actionable("dm.expression.parse_failure", Severity::Error, "Expected an expression", HINT);
+        record.notes.push(NOTE.into());
+        record.source = Some(DiagnosticSource { file: Some("doc.md".into()), line: Some(3), column: Some(7), section: None, inserted: false });
+        darkmatter::user_events::document::attach(&mut record, "expression/malformed",
+            json!({"reason": "parse", "expression": "title +", "parser_message": "expected an expression after `+` at position 7"}), true);
+        let record = record.with_note(LATE)
+            .with_excerpt(Some(DiagnosticExcerpt::of_line(Some("doc.md".into()), "Hello {{ title + }}", 3, Some(7), Some(6))));
+        let occurrence = record.event.occurrence().unwrap();
+        assert!(occurrence.evidence().notes.is_empty(), "{:?}", occurrence.evidence().notes);
+        let entry = LogEntry::new(occurrence, None);
+        let published = serde_json::to_value(&entry).unwrap();
+        assert_eq!(published, serde_json::to_value(&record).unwrap());
+        assert_eq!(published["detail"], json!({"reason": "parse", "expression": "title +",
+            "parser_message": "expected an expression after `+` at position 7", "certain": true}));
+        for view in views(&entry) {
+            assert!(view.contains("Check for an unbalanced bracket or quote, a missing operand"), "{view}");
+            assert!(view.contains("▶ Hello {{ title + }}"), "{view}");
+            for absent in [HINT, NOTE, LATE] {
+                assert!(!view.contains(absent), "{absent} in:\n{view}");
+            }
+        }
+        for absent in [HINT, NOTE, LATE] {
+            assert!(!published.to_string().contains(absent), "{absent} in {published}");
+        }
     }
 
     #[test]

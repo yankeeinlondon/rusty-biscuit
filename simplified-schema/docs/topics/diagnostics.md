@@ -401,16 +401,62 @@ is reported at (the node at its instance path, or the offending key of an
 unknown-key problem), for a caller that underlines text rather than printing
 a line and column. It is `None` when the map holds no authored tree.
 
-Use `PositionMap::exact_offset(&segments, None)` when an edit must target
-the value at that exact path. For the key token in `{prompt: example}`, pass
-the containing mapping’s segments and `Some("prompt")`. An absent key or a
-descendant supplied by a YAML alias returns `None`.
+Two queries find a place by its path instead of by a problem. Both take the
+path as `segments` (one string per mapping key or list index, outermost
+first) and an optional `key`:
+
+| Call | Returns |
+| --- | --- |
+| `exact_range(&segments, None)` | the byte range of the whole value at that path, every line of a block value included |
+| `exact_range(&segments, Some("key"))` | the byte range of that key's token inside the mapping at `segments` |
+| `exact_offset(&segments, key)` | the start of the same range, for an edit that only needs an insertion point |
+
+Use `exact_range` to quote or mark exactly what an author wrote: the key and
+its value come from the same tree, so the two ranges never overlap and
+together cover the whole property.
+
+```rust
+use simplified_schema::positions::build_position_map;
+
+let yaml = "title: x\npre_checks:\n  - command: test\n  - command: other\nlast: 1\n";
+let positions = build_position_map(yaml);
+
+let key = positions.exact_range(&[], Some("pre_checks")).unwrap();
+assert_eq!(&yaml[key.clone()], "pre_checks");
+
+let value = positions.exact_range(&["pre_checks".to_string()], None).unwrap();
+assert!(yaml[value.clone()].trim_end().ends_with("command: other"));
+assert!(key.end <= value.start);
+```
+
+A list item is addressed by its index as a string, so the `prompt` key of the
+second task is `exact_range(&["sequence".into(), "1".into()], Some("prompt"))`.
+
+Both queries are exact: they return `None` rather than a nearby position
+when nothing was written at that path. That covers an absent key or value, a
+map that holds no authored tree (empty, or top-level keys only), and a
+descendant supplied by a YAML alias. The alias itself is found at its
+`*name` token:
+
+```rust
+let yaml = "original: &value {prompt: wrong}\ncopy: *value\n";
+let positions = build_position_map(yaml);
+let at = |path: &[&str]| positions.exact_range(&path.iter().map(|s| s.to_string()).collect::<Vec<_>>(), None);
+
+assert_eq!(at(&["copy"]).map(|range| &yaml[range]), Some("*value"));
+assert_eq!(at(&["copy", "prompt"]), None);                 // expanded, never written
+assert_eq!(at(&["original", "prompt"]).map(|range| &yaml[range]), Some("wrong"));
+```
+
+This differs from `byte_range`, which reports a problem below an alias at
+the `*name` token so that every problem has somewhere to point.
 
 A caller that may never need a position can hold the text instead of a built
 map. `PositionMap::deferred(Arc<str>)` keeps the text exactly as given (CRLF
 lines and a byte-order mark included) and builds the same map
 `build_position_map` would on the first request for a coordinate: `is_empty`,
-`byte_range`, or `locate_all` with at least one problem. `locate_all` over an
+`byte_range`, `exact_range`, `exact_offset`, or `locate_all` with at least
+one problem. `locate_all` over an
 empty list builds nothing. Clones share the text and that one build, from any
 thread:
 

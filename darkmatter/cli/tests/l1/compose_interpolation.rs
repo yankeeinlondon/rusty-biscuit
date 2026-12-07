@@ -135,7 +135,7 @@ fn test_compose_invalid_file_reference_reports_cause_not_mechanism() {
         .stderr(predicate::str::contains("transform failed").not())
         // Shows the receiving frontmatter key's authored line, which names
         // the sibling key it reads.
-        .stderr(predicate::str::contains("4 │ iteration: \"{{ frontmatter(spec, "))
+        .stderr(predicate::str::contains("┃ ▶ iteration: \"{{ frontmatter(spec, "))
         // Links the prompt file by name.
         .stderr(predicate::str::contains("prompt.md"));
 }

@@ -558,13 +558,18 @@ fn enclosing_placement_keeps_original_related_sites_and_is_repeatable() {
 }
 
 #[test]
-fn legacy_templates_carry_migration_findings_and_strict_templates_refuse_unread_detail() {
-    use darkmatter::user_events::catalog::LEGACY_DETAIL_USAGE;
-    let catalog = embedded_catalog().unwrap();
-    for template in catalog.templates() {
-        let legacy = LEGACY_DETAIL_USAGE.contains(&template.prefix());
-        assert!(legacy || template.migration_findings().is_empty(), "{} is strict but has findings", template.prefix());
-        assert!(template.migration_findings().iter().all(|finding| finding.problem.as_ref().is_some_and(|problem| problem.reason.as_str() == "unread_detail")));
+fn every_template_refuses_an_unread_detail_declaration() {
+    // One added declaration that no line reads must fail every shipped
+    // template: none is exempt from declaration accounting.
+    const DECLARATION: &str = "        $constraints: {closed: true}\n";
+    for (prefix, source) in embedded_sources() {
+        darkmatter::user_events::template::PreparedTemplate::parse(prefix, source).unwrap_or_else(|error| panic!("{prefix}: {error}"));
+        let unread = source.replacen(DECLARATION, &format!("{DECLARATION}        unread_probe: string -> a fact no line reads\n"), 1);
+        assert_ne!(&unread, source, "{prefix}: the edit must add a declaration");
+        let error = darkmatter::user_events::template::PreparedTemplate::parse(prefix, &unread).err().unwrap_or_else(|| panic!("{prefix} accepted an unread declaration"));
+        assert_eq!(error.classification.as_str(), "schema/not-allowed", "{prefix}: {error}");
+        assert_eq!(error.problem.as_ref().map(|typed| (typed.reason.as_str(), typed.subject.as_deref())), Some(("unread_detail", Some("unread_probe"))), "{prefix}: {error}");
+        assert!(error.offset > 0, "{prefix}: the refusal is located");
     }
     let strict = "---\ntitle: Resume refused\nseverity: error\n$schema:\n    detail:\n        $constraints: {closed: true}\n        reason: string(required)\n        certain: boolean\nexample:\n    code: lifecycle/not-allowed/resume\n    origin: author\n    disposition: correctable\n    at: '2026-11-30T09:34:00Z'\n    detail:\n        reason: resume_incompatible\n---\nRefused: {{ err.detail.reason }}.\n";
     let error = PreparedCatalog::parse([("lifecycle/not-allowed/resume", strict)]).err().unwrap();

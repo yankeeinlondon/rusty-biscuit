@@ -67,10 +67,12 @@ The reports from `validate refs`, `graph --validate`, `schema validate`, and
 `hash --diff` are the deliverable, so they go to stdout.
 
 In a formatted output each finding is one log entry: a
-`■ <Severity> (<code>)` header, then, beside a `┃` bar, the message, evidence (the
-reference as written, `resolved to …`, `failure: <class>`), the location,
-the authored line with a caret when the position is proven, and `hint:`. A
-report groups entries under the document they are about and closes with a
+`■ <Severity>: <Title> (<code>)` header, then, beside a `┃` bar, the message
+(what happened and how to fix it, with no separate `hint:` line), any
+evidence, and the location. Where the message shows the authored lines of
+the problem, they follow their location with each line of the site flagged
+`▶`, up to two lines of context around them, no line numbers, and a caret
+under the column when it is known. A report groups entries under the document they are about and closes with a
 tally. The text is for people; scripts read a data output.
 
 ```text
@@ -78,26 +80,23 @@ $ md compose g.md
 Broken references in g.md
 
 g.md
-  ■ Error (transclude/missing-file)
-  ┃ Missing local target: ./gone.md
-  ┃
-  ┃ file not found
-  ┃ ::file ./gone.md
-  ┃ resolved to gone.md
-  ┃ failure: no-match
+  ■ Error: Missing File for Transclusion: ./gone.md (transclude/missing-file)
+  ┃ No file exists at `./gone.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ g.md:5:1
-  ┃ 5 │ ::file ./gone.md
-  ┃   │ ^
-  ┃
-  ┃ hint: create gone.md, or correct the `::file` reference
+  ┃ ▶ ::file ./gone.md
+  ┃   ^
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 ```
 
 Classified entries in `diagnostics` have a slash-separated `code`, derived
 `type` and `subtype`, optional `kind`, `title`, `message`, UTC `at`, and a
-`severity` of `error`, `warn`, `info`, or `debug`. Read `location` for the
+`severity` of `error`, `warn`, `info`, or `debug`. `message` is Markdown
+prose only: it never contains the source lines a terminal entry shows, so
+read `location` for the site and `detail` for the facts. `detail.reason`,
+where a code has one, is a snake_case token to compare, never a sentence;
+no record carries `hint` or `notes`. Read `location` for the
 authored file and any proven coordinates. A record's `trail` and `related`
 are always arrays. A related item has a `file`, any proven coordinates, and
 a `note`. Read classification-specific facts in `detail`. Routine notices
@@ -137,8 +136,9 @@ contains the following fields:
   "trail": [],
   "related": [],
   "detail": {
-    "property": "hyperlink",
+    "reason": "missing_local_target",
     "reference": "./gone.md",
+    "construct": "hyperlink",
     "failure": "no-match"
   }
 }

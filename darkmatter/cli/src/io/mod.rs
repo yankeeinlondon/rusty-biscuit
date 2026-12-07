@@ -329,21 +329,16 @@ impl DocumentArgumentError {
     }
 
     /// [`Self::diagnostic`] as a terminal entry shows it: the resolver's
-    /// reason, the failure class, and the next step, in that order, as
-    /// display notes. Only a terminal sees it; a data output reports
-    /// [`Self::diagnostic`].
+    /// reason and the failure class, in that order, as display notes. Only a
+    /// terminal sees it; a data output reports [`Self::diagnostic`].
     pub fn entry(&self) -> Diagnostic {
         let mut entry = self.diagnostic();
-        // The class is a note here, so it reads before the hint.
+        // The class is a note here, so it is not also a resolver row.
         entry.reference_details = None;
         if let Some(source) = &self.source {
             entry = entry.with_display_note(source.to_string());
         }
         entry = entry.with_display_note(format!("failure: {}", resolution_failure_name(self.failure)));
-        // The template states the setter and literal-glob remedies itself.
-        if self.setter_hint.is_none() && self.failure.glob_hint(&self.argument).is_none() {
-            entry = entry.with_display_note(format!("hint: {}", self.hint()));
-        }
         darkmatter::user_events::document::refresh(&mut entry);
         entry
     }

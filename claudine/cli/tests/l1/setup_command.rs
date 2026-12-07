@@ -184,7 +184,8 @@ fn setup_refuses_a_newer_claudines_registration_and_changes_nothing() {
     let (success, _, stderr) = claudine(&fixture, &["setup"]);
 
     assert!(!success, "{stderr}");
-    assert!(stderr.contains(&format!("format version {newer}, which is newer than this Claudine publishes")), "{stderr}");
+    // A long temp path moves the terminal's wrap point into the sentence.
+    assert!(stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ").contains(&format!("format version {newer}, which is newer than this Claudine publishes")), "{stderr}");
     assert_eq!(snapshot(fixture.home()), before, "nothing is written");
 }
 

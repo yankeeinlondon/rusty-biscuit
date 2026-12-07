@@ -1,6 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
@@ -11,8 +11,8 @@ task both (sequence[0])
   ┃ one, and move each of the others into a task of its own.
   ┃
   ┃ seq.yaml:2:5
-  ┃ 2 │   - name: both
-  ┃   │     ^
+  ┃ ▶   - name: both
+  ┃       ^
 
   ℹ not checked: task (more than one executable)
 

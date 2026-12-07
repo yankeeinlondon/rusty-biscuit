@@ -197,7 +197,7 @@ fn unrepairable_frontmatter_fails_without_saving() {
     // One log entry, located in the file the run opened.
     assert!(stderr.starts_with("■ Error: Malformed Frontmatter (frontmatter/malformed)\n"), "{stderr}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
-    assert!(stderr.contains("┃ doc.md:3:1\n┃ 3 │ ---\n"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md:3:1\n┃ ▶ ---\n"), "{stderr}");
     assert!(!stderr.contains('\x1b'), "{stderr:?}");
 
     let json = fixture

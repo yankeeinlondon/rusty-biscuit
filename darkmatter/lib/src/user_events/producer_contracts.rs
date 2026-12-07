@@ -310,6 +310,12 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["reason", "name", "reference", "permission", "consequence"],
     },
     ProducerContract {
+        id: "darkmatter.expression_glob",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::glob_placement",
+        codes: &["expression/arguments/invalid-value", "expression/not-allowed"],
+        supplies: &["reason", "name", "reference", "parser_message", "base_dir", "value"],
+    },
+    ProducerContract {
         id: "darkmatter.slot_admission",
         owner: "darkmatter/lib/src/user_events/document_schema.rs::slot_record",
         codes: &["expression/malformed", "expression/not-allowed"],
@@ -431,7 +437,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
     },
     ProducerContract {
         id: "darkmatter.document_events.directives",
-        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{markdown_placement,collection_placement,transclusion_placement,toc_placement,file_links_placement,reference_placement,directive_glob_placement}",
+        owner: "darkmatter/lib/src/markdown/compose/report_diagnostics/document_events.rs::{markdown_placement,collection_placement,transclusion_placement,toc_placement,file_links_placement,reference_placement,glob_refusal_placement}",
         codes: &["directive/unclosed", "directive/unopened", "directive/malformed", "directive/invalid-option", "directive/not-allowed"],
         supplies: &["reason", "directive", "opening", "parser_message", "text", "option", "value", "reference", "actual_type",
             "expected_type", "base_dir", "certain"],

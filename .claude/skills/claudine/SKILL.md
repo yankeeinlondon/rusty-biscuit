@@ -1168,9 +1168,12 @@ per-property primary lines established during capture. Raw-text capture alone
 cannot prove the document of a prompt-property error. Existing wrappers keep
 their original source when another document enriches the error. The mapper
 never attaches a wrapper's retained line to a different typed source file.
-Entries show one retained authored source
-line with a caret only for a proven column, not the former frontmatter
-appendix. Supplied/inserted/transformed positions borrow no document excerpt;
+A classified entry shows source only where its code's template places
+`::code`, cut from the site captured with the occurrence (every line of the
+site flagged, no line numbers); it has no automatic one-line excerpt and no
+frontmatter appendix. Only an unclassified `DiagnosticEntry` keeps the
+one-line excerpt with a caret for a proven column.
+Supplied/inserted/transformed positions borrow no document excerpt;
 `display` metadata remains outside serialization and finding identity.
 
 **Real-run preflight report.** A real `claudine sequence` that fails before
@@ -2371,6 +2374,35 @@ The lifecycle artifact publishes active catalog codes and detail names.
 See `claudine/docs/topics/error-architecture.md` and
 `darkmatter/docs/errors/user-events.md` for transport and selector migration.
 
+**The template writes the message.** Every classified code's title,
+explanation, and remedy come from its Markdown template under
+`darkmatter/user-events/<code…>/event.md`; Claudine's producers send typed
+facts in `detail` and never a sentence, `hint`, or `notes`. Consequences for
+this crate:
+
+- To reword a message, edit the template, not a `CompositionError`
+  `Display` or a `render/` block (those serve the native library renderer
+  only).
+- `err.message` and the report record's `message` are the template's prose
+  alone: no source excerpt and no `::code` line. Tests that assert wording
+  assert the template's text; tests that assert behavior read `err.code`
+  and `err.detail`.
+- A literal "The message for this event could not be prepared." means a
+  producer sent a fact the selected template does not declare (or the wrong
+  type). Fix the producer or the template; the fallback keeps severity,
+  time, cause, the delivery claim, and the run's own result.
+- Display lines Claudine still adds after capture go through
+  `EventOccurrence::with_evidence` (`output/error_report.rs`: provider and
+  exit code; `from_lifecycle_error`: the lifecycle phase;
+  `RestoredDiagnostic::with_context`). Keep them neutral context; an
+  explanation or remedy belongs in the template.
+- Adding a fact: producer, template `$schema.detail`, a read in the body or
+  a `detail-usage` entry, the producer's entry in Darkmatter's
+  `producer_contracts.rs` with its proof test, then
+  `just user-event-catalog --write` in `darkmatter/` and root
+  `just shipped-schemas` (refreshes `lib/generated/globals.lifecycle.json`).
+  The Darkmatter repo skill's `user-events.md` has the full checklist.
+
 Every occurrence Claudine delivers is `app: claudine`:
 `diagnostics::user_events::attributed` (Darkmatter's `with_app`) runs in
 `capture`, `selected`, `user_event_occurrence`, the lifecycle context and
@@ -2435,9 +2467,14 @@ The runtime families (`agent/*`, `session/*`, `shell/*`, `system/*`,
 `internal/bug`) send typed facts too, never prose:
 `diagnostics/user_events/runtime_facts.rs` (`owns`, `admitted`) keeps only the
 members of a run summary's or snapshot's bag that an `agent/*`, `session/*`,
-or `system/*` template declares, and the composition fact modules
-`agent_facts` and `system_facts` (hooked in `attach_classified`) answer each
-`CompositionError` wrapper. `reason` is the signal kind, runtime label,
+or `system/*` template declares. `admitted` is a hand-kept allowlist, one
+match arm per template with each fact's name and shape (`Text`, `Texts`,
+`Number`, `Flag`); it is not derived from the template, so a fact added to
+or removed from one of those templates must be added to or removed from its
+arm in the same change (`tests::agent_session_proofs` and
+`tests::runtime_proofs` drive every code with a full bag). The composition
+fact modules `agent_facts` and `system_facts` (hooked in
+`attach_classified`) answer each `CompositionError` wrapper. `reason` is the signal kind, runtime label,
 persisted code, or variant token (`invariant` on `internal/bug`), and outside
 text travels only as a named quotation such as `provider_message` or
 `os_error`.

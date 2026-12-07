@@ -6,10 +6,10 @@
 //! emulators (`tmux` and `WezTerm`) and asserting on the bytes the emulator
 //! actually re-rendered. This is the "Level 2 real-terminal capture" the High
 //! finding in `claudine/features/2026-06-21-remove-validations/review-2.md`
-//! calls for: it proves the styled `removed validation/handler key` diagnostic
-//! and its authored source excerpt (the offending key's numbered frontmatter
-//! line) render correctly through an emulator, not just that the non-TTY
-//! diagnostic string was assembled.
+//! calls for: it proves the styled removed-key diagnostic and its authored
+//! source excerpt (the offending key's flagged frontmatter line) render
+//! correctly through an emulator, not just that the non-TTY diagnostic string
+//! was assembled.
 //!
 //! - `tmux` (portable, headless): the visible-text and SGR contract — the
 //!   classified header, the offending `pre_checks` key, and the excerpt row
@@ -42,9 +42,11 @@ use common::{
 /// ever launched.
 const REMOVED_KEY_FIXTURE: &str = "---\npre_checks:\n  - command: test\n---\nBody\n";
 
-/// The entry's excerpt row: the offending key's authored line under its file
-/// line number.
-const EXCERPT_ROW: &str = "2 │ pre_checks:";
+/// The entry's excerpt row: the offending key's authored line, flagged.
+const EXCERPT_ROW: &str = "▶ pre_checks:";
+
+/// The last flagged row of the excerpt, the removed key's value.
+const LAST_FLAGGED_ROW: &str = "▶   - command: test";
 
 /// A staged workspace with a minimal config (so the first-run wizard never
 /// intercepts), a `goose` provider stub on `PATH` (so resolution succeeds up to
@@ -110,7 +112,8 @@ fn wait_for_pane_marker(harness: &mut TmuxHarness, marker: &str, deadline: Durat
 
 /// The removed-key diagnostic, rendered through a real terminal emulator, shows
 /// the styled `parameters/removed` entry, names the offending `pre_checks` key,
-/// and excerpts the key's authored frontmatter line under its file line number.
+/// and excerpts the key's authored frontmatter line, flagged, under the
+/// location that names its file line.
 #[test]
 #[serial(level2_terminal)]
 fn level2_tmux_removed_key_renders_styled_diagnostic_with_yaml() {
@@ -144,20 +147,21 @@ fn level2_tmux_removed_key_renders_styled_diagnostic_with_yaml() {
         )
         .expect("send compose --goose");
 
-    // The excerpt row is the entry's last line; it proves the full diagnostic
-    // + excerpt rendered.
-    let frame = wait_for_pane_marker(&mut harness, EXCERPT_ROW, Duration::from_secs(15));
+    // The excerpt's last flagged row proves the full diagnostic + excerpt
+    // rendered.
+    let frame = wait_for_pane_marker(&mut harness, LAST_FLAGGED_ROW, Duration::from_secs(15));
 
     // Visible-text contract (assert on `plain`): the classified header, the
-    // offending removed key, and the lifecycle-stack replacement guidance.
+    // offending removed key, and the lifecycle-event replacement guidance.
+    // The pane draws inline code as styling, without its backticks.
     assert!(
         frame.plain.contains("(parameters/removed)"),
         "the entry header must carry its classification.\nplain:\n{}",
         frame.plain,
     );
     assert!(
-        frame.plain.contains("removed validation/handler key"),
-        "diagnostic must carry the `removed validation/handler key` header.\nplain:\n{}",
+        frame.plain.contains("Removed Parameter: pre_checks") && frame.plain.contains("pre_checks has been removed."),
+        "diagnostic must carry the removed-key title and statement.\nplain:\n{}",
         frame.plain,
     );
     assert!(
@@ -166,16 +170,26 @@ fn level2_tmux_removed_key_renders_styled_diagnostic_with_yaml() {
         frame.plain,
     );
     assert!(
-        frame.plain.contains("lifecycle stack"),
-        "diagnostic must carry the lifecycle-stack replacement guidance.\nplain:\n{}",
+        frame.plain.contains("Run checks in the initialize or start lifecycle event instead."),
+        "diagnostic must carry the lifecycle-event replacement guidance.\nplain:\n{}",
         frame.plain,
     );
 
-    // The excerpt shows the offending key's authored line under its file line
-    // number (the frontmatter opener is line 1).
+    // The excerpt flags the offending key's authored line once, below the
+    // location naming its file line (the frontmatter opener is line 1), with
+    // no line-number gutter.
+    let rows: Vec<&str> = frame.plain.lines().map(str::trim).collect();
+    let location = rows.iter().position(|row| *row == "┃ doc.md:2");
+    let flagged: Vec<usize> = rows.iter().enumerate().filter(|(_, row)| row.contains(EXCERPT_ROW)).map(|(at, _)| at).collect();
     assert!(
-        frame.plain.contains(EXCERPT_ROW),
-        "the authored `pre_checks:` line must be excerpted at file line 2.\nplain:\n{}",
+        matches!((location, flagged.as_slice()), (Some(location), [flagged]) if location < *flagged)
+            && rows.iter().filter(|row| **row == "┃ doc.md:2").count() == 1,
+        "the authored `pre_checks:` line must be flagged once below `doc.md:2`.\nplain:\n{}",
+        frame.plain,
+    );
+    assert!(
+        !frame.plain.contains('│'),
+        "a placed excerpt has no line-number gutter.\nplain:\n{}",
         frame.plain,
     );
 

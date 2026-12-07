@@ -415,8 +415,21 @@ fn an_unapproved_initialize_shell_is_refused_before_the_body_is_discovered() {
     let (success, output) = staged.run(&["compose", doc.to_str().unwrap(), "--claude"]);
 
     assert!(!success, "{output}");
-    let words = common::report_words(&output);
-    assert!(words.contains("(lifecycle/not-allowed/shell)") && words.contains("Initialization is shell-free"), "{output}");
+    const EXPLANATION: &str = "The `shell` action at `initialize[0].shell` runs in the `initialize` event. Initialization is shell-free: it runs before the shell preflight approves any command, so no approval or whitelist can let a command run there.";
+    const REMEDY: &str = "Move the command to `start` or a later event.";
+    const OVERLAY: &str = "If a `proxy` overlay installed the action, change the overlay in the document that wrote it; the location below names that document.";
+    const UNPREPARED: &str = "The message for this event could not be prepared.";
+    let entry = output.find("■ Error: Shell Not Allowed in Initialize").map(|at| &output[at..]).unwrap_or_else(|| panic!("{output}"));
+    let words = common::report_words(entry);
+    assert!(words.starts_with("■ Error: Shell Not Allowed in Initialize: initialize[0].shell (lifecycle/not-allowed/shell)"), "{output}");
+    assert!(words.contains(&format!("{EXPLANATION} {REMEDY} {OVERLAY} doc.md")), "{output}");
+    assert_eq!(output.matches("(lifecycle/not-allowed/shell)").count(), 1, "{output}");
+    assert!(!output.contains(UNPREPARED), "{output}");
+    // The producer captures no source site, so the entry ends at its one location link.
+    let rows: Vec<&str> = entry.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    assert_eq!(rows.iter().filter(|row| **row == "┃ doc.md").count(), 1, "{output}");
+    assert_eq!(rows.last(), Some(&"┃ doc.md"), "{output}");
+    assert!(!entry.contains('▶') && !entry.contains('│') && !entry.contains("touch"), "{output}");
     assert_no_early_discovery(&output);
     assert!(!effect.exists(), "the unapproved command ran:\n{output}");
     assert!(
@@ -424,6 +437,33 @@ fn an_unapproved_initialize_shell_is_refused_before_the_body_is_discovered() {
         "a refused gate precedes the document's lifecycle, so nothing is caught:\n{output}"
     );
     assert!(!staged.prompt.exists(), "{output}");
+
+    // The refusal precedes the document's lifecycle, so no handler reads it: the
+    // passive check's envelope is its machine view.
+    let checked = staged.fixture.command().args(["compose", doc.to_str().unwrap(), "--claude", "--dry-run", "--json"]).output().unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&checked.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&checked.stderr)));
+    let rows: Vec<&serde_json::Value> = envelope["diagnostics"].as_array().unwrap().iter()
+        .filter(|row| row["code"] == "lifecycle/not-allowed/shell").collect();
+    let [row] = rows.as_slice() else { panic!("{envelope:#}") };
+    assert_eq!(row["title"], "Shell Not Allowed in Initialize: initialize[0].shell", "{row:#}");
+    // Closed detail: the members the template declares, and no prose member.
+    assert_eq!(
+        row["detail"],
+        serde_json::json!({
+            "reason": "initialize_shell",
+            "property": "initialize[0].shell",
+            "action": "shell",
+            "event": "initialize",
+            "certain": true,
+        }),
+        "{row:#}"
+    );
+    let message = row["message"].as_str().unwrap();
+    assert_eq!(message, format!("{EXPLANATION}\n\n{REMEDY}\n\n{OVERLAY}"), "the message is the template's prose alone");
+    assert!(!message.contains("::code") && !message.contains("touch"), "{message}");
+    assert!(row.get("hint").is_none() && row.get("notes").is_none(), "{row:#}");
+    assert!(!effect.exists() && staged.events().is_empty() && !staged.prompt.exists(), "the check ran or launched something: {envelope:#}");
 }
 
 #[test]

@@ -486,11 +486,10 @@ evaluates in `request.for_source(defining_file)` over the command's
 `env.NAME`, whole `env`). A failure is a `SlotFailure` wrapping the
 `ExpressionError` (`host::failure_code`); `compose::report_diagnostics::slot_resolution_diagnostics`
 positions it at the slot in its defining file and keeps `detail.data_location`
-and, for a code whose template declares it, `detail.reference_details` when
-available. A refused slot is a `schema/*` event whose `reason` is a `slot_*`
-token (`document_schema.rs::admission_reason`), except that an `expression/*`
-slot refusal still sends the host sentence until that family migrates
-(`admission_detail_reason`). Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
+where the code's template declares it. A refused slot sends a `slot_*`
+token as `reason` (`document_schema.rs::admission_reason`, through
+`admission_detail_reason`), whatever the slot's registered code,
+`expression/*` included; no slot refusal sends a sentence. Codes: `schemas/slots/codes.rs::SLOT_DIAGNOSTIC_CODES`.
 Positions come only from text the resolution kept, never a re-read: every
 inline `$schema` resolution passes its authored text
 (`simplified_schema::resolve::AuthoredSchemaValue`) through

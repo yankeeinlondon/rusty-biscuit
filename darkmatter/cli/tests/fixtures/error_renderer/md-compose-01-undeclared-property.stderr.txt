@@ -8,4 +8,4 @@
 ┃ The read produced `null`, so the substitution rendered as empty text.
 ┃
 ┃ doc.md:5
-┃ 5 │ Hello {{ nmae }}.
+┃ ▶ Hello {{ nmae }}.

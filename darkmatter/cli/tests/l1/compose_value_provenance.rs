@@ -68,7 +68,7 @@ fn set_value_with_malformed_template_still_fails() {
     assert!(stderr.contains("note"), "stderr: {stderr}");
     assert!(stderr.contains("command-line override (`--set`)"), "stderr: {stderr}");
     // No authored line: the value is not the document's.
-    assert!(!stderr.contains(" │ "), "stderr: {stderr}");
+    assert!(!stderr.contains('▶') && !stderr.contains(" │ "), "stderr: {stderr}");
 }
 
 /// R5 control: a malformed template the document authors keeps its

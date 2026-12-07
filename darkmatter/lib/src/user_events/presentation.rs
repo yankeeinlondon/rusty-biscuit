@@ -49,9 +49,10 @@ impl LogEntry {
     /// Reuse the occurrence's prepared message and captured authored evidence.
     ///
     /// A template's presentation plan supplies the body: its prose, and each
-    /// placed excerpt cut from the occurrence's captured site. A placement
-    /// replaces the legacy one-line excerpt, and the location it links is
-    /// not linked again in the evidence below.
+    /// placed excerpt cut from the occurrence's captured site. Nothing else
+    /// shows source text: an entry whose template places no excerpt keeps
+    /// only its location links, and a location a placement links is not
+    /// linked again in the evidence below.
     pub fn new(occurrence: &EventOccurrence, launch_dir: Option<&Path>) -> Self {
         let event = occurrence.finished();
         let facts = event.facts();
@@ -67,7 +68,7 @@ impl LogEntry {
         let iteration = diagnostic.iteration_path();
         if !iteration.is_empty() { diagnostic.notes.push(format!("at {iteration}")); }
         if let Some(source) = diagnostic.source.as_mut() { source.inserted = occurrence.evidence().inserted; }
-        let mut evidence = DiagnosticEntry::new(&diagnostic, launch_dir);
+        let mut evidence = DiagnosticEntry::new(&diagnostic, launch_dir).without_excerpt();
         let body = match event.plan() {
             Some(plan) => {
                 let mut linked: Vec<Arc<CapturedSite>> = Vec::new();
@@ -80,9 +81,10 @@ impl LogEntry {
                         PlanBlock::Excerpt { target, context } => {
                             let Some(site) = occurrence.source_for(*target) else { continue };
                             let first = !linked.iter().any(|shown| Arc::ptr_eq(shown, &site) || **shown == *site);
-                            let proven = diagnostic.source.iter()
+                            let proving = || diagnostic.source.iter()
                                 .chain(diagnostic.related.iter().map(|related| &related.source))
-                                .find(|source| source.column.is_some() && site.proves(source.file.as_deref(), source.line));
+                                .filter(|source| site.proves(source.file.as_deref(), source.line));
+                            let proven = proving().find(|source| source.column.is_some()).or_else(|| proving().next());
                             body.push(BodyPart::Excerpt(PlacedExcerpt::new(&site, *context, launch_dir, first, proven)));
                             if first { linked.push(site); }
                         }
@@ -90,7 +92,6 @@ impl LogEntry {
                 }
                 if !linked.is_empty() {
                     let shown = |source: &DiagnosticSource| linked.iter().any(|site| site.proves(source.file.as_deref(), source.line));
-                    evidence = evidence.without_excerpt();
                     if diagnostic.source.as_ref().is_some_and(|source| !source.inserted && shown(source)) {
                         evidence = evidence.without_location();
                     }

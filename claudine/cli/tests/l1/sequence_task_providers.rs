@@ -784,8 +784,8 @@ fn a_caller_agent_replaces_circular_document_agents_in_legs_and_nested_tasks() {
 }
 
 /// A provider flag decides only the provider: a circular `model` with no
-/// higher model source still fails before any launch, and the hint names the
-/// model sources rather than the flag the caller passed.
+/// higher model source still fails before any launch, and the remedy does not
+/// name the flag the caller passed.
 #[test]
 fn a_provider_flag_does_not_replace_a_circular_model() {
     let (fixture, record) = stage_circular("doc-model-provider-only", "", "model: '{{ env.MODEL }}'\n", "");
@@ -795,9 +795,10 @@ fn a_provider_flag_does_not_replace_a_circular_model() {
     assert!(run.stderr.replace("┃ ", "").contains("the very identity that setting selects"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("task.md:3:8"), "stderr:\n{}", run.stderr);
     assert!(run.stderr.contains("env.MODEL"), "stderr:\n{}", run.stderr);
-    // The rendered hint wraps behind a gutter.
+    assert!(run.stderr.contains("┃ ▶ model: '{{ env.MODEL }}'"), "stderr:\n{}", run.stderr);
+    // The rendered remedy wraps behind a gutter.
     let text = run.stderr.replace("┃ ", "");
-    assert!(text.contains("pass --model"), "stderr:\n{}", run.stderr);
+    assert!(text.contains("Write the setting from a value that does not depend on the choice."), "stderr:\n{}", run.stderr);
     assert!(!text.contains("pass --claude"), "stderr:\n{}", run.stderr);
 }
 

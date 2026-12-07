@@ -22,7 +22,7 @@ exit: 1
         "certain": true
       },
       "title": "Missing File for Parameter: <WS>/cwd/docs/missing.md",
-      "message": "No file exists at `<WS>/cwd/docs/missing.md`. Pass the path of an existing file.\n\nThe value comes from the caller."
+      "message": "No file exists at `<WS>/cwd/docs/missing.md`. Pass the path of an existing file.\n\nCheck the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.\n\nThe value comes from the caller."
     }
   ],
   "value": null

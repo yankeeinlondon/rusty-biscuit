@@ -551,7 +551,7 @@ fn assert_combined_report(root: &str, owner: &str) {
     let child = flat.find(owner).map(|at| &flat[at..]).unwrap_or_else(|| panic!("no `{owner}` subject: {flat}"));
     assert!(child.contains("`reviewer` (string — who signs off) is required and has no value"), "{flat}");
     assert!(child.contains("lists/child.yaml"), "{flat}");
-    assert!(child.contains("pass `reviewer=<value>` after the file, or give it a default"), "{flat}");
+    assert!(child.contains("Pass `reviewer=<value>` after the file, or give it a default"), "{flat}");
     for log in ["events.log", "lists/events.log"] {
         assert!(!fixture.cwd().join(log).exists(), "collection ran a lifecycle event ({log}): {flat}");
     }

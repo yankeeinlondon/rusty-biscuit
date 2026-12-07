@@ -109,6 +109,38 @@ DMLS checks everything in this layer without running any of it.
   External registered hosts retain their declared code-metadata fallback.
   Event hovers honor the client's first supported Markdown/plain preference
   and default to plain text when no format was advertised.
+  - A child code completes and narrows on its own. Under
+    `when: "err.code == 'lifecycle/not-allowed/resume'"`,
+    `err.detail.changed[0].` offers `property`, `before`, and `after`; under
+    `'lifecycle/not-allowed/shell'`, `err.detail.` offers `property`,
+    `action`, and `event`. `err.code == 'lifecycle/not-allowed'` narrows to
+    the parent alone; `err.type == 'lifecycle' && err.subtype ==
+    'not-allowed'` offers the fields all three share, such as `reason`.
+  - `err.detail.reason` is a token: where the code declares its tokens,
+    completion offers them, and a sentence is never a valid value. No code
+    has `err.detail.hint` or `err.detail.notes`; reading one under a code
+    guard is flagged.
+  - Hovering a classified diagnostic shows the same entry `md` prints: the
+    title, the message its code's template writes (explanation and remedy),
+    and, where that template places one, the authored lines of the problem.
+    Those lines come from the document version the diagnostic was published
+    for; hover never reads the file again. The diagnostic's
+    `data.user_event.message` is the prose alone, without those lines.
+- **Message templates.** In a classified code's message template
+  (`user-events/<code>/event.md` in the Darkmatter repository), the title
+  and body read facts through `err`. DMLS completes `err`, `err.detail.`
+  and the declared facts, `i.` inside a `::map`, the pure built-in
+  functions, and `template_value`; the admitted directives (`::block`,
+  `::end-block`, `::map`, `::end-map`, `::code`); `context=` after a
+  `::code` target; and `lifecycle` or `report` under `detail-usage:`. A
+  location's `line` and `column` are never offered. Each refusal is an error
+  on the token it names, under a registered code with a `reason` token in
+  its data: an undeclared read (`expression/unknown`), a line, host, or
+  effectful read (`expression/not-allowed`), a bad `::code`, `::map`, or
+  `::block` line (`directive/invalid-option`), another directive
+  (`directive/not-allowed`), a declared fact nothing reads
+  (`schema/not-allowed`), or a `detail-usage` entry for an undeclared fact
+  (`schema/unknown`).
 - **List reads.** `load_data('./roster.yaml')` of a list document
   (`kind: list`, or a registered list kind), written with a literal path
   and no `as`, is typed from the list's declaration in the background,

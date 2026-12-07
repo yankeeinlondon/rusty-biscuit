@@ -141,8 +141,8 @@ notes.md
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ notes.md:6:1
-  ┃ 6 │ ::file ./missing.md
-  ┃   │ ^
+  ┃ ▶ ::file ./missing.md
+  ┃   ^
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 "
@@ -283,8 +283,8 @@ doc.md
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ doc.md:8:1
-  ┃ 8 │ ::file ./missing.md
-  ┃   │ ^
+  ┃ ▶ ::file ./missing.md
+  ┃   ^
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 "

@@ -7,8 +7,6 @@
 ┃
 ┃ The expression parser reported: `Expected expression, found '<EOF>'`
 ┃
-┃ correct the `when=` condition's expression syntax
-┃
 ┃ doc.md:5:1
-┃ 5 │ ::block when="name == "
-┃   │ ^
+┃ ▶ ::block when="name == "
+┃   ^

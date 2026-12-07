@@ -204,7 +204,9 @@ loop:
 
 `claudine errors` lists every `err.code`.
 
-`err.message` is the prepared Markdown explanation shared with reports. It
+`err.message` is the prepared Markdown explanation shared with reports: the
+explanation and the fix as prose, without the source lines a terminal entry
+may show under its location. It
 is never shortened, so it can be long. To announce a failure briefly, write a
 fixed message or use `err.code`; to decide what to do, match on `err.code`,
 never on the message text. A notification center or remote service may show
@@ -222,14 +224,31 @@ failure:
 failure:
   - when: "err.disposition == 'throttled'"
     then: [ {warn: "rate limited; retrying"}, {retry: {max_attempts: 2, delay: "60s", backoff: exponential}} ]
-  - when: "err.code == 'output/invalid-value' && err.detail.stage == 'completion'"
+  - when: "err.code == 'output/invalid-value' && err.detail.reason == 'completion_schema'"
     then: [ {resume: "You did not set `ready` in the frontmatter; set it now."} ]
   - notify: "{{ fm.title }} failed: {{ err.message }}"
 ```
 
 The completion schema reports `output/invalid-value` with
-`detail.stage: completion`. `claudine errors` lists active codes and their
+`detail.reason: completion_schema` and one `detail.problems[]` item per
+property (`property`, `kind` of `missing` or `invalid`, and a `reason`
+token). `claudine errors` lists active codes and their
 detail declarations.
+
+`err.detail` holds typed facts, never sentences. Where a code has
+`err.detail.reason`, it is a snake_case token that says which case applies,
+so compare it; do not print it as an explanation. No code has
+`err.detail.hint` or `err.detail.notes`. Words quoted from outside Claudine
+have a name that says whose they are, such as `err.detail.provider_message`,
+`err.detail.os_error`, or `err.detail.stderr`:
+
+```yaml
+failure:
+  - when: "err.code == 'agent/missing' && err.detail.reason == 'model_required'"
+    warn: "{{ err.detail.provider }} needs a model."
+  - when: "err.type == 'agent' && err.detail.provider_message"
+    warn: "The provider said: {{ err.detail.provider_message }}"
+```
 
 ### Refused actions: `lifecycle/not-allowed`
 
@@ -246,7 +265,8 @@ a `detail.reason` token (`no_live_session`, `action_placement`,
   directly or through a `proxy` overlay. Move it to `start`.
 
 `err.code == 'lifecycle/not-allowed'` matches the parent only. Each `when`
-item is checked on its own, so a resume refusal here runs both items:
+item is checked on its own, so a resume refusal here runs the first two
+items:
 
 ```yaml
 failure:
@@ -254,7 +274,14 @@ failure:
     warn: "Refused: {{ err.detail.reason }}"
   - when: "err.code == 'lifecycle/not-allowed/resume'"
     retry: 1
+  - when: "err.code == 'lifecycle/not-allowed/shell'"
+    warn: "Move {{ err.detail.property }} from initialize to start."
+  - when: "err.code == 'lifecycle/not-allowed' && err.detail.reason == 'no_live_session'"
+    warn: "There is no session to resume; use retry."
 ```
+
+The first item matches the family, the next two match one child code each,
+and the last matches one typed reason of the parent.
 
 ## `loop:`: repeat a document
 

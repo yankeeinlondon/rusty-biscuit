@@ -265,10 +265,12 @@ add text to the Markdown body, `prologue:`, or `epilogue:`.
 ## Document diagnostics
 
 A real run and a dry run show the same entry when they know the same document
-problem. For example, an unclosed expression is
-`■ Error (expression/malformed)` with its message, authored location,
-and hint. A known authored source line follows the location, with a caret only
-for a proven column. A setter or task input never borrows an excerpt from the
+problem. For example, an unfinished expression is
+`■ Error: Malformed Expression (expression/malformed)` with its message
+(what is wrong and how to fix it; there is no separate `hint:` line) and its
+authored location. Where the message shows the authored lines of the
+problem, they follow the location, each line of the site flagged `▶`, with
+no line numbers. A setter or task input never borrows an excerpt from the
 document value it replaced. A warning can let a real run launch the provider
 while a dry run returns its warning status.
 

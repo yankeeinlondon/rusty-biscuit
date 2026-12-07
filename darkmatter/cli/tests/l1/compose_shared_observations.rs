@@ -118,7 +118,7 @@ fn a_terminal_failure_entry_adds_no_source_reads() {
 
     let stderr = String::from_utf8_lossy(&terminal.stderr);
     assert!(stderr.lines().any(|line| line.trim_start().starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")), "{stderr}");
-    assert!(stderr.lines().any(|line| line.starts_with("┃ 3 │ ---")), "the child's authored line: {stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("┃ ▶ ---")), "the child's authored line: {stderr}");
     assert!(terminal_root > 0 && terminal_child > 0, "the log records opens: {terminal_root} {terminal_child}");
     assert_eq!((terminal_root, terminal_child), (data_root, data_child), "{stderr}");
 }

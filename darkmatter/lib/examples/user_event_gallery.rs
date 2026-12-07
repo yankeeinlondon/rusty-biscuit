@@ -2,6 +2,7 @@
 
 use std::fmt::Write;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use biscuit_terminal::components::renderable::TerminalRenderable;
 use biscuit_terminal::terminal::Terminal;
@@ -9,6 +10,7 @@ use chrono::FixedOffset;
 use darkmatter::findings::{DiagnosticDisplay, DiagnosticExcerpt};
 use darkmatter::user_events::catalog::{EventOccurrence, embedded_catalog};
 use darkmatter::user_events::presentation::LogEntry;
+use darkmatter::user_events::source::{CapturedSite, CapturedSources, authored_path};
 use darkmatter::user_events::{EventApp, EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
 use renderable::browser::BrowserRenderable;
 use renderable::{OutputOptions, TerminalProfile, Width};
@@ -21,6 +23,25 @@ fn facts(code: &str, detail: serde_json::Value, severity: EventSeverity) -> Even
     facts.origin = Some(EventOrigin::Author);
     facts.disposition = Some(EventDisposition::Correctable);
     facts
+}
+
+fn at(file: &str, line: Option<usize>) -> EventLocation {
+    EventLocation { file: file.into(), line: line.and_then(NonZeroUsize::new), column: line.and(NonZeroUsize::new(1)), section: None }
+}
+
+fn occurrence(code: &str, detail: serde_json::Value, location: Option<EventLocation>) -> EventOccurrence {
+    let mut facts = facts(code, detail, EventSeverity::Error);
+    facts.location = location;
+    EventOccurrence::new(facts).unwrap()
+}
+
+/// The property at `path`, captured from a document's frontmatter or from a plain data file.
+fn site(file: &str, source: &str, path: &str) -> Option<Arc<CapturedSite>> {
+    let (file, path) = (Some(file.into()), authored_path(path).unwrap());
+    let is_document = source.starts_with("---");
+    let source: Arc<str> = Arc::from(source);
+    let site = if is_document { CapturedSite::frontmatter_property(file, source, &path) } else { CapturedSite::data_property(file, source, &path) };
+    Some(Arc::new(site.expect("the fixture authors this property")))
 }
 
 /// Catalog examples and the source/policy boundaries a reader needs to compare.
@@ -126,6 +147,73 @@ pub fn entries() -> Vec<(String, EventOccurrence)> {
     }), EventSeverity::Error)).unwrap().with_cause(cause);
     entries.push(("Execution group: selected failure with a typed immediate cause".into(), failure));
 
+    for (reason, property) in [("action_order", "success[0].stop"), ("break_outside_loop", "start[0].break")] {
+        let refused = occurrence("lifecycle/not-allowed", json!({"reason": reason, "property": property, "certain": true}), Some(at("prompt.md", None)));
+        entries.push((format!("Typed remedy: {reason}"), refused));
+    }
+
+    for (label, exit_code) in [("present", Some(2)), ("absent", None)] {
+        let mut detail = json!({"reason": "execution_failed", "command": "verify", "certain": true});
+        if let Some(exit_code) = exit_code { detail["exit_code"] = json!(exit_code); }
+        entries.push((format!("Optional fact {label}: exit code"), occurrence("shell/failed", detail, None)));
+    }
+
+    for (label, targets) in [("zero items", vec![]), ("one item", vec!["toc.md"]), ("many items", vec!["toc.md", "index.md", "README.md"])] {
+        let unresolved = occurrence("transclude/missing-file", json!({
+            "reason": "unresolved_target", "directive": "toc-linking", "targets": targets, "certain": true
+        }), Some(at("doc.md", Some(3))));
+        entries.push((format!("Map: {label}"), unresolved));
+    }
+
+    let unknown = occurrence("expression/unknown", json!({
+        "reason": "unknown_function", "name": "minn", "suggestion": "min", "certain": true
+    }), Some(at("doc.md", Some(3))));
+    for app in [EventApp::Md, EventApp::Claudine] {
+        entries.push((format!("Application guidance: {}", app.as_str()), unknown.with_app(app)));
+    }
+
+    let document = "---\ntitle: Release notes\nname: api\nport: eighty\nretries: 3\n---\n\nHello {{ name }}\n";
+    let mut mistyped = facts("parameters/invalid-type", json!({
+        "reason": "type_mismatch", "property": "/port", "expected_type": "number", "actual_type": "string", "via": "frontmatter", "certain": true
+    }), EventSeverity::Error);
+    mistyped.location = Some(at("doc.md", Some(4)));
+    mistyped.related.push(darkmatter::user_events::EventRelated {
+        location: at("contract.yaml", Some(2)), note: "The schema declares this input here.".into(),
+    });
+    let captured = CapturedSources {
+        primary: site("doc.md", document, "port"),
+        related: vec![site("contract.yaml", "name: string\nport: number\nretries: number\n", "port")],
+    };
+    entries.push(("Placement: captured primary with context and a captured related site".into(), EventOccurrence::new_with_source(mistyped.clone(), captured).unwrap()));
+    entries.push(("Missing capture: location links only".into(), EventOccurrence::new(mistyped).unwrap()));
+
+    let flow = "---\nprompt: Ship the release\nstart:\n  - shell: verify --strict\n---\n\nShip it.\n";
+    let placed = |code: &str, detail: serde_json::Value| {
+        let mut facts = facts(code, detail, EventSeverity::Error);
+        facts.location = Some(at("flow.md", Some(4)));
+        EventOccurrence::new_with_source(facts, CapturedSources { primary: site("flow.md", flow, "start[0].shell"), related: Vec::new() }).unwrap()
+    };
+    let failed = placed("lifecycle/failed", json!({"reason": "action_failed", "property": "start[0].shell", "action": "shell", "certain": true}))
+        .with_cause(placed("shell/failed", json!({"reason": "execution_failed", "command": "verify --strict", "exit_code": 2, "certain": true})));
+    entries.push(("Placement: captured primary and a cause with its own captured site".into(), failed));
+
+    entries.push(("Multiline value: stderr stays literal".into(), occurrence("shell/failed", json!({
+        "reason": "execution_failed", "command": "verify", "exit_code": 1, "certain": true,
+        "stderr": "error: 2 checks failed\n  - `lint`: **unused** import\n  - [docs](https://invalid.example): {{ untouched }}"
+    }), None)));
+
+    for (code, detail) in [
+        ("lifecycle/not-allowed/shell", json!({
+            "reason": "initialize_shell", "property": "initialize[0].shell", "action": "shell", "event": "initialize", "certain": true
+        })),
+        ("lifecycle/not-allowed/resume", json!({"reason": "resume_incompatible", "certain": true, "changed": [
+            {"property": "model", "before": "claude-sonnet", "after": "claude-opus"}, {"property": "system_prompt"}, {"property": "overlay"}
+        ]})),
+    ] {
+        let refusal = occurrence(code, detail, Some(at("prompt.md", None))).with_app(EventApp::Claudine);
+        entries.push((format!("Real refusal payload: {code}"), refusal));
+    }
+
     // Intentionally incomplete detail exercises the production literal fallback.
     let fallback = EventOccurrence::new(facts("interpolate/not-allowed", json!({"name": "agent.model"}), EventSeverity::Warn)).unwrap();
     entries.push(("Template refusal: literal fallback".into(), fallback));
@@ -142,7 +230,8 @@ pub fn gallery() -> String {
         let terminal = entry.render(&terminal);
         let html = entry.render_html_fragment().render();
         let data = serde_json::to_string_pretty(&entry).unwrap();
-        writeln!(output, "## {label}\n\n### Terminal\n\n````text\n{terminal}\n````\n\n### HTML\n\n````html\n{html}\n````\n\n### JSON\n\n````json\n{data}\n````\n\n### err\n\n````json\n{}\n````\n", serde_json::to_string_pretty(&json!({"err": entry.event().as_ref()})).unwrap()).unwrap();
+        let (markdown, plain) = (entry.markdown(), entry.plain());
+        writeln!(output, "## {label}\n\n### Terminal\n\n````text\n{terminal}\n````\n\n### HTML\n\n````html\n{html}\n````\n\n### Markdown\n\n````markdown\n{}\n````\n\n### Plain hover\n\n````text\n{plain}\n````\n\n### JSON\n\n````json\n{data}\n````\n\n### err\n\n````json\n{}\n````\n", markdown.trim_end(), serde_json::to_string_pretty(&json!({"err": entry.event().as_ref()})).unwrap()).unwrap();
     }
     output
 }

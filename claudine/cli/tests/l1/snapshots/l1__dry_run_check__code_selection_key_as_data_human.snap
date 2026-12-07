@@ -12,12 +12,9 @@ task ask (sequence[0])
   ┃ To choose the provider, set `agent:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`.
   ┃
-  ┃ to choose the provider, set `agent:` in the task's `with:` or provide a
-  ┃ fallback in `default-values:`
-  ┃
   ┃ seq.yaml:3:5
-  ┃ 3 │     agent: claude
-  ┃   │     ^
+  ┃ ▶     agent: claude
+  ┃       ^
 
 ask uses Claude model default (provider default)
 

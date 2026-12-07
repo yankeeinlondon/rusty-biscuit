@@ -74,7 +74,7 @@ initialize:
 composed:
     - info: "never runs"
 failed:
-    - warn: "{{ err.message }}"  # prints: Schema validation failed for "…": frontmatter did not satisfy the schema
+    - warn: "{{ err.message }}"  # prints the parameters/invalid-type explanation for count
 ```
 
 ```yaml
@@ -311,14 +311,14 @@ Darkmatter names the event `failed`; Claudine uses `failure`.
 | --- | --- |
 | `code` | exact raisable slash-separated classification |
 | `type`, `subtype`, `kind` | derived segments; `kind` is omitted for two-segment codes |
-| `title`, `message` | prepared title and Markdown explanation |
+| `title`, `message` | prepared title and Markdown explanation, written by the code's template; `message` is prose only and never contains a source excerpt |
 | `severity` | `error`, `warn`, `info` or `debug`, independent of whether policy stops the run |
 | `app` | the tool reporting the event: `md` under `md`, `claudine` under Claudine |
 | `origin`, `disposition` | who can act and how the problem can resolve |
 | `at`, `retry_at` | UTC observation time and optional advised retry bound |
 | `location` | proven file and optional one-based line, column and section |
 | `trail`, `related` | lists, always present even when empty |
-| `detail` | object checked against the selected embedded template |
+| `detail` | typed facts, checked against the selected embedded template; `detail.reason`, where present, is a token to compare, never a sentence |
 | `cause` | optional immediate classified event, with no nested cause |
 
 Unknown optional fields are omitted in data and read as `null` in expressions.
@@ -349,6 +349,33 @@ finalize:
       warn: "A shell ran before composed; move it to composed or later."
 ```
 
+Each child has an exact code. A host that runs `failure` handlers for them,
+such as Claudine, matches one refusal without matching the other:
+
+```yaml
+failure:
+    # A resume the refreshed document no longer allows: start a new session.
+    - when: "err.code == 'lifecycle/not-allowed/resume'"
+      then:
+          - warn: "Changed since launch: {{ as_csv(map(err.detail.changed, c => c.property)) }}"
+          - retry: 1
+    # A shell action in initialize, written there or installed by a proxy overlay.
+    - when: "err.code == 'lifecycle/not-allowed/shell'"
+      warn: "Move {{ err.detail.property }} from initialize to start."
+```
+
+The three ways to match, from narrowest to widest:
+
+| Condition | Matches |
+| --- | --- |
+| `err.code == 'lifecycle/not-allowed' && err.detail.reason == 'before_preflight'` | one typed reason of one code |
+| `err.code == 'lifecycle/not-allowed/shell'` | one code; never its parent or sibling |
+| `err.type == 'lifecycle' && err.subtype == 'not-allowed'` | the parent and both children |
+
+Under `md` the resume child is never raised, and a `shell` in `initialize`
+is refused while the document is parsed, before any handler can run (see
+[Before the run starts](#before-the-run-starts)).
+
 See [user events — Refused lifecycle actions](darkmatter/docs/errors/user-events.md#refused-lifecycle-actions)
 for every token and each child's facts.
 
@@ -364,10 +391,14 @@ finalize:
 See [user events — Lifecycle grammar and action failures](darkmatter/docs/errors/user-events.md#lifecycle-grammar-and-action-failures)
 for every token.
 
-`err.message` is the full prepared explanation. For a short speech or
+`err.message` is the full prepared explanation: the same prose as the JSON
+record's `message`. The source excerpt a person sees in the terminal entry
+is not part of it, so printing `err.message` never repeats lines of the
+document. For a short speech or
 notification, supply fixed text or use `err.title`. A delivery channel decides
 how much text it displays. See [user events](darkmatter/docs/errors/user-events.md)
-for detail schemas, selector migration and retry timing.
+for detail schemas, the codes a message template's own checks raise, and
+retry timing.
 
 ## Host-level rules
 

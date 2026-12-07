@@ -1081,7 +1081,9 @@ rules above preserve. Reuse that mapping for real and dry paths rather than
 building another message or renderer. The CLI's `emit_document_failure`
 keeps an already-emitted marker around the original error; early evaluation
 failures must still precede failure/finalize output. Retain the loaded source
-for single-line display excerpts, and never reopen a file to render one.
+so a captured site can supply the excerpt a classified code's template
+places with `::code` (and an unclassified entry's one-line excerpt), and
+never reopen a file to render one.
 
 **Adding an exception.** Both allowlists (`cli/tests/l1/error_guards/*.toml`) key on
 an enclosing **symbol** and require a `tag` and a substantive `reason`.

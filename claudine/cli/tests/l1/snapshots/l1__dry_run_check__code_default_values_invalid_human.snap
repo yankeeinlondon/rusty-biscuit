@@ -1,6 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
@@ -10,8 +10,8 @@ task review (sequence[0])
   ┃ to their fallback values.
   ┃
   ┃ seq.yaml:6:21
-  ┃ 6 │     default-values: 5
-  ┃   │                     ^
+  ┃ ▶     default-values: 5
+  ┃                       ^
 
   ℹ not checked: provider, inputs (the task could not be read)
 

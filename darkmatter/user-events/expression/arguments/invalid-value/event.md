@@ -6,10 +6,12 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(contract_violation, function_error, arity, always_false, evaluation_failed, nullable_match, uncertain, unknown, incompatible, invalid_arguments, wrong_arity, invalid_args; required) -> which check refused the call, as a token a lifecycle handler can match
+        reason: enum(contract_violation, function_error, arity, always_false, evaluation_failed, nullable_match, uncertain, unknown, incompatible, invalid_arguments, wrong_arity, invalid_args, invalid_glob, malformed_prefix, no_positive_pattern; required) -> which check refused the call, as a token a lifecycle handler can match
         name: string -> the function called
         action: string -> the lifecycle action whose arguments are invalid
         description: string -> the function's or action grammar's own wording, quoted
+        reference: string -> the glob reference the function was given, as written
+        parser_message: string -> the glob compiler's own message, quoted
         argument_count: number -> how many arguments the call supplied
         signatures: string[] -> each signature the function declares, as written
         arguments: "{ signature: string, parameter: string, position: number(required), expected_type: string, actual_type: string, problem: enum(source_excluded, null_not_admitted, conversion) }[] -> each argument that does not fit, in order"
@@ -67,6 +69,18 @@ The template calls `{{ err.detail.name }}` with arguments it does not accept. Co
 
 ::block when="err.detail.reason == 'wrong_arity' || err.detail.reason == 'invalid_args'"
 The `{{ err.detail.action }}` action{{ err.detail.property ? " at `" + err.detail.property + "`" : "" }} was given {{ err.detail.reason == 'wrong_arity' ? "the wrong number of arguments" : "an argument it cannot use" }}. Correct the action's arguments.
+::end-block
+
+::block when="err.detail.reason == 'invalid_glob'"
+`{{ err.detail.name }}` was given `{{ err.detail.reference }}`, which is not a valid glob pattern. Correct the pattern; the glob compiler reported: `{{ err.detail.parser_message }}`
+::end-block
+
+::block when="err.detail.reason == 'malformed_prefix'"
+`{{ err.detail.name }}` was given the glob reference `{{ err.detail.reference }}`, whose prefix is malformed. Correct the part of the pattern before its first wildcard.
+::end-block
+
+::block when="err.detail.reason == 'no_positive_pattern'"
+Every pattern `{{ err.detail.name }}` was given is a `!` exclusion, so the call selects nothing. Add at least one pattern that names files to include.
 ::end-block
 
 ::block when="err.detail.description"

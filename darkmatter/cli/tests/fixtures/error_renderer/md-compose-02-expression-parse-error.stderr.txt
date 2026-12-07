@@ -5,8 +5,6 @@
 ┃
 ┃ The expression parser reported: `Expected ')', found '<EOF>' at position 10`
 ┃
-┃ review the expression and the values it references
-┃
 ┃ doc.md:5:7
-┃ 5 │ Hello {{ upper(name }}.
-┃   │       ^
+┃ ▶ Hello {{ upper(name }}.
+┃         ^

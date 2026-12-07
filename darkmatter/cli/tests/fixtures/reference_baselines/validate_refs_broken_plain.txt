@@ -7,15 +7,15 @@ docs/root.md
   ┃ No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/root.md:3:1
-  ┃ 3 │ [gone](./gone.md)
-  ┃   │ ^
+  ┃ ▶ [gone](./gone.md)
+  ┃   ^
 
   ■ Error: Missing File for Image: ./image.png (image/missing-file)
   ┃ No file exists at the image source `./image.png`. Add the image file, or correct the source.
   ┃
   ┃ docs/root.md:7:1
-  ┃ 7 │ ![image](./image.png)
-  ┃   │ ^
+  ┃ ▶ ![image](./image.png)
+  ┃   ^
 
   ■ Info: Malformed URL for Link: mailto:a@example.com (link/malformed-url)
   ┃ The hyperlink destination `mailto:a@example.com` uses a scheme that cannot be checked.
@@ -23,16 +23,16 @@ docs/root.md
   ┃ Use an `http` or `https` URL, or a local path, if the link should be checked.
   ┃
   ┃ docs/root.md:8:1
-  ┃ 8 │ [mail](mailto:a@example.com)
-  ┃   │ ^
+  ┃ ▶ [mail](mailto:a@example.com)
+  ┃   ^
 
 docs/child.md (transcluded at root.md:5)
   ■ Error: Missing File for Link: ./child-gone.md (link/missing-file)
   ┃ No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
   ┃
   ┃ docs/child.md:3:1
-  ┃ 3 │ [gone](./child-gone.md)
-  ┃   │ ^
+  ┃ ▶ [gone](./child-gone.md)
+  ┃   ^
 
 Checked 5 references across 2 documents: 2 ok, 3 broken
   1 info

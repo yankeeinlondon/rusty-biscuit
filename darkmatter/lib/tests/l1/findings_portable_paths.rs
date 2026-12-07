@@ -195,7 +195,7 @@ fn a_crlf_document_reports_the_same_line_and_column_as_lf() {
     for (shown, folder) in [(&lf_shown, "lf"), (&crlf_shown, "crlf")] {
         assert!(shown.contains(&format!("\ndocs/{folder}/guide.md\n")), "{shown}");
         assert!(shown.contains(&format!("┃ docs/{folder}/guide.md:9:1\n")), "{shown}");
-        assert!(shown.contains("┃ 9 │ ::file ./parts/missing.md\n  ┃   │ ^\n"), "{shown}");
+        assert!(shown.contains("┃ ▶ ::file ./parts/missing.md\n  ┃   ^\n"), "{shown}");
     }
     assert!(!crlf_shown.contains('\\') && !crlf_shown.contains('\r'), "{crlf_shown}");
 }

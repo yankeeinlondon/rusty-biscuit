@@ -10,8 +10,6 @@ task write (sequence[0])
   ┃ `topic` (string) is required and has no value. A non-interactive run fails
   ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
-  ┃ add `topic` to the task's `with:`, or pass `topic=<value>` after the file
-  ┃
   ┃ write.md
 
 write uses Goose model default (provider default)

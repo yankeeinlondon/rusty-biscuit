@@ -1209,11 +1209,12 @@ A record raised while an expression runs also names the expression in
 the checked function in `detail.name`.
 
 File and URL failures use the classification of the failed operation. A
-missing local data file is `transclude/missing-file`; read its
-`detail.reference_details` for available resolver evidence, such as
-`construct: load_data()`, the reference as written, and the resolver's
-failure class (`no-match` for a missing file). A missing type import in `as`
-is `schema/missing-file`, which has no `reference_details`: its
+missing local data file is `transclude/missing-file`; read
+`detail.reference` for the reference as written, `detail.name` for the
+function that read it (`load_data`), `detail.reason` for a token such as
+`not_found`, and `detail.failure` for the resolver's failure class
+(`no-match` for a missing file). A missing type import in `as`
+is `schema/missing-file`: its
 `detail.reference` is the import as written and `detail.reason` a token such
 as `no_match`.
 

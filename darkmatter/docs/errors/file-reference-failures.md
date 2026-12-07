@@ -20,8 +20,8 @@ $ md compose esc.md
 ┃ It leaves the file tree it is allowed to read. Name a file inside the repository or the document's folder.
 ┃
 ┃ esc.md:3:1
-┃ 3 │ ::file ../../outside.md
-┃   │ ^
+┃ ▶ ::file ../../outside.md
+┃   ^
 ```
 
 The same failure as data:
@@ -71,10 +71,11 @@ $ md compose '&/nothing.md'
 ■ Error: Missing File for Parameter: &/nothing.md (parameters/missing-file)
 ┃ No file exists at `&/nothing.md`. Pass the path of an existing file.
 ┃
+┃ Check the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.
+┃
 ┃ The value comes from the caller.
 ┃
 ┃ failure: no-match
-┃ hint: Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped.
 ```
 
 Commands that read a file argument report it this way (see
@@ -86,11 +87,12 @@ $ md toc '@'
 ■ Error: Malformed Path for Parameter: @ (parameters/malformed-path)
 ┃ The argument `@` cannot be resolved: it is not a valid file reference. Pass the path of a local file.
 ┃
+┃ A relative path stays inside the repository, and a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
+┃
 ┃ The value comes from the caller.
 ┃
 ┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃ failure: invalid-reference
-┃ hint: A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
 ```
 
 `md schema validate` prints the same facts under the file's
@@ -124,6 +126,8 @@ $ md compose docs/schema.md
 ┃
 ┃ property: target
 ┃ failure: no-match
+┃
+┃ a union type of: enum | string
 ```
 
 ```text
@@ -142,21 +146,18 @@ caller that composes without the reference check gets the row at the end of the
 typed error's block (`TocLinkingError::Unresolved`, a transclusion error).
 
 A **glob reference** reports the class its pattern's prefix would give a
-single file reference. `::file-links <glob>` prints the `failure:` line in
-its warning's entry, and so does a `find_files()` expression's error:
+single file reference. A `find_files()` expression's error prints the
+`failure:` line in its entry, and so does the warning of a
+`::file-links <glob>`, here on the third line of `fl.md`:
 
 ```text
-$ md compose ff.md
-■ Error (expression/arguments/invalid-value)
-┃ interpolation of `find_files('../../**/*.md')` failed: find_files(): glob reference `../../**/*.md` leaves file tree `/work/repo` through `/work`
+$ md compose fl.md
+■ Warning: Directive Not Allowed Here: ../../**/*.md (directive/not-allowed)
+┃ The glob reference `../../**/*.md` climbs out of the file tree it is resolved in, /work/repo. A relative glob stays below its starting directory: point it at files inside that tree, or start it from the repository root with `&`.
 ┃
 ┃ failure: invalid-reference
 ┃
-┃ ff.md:1:1
-┃ 1 │ {{ find_files('../../**/*.md') }}
-┃   │ ^
-┃
-┃ hint: review the expression and the values it references
+┃ fl.md:3:1
 ```
 
 A `::toc-linking` chain reports the class of its first (authored) target.
@@ -185,16 +186,16 @@ guide.md
   ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
   ┃ guide.md:3:5
-  ┃ 3 │ See [missing](./missing.md).
-  ┃   │     ^
+  ┃ ▶ See [missing](./missing.md).
+  ┃       ^
 
 shared/intro.md (transcluded at guide.md:8)
   ■ Error: Missing File for Transclusion: ./examples/basic.rs (transclude/missing-file)
   ┃ No file exists at `./examples/basic.rs`, which `::code` names. Create the file, or correct the reference.
   ┃
   ┃ shared/intro.md:9:1
-  ┃ 9 │ ::code ./examples/basic.rs
-  ┃   │ ^
+  ┃ ▶ ::code ./examples/basic.rs
+  ┃   ^
 
 Checked 5 references across 2 documents: 3 ok, 2 broken
 ```
@@ -237,24 +238,27 @@ g.md
   ┃ A file reference reads `*`, `?`, and `[` literally. To include a set of files, use `::file-links`, which accepts a glob.
   ┃
   ┃ g.md:3:1
-  ┃ 3 │ ::file docs/*.md
-  ┃   │ ^
+  ┃ ▶ ::file docs/*.md
+  ┃   ^
 
 Checked 1 reference across 1 document: 0 ok, 1 broken
 ```
 
-An `md` file argument adds a `hint:` instead:
+An `md` file argument says so in its message too:
 
 ```text
 $ md compose 'docs/*.md'
-■ Error (parameters/missing-file)
-┃ Failed to load file: "docs/*.md"
-┃ hint: `*`, `?`, and `[` are literal in a file reference; to match a set of files, use a form that accepts a glob reference (for example `::file-links`)
+■ Error: Missing File for Parameter: docs/*.md (parameters/missing-file)
+┃ No file exists at `docs/*.md`. Pass the path of an existing file.
+┃
+┃ A file reference reads `*`, `?`, and `[` literally. To match a set of files, use a form that accepts a glob reference, such as `::file-links`.
+┃
+┃ The value comes from the caller.
 ┃
 ┃ failure: no-match
 ```
 
-The same hint follows a `::file`, `::code`, or `::toc-linking` target, a
+The same explanation follows a `::file`, `::code`, or `::toc-linking` target, a
 read-side function argument such as `markdown_title('docs/*.md')`, a schema
 `file` value, a `$schema` reference, a broken link or transclusion
 diagnostic in the language server, and `claudine compose`'s operation file.

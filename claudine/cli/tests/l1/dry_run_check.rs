@@ -383,9 +383,9 @@ fn removed_unknown_and_near_miss_keys_are_findings_with_their_hints() {
         "set fail_fast on a group object",
         "omit execution; use a nested sequence for ordered work",
         "use a group's `finalize:`; wrap a single task in a group of one",
-        "did you mean `max_parallel`?",
+        "Did you mean: - `max_parallel`",
         "`/sequence/0/wth` is not a declared key, so its value is kept as plain data",
-        "did you mean `with`?",
+        "Did you mean: - `with`",
     ] {
         assert!(stderr.contains(expected), "{expected:?} in stderr:\n{}", run.stderr);
     }
@@ -758,7 +758,7 @@ fn a_nested_task_previews_with_values_known_at_launch_and_marks_a_missing_input(
     let report = prose(&missing.stderr);
     assert_eq!(report.matches("(parameters/missing)").count(), 1, "{report}");
     assert_eq!(report.matches("`spec` (string) is required and has no value").count(), 1, "{report}");
-    assert!(report.contains("pass `spec=<value>` after the file, or give it a default"), "{report}");
+    assert!(report.contains("Pass `spec=<value>` after the file, or give it a default"), "{report}");
     assert!(report.contains("not checked: input `plan` (a `with:` value is known only when the task runs)"), "{report}");
     assert_eq!(
         missing.stdout.trim(),
@@ -1656,7 +1656,7 @@ fn a_present_prompt_file_is_not_reported() {
 }
 
 /// A task file that is not valid YAML: one row names the task file and the
-/// parse failure, located in that file, with the hint for the cause.
+/// parse failure, located in that file, with the parser's report and the remedy.
 /// Control: valid YAML reports nothing.
 #[test]
 fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
@@ -1668,7 +1668,7 @@ fn a_task_file_yaml_error_names_the_file_and_the_parse_stage() {
     // JSON snapshot pins the text, and the human report its shape.
     let stderr = prose(&human.stderr);
     assert!(stderr.contains("task t (sequence[0])") && stderr.contains("(frontmatter/malformed)") && stderr.contains("The file is not valid YAML"), "{}", human.stderr);
-    assert!(stderr.contains("bad.yaml:3:1") && stderr.contains("Fix the YAML syntax of"), "{}", human.stderr);
+    assert!(stderr.contains("bad.yaml:3:1") && stderr.contains("The YAML parser reported:") && stderr.contains("must be quoted"), "{}", human.stderr);
     insta::assert_json_snapshot!("seq_site_yaml_json", envelope);
     let rows = error_rows(&envelope);
     assert_eq!(rows.len(), 1, "{rows:?}");
@@ -1742,8 +1742,8 @@ fn a_single_executable_is_not_reported() {
 }
 
 /// An unknown field on a task file: one row, the shipped schema's, located
-/// at the key and attached to the task occurrence, with the near miss as its
-/// hint; the parser's refusal of the same key is not a second row. Control:
+/// at the key and attached to the task occurrence, with the near miss in its
+/// suggestion list; the parser's refusal of the same key is not a second row. Control:
 /// a key near nothing gets the schema's row with no did-you-mean.
 #[test]
 fn an_unknown_task_field_offers_its_near_miss() {
@@ -1760,8 +1760,7 @@ fn an_unknown_task_field_offers_its_near_miss() {
     assert_eq!(rows.len(), 1, "{envelope:#}");
     assert_eq!(rows[0].0, "parameters/unknown");
     assert_eq!(rows[0].1, "unknown_key");
-    // The near miss is the record's own advice, shown beside the event.
-    assert!(prose(&human.stderr).contains("did you mean `when`?"), "{}", human.stderr);
+    assert!(prose(&human.stderr).contains("Did you mean: - `when`"), "{}", human.stderr);
 }
 
 /// A key with no close candidate still produces one row with a removal hint.

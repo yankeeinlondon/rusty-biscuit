@@ -11,8 +11,8 @@ doc.md
   ┃ it with `claudine sequence` instead.
   ┃
   ┃ doc.md:4:11
-  ┃ 4 │ sequence: []
-  ┃   │           ^
+  ┃ ▶ sequence: []
+  ┃             ^
 
   ℹ not checked: preview (the invocation's prompt declaration was refused)
 

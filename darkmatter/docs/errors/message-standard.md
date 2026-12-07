@@ -28,9 +28,9 @@ Every message states four things:
    has not established ("missing, or not readable, or excluded by a
    condition"). When one error can have several causes, the cause is carried
    as data and only the one that applies is rendered.
-4. **How to fix it.** One concrete next step, specific to this code. A
-   migrated template writes it in the message; an older entry still shows it
-   as a `hint:` line.
+4. **How to fix it.** One concrete next step, specific to this code, written
+   in the message by the code's template. A classified entry has no separate
+   `hint:` line.
 
 The words come from the code's message template, not from the code that
 found the problem; see [The template writes the words](#the-template-writes-the-words).
@@ -45,17 +45,19 @@ task metadata (sequence[1])
   ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
+  ┃ renderers/_fleet.yaml:12:15
+  ┃ ▶       prompt: ./_frontmatter.md
+  ┃                 ^
+  ┃
   ┃ prompt: ./_frontmatter.md
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
   ┃ failure: no-match
-  ┃
-  ┃ renderers/_fleet.yaml:12:15
 ```
 
 | Part | Where it is |
 | --- | --- |
 | What | the `prompt:` reference `./_frontmatter.md`, under the subject `task metadata` |
-| Where | `renderers/_fleet.yaml:12:15`, the authored position of the value |
+| Where | `renderers/_fleet.yaml:12:15`, the authored position of the value, with the line as written and a caret under the value |
 | Why | `names no document`, with the path it resolved to and the file it was resolved against; nothing about permissions, because no permission problem was found |
 | Fix | the message's last sentence: create the document, or correct the reference |
 
@@ -83,14 +85,11 @@ program never has to parse the prose:
 When the position is not proven, the entry names the file alone:
 
 ```text
-  ■ Error (parameters/missing)
-  ┃ `topic` (string) is required and has no value; a non-interactive run fails
-  ┃ here
+  ■ Error: Missing Parameter: /topic (parameters/missing)
+  ┃ The schema requires `/topic`, but no value was given for it. Supply a value, or
+  ┃ give its declaration a default.
   ┃
   ┃ needs.md
-  ┃
-  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
-  ┃ file
 ```
 
 ## The rules that go with it
@@ -108,11 +107,19 @@ message means editing Markdown, not Rust.
   print: no explanation, remedy, or supporting remark in `reason`, `hint`,
   `notes`, `explanation`, or a field renamed to look like a fact. A reason is
   a token the template chooses wording from, and the wording is selected by
-  matching the token, never by matching text.
-- **Quote outside text as evidence.** Text from outside, such as an
-  operating-system error or a provider's message, is a fact. Declare it under
-  a name that says what it is (`os_error`, `provider_message`) and show it
-  after the template's own explanation.
+  matching the token, never by matching text. A finding's hint and notes do
+  not reach a classified entry, so prose sent that way is simply not shown.
+- **Quote outside text as evidence.** Text from outside the tool, or text an
+  author wrote, such as an operating-system error, a provider's message, or
+  a parser's complaint, is a fact. Declare it under a name that says what it
+  is (`os_error`, `provider_message`, `parser_message`, `validator_message`,
+  `authored_message`, `description`) and show it after the template's own
+  explanation.
+- **Every declared fact has a reader.** A template declares only the facts
+  its producers send, and each one is either read by the title or body or
+  listed under `detail-usage` with the reader that needs it (`lifecycle` or
+  `report`). See
+  [Account for every declared fact](./user-events.md#account-for-every-declared-fact).
 - **A remedy belongs to one code.** A closing sentence shared word for word
   by unrelated codes ("Correct the indicated input or its declaration") is a
   defect; write the step that fixes this code's problem.
@@ -123,8 +130,12 @@ message means editing Markdown, not Rust.
   fact rendered with `::map`, one line per item, so none is hidden in a
   summary sentence.
 - **The excerpt is placed, not appended.** A template shows the authored
-  site with `::code {{ err.location }}` where the message needs it; see
+  site with `::code {{ err.location }}` where the message needs it; an entry
+  whose template places none shows its location and no source lines. See
   [Excerpts an event message places](./README.md#excerpts-an-event-message-places).
+- **Machine text is prose only.** The JSON record's `message` and a lifecycle
+  handler's `err.message` hold the template's prose, never a source excerpt.
+  See [What each reader receives](./user-events.md#what-each-reader-receives).
 
 For example, the template for a resume refused after a refresh lists every
 changed setting from typed facts and gives the one remedy that applies:
@@ -162,9 +173,11 @@ glued onto the front of the message. It rides on the record as typed data:
   `iteration` frame per `::map`/`::filter` item, and a task, group or sequence frame per host
   construct, such as a Claudine task (see
   [Trail](../cli/data-contracts.md#trail));
-- **related** locations, such as the finding that stopped a later check;
-- **notes**, supporting lines with no location of their own, such as each
-  link of a provider selection chain.
+- **related** locations, such as the finding that stopped a later check,
+  each with a neutral label ("previous declaration");
+- **typed facts** in `detail`, for anything the message must say, such as
+  the files on a transclusion cycle as a `chain` list the template renders
+  with `::map`.
 
 A report renders that context once, as the heading the entries are grouped
 under (`task first → inner (sequence[0])`), or, for an entry on its own, as
@@ -211,18 +224,15 @@ where it came from (`The value came from a command-line override (--set), not
 from the document.`) and shows no excerpt of the document. In JSON such a
 problem names the document with a `null` line and column.
 
-The same honesty decides when a terminal shows a source excerpt, the
-authored line with a caret under the column:
+The same honesty decides when an entry shows a source excerpt. A classified
+entry shows one only where its template places it, and only when the
+producer captured the authored text of that site:
 
-- a proven line and column show the line and the caret;
-- a proven line alone shows the line, with no caret;
+- a captured site shows every line of it, flagged, with the context the
+  template asks for (two lines by default) and no line numbers;
 - a file with no proven position shows the path alone;
 - a value supplied from outside the document, a construct a stage inserted,
   and a position proven only in rewritten text show no excerpt at all.
-
-A template that places the excerpt itself shows the whole authored site with
-the context it asks for (two lines by default) and no line numbers; the same
-rules decide whether there is anything to show.
 
 An excerpt is always text of the file as written, never a line of
 rewritten text, so it cannot point at text the author never saw. A
@@ -253,7 +263,7 @@ when it is broken:
 | Mechanism | Owner | Fails when |
 | --- | --- | --- |
 | Finding builder: `Diagnostic::actionable(code, severity, message, hint)` takes the hint as a required argument | Darkmatter | a new actionable finding has no fix step |
-| Template verifier: `just user-event-catalog --check` and the catalog's L1 tests prepare every message template | Darkmatter | a template reads an undeclared fact, reads outside `err`, calls a host or effectful function, uses a directive other than `::block`, `::map`, or `::code`, or declares a fact it neither reads nor names in `detail-usage` (reported, not yet failing, for templates whose family is still being migrated) |
+| Template verifier: `just user-event-catalog --check` and the catalog's L1 tests prepare every message template; `md schema validate` and the editor run the same check on the template being edited | Darkmatter | a template reads an undeclared fact, reads outside `err`, reads a line or column, calls a host or effectful function, uses a directive other than `::block`, `::map`, or `::code`, declares a fact it neither reads nor names in `detail-usage`, or names in `detail-usage` a fact no active producer supplies |
 | One catalog per code: each finding code is declared once, in `md compose`'s catalog when `md` emits it, else in the findings catalog | Darkmatter | a finding code is declared in both, or a code `md compose` emits is missing from its catalog |
 | Catalog snapshots: every Claudine dry-run code has a fixture, a control that produces nothing, and plain-text and JSON snapshots | Claudine | a code has no snapshot, or a snapshot names no code |
 | Site guard: every Claudine `Sequence…` error variant carries its site (file and authored property) | Claudine | a sequence error loses its task and key |

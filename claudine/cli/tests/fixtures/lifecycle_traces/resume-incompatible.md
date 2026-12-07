@@ -12,7 +12,9 @@ blocked:
 failure:
   - append_line: ["trace.log", "event failure"]
   - append_line: ["trace.log", "err {{ err.code || 'uncoded: ' + err.message }}"]
+  - append_line: ["failures.log", "{{ as_json([err.code, err.detail, err.message]) }}"]
   - set_frontmatter: ["resume-incompatible.md", "model", "claude-model-two"]
+  - set_frontmatter: ["resume-incompatible.md", "interactive", true]
   - resume: "continue"
 finalize:
   - append_line: ["trace.log", "event finalize"]

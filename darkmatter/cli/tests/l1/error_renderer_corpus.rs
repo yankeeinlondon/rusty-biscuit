@@ -329,6 +329,7 @@ fn assert_compose_baseline_failure(baseline: &[u8], code: &str, reason: &str, me
     let fixture = fixture_with("ercbaseline", "---\nname: World\n---\nHello {{ nmae }}.\n");
     let path = fixture.cwd().join("baseline.yaml");
     std::fs::write(&path, baseline).unwrap();
+    let path = biscuit_file::canonicalize_simplified(&path).unwrap();
     let args = ["compose", "doc.md", "--baseline-schema", "baseline.yaml"];
     let data = fixture.command_builder().plain_terminal(80, 40).build()
         .args(args).args(["--output", "json"]).output().expect("md runs");
@@ -606,8 +607,6 @@ fn assert_json(prefix: &str, input: &str, status: i32, document: Option<&str>, e
     }
 }
 
-const SCHEMA_HINT: &str = "correct the frontmatter so it satisfies the declared `$schema` (or baseline schema)";
-
 // ── 01 undeclared property (a warning; the run succeeds) ───────────────────
 
 #[test]
@@ -667,7 +666,7 @@ fn md_compose_02_expression_parse_error_json() {
             message: "The expression \\`upper(name\\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression parser reported: `Expected ')', found '<EOF>' at position 10`",
             line: 5,
             column: Some(7),
-            hint: Some("review the expression and the values it references"),
+            hint: Some("Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression."),
         }],
     );
 }
@@ -784,7 +783,7 @@ fn md_compose_05_frontmatter_yaml_syntax_json() {
             message: "The frontmatter is not valid YAML, so none of its properties could be read. The YAML parser reported: `did not find expected ',' or ']' at line 3 column 1, while parsing a flow sequence at line 2 column 8`\n\nA plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted.",
             line: 4,
             column: Some(1),
-            hint: Some("check the YAML between the leading `---` markers for syntax errors"),
+            hint: Some("A plain value that contains `: ` or ` #`, or starts with a character such as `@` or `*`, must be quoted."),
         }],
     );
 }
@@ -848,7 +847,7 @@ fn md_compose_07_invalid_block_condition_json() {
             message: "The expression \\`name \\== \\` is not valid expression syntax, so it cannot be evaluated. Check for an unbalanced bracket or quote, a missing operand, or a stray pair of double braces inside the expression.\n\nThe expression is the condition of a `when=` option.\n\nThe expression parser reported: `Expected expression, found '<EOF>'`",
             line: 5,
             column: Some(1),
-            hint: Some("correct the `when=` condition's expression syntax"),
+            hint: Some("The expression is the condition of a `when=` option."),
         }],
     );
 }
@@ -880,7 +879,7 @@ fn md_compose_08_required_input_missing_json() {
             message: "The schema requires `/topic`, but no value was given for it. Supply a value, or give its declaration a default.\n\nThe value was expected from the document's frontmatter.",
             line: 2,
             column: Some(1),
-            hint: Some(SCHEMA_HINT),
+            hint: Some("Supply a value, or give its declaration a default."),
         }],
     );
 }
@@ -912,7 +911,7 @@ fn md_compose_09_schema_type_mismatch_json() {
             message: "`/count` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"abc\" is not of type \"number\"`\n\nThe value comes from the document's frontmatter.",
             line: 5,
             column: Some(8),
-            hint: Some(SCHEMA_HINT),
+            hint: Some("Change the value to the declared type."),
         }],
     );
 }

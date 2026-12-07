@@ -143,7 +143,8 @@ fn assert_compose_rejects(case_name: &str) {
             "missing" => format!("property: {instance}/"),
             _ => format!("property: {instance} "),
         };
-        assert!(stderr.contains(&site), "no `{site}` for {}: {stderr}", expected.path);
+        // The note can be the entry's last row, with nothing after it.
+        assert!(format!("{stderr} ").contains(&site), "no `{site}` for {}: {stderr}", expected.path);
         assert!(stderr.contains(&format!("doc.md:{line}:{column} ")), "{} at {line}:{column}: {stderr}", expected.path);
     }
 }

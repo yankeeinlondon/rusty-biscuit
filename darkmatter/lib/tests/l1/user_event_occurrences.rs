@@ -412,6 +412,10 @@ fn a_literal_fallback_preserves_the_lifecycle_driver_delivery_order_and_outcome(
         let event = host.occurrence.unwrap();
         assert_eq!(event.message(), "The message for this event could not be prepared.");
         assert_eq!(event.severity(), EventSeverity::Warn);
+        assert_eq!(event.facts().classification.as_str(), "interpolate/undefined-untyped");
+        assert_eq!(event.title(), "interpolate/undefined-untyped");
+        let record = serde_json::to_string(&*event).unwrap();
+        assert!(!record.contains("schema/") && !record.contains("internal/"), "no event about the template: {record}");
         assert_eq!(end.late_replies, 0);
     }
 }

@@ -474,17 +474,23 @@ fn fence_mismatch_non_tty_has_no_ansi_and_no_appendix() {
         !rendered.contains('\x1b'),
         "plain render must contain no escape byte; got: {rendered:?}"
     );
-    // The diagnostic text and actionable hint still reach the user.
+    // The diagnostic text and the template's remedy still reach the user.
     assert!(
         rendered.contains("frontmatter/malformed"),
         "missing diagnostic: {rendered}"
     );
+    // A paragraph may wrap inside the remedy, so compare it without layout.
+    let words: String = rendered.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
     assert!(
-        rendered.contains("use exactly three dashes"),
-        "missing fix hint: {rendered}"
+        words.contains("Thedocumentopenswith`----`,butafrontmatterfencemustbeexactly`---`.Changethefencelinesto`---`."),
+        "missing remedy: {rendered}"
     );
     // The captured authored line remains visible without a terminal or file reread.
-    assert!(rendered.contains("1 │ ----"), "missing fence highlight: {rendered}");
+    let lines: Vec<&str> = rendered.lines().map(str::trim_end).collect();
+    let placed = lines.iter().position(|line| *line == "┃ ▶ ----").unwrap_or_else(|| panic!("missing placed fence line: {rendered}"));
+    assert_eq!(lines[placed - 1], "┃ metadata.md:1:1", "{rendered}");
+    assert_eq!(lines[placed + 1], "┃   ^", "{rendered}");
+    assert!(!rendered.contains('│'), "a placed excerpt has no gutter: {rendered}");
 }
 
 /// Both pre-spawn overlay diagnostics render as their own block through the

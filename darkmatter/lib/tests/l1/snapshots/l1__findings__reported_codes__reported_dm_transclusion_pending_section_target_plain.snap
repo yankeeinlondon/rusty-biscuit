@@ -7,5 +7,5 @@ doc.md
   ┃ The `prologue:` target depends on `prologue`, whose command output is not available before approval, so its contents cannot be checked in advance. Write a static file reference in `prologue:`.
   ┃
   ┃ doc.md:2:11
-  ┃ 2 │ prologue: '$(echo ./section.md)'
-  ┃   │           ^
+  ┃ ▶ prologue: '$(echo ./section.md)'
+  ┃             ^

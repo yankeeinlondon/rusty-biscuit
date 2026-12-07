@@ -305,8 +305,8 @@ When `--validate` is enabled:
     ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
     ┃
     ┃ broken.md:3:5
-    ┃ 3 │ See [missing](./missing.md)
-    ┃   │     ^
+    ┃ ▶ See [missing](./missing.md)
+    ┃       ^
 
   Checked 1 reference across 1 document: 0 ok, 1 broken
   ```

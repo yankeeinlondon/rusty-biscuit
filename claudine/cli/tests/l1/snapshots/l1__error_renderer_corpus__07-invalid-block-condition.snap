@@ -12,11 +12,9 @@ real entries:
 ┃
 ┃ The expression parser reported: `Expected expression, found '<EOF>'`
 ┃
-┃ correct the `when=` condition's expression syntax
-┃
 ┃ doc.md:5:1
-┃ 5 │ ::block when="name == "
-┃   │ ^
+┃ ▶ ::block when="name == "
+┃   ^
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -31,11 +29,9 @@ doc.md
   ┃
   ┃ The expression parser reported: `Expected expression, found '<EOF>'`
   ┃
-  ┃ correct the `when=` condition's expression syntax
-  ┃
   ┃ doc.md:5:1
-  ┃ 5 │ ::block when="name == "
-  ┃   │ ^
+  ┃ ▶ ::block when="name == "
+  ┃   ^
 
 doc.md uses Goose model default (provider default)
 

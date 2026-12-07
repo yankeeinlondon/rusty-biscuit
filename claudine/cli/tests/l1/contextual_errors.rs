@@ -135,10 +135,13 @@ fn compose_shell_execution_failure_renders_rich_block() {
         plain.contains("error:"),
         "expected captured rustc stderr text in diagnostic; got:\n{plain}"
     );
-    assert!(
-        plain.contains("7 │ ::shell rustc --edition=invalid"),
-        "expected source excerpt in diagnostic; got:\n{plain}"
-    );
+    let lines: Vec<&str> = plain.lines().map(str::trim_end).collect();
+    let placed = lines.iter().position(|line| *line == "┃ ▶ ::shell rustc --edition=invalid")
+        .unwrap_or_else(|| panic!("expected the placed source line in diagnostic; got:\n{plain}"));
+    assert_eq!(lines[placed - 1], "┃ compose.md:7:1", "the excerpt follows its location; got:\n{plain}");
+    assert_eq!(lines[placed + 1], "┃   ^", "the caret marks column 1; got:\n{plain}");
+    assert_eq!(plain.matches("::shell rustc --edition=invalid").count(), 1, "the authored line is shown once; got:\n{plain}");
+    assert!(!plain.contains('│'), "a placed excerpt has no gutter; got:\n{plain}");
     assert!(
         !plain.contains("__claudine_pre_rendered__"),
         "legacy pre-render marker must never reach the user; got:\n{plain}"

@@ -42,3 +42,5 @@ Check the spelling. If the value is optional, declare it in the document's `$sch
 ::block when="err.detail.consequence == 'null'"
 The read produced `null`, so the substitution rendered as empty text.
 ::end-block
+
+::code {{ err.location }}

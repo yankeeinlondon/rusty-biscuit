@@ -13,12 +13,10 @@ expression: "normalize(&stderr, &fixture)"
 ┃
 ┃ The value was expected from the document's frontmatter.
 ┃
-┃ property: topic
-┃ correct the frontmatter so it satisfies the declared `$schema` (or baseline
-┃ schema)
-┃
 ┃ write.md:2:1
-┃ 2 │ agent: goose
-┃   │ ^
+┃ ▶ agent: goose
+┃   ^
+┃
+┃ property: topic
 
 ⤫ Sequence finished: 0 succeeded, 1 failed

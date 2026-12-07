@@ -15,8 +15,6 @@ task t (sequence[0])
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
-  ┃ did you mean `when`?
-  ┃
   ┃ t.yaml:3:1
 
   ℹ not checked: provider, inputs (the task could not be read)

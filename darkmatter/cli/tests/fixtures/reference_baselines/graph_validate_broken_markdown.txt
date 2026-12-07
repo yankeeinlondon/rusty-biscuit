@@ -22,8 +22,8 @@ exit: 1
 > No file exists at the hyperlink destination `./gone.md`. Create the file, or correct the link.
 >
 > [docs/root.md:3:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 3, column: 1 } }')\
-> 3 │ \[gone\](./gone.md)\
-> &#32; │ ^
+> ▶ \[gone\](./gone.md)\
+> &#32; ^
 
 ■ Error: Missing File for Image: ./image.png (image/missing-file)
 
@@ -33,8 +33,8 @@ exit: 1
 > No file exists at the image source `./image.png`. Add the image file, or correct the source.
 >
 > [docs/root.md:7:1](<WS>/cwd/docs/root.md#root '{ qp: { line: 7, column: 1 } }')\
-> 7 │ !\[image\](./image.png)\
-> &#32; │ ^
+> ▶ !\[image\](./image.png)\
+> &#32; ^
 
 **[docs/child.md](<WS>/cwd/docs/child.md)** (transcluded at root.md:5)
 
@@ -46,8 +46,8 @@ exit: 1
 > No file exists at the hyperlink destination `./child-gone.md`. Create the file, or correct the link.
 >
 > [docs/child.md:3:1](<WS>/cwd/docs/child.md#child '{ qp: { line: 3, column: 1 } }')\
-> 3 │ \[gone\](./child-gone.md)\
-> &#32; │ ^
+> ▶ \[gone\](./child-gone.md)\
+> &#32; ^
 
 Checked 5 references across 2 documents: 2 ok, **3 broken**
 --- stderr

@@ -44,7 +44,7 @@ fn compose_fails_on_a_body_parse_failure() {
     );
 
     assert!(failure.stderr.contains("┃ doc.md:6:"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("┃ 6 │ Hello {{ 1 + }} world."), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ ▶ Hello {{ 1 + }} world."), "{}", failure.stderr);
     assert!(!failure.stdout.contains("{{ 1 + }}"));
 }
 
@@ -68,7 +68,7 @@ fn compose_fails_on_a_mixed_frontmatter_failure() {
 
     assert!(failure.stderr.contains("Missing Function Arguments: min (expression/arguments/missing)"), "{}", failure.stderr);
     assert!(failure.stderr.contains("┃ doc.md:3:"), "{}", failure.stderr);
-    assert!(failure.stderr.contains("┃ 3 │ note: \"x {{ min(1) }} y\""), "{}", failure.stderr);
+    assert!(failure.stderr.contains("┃ ▶ note: \"x {{ min(1) }} y\""), "{}", failure.stderr);
     assert!(!failure.stderr.contains("title:"), "only the failing key is excerpted: {}", failure.stderr);
 }
 

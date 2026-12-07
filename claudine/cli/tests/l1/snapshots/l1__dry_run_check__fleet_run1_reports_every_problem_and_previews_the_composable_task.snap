@@ -13,12 +13,9 @@ task find (sequence[0])
   ┃ To choose the provider, set `agent:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`.
   ┃
-  ┃ to choose the provider, set `agent:` in the task's `with:` or provide a
-  ┃ fallback in `default-values:`
-  ┃
   ┃ renderers/_fleet.yaml:5:7
-  ┃ 5 │       agent: opencode
-  ┃   │       ^
+  ┃ ▶       agent: opencode
+  ┃         ^
 
   ■ Warning: Invalid Value for Parameter: model (parameters/invalid-value)
     [TIME]
@@ -28,12 +25,9 @@ task find (sequence[0])
   ┃ To choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`.
   ┃
-  ┃ to choose the model, set `model:` in the task's `with:` or provide a
-  ┃ fallback in `default-values:`
-  ┃
   ┃ renderers/_fleet.yaml:6:7
-  ┃ 6 │       model: gemini/neon
-  ┃   │       ^
+  ┃ ▶       model: gemini/neon
+  ┃         ^
 
   ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
   ┃ Nothing selects a provider here.
@@ -62,8 +56,8 @@ task metadata (sequence[1])
   ┃ that names a document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
   ┃ renderers/_fleet.yaml:10:7
-  ┃ 10 │     - name: metadata
-  ┃    │       ^
+  ┃ ▶     - name: metadata
+  ┃         ^
 
   ℹ not checked: provider, inputs (no executable)
 

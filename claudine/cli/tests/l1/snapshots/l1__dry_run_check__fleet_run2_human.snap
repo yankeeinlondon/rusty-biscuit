@@ -13,12 +13,9 @@ task find (sequence[0])
   ┃ To choose the provider, set `agent:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`.
   ┃
-  ┃ to choose the provider, set `agent:` in the task's `with:` or provide a
-  ┃ fallback in `default-values:`
-  ┃
   ┃ renderers/_fleet.yaml:5:7
-  ┃ 5 │       agent: opencode
-  ┃   │       ^
+  ┃ ▶       agent: opencode
+  ┃         ^
 
   ■ Warning: Invalid Value for Parameter: model (parameters/invalid-value)
     [TIME]
@@ -28,12 +25,9 @@ task find (sequence[0])
   ┃ To choose the model, set `model:` in the task's `with:` or provide a
   ┃ fallback in `default-values:`.
   ┃
-  ┃ to choose the model, set `model:` in the task's `with:` or provide a
-  ┃ fallback in `default-values:`
-  ┃
   ┃ renderers/_fleet.yaml:6:7
-  ┃ 6 │       model: gemini/neon
-  ┃   │       ^
+  ┃ ▶       model: gemini/neon
+  ┃         ^
 
   ■ Error: Agent Selection Is Missing (agent/missing)            [TIME]
   ┃ Nothing selects a provider here.
@@ -61,13 +55,13 @@ task metadata (sequence[1])
   ┃ The `prompt:` reference `./_frontmatter.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
+  ┃ renderers/_fleet.yaml:12:15
+  ┃ ▶       prompt: ./_frontmatter.md
+  ┃                 ^
+  ┃
   ┃ prompt: ./_frontmatter.md
   ┃ resolved to renderers/_frontmatter.md (relative to renderers/_fleet.yaml)
   ┃ failure: no-match
-  ┃
-  ┃ renderers/_fleet.yaml:12:15
-  ┃ 12 │       prompt: ./_frontmatter.md
-  ┃    │               ^
 
   ℹ not checked: provider, inputs (the prompt file could not be read)
 

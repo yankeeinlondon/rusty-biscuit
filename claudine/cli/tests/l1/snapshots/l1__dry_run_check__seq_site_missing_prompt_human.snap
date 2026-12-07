@@ -10,13 +10,13 @@ task find (sequence[0])
   ┃ The `prompt:` reference `./missing.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
+  ┃ seq.yaml:5:13
+  ┃ ▶     prompt: ./missing.md
+  ┃               ^
+  ┃
   ┃ prompt: ./missing.md
   ┃ resolved to missing.md (relative to seq.yaml)
   ┃ failure: no-match
-  ┃
-  ┃ seq.yaml:5:13
-  ┃ 5 │     prompt: ./missing.md
-  ┃   │             ^
 
   ℹ not checked: provider, inputs (the prompt file could not be read)
 

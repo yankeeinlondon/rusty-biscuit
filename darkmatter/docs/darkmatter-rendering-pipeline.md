@@ -105,6 +105,19 @@ event loop, `MarkProcessor`, `RuleProcessor`) have been **deleted**.
   between touching code spans, show nothing in HTML or the terminal, while
   `md` Markdown output keeps them.
 
+### Error and warning entries
+
+A classified error or warning (a *user event*) is not rendered from a
+Markdown document by the path below. Its message template is prepared
+passively into two things: the prose record that JSON output and lifecycle
+`err` receive, and a presentation plan that the terminal, HTML, and editor
+views lower through this same render tree, filling each `::code` placement
+from source captured when the problem was found. The machine `message` never
+contains a source excerpt, and presentation reads no file. See the flow
+diagram in
+[User events: From capture to each reader](./errors/user-events.md#from-capture-to-each-reader)
+and the layout in [Error Rendering Conventions](./errors/README.md).
+
 ### Render Path
 
 ```mermaid

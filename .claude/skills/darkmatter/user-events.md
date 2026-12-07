@@ -61,7 +61,12 @@ guide's "Author and verify a template"; internals:
   takes the line and column of the first record location (primary or
   related) that has a column and that the site proves
   (`CapturedSite::proves`), so it reads `file:line:column`, else
-  `file:line` from the cut.
+  `file:line` from the cut. `LogEntry::new` always builds its evidence with
+  `DiagnosticEntry::without_excerpt`: a classified entry never shows the
+  one-line `DiagnosticExcerpt`, only what the plan places. A location a
+  placement links is dropped from the evidence (`without_location`,
+  `without_related_location`), per site, not per file name. A fallback
+  record has no plan and renders its message as one literal paragraph.
 - **Refusals are typed.** `TemplateError.problem` carries a
   `TemplateReason` token copied into `CatalogProblem.problem`; codes reuse
   `expression/*`, `directive/*`, `schema/*`. Add a reason variant rather
@@ -71,7 +76,17 @@ guide's "Author and verify a template"; internals:
   `detail-usage` map (`UsageConsumer::{Lifecycle, Report}`). A usage path
   must be declared, unread, and in `producer_contracts::supported_paths` for
   a code this template selects (`selected_codes`: a deeper shipped template
-  takes its codes away).
+  takes its codes away). It runs inside `PreparedTemplate::parse` for every
+  template, with no exemption list, so it is a hard failure at every caller:
+  the catalog check, `md schema validate`, DMLS, and lazy runtime
+  preparation (where it would show as the literal fallback). Refusals:
+  `schema/not-allowed` with `unread_detail`, `read_usage_entry`, or
+  `unproven_usage_entry`; `schema/unknown` with `unknown_usage_path` or
+  `unknown_consumer`; `schema/invalid-type` with
+  `invalid_detail_usage_shape` or `invalid_consumer_type`
+  (`template/schema.rs::detail_usage`); `schema/conflict` with
+  `inherited_contract_changed` (`check_inherits`). `parse_declaration`
+  skips accounting so an editor can complete an unfinished body.
 - **Producer index.** `user_events::producer_contracts::PRODUCER_CONTRACTS`
   lists producer IDs, codes, and supplied leaf paths, no types or text. Each
   entry is proven by a test in the owning crate that drives the real producer
@@ -117,9 +132,7 @@ guide's "Author and verify a template"; internals:
       `StructureIssue` levels, and `EmptyBodyCause::event_detail`; a
       transcluded heading's overflow defers its facts with
       `defer_heading_overflow`. `Relevel` and `MalformedCssImport` have no
-      active producer. `document.rs::template_owns_remedy` drops a producer's
-      `hint`/`notes` beneath these families, whose templates write the
-      remedy.
+      active producer.
     - The `transclude/*`, `link/*`, and `image/*` producers are indexed
       under `// phase-3:references`: `darkmatter.document_reference`
       (`document_reference.rs::facts`), `darkmatter.document_events.references`
@@ -130,7 +143,8 @@ guide's "Author and verify a template"; internals:
       and `dmls.{dsl_transclusions,wiki_links,link_diagnostics}`; proofs in
       `lib/tests/l1/user_event_reference_producers.rs` and DMLS
       `tests/l1/document_user_events.rs`. `document.rs::template_owns_reference_evidence`
-      keeps hints, notes, and resolver rows out of these events; a missing
+      keeps resolver rows out of these events' display evidence (their
+      templates list `searched` and `suggestions` themselves); a missing
       file's `base` and `resolved` are lifecycle-only (absolute paths), and a
       cycle's `chain` comes from `document_reference::cycle_chain`. An
       expression call (`frontmatter()`, `load_data()`, …) adds `name`,
@@ -210,29 +224,68 @@ guide's "Author and verify a template"; internals:
         - A tolerated failure records what the run used instead as a
           `recovery` token (`ComposeWarning::with_recovery`), never a
           sentence.
-        - `document.rs::template_states_all_evidence` clears display notes
-          for `shell`, `system`, and `internal`: stderr, an operating-system
-          message, or approving rules reach the reader only through the
-          template, so a new one needs a fact, not a `with_display_note`.
+        - Stderr, an operating-system message, or approving rules reach
+          the reader only through the template, so a new one needs a fact,
+          not a `with_display_note` (see "No producer prose" below).
         - Backticks built inside a `{{ … }}` string with `+` are
           Markdown-escaped in `message` (they render the same); tests that
           compare wording strip the backslashes or read the facts.
     - Claudine's `attach_classified` calls the three fact modules
       (`lifecycle_facts`, `sequence_facts`, `result_facts`) after
       `wrapper_facts`; each returns `Some` only for its own codes.
-      `document.rs::template_owns_remedy` drops producer hints and notes
-      beneath every Phase 3 and Phase 4 family.
-- **Temporary legacy set.** `catalog::LEGACY_DETAIL_USAGE` is empty: every
-  shipped template is strict, so an unread, unjustified declaration fails
-  preparation instead of being returned as a migration finding. Never add a
-  prefix to it; the constant and its downgrade path are removed when
-  enforcement lands. For every template, `detail.reason` is a snake_case
+- **No producer prose.** `document.rs::evidence` clears `notes` on the
+  display evidence of every classified occurrence, and
+  `attach_with_origin` copies no `hint`, `notes`, or `reference_details`
+  into `detail`. So `Diagnostic::hint`, `with_note`, and `with_display_note`
+  never reach a classified entry, `err.detail`, or the message; they stay on
+  the `Diagnostic` for an unclassified `DiagnosticEntry`. No template
+  declares `hint`, `notes`, `explanation`, `context`, or
+  `reference_details`. For every template, `detail.reason` is a snake_case
   token naming the native variant (`internal/bug` sends an `invariant` token
-  instead of `reason`), every declared leaf is read or listed in
-  `detail-usage`, and the only free text is a named quotation
+  instead of `reason`), and the only free text is a named quotation
   (`parser_message`, `parser_error`, `validator_message`, `os_error`,
-  `authored_message`, `provider_message`, `stderr`, `prompt`, an untyped
-  native `description`, the lifecycle grammar's `replacement`).
+  `authored_message`, `provider_message`, `stderr`, `prompt`, `git_error`,
+  `native_line` on the two `parameters` codes a provider can raise, an
+  untyped native `description`, the lifecycle grammar's `replacement`).
+  A host can still add display lines after capture with
+  `EventOccurrence::with_evidence` (Claudine does, for the provider and exit
+  code, a lifecycle phase, and a boundary's context); use that only for
+  neutral context, never for an explanation or a remedy.
+- **Fallback.** A template that cannot be prepared for an occurrence yields
+  a record whose title is the classification and whose message is the
+  literal "The message for this event could not be prepared."
+  (`catalog.rs`), keeping the producer's severity, time, cause, delivery
+  claim, and the operation's own result. Nothing renders a second event
+  about the failure. A test that sees that sentence has found a producer
+  sending a fact its template does not declare.
+
+## Add a template, a code, or a fact
+
+1. **Code.** Register it in `classification_table.rs` (an `optional { … }`
+   child keeps its parent raisable, as `lifecycle/not-allowed` does for
+   `resume` and `shell`) and list it in `catalog::ACTIVE_CLASSIFICATIONS`
+   once a producer raises it.
+2. **Template.** `darkmatter/user-events/<code…>/event.md`: `title`,
+   `severity`, closed `$schema.detail`, `example`, optional `detail-usage`,
+   and a body that writes the whole message. A child keeps every inherited
+   field's type, constraints, and presence (`check_inherits`) and justifies
+   its own unread inherited leaves.
+3. **Fact.** Send it typed from the producer; declare it; read it in the
+   title or body or list it in `detail-usage`; add its leaf path to the
+   producer's `PRODUCER_CONTRACTS` entry and extend that entry's proof test.
+   For Claudine's `agent/*`, `session/*`, and `system/*` templates also add
+   it to `claudine/lib/src/diagnostics/user_events/runtime_facts.rs::admitted`,
+   a hand-kept list per template that filters loose bags.
+4. **Source.** If the message should show the site, capture it where the
+   producer already holds the text (`EventOccurrence::new_with_source`) and
+   place it with `::code {{ err.location }}`.
+5. **Regenerate**, in this order: `just user-event-catalog --write` from
+   `darkmatter/` (embedded inventory, classification partial, and the
+   gallery `lib/tests/fixtures/user_event_gallery.md`), then
+   `just shipped-schemas` from the repository root (shipped schemas,
+   including `claudine/lib/generated/globals.lifecycle.json`), then
+   `just user-event-catalog --check`. Then update
+   `darkmatter/docs/errors/user-events.md` and the caller skills.
 - **Slot refusals across families.** A refused schema slot becomes a
   `schema/*` event with a `slot_*` token (`document_schema.rs::admission_reason`).
   `document_schema.rs::admission_detail_reason` sends that same token as

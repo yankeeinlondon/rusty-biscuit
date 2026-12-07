@@ -30,12 +30,12 @@ match:
 ```
 
 Composing a prompt that declares no `$schema` still succeeds. The composed
-document goes to stdout, and stderr carries one warning naming the trigger,
-the reason, and that it was ignored:
+document goes to stdout, and stderr carries one warning that names the
+trigger file and says what a trigger file may hold:
 
 ```text
-■ Warning (schema/malformed)
-┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: invalid schema-trigger: schema-trigger envelope supports only `kind`, `name`, `description`, `match`, `$schema`, and `types`; found unknown keys: title, notes
+■ Warning: Malformed Schema (schema/malformed)
+┃ A field of this schema-trigger file is malformed. The file may hold only `kind`, `name`, `description`, `match`, `$schema`, and `types`, and `match` must follow the trigger match grammar. Remove any other key, and correct the field the location names.
 ┃
 ┃ schemas/memory.yaml
 ```
@@ -269,8 +269,8 @@ $ md compose --shell prompt.md
 No shell commands discovered.
 
 No ICMP probes discovered.
-■ Warning (schema/malformed)
-┃ ignoring invalid schema trigger /repo/schemas/memory.yaml: …
+■ Warning: Malformed Schema (schema/malformed)
+┃ A field of this schema-trigger file is malformed. …
 ┃
 ┃ schemas/memory.yaml
 ```
@@ -307,8 +307,8 @@ $ cat docs/prompt.md
 
 ::file ../alpha/docs/child.md when=false
 $ md compose --deny expression/malformed --deny expression/not-allowed --deny internal/bug --deny schema/conflict --deny schema/cycle --deny schema/empty --deny schema/invalid-type --deny schema/malformed --deny schema/malformed-path --deny schema/missing-file --deny schema/not-allowed --deny schema/not-approved/non-interactive --deny schema/not-approved/rejected --deny schema/not-readable --deny schema/unknown docs/prompt.md
-■ Warning (schema/malformed)
-┃ ignoring invalid schema trigger /repo/alpha/schemas/memory.yaml: …
+■ Warning: Malformed Schema (schema/malformed)
+┃ A field of this schema-trigger file is malformed. …
 ┃
 ┃ alpha/schemas/memory.yaml
 $ echo $?

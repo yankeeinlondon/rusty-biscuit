@@ -103,7 +103,7 @@ never composes.
 A command in the `prompt` is reported at the document and its `prompt`
 property, without a line number: the approval prompt shows
 `doc.md:frontmatter.prompt`, a refusal says the command at
-``doc.md (frontmatter `prompt`)`` requires approval (with `err.detail.line`
+``doc.md (frontmatter `prompt`)`` requires approval (with `err.location.line`
 `null` and `err.detail.property` `"prompt"`), and a command that fails names
 `doc.md` with `Origin: frontmatter.prompt` and no body excerpt. The run
 composes the `prompt` text as a separate body, so a line counted there is not a
@@ -653,25 +653,24 @@ that check proves, once, instead of the single error block:
 Sequence preflight found 2 errors and 0 warnings; no task ran
 
 task one (sequence[0])
-  ■ Error (parameters/missing)
-  ┃ `topic` (string) is required and has no value; a non-interactive run fails
-  ┃ here
+  ■ Error: Missing Parameter: topic (parameters/missing)
+  ┃ `topic` (string) is required and has no value. A non-interactive run fails
+  ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
   ┃ needs.md
-  ┃
-  ┃ hint: add `topic` to the task's `with:`, or pass `topic=<value>` after the
-  ┃ file
 
 task two (sequence[1])
-  ■ Error (sequence/missing-file)
+  ■ Error: Sequence Target Is Missing: ./missing.md (sequence/missing-file)
   ┃ The `prompt:` reference `./missing.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
+  ┃
+  ┃ seq.yaml:7:13
+  ┃ ▶     prompt: ./missing.md
+  ┃               ^
   ┃
   ┃ prompt: ./missing.md
   ┃ resolved to missing.md (relative to seq.yaml)
   ┃ failure: no-match
-  ┃
-  ┃ seq.yaml:7:13
 
 The run stopped at: <the message of the error the run returned>
 ```

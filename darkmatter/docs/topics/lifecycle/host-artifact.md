@@ -283,9 +283,9 @@ guarded branch.
 
 - **Nested fields.** For Darkmatter and Claudine's built-in classifications,
   completion and validation follow the selected template into objects and
-  list elements. For example, under a `link/missing-file` code guard, type
-  `err.detail.reference_details.` to see `searched` and the other declared
-  fields. Hover shows the member's type and whether it can read as `null`.
+  list elements. For example, under a `lifecycle/not-allowed/resume` code
+  guard, type `err.detail.changed[0].` to see `property`, `before`, and
+  `after`. Hover shows the member's type and whether it can read as `null`.
   A partial classification guard offers fields shared by every reachable
   template. The shared fields, such as `err.location.line` and
   `err.cause.related[0].note`, are available without a classification guard.

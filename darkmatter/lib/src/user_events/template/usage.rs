@@ -76,15 +76,14 @@ pub(super) fn selected_codes(prefix: &str) -> Vec<&'static str> {
     }).collect()
 }
 
-/// Account for every declared leaf. Returns the unread-declaration findings a
-/// legacy template reports instead of failing on; every other finding, and
-/// any unread declaration of a template outside the migration set, fails.
+/// Account for every declared leaf: each is read by the title or body, or
+/// named in `detail-usage` with a consumer an active producer proves.
 pub(super) fn account(
     prefix: &str,
     leaves: &[String],
     reads: &[String],
     usage: Option<&BTreeMap<String, UsageConsumer>>,
-) -> Result<Vec<TemplateError>, TemplateError> {
+) -> Result<(), TemplateError> {
     let read = |leaf: &str| reads.iter().any(|path| covers(leaf, path));
     let mut justified = Vec::new();
     if let Some(usage) = usage {
@@ -108,12 +107,9 @@ pub(super) fn account(
             justified.push(path);
         }
     }
-    let unread = leaves.iter().filter(|leaf| !read(leaf) && !justified.contains(leaf)).map(|leaf| {
-        TemplateError::typed("schema/not-allowed", &format!("$schema.detail.{}", leaf.replace("[]", "")), TemplateReason::UnreadDetail,
-            Some(leaf.clone()), "the title and body never read this declared fact; read it, or name its consumer in detail-usage")
-    }).collect::<Vec<_>>();
-    if unread.is_empty() || crate::user_events::catalog::LEGACY_DETAIL_USAGE.contains(&prefix) {
-        return Ok(unread);
+    match leaves.iter().find(|leaf| !read(leaf) && !justified.contains(leaf)) {
+        Some(leaf) => Err(TemplateError::typed("schema/not-allowed", &format!("$schema.detail.{}", leaf.replace("[]", "")), TemplateReason::UnreadDetail,
+            Some(leaf.clone()), "the title and body never read this declared fact; read it, or name its consumer in detail-usage")),
+        None => Ok(()),
     }
-    Err(unread.into_iter().next().expect("nonempty unread findings"))
 }

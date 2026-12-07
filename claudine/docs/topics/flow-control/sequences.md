@@ -414,7 +414,7 @@ $ claudine sequence review.yaml --dry-run
 Dry run of review.yaml (no commands run)
 
 task review (sequence[0])
-  ■ Error (sequence/invalid-type)
+  ■ Error: Invalid Sequence Value Type (sequence/invalid-type)
   ┃ `compose:` cannot run `./notes.md`: it is a document of the inline-compose
   ┃ class.
   ┃
@@ -422,6 +422,8 @@ task review (sequence[0])
   ┃ from the document's class.
   ┃
   ┃ review.yaml:5:16
+  ┃ ▶       compose: ./notes.md      # notes.md has `prompt:`, so it is an inli…
+  ┃                  ^
 
   ℹ not checked: provider, inputs (the task could not be read)
 ```

@@ -294,7 +294,8 @@ fn reported_source(path: &Path, message: &str) -> String {
     let raw = biscuit_file::to_forward_slash_string(path);
     let canonical =
         biscuit_file::to_forward_slash_string(&biscuit_file::canonicalize_simplified(path).unwrap());
-    [raw, canonical]
+    // The canonical spelling first: on macOS the raw one is its suffix.
+    [canonical, raw]
         .into_iter()
         .find(|spelling| message.contains(spelling.as_str()))
         .unwrap_or_else(|| panic!("{message}\nnames neither spelling of {}", path.display()))

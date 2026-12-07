@@ -14,13 +14,12 @@ real entries:
 ┃
 ┃ The value comes from the document's frontmatter.
 ┃
+┃ doc.md:5:8
+┃ ▶ count: abc
+┃          ^
+┃
 ┃ dropped optional schema property `count` (from frontmatter, at pre-
 ┃ validation): "abc" is not of type "number"
-┃ give `count` a value its schema accepts, or remove it
-┃
-┃ doc.md:5:8
-┃ 5 │ count: abc
-┃   │        ^
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -37,13 +36,12 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
+  ┃ doc.md:5:8
+  ┃ ▶ count: abc
+  ┃          ^
+  ┃
   ┃ dropped optional schema property `count` (from frontmatter, at pre-
   ┃ validation): "abc" is not of type "number"
-  ┃ give `count` a value its schema accepts, or remove it
-  ┃
-  ┃ doc.md:5:8
-  ┃ 5 │ count: abc
-  ┃   │        ^
 
 doc.md uses Goose model default (provider default)
 

@@ -24,16 +24,16 @@ broken.md
   ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
   ┃ broken.md:3:5
-  ┃ 3 │ See [missing](./missing.md).
-  ┃   │     ^
+  ┃ ▶ See [missing](./missing.md).
+  ┃       ^
 
 child.md (transcluded at broken.md:5)
   ■ Error: Missing File for Image: ./nope.png (image/missing-file)
   ┃ No file exists at the image source `./nope.png`. Add the image file, or correct the source.
   ┃
   ┃ child.md:2:1
-  ┃ 2 │ ![diagram](./nope.png)
-  ┃   │ ^
+  ┃ ▶ ![diagram](./nope.png)
+  ┃   ^
 
 Checked 4 references across 2 documents: 2 ok, 2 broken
 ```
@@ -120,8 +120,8 @@ $ md validate refs doc.md --output plain     # line 7 of doc.md is `::file ./not
 ┃ `/work/notes.txt` is not a file type that can be transcluded as Markdown. Include it with `::code` instead, or point the directive at a Markdown file.
 ┃
 ┃ doc.md:7:1
-┃ 7 │ ::file ./notes.txt
-┃   │ ^
+┃ ▶ ::file ./notes.txt
+┃   ^
 ```
 
 An admissible `::url` is accepted without a request, and `--remote` checks
@@ -146,14 +146,14 @@ check:
 
 ```text
 $ md validate refs doc.md --output plain     # line 3 of doc.md is a bare `::file`
-■ Error (directive/malformed)
-┃ Transclusion error: Failed to parse directive at line 3: Expected value, found end of directive
+■ Error: Malformed Directive (directive/malformed)
+┃ This directive cannot be read as written. Correct its syntax at the place the parser names; the directive's options are listed in its documentation.
+┃
+┃ The parser reported: `Expected value, found end of directive`
 ┃
 ┃ doc.md:3:1
-┃ 3 │ ::file
-┃   │ ^
-┃
-┃ hint: correct the directive line: `::file <path>`, `::code <path>`, or `::url <url>`, then any `key=value` options
+┃ ▶ ::file
+┃   ^
 $ echo $?
 1
 ```
@@ -166,23 +166,18 @@ cannot be checked and is reported as an error with the reason
 
 A link or image whose target is not a valid file reference, such as
 `[setup](@)` (the `@` sigil needs a path after it), is a broken reference of
-its own, reported at the link's line and column with the reason
-`invalid file reference` (issue code `InvalidReference`). It is an error, so
+its own, reported at the link's line and column (code `link/malformed`,
+issue code `InvalidReference`). It is an error, so
 the command exits 1, but the rest of the document is still checked:
 
 ```text
 doc.md
-  ■ Error (link/malformed)
-  ┃ Cannot resolve local target @: file reference syntax is invalid: the `@`
-  ┃ sigil requires a relative payload: `@`
-  ┃
-  ┃ invalid file reference
-  ┃ hyperlink @
-  ┃ failure: invalid-reference
+  ■ Error: Malformed Link: @ (link/malformed)
+  ┃ The hyperlink destination `@` is not a file reference that can resolve. Write a relative path such as `./notes.md` or a repository path such as `/docs/notes.md`.
   ┃
   ┃ doc.md:3:1
-  ┃ 3 │ [setup](@)
-  ┃   │ ^
+  ┃ ▶ [setup](@)
+  ┃   ^
 ```
 
 In `--output json` its diagnostic is the typed cause classification with
@@ -238,8 +233,8 @@ broken.md
   ┃ No file exists at the hyperlink destination `./missing.md`. Create the file, or correct the link.
   ┃
   ┃ broken.md:3:5
-  ┃ 3 │ See [missing](./missing.md).
-  ┃   │     ^
+  ┃ ▶ See [missing](./missing.md).
+  ┃       ^
 
 Checked 4 references across 2 documents: 3 ok, 1 broken
 ```
@@ -433,8 +428,8 @@ d.md
   ┃ link.
   ┃
   ┃ d.md:3:5
-  ┃ 3 │ See [missing](./missi…
-  ┃   │     ^
+  ┃ ▶ See [missing](./missing…
+  ┃       ^
 ```
 
 The header wraps too, with its continuation lines indented under the title.

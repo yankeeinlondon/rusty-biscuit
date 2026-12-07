@@ -41,6 +41,54 @@ fn finite_expression_failures_keep_their_typed_split() {
 }
 
 #[test]
+fn a_function_glob_refusal_selects_a_typed_reason_for_every_native_variant() {
+    use biscuit_file::GlobReferenceError as Glob;
+    let cases: Vec<(Glob, &str, &str, serde_json::Value)> = vec![
+        (Glob::InvalidGlob { pattern: "docs/[a.md".into(), message: "unclosed character class".into() },
+            "expression/arguments/invalid-value", "invalid_glob", json!({"reference": "docs/[a.md", "parser_message": "unclosed character class"})),
+        (Glob::NoPositivePattern, "expression/arguments/invalid-value", "no_positive_pattern", json!({})),
+        (Glob::RejectedPrefix { pattern: "%docs/*.md".into(), prefix: "the `%` modifier", reason: "a glob is already recursive" },
+            "expression/not-allowed", "rejected_prefix", json!({"reference": "%docs/*.md"})),
+        (Glob::RelativeTreeEscape { pattern: "../../**/*.md".into(), base_dir: "docs".into(), candidate: "..".into() },
+            "expression/not-allowed", "relative_tree_escape", json!({"reference": "../../**/*.md", "base_dir": "docs"})),
+        (Glob::OutsideRepository { pattern: "&docs/*.md".into(), sigil: '&', reference_cwd: "work".into() },
+            "expression/not-allowed", "outside_repository", json!({"reference": "&docs/*.md", "value": "&"})),
+    ];
+    for (source, code, reason, facts) in cases {
+        let error = ExpressionError::GlobReference { function: "find_files", source: std::sync::Arc::new(source) };
+        let records = classified(&error, code);
+        assert_eq!(records.len(), 1, "{reason}");
+        let event = records[0].user_event().unwrap();
+        let detail = event.facts().detail();
+        assert_eq!(detail["reason"], reason);
+        assert_eq!(detail["name"], "find_files", "{reason}");
+        for (name, value) in facts.as_object().unwrap() { assert_eq!(&detail[name], value, "{reason}: {name}"); }
+        assert!(event.message().contains("`find_files`"), "{reason}: {}", event.message());
+        if let Some(reference) = facts.get("reference").and_then(|value| value.as_str()) {
+            assert!(event.message().contains(reference), "{reason}: {}", event.message());
+        }
+    }
+}
+
+#[test]
+fn a_composed_find_files_with_a_malformed_reference_reports_its_template_message() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("doc.md");
+    let text = "# Doc\n\n{{ find_files(\"@\") }}\n";
+    std::fs::write(&path, text).unwrap();
+    let options = ComposeOptions::new_with_context(ComposeContext::capture_for_content(dir.path(), text)).with_source_file(path.clone());
+    let failure = Markdown::try_from(path.as_path()).unwrap()
+        .compose_with_warnings(&crate::request_support::request_at(dir.path(), options)).unwrap_err();
+    let records = classified(&failure.error, "expression/arguments/invalid-value");
+    let event = records[0].user_event().unwrap();
+    assert_eq!(event.facts().detail()["reason"], "malformed_prefix");
+    assert_eq!(event.facts().detail()["reference"], "@");
+    assert_eq!(event.title(), "Invalid Argument Value: find_files");
+    assert!(event.message().contains("whose prefix is malformed"), "{}", event.message());
+    assert_eq!(event.facts().location.as_ref().unwrap().line.unwrap().get(), 3);
+}
+
+#[test]
 fn supplied_parameters_keep_the_argument_without_an_authored_location() {
     let error = MarkdownError::ParameterBinding { property: "prompt".into(), provided: "./absent.md".into(), reason: "the candidate cannot be read".into() };
     let records = classified(&error, "parameters/invalid-value");
@@ -428,13 +476,18 @@ fn placement_refresh_preserves_observation_time_cause_and_unchanged_finished_ide
 
     record.source = Some(DiagnosticSource::at(Some(dir.path().join("doc.md")), 4, 3));
     record.notes.push("the enclosing expression supplies the primary location".into());
+    record.display.notes.push("failure: no-match".into());
     refresh(&mut record);
     let placed = record.user_event().unwrap();
     assert_eq!(placed.facts().at, original.facts().at);
     assert_eq!(placed.facts().classification, original.facts().classification);
     assert_eq!(serde_json::to_value(&placed.cause).unwrap(), serde_json::to_value(&original.cause).unwrap());
     assert_eq!(placed.facts().location.as_ref().unwrap().line.unwrap().get(), 4);
-    assert!(record.event.occurrence().unwrap().evidence().notes.iter().any(|note| note.contains("enclosing expression")));
+    // Display evidence added with the placement is kept; the record's own hint and notes never are.
+    assert_eq!(record.event.occurrence().unwrap().evidence().notes, ["failure: no-match"]);
+    let entry = darkmatter::user_events::presentation::LogEntry::new(record.event.occurrence().unwrap(), Some(dir.path())).plain();
+    assert!(entry.contains("failure: no-match"), "{entry}");
+    assert!(!entry.contains("enclosing expression") && !entry.contains("correct the schema"), "{entry}");
     refresh(&mut record);
     assert!(Arc::ptr_eq(&placed, &record.user_event().unwrap()));
 }
@@ -464,14 +517,22 @@ fn supporting_notes_added_after_capture_retain_public_context_and_delivery_ident
     darkmatter::user_events::document::attach(&mut record, "parameters/missing", serde_json::json!({"reason":"missing", "property":"topic"}), true);
     let original = record.event.occurrence().unwrap().clone();
     let before = serde_json::to_value(original.finished()).unwrap();
-    let record = record.with_note("a real run stops here: autocomplete requires an interactive terminal");
+    let record = record.with_note("a real run stops here: autocomplete requires an interactive terminal")
+        .with_display_note("property: topic");
     let after = serde_json::to_value(&record).unwrap();
+    assert_eq!(after, before, "supporting context changes nothing published");
     assert_eq!(after["at"], before["at"]);
     assert_eq!(after["code"], before["code"]);
-    assert!(before["detail"].get("notes").is_none());
-    // `parameters/missing` declares no `notes`, so a late note stays evidence.
-    assert!(after["detail"].get("notes").is_none(), "{after:#}");
-    assert!(record.event.occurrence().unwrap().evidence().notes.iter().any(|note| note.contains("interactive terminal")));
+    assert!(std::sync::Arc::ptr_eq(&original.finished(), &record.user_event().unwrap()));
+    for retired in ["notes", "hint"] {
+        assert!(after["detail"].get(retired).is_none(), "{after:#}");
+    }
+    // Only the display note is evidence: the record's hint and late note are not.
+    let occurrence = record.event.occurrence().unwrap();
+    assert_eq!(occurrence.evidence().notes, ["property: topic"]);
+    let entry = darkmatter::user_events::presentation::LogEntry::new(occurrence, None).plain();
+    assert!(entry.contains("property: topic"), "{entry}");
+    assert!(!entry.contains("interactive terminal") && !entry.contains("supply topic"), "{entry}");
     assert!(original.claim_terminal_delivery());
     assert!(!record.event.occurrence().unwrap().claim_terminal_delivery());
 }

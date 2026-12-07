@@ -446,7 +446,14 @@ finalize:
   Put effects that must not happen for an invalid document in `composed`.
 - `err` in `failed`/`finalize` is the classified record: `err.code`,
   `err.type`/`err.subtype`, `err.app` (`md` here), `err.message`, typed
-  `err.detail.*`. Exact equality never matches a child code: a refused action
+  `err.detail.*`. `err.message` is the prepared explanation and remedy as
+  prose; it never holds lines of the document. `err.detail` holds typed
+  facts only: where a code has `err.detail.reason` it is a snake_case token
+  to compare (`when: "err.code == 'frontmatter/malformed' &&
+  err.detail.reason == 'yaml_syntax'"`), and no code has `err.detail.hint`
+  or `err.detail.notes`. Text quoted from outside has its own name, such as
+  `err.detail.parser_message` or `err.detail.os_error`. Exact equality never
+  matches a child code: a refused action
   is `lifecycle/not-allowed` (with a `detail.reason` token such as
   `before_preflight`) or its child `lifecycle/not-allowed/shell` (a shell in
   `initialize`, refused before any event runs). Match the family with

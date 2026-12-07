@@ -1,6 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
@@ -12,8 +12,8 @@ seq.yaml
   ┃ a list.
   ┃
   ┃ seq.yaml:1:11
-  ┃ 1 │ sequence: 42
-  ┃   │           ^
+  ┃ ▶ sequence: 42
+  ┃             ^
 
   ℹ not checked: tasks (`sequence` could not be read)
 

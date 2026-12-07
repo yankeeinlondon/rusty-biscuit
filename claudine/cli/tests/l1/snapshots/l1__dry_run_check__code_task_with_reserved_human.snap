@@ -1,6 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
@@ -13,8 +13,8 @@ task review (sequence[0])
   ┃ assigned there. Rename `with.seq.index`.
   ┃
   ┃ seq.yaml:6:28
-  ┃ 6 │     with: { agent: claude, 'seq.index': parsing }
-  ┃   │                            ^
+  ┃ ▶     with: { agent: claude, 'seq.index': parsing }
+  ┃                              ^
 
   ℹ not checked: provider, inputs (the task could not be read)
 

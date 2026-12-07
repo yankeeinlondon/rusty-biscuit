@@ -21,6 +21,17 @@ repository defects.
   you compare (see `launched_spelling` in
   `claudine/cli/tests/l1/ctx_launch_anchor.rs`). This is the macOS form of the
   Windows short-name trap ([windows-paths.md](windows-paths.md)).
+- **The `/var/…` spelling is a substring of `/private/var/…`.** A helper that
+  asks "which spelling does this message contain" and tries the raw one first
+  always answers "raw" here, even when the message holds the canonical one.
+  Try the canonical spelling first (`reported_source` in
+  `claudine/lib/src/composition/sequence/task/tests.rs`).
+- **A temp path here is about 50 characters longer than on Linux**
+  (`/var/folders/<2>/<30>/T/…`). A log entry that prints one wraps earlier in
+  an 80-column test terminal, so a sentence the test looks for can be split
+  across two lines with a `┃` bar between them. Linux, Windows, and WSL do not
+  show it. Before `contains`, replace `┃` with a space and collapse
+  whitespace; `replace('\n', " ")` alone leaves the bar in.
 - **The same split happens in production.** `current_dir()` is physical
   (`/private/var/…`), while `$HOME` keeps the spelling it was set with
   (`/var/…`). A lexical `launch == home` check silently misses. An in-process
@@ -122,6 +133,15 @@ Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for
 `/Library/Developer/CommandLineTools/usr/bin/git`, which a fixture that
 takes `git` from `PATH` pays on every call.
+
+## Loopback connections
+
+- **Connecting to a TCP port that is bound but not listening times out here**
+  (`ETIMEDOUT`, error 60, after about 8 s); Linux refuses at once. A test that
+  wants "connection refused" must connect to a closed port: bind a listener,
+  read its address, and drop it before connecting, as
+  `http_connection_failure_is_unreachable` in
+  `claudine/lib/src/diagnostics/user_events/tests.rs` does.
 
 ## Process groups
 

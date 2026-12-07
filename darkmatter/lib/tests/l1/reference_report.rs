@@ -137,9 +137,9 @@ fn assert_carets_aligned(text: &str) {
         let Some(caret) = line.strip_suffix('^') else { continue };
         let source = lines[index - 1];
         let column = caret.chars().count();
-        let (source_gutter, _) = source.split_once(" │ ").expect("a source row above the caret");
-        let (caret_gutter, _) = line.split_once(" │ ").expect("the caret row has the gutter");
-        assert_eq!(source_gutter.chars().count(), caret_gutter.chars().count(), "{text}");
+        let (source_margin, _) = source.split_once("┃ ▶ ").expect("a flagged source row above the caret");
+        let (caret_margin, _) = line.split_once("┃   ").expect("the caret row is indented like the source row");
+        assert_eq!(source_margin, caret_margin, "{text}");
         assert!(source.chars().count() > column, "the caret is past the source row: {text}");
     }
 }
@@ -163,15 +163,15 @@ docs/types.md
   ┃ No file exists at the hyperlink destination `./one.md`. Create the file, or correct the link.
   ┃
   ┃ docs/types.md:3:1
-  ┃ 3 │ [one](./one.md)
-  ┃   │ ^
+  ┃ ▶ [one](./one.md)
+  ┃   ^
 
   ■ Error: Missing File for Image: ./two.png (image/missing-file)
   ┃ No file exists at the image source `./two.png`. Add the image file, or correct the source.
   ┃
   ┃ docs/types.md:7:1
-  ┃ 7 │ ![two](./two.png) [frag](#nope)
-  ┃   │ ^
+  ┃ ▶ ![two](./two.png) [frag](#nope)
+  ┃   ^
 
   ■ Error: Missing Heading for Link: #nope (link/missing-anchor)
   ┃ The hyperlink `#nope` names the heading `#nope`, and no heading of the target matches it.
@@ -179,8 +179,8 @@ docs/types.md
   ┃ Correct the anchor to a heading the target has, or add that heading.
   ┃
   ┃ docs/types.md:7:19
-  ┃ 7 │ ![two](./two.png) [frag](#nope)
-  ┃   │                   ^
+  ┃ ▶ ![two](./two.png) [frag](#nope)
+  ┃                     ^
 
 Checked 3 references across 1 document: 0 ok, 3 broken
   2 × file not found · 1 × no matching heading"
@@ -376,7 +376,7 @@ fn an_in_memory_row_shows_its_source_name_without_a_position() {
     assert_eq!(entry_headers(&text), ["■ Error: Malformed URL for Link: https://[bad (link/malformed-url)"], "{text}");
     // The group heading names the input; the entry claims no position in it.
     assert!(!text.contains("<stdin>:"), "{text}");
-    assert!(!text.contains(" │ "), "no authored line to show: {text}");
+    assert!(!text.contains('▶') && !text.contains(" │ "), "no authored line to show: {text}");
     assert!(text.starts_with("Broken references in <stdin>\n\n<stdin>\n"), "{text}");
 }
 
@@ -584,8 +584,8 @@ doc.md
   ┃ A link target reads `*`, `?`, and `[` literally. To link a set of files, use `::file-links`, which accepts a glob.
   ┃
   ┃ doc.md:1:1
-  ┃ 1 │ [glob](./a*.md) [url](https://[bad)
-  ┃   │ ^
+  ┃ ▶ [glob](./a*.md) [url](https://[bad)
+  ┃   ^
 
   ■ Error: Malformed URL for Link: https://[bad (link/malformed-url)
   ┃ The hyperlink destination `https://[bad` is not a valid URL.
@@ -595,8 +595,8 @@ doc.md
   ┃ The URL parser reported: invalid IPv6 address
   ┃
   ┃ doc.md:1:17
-  ┃ 1 │ [glob](./a*.md) [url](https://[bad)
-  ┃   │                 ^
+  ┃ ▶ [glob](./a*.md) [url](https://[bad)
+  ┃                   ^
 
 Checked 2 references across 1 document: 0 ok, 2 broken
   1 × file not found · 1 × malformed URL"
@@ -900,7 +900,7 @@ fn a_reference_is_never_split_at_any_width() {
 
     for columns in [30, 40, 50, 60, 61, 62, 70, 80, 120, 200] {
         let text = plain_at(&fixture.view(&path), columns);
-        assert!(text.lines().any(|line| line.contains("./missing-one.md") && !line.contains("│")), "{columns}: {text}");
+        assert!(text.lines().any(|line| line.contains("./missing-one.md") && !line.contains('▶')), "{columns}: {text}");
         assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
         // An entry's header holds its whole code, which may be the wider.
         let body = text.lines().filter(|line| !line.trim_start().starts_with("■ "));
@@ -911,7 +911,7 @@ fn a_reference_is_never_split_at_any_width() {
     for columns in [20, 24] {
         let text = plain_at(&fixture.view(&path), columns);
         assert!(text.contains("┃ doc.md:3:1\n"), "{columns}: {text}");
-        assert!(text.contains("┃ 3 │ [x](./"), "{columns}: {text}");
+        assert!(text.contains("┃ ▶ [x](./"), "{columns}: {text}");
         assert_carets_aligned(&text);
     }
 }

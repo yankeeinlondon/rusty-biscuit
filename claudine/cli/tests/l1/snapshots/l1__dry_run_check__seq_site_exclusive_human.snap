@@ -11,8 +11,8 @@ task both (sequence[0])
   ┃ one, and move each of the others into a task of its own.
   ┃
   ┃ seq.yaml:4:5
-  ┃ 4 │   - name: both
-  ┃   │     ^
+  ┃ ▶   - name: both
+  ┃       ^
 
   ℹ not checked: task (more than one executable)
 

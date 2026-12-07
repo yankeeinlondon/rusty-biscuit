@@ -407,7 +407,9 @@ fn a_failed_rollback_reports_the_typed_cause_and_keeps_the_initiating_error() {
     assert!(stderr.contains("(system/file/not-writable)"), "{stderr}");
     assert!(!stderr.contains("CompositionError:"), "{stderr}");
     assert!(
-        stderr.replace('\n', " ").contains("could not be restored to what it held before the run"),
+        // A long temp path moves the terminal's wrap point into the sentence.
+        stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ")
+            .contains("could not be restored to what it held before the run"),
         "a failed rollback must be reported with its own typed cause:\n{stderr}"
     );
     assert!(

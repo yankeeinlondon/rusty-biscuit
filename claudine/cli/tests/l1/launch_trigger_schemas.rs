@@ -329,7 +329,7 @@ fn authored_property_case(supplied: bool) {
     } else {
         assert_eq!(result.code, Some(1), "{}", result.stderr);
         assert!(error_codes(&result.stderr).contains(&"parameters/missing"), "{}", result.stderr);
-        assert!(result.stderr.contains("Missing Parameter: topic") && result.stderr.contains("pass `topic=<value>`"), "{}", result.stderr);
+        assert!(result.stderr.contains("Missing Parameter: topic") && result.stderr.contains("Pass `topic=<value>`"), "{}", result.stderr);
     }
     assert!(!marker.exists(), "the rejected run launches no provider");
 }
@@ -380,7 +380,7 @@ fn inline_compose_rejects_a_missing_required_eager_property() {
 
     assert_eq!(result.code, Some(1), "{}", result.stderr);
     assert!(error_codes(&result.stderr).contains(&"parameters/missing"), "{}", result.stderr);
-    assert!(result.stderr.contains("Missing Parameter: topic") && result.stderr.contains("pass `topic=<value>`"), "{}", result.stderr);
+    assert!(result.stderr.contains("Missing Parameter: topic") && result.stderr.contains("Pass `topic=<value>`"), "{}", result.stderr);
     assert!(!marker.exists(), "{}", result.stderr);
 }
 
@@ -769,7 +769,7 @@ fn a_malformed_disk_trigger_is_skipped_with_a_warning_beside_the_registered_copy
         "the skipped trigger is reported once:\n{}",
         result.stderr
     );
-    assert!(result.stderr.contains("real run skips it"), "the skipped outcome is visible:\n{}", result.stderr);
+    assert!(result.stderr.contains("■ Warning: Malformed Schema (schema/malformed)"), "the skip is a warning, never the refusal:\n{}", result.stderr);
     assert!(result.stderr.contains("composition.yaml"), "the skipped source is visible:\n{}", result.stderr);
     assert!(result.stderr.contains("match"), "the trigger grammar failure is visible:\n{}", result.stderr);
     assert!(!result.stderr.contains("schema load failed"), "never a schema-load error:\n{}", result.stderr);

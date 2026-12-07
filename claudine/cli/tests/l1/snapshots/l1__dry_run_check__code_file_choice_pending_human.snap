@@ -15,9 +15,6 @@ doc.md
   ┃
   ┃ The value comes from the caller.
   ┃
-  ┃ pass the file's path, such as `spec=deep/spec.md`, to run without the choice
-  ┃ deep/spec.md
-  ┃
   ┃ doc.md
 
 doc.md uses Claude model default (provider default)

@@ -1034,7 +1034,7 @@ The cause the expression failed with is kept:
 | a URL read under `permissions.network: deny` that no `--allow host` covers | `schema/not-approved/rejected` | `detail.remedy`: `per_run_host` when the program offers `--allow host=HOST` (as `md` does), `setting` when only `permissions.network` can allow it (as in Claudine) |
 | the configuration's `permissions` failed to load | `config/invalid-value`, `config/malformed-path`, `config/missing-file`, `shell/allowlist/malformed`, `shell/allowlist/missing-file` | the configuration error's own fields |
 | a malformed data file, a contract mismatch | the `load_data` code (`data/malformed`, …) | `detail.data_location`, the position inside the data file |
-| a missing or unreadable file | the typed cause classification | resolver evidence in `detail.reference_details` |
+| a missing or unreadable file | the typed cause classification | `detail.reference`, the reference as written, and the cause's own facts |
 | an exhausted work budget | `expression/runaway` | |
 | a value of the wrong shape, an empty list | `schema/invalid-type`, `schema/malformed`, `schema/empty` | |
 | a slot pattern the linear regex engine must not take | `schema/malformed` | |

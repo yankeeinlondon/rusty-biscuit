@@ -117,11 +117,11 @@ fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
         )
         .expect("send inline-compose");
 
-    // The hint is the entry's last line of prose, so it proves the entry
-    // rendered.
+    // The remedy is the entry's last sentence of prose, so it proves the entry
+    // rendered. The pane draws inline code as styling, without its backticks.
     let frame = wait_for_pane_marker(
         &mut harness,
-        "run the document with `claudine sequence <file>`",
+        "Run it with claudine sequence instead.",
         Duration::from_secs(15),
     );
 

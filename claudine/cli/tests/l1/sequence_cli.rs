@@ -94,10 +94,14 @@ fn sequence_malformed_root_frontmatter_fence_surfaces_typed_parse_error() {
         plain.to_lowercase().contains("frontmatter"),
         "expected frontmatter parse context; stderr:\n{plain}"
     );
+    // A paragraph may wrap inside the remedy, so compare it without layout.
+    let words: String = plain.chars().filter(|c| !c.is_whitespace() && *c != '┃').collect();
     assert!(
-        plain.contains("exactly three dashes") || plain.contains("FrontmatterFenceMismatch"),
-        "expected malformed-fence hint or typed fence mismatch; stderr:\n{plain}"
+        words.contains("(frontmatter/malformed)")
+            && words.contains("Thedocumentopenswith`----`,butafrontmatterfencemustbeexactly`---`.Changethefencelinesto`---`."),
+        "expected the typed fence mismatch and its remedy; stderr:\n{plain}"
     );
+    assert!(plain.contains("┃ ▶ ----"), "expected the authored fence line; stderr:\n{plain}");
     assert!(
         !plain.contains("(agent/missing)"),
         "source-load failures must not degrade into provider/model errors; stderr:\n{plain}"

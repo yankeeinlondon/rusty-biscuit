@@ -3,5 +3,5 @@
 ┃ document ends inside it. Add `::end-block` where the block should end.
 ┃
 ┃ doc.md:5:1
-┃ 5 │ ::block when="name == 'World'"
-┃   │ ^
+┃ ▶ ::block when="name == 'World'"
+┃   ^

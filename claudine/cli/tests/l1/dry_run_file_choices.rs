@@ -155,9 +155,10 @@ fn a_bare_root_on_a_redirected_run_is_the_pickers_refusal() {
     let redirected = run(&fixture, REDIRECTED, &["compose", "spec.md", "--dry-run", "--json"]);
     assert_eq!(redirected.rows(), [("parameters/missing-file".into(), "error".into())]);
     assert_eq!(redirected.row("parameters/missing-file")["detail"]["reason"], "missing_document");
-    // The refusal is the record's supporting note, shown beside the event.
     let human = run(&fixture, REDIRECTED, &["compose", "spec.md", "--dry-run"]);
-    assert!(crate::common::report_words(&human.stderr).contains("autocomplete requires an interactive terminal"), "{}", human.stderr);
+    let words = crate::common::report_words(&human.stderr);
+    assert!(words.contains("The document `spec.md` does not exist. Create it, or pass the path of an existing document."), "{}", human.stderr);
+    assert!(words.contains("file spec.md resolved to spec.md failure: no-match"), "{}", human.stderr);
     let silent = run(&fixture, TERMINAL, &["compose", "spec.md", "--silent", "--dry-run", "--json"]);
     assert_eq!(silent.rows(), [pending()]);
 }
@@ -186,7 +187,9 @@ fn anchored_misses_and_bare_names_without_a_candidate_stay_errors() {
     let unmatched = run(&fixture, TERMINAL, &["compose", "nomatch.md", "--dry-run", "--json"]);
     assert_eq!(unmatched.rows(), [("parameters/missing-file".into(), "error".into())]);
     let human = run(&fixture, TERMINAL, &["compose", "nomatch.md", "--dry-run"]);
-    assert!(crate::common::report_words(&human.stderr).contains("no files matched autocomplete query `nomatch.md`"), "{}", human.stderr);
+    let words = crate::common::report_words(&human.stderr);
+    assert!(words.contains("The document `nomatch.md` does not exist. Create it, or pass the path of an existing document."), "{}", human.stderr);
+    assert!(words.contains("file nomatch.md resolved to nomatch.md failure: no-match"), "{}", human.stderr);
 }
 
 /// R1-F13.2: a supplied eager partial the chooser would offer a file for is

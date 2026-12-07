@@ -44,7 +44,7 @@ fn an_unbindable_call_fails_compose_with_the_type_error() {
         "Wrong Argument Type: number",
         "argument 1 (`x`) expects numberlike but is text; the value does not convert",
         "┃ doc.md:4:",
-        "┃ 4 │ {{ number(\"pear\") }}",
+        "┃ ▶ {{ number(\"pear\") }}",
     ] {
         assert!(stderr.contains(part), "{part:?} missing from:\n{stderr}");
     }

@@ -183,14 +183,6 @@ pub const ACTIVE_CLASSIFICATIONS: &[&str] = &[
 
 ];
 
-/// Templates not yet migrated to the declaration verifier. Membership is by
-/// exact prefix and only downgrades unread-declaration findings to reported
-/// migration findings; unknown reads, closure, inheritance, effects, invalid
-/// `detail-usage`, and the new syntax stay failures for every template. A
-/// family leaves this set in the change that migrates it; new templates never
-/// enter it, and the set is removed when migration completes.
-pub const LEGACY_DETAIL_USAGE: &[&str] = &[];
-
 /// A located refusal produced while preparing or verifying the catalog.
 #[derive(Debug, Clone)]
 pub struct CatalogProblem {
@@ -515,10 +507,16 @@ impl EventOccurrence {
     /// missing site never falls through to another target's source.
     /// A site is returned only while it proves the occurrence's current
     /// location for that target, so a moved finding never shows the old text.
+    /// A producer that captured only the authored line supplies the primary
+    /// site as that line alone, with no context around it.
     pub fn source_for(&self, target: ExcerptTarget) -> Option<Arc<CapturedSite>> {
         match target {
             ExcerptTarget::Primary => [&self.inner.evidence.captured, &self.inner.sources.primary].into_iter().flatten()
-                .find(|site| self.proves_primary(site)).cloned(),
+                .find(|site| self.proves_primary(site)).cloned()
+                .or_else(|| {
+                    let line = CapturedSite::from_excerpt(self.inner.evidence.excerpt.as_ref()?);
+                    self.proves_primary(&line).then(|| Arc::new(line))
+                }),
             ExcerptTarget::Related(index) => {
                 let location = &self.inner.facts.related.get(index)?.location;
                 [self.inner.evidence.captured_related.get(index), self.inner.sources.related.get(index)].into_iter()

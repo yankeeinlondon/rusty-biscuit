@@ -208,7 +208,17 @@ as a `git diff --cached --binary <base>` built with a temporary
   is the rig, not the change; check with `ssh bolt 'bash -lc "command -v
   just"'`. The fix is on the rig: put `eval "$(/opt/homebrew/bin/brew
   shellenv)"` in bolt's `~/.bash_profile`, or install `just` into
-  `~/.cargo/bin`. Seen 2026-11-23.
+  `~/.cargo/bin`. Seen 2026-11-23. Until then, the area's own recipe runs in
+  the standing clone with the path set:
+  `ssh -o BatchMode=yes bolt 'export PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH; cd ~/coding/<local host>--<worktree>/rusty-biscuit/<area> && just test --no-fail-fast'`.
+  The clone is at the tree the failed leg printed as `cross-check-tree`.
+- **A `-E 'test(…)'` filterset does not survive a cross-check leg.**
+  `just cross-check <pkg> -E 'test(/x/)'` fails locally with `syntax error
+  near unexpected token` because the recipe re-splits its arguments, and
+  `scripts/cross-check.sh … -E 'test(/x/)'` fails the same way on the rig,
+  inside `_expected_manifest` and `_test`. Pass plain substring filters, which
+  need no quoting: `scripts/cross-check.sh --os windows claudine-cli
+  setup_command:: registrations_command::`.
 - **`build-linux` can run out of memory linking Darkmatter's archive.** A
   `just cross-check darkmatter --os linux` compile builds every target together,
   `browser` included, and the kernel kills `ld` (`collect2: fatal error: ld

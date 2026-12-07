@@ -14,7 +14,7 @@ real entries:
 ┃ The read produced `null`, so the substitution rendered as empty text.
 ┃
 ┃ doc.md:5
-┃ 5 │ Hello {{ nmae }}.
+┃ ▶ Hello {{ nmae }}.
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -31,7 +31,7 @@ doc.md
   ┃ The read produced `null`, so the substitution rendered as empty text.
   ┃
   ┃ doc.md:5
-  ┃ 5 │ Hello {{ nmae }}.
+  ┃ ▶ Hello {{ nmae }}.
 
 doc.md uses Goose model default (provider default)
 

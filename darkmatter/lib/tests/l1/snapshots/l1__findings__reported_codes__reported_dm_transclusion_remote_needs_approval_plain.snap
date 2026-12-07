@@ -9,5 +9,5 @@ doc.md
   ┃ The host `127.0.0.1` needs an approval, because `permissions.network` is `ask`, and nothing could ask for it. Allow it for this run with `--allow host=127.0.0.1`, or set `permissions.network: allow`.
   ┃
   ┃ doc.md:3:1
-  ┃ 3 │ ::file http://127.0.0.1:9/child.md
-  ┃   │ ^
+  ┃ ▶ ::file http://127.0.0.1:9/child.md
+  ┃   ^

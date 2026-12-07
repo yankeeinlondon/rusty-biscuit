@@ -4,10 +4,8 @@
 ┃
 ┃ The value was expected from the document's frontmatter.
 ┃
-┃ property: topic
-┃ correct the frontmatter so it satisfies the declared `$schema` (or baseline
-┃ schema)
-┃
 ┃ doc.md:2:1
-┃ 2 │ agent: goose
-┃   │ ^
+┃ ▶ agent: goose
+┃   ^
+┃
+┃ property: topic

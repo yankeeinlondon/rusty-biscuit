@@ -232,9 +232,12 @@ is a `TerminalRenderable`: a biscuit-terminal `StatusBlock` with
 the finished event's retained `PresentationPlan` (`UserEvent::plan`; prose
 blocks, and each `::code` placement cut by `EventOccurrence::source_for` into
 an `entry.rs::PlacedExcerpt`: no gutter, `▶` on marked lines, the site's link
-once) and reuses `DiagnosticEntry` for captured evidence; a rendered placement
-drops the legacy excerpt (`without_excerpt`) and the evidence link of each
-placed site (`without_location`, `without_related_location`). A fallback
+once) and reuses `DiagnosticEntry` for captured evidence. `LogEntry` always
+drops the one-line excerpt (`without_excerpt`), so a classified entry shows
+source only where its template places `::code`; a rendered placement also
+drops the evidence link of each placed site (`without_location`,
+`without_related_location`). A classified entry has no `hint:` row and no
+producer notes (`user_events::document::evidence` clears them). A fallback
 event has no plan and shows its message as literal text. Its header includes severity, title and classification; timestamp
 display follows the command's policy. Routine entries retain their header
 (severity as recorded, even when `--deny` made it blocking); body: message,

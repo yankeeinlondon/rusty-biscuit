@@ -102,6 +102,9 @@ struct Scenario {
     documents: &'static [(&'static str, &'static str)],
     /// Writes generated documents into the fixture directory.
     generate: Option<fn(&Path)>,
+    /// Checks beyond the trace, given the fixture after the run and the run's
+    /// ANSI-free stderr.
+    verify: Option<fn(&CliProcessFixture, &str)>,
     trace: &'static str,
 }
 
@@ -212,6 +215,59 @@ fn check(scenario: &Scenario) {
         String::from_utf8_lossy(&output.stderr)
     );
     assert!(!fixture.audio_spool().exists(), "scenario {} published audio", scenario.id);
+    if let Some(verify) = scenario.verify {
+        verify(&fixture, &crate::common::strip_ansi(&String::from_utf8_lossy(&output.stderr)));
+    }
+}
+
+/// The refusal of `resume-incompatible` as its `failure` handler read it
+/// (`failures.log`: one `[err.code, err.detail, err.message]` per failure)
+/// and as the report drew it.
+fn verify_resume_refusal(fixture: &CliProcessFixture, stderr: &str) {
+    let failures = fs::read_to_string(fixture.cwd().join("failures.log")).unwrap();
+    let failures: Vec<serde_json::Value> = failures.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert_eq!(failures.len(), 2, "one record per failure: {failures:?}");
+    assert_eq!(failures[0][0], "agent/exited", "{failures:?}");
+    let (code, detail, message) = (&failures[1][0], &failures[1][1], failures[1][2].as_str().unwrap());
+    assert_eq!(code, "lifecycle/not-allowed/resume");
+    // Closed detail: the changes in comparison order with their safe values, and no prose member.
+    assert_eq!(
+        *detail,
+        serde_json::json!({
+            "reason": "resume_incompatible",
+            "changed": [
+                { "property": "model", "before": "claude-model-one", "after": "claude-model-two" },
+                { "property": "interactivity", "before": "non-interactive", "after": "interactive" },
+                { "property": "structured_output", "before": "true:false", "after": "false:false" },
+            ],
+            "certain": true,
+        })
+    );
+    const OPENING: &str = "`resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:";
+    const BULLETS: [&str; 3] = [
+        "- the model: `claude-model-one` became `claude-model-two`",
+        "- interactive or non-interactive mode: `non-interactive` became `interactive`",
+        "- the structured-output mode: `true:false` became `false:false`",
+    ];
+    const REMEDY: &str = "A live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings.";
+    const UNPREPARED: &str = "The message for this event could not be prepared.";
+    assert_eq!(message, format!("{OPENING}\n\n{}\n\n{REMEDY}", BULLETS.join("\n")), "the message is the template's prose alone");
+    assert!(!message.contains("::code") && !message.contains("resume: \"continue\""), "{message}");
+
+    let entry = stderr.find("■ Error: Resume Refused After Launch Settings Changed").map(|at| &stderr[at..]).unwrap_or_else(|| panic!("{stderr}"));
+    let words = crate::common::report_words(entry);
+    assert!(words.starts_with("■ Error: Resume Refused After Launch Settings Changed (lifecycle/not-allowed/resume)"), "{stderr}");
+    assert!(words.contains(&format!("{OPENING} {} {REMEDY} resume-incompatible.md", BULLETS.join(" "))), "{stderr}");
+    assert_eq!(stderr.matches("(lifecycle/not-allowed/resume)").count(), 1, "{stderr}");
+    assert!(!stderr.contains(UNPREPARED), "{stderr}");
+    // The producer captures no source site, so the entry ends at its one location link.
+    let rows: Vec<&str> = entry.lines().map(str::trim_end).filter(|row| !row.is_empty()).collect();
+    assert_eq!(rows.iter().filter(|row| **row == "┃ resume-incompatible.md").count(), 1, "{stderr}");
+    assert_eq!(rows.last(), Some(&"┃ resume-incompatible.md"), "{stderr}");
+    assert!(!entry.contains('▶') && !entry.contains('│') && !entry.contains("resume: \"continue\""), "{stderr}");
+
+    let trace = fs::read_to_string(fixture.cwd().join(TRACE_FILE)).unwrap();
+    assert_eq!(trace.lines().filter(|line| line.starts_with("work ")).collect::<Vec<_>>(), ["work fresh 1"], "the refused resume launched no provider");
 }
 
 /// One `#[test]` per scenario. Each fixture path is a literal inside its own
@@ -226,6 +282,7 @@ macro_rules! scenarios {
             args: [$($arg:literal),* $(,)?],
             documents: [$(($file:literal, $content:expr)),+ $(,)?],
             $(generate: $generate:expr,)?
+            $(verify: $verify:expr,)?
             trace: $trace:expr $(,)?
         }
     )*) => {
@@ -238,6 +295,7 @@ macro_rules! scenarios {
                     args: &[$($arg),*],
                     documents: &[$(($file, $content)),+],
                     generate: None $(.or(Some($generate as fn(&Path))))?,
+                    verify: None $(.or(Some($verify as fn(&CliProcessFixture, &str))))?,
                     trace: $trace,
                 });
             }
@@ -443,6 +501,7 @@ scenarios! {
         exits: [1, 0],
         args: ["compose", "--claude"],
         documents: [("resume-incompatible.md", include_str!("../fixtures/lifecycle_traces/resume-incompatible.md"))],
+        verify: verify_resume_refusal,
         trace: include_str!("../fixtures/lifecycle_traces/resume-incompatible.trace"),
     }
 

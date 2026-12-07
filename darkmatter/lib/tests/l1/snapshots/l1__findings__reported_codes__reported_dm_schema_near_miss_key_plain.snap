@@ -12,6 +12,4 @@ doc.md
   ┃
   ┃ The value comes from the document's frontmatter.
   ┃
-  ┃ did you mean `prompt`?
-  ┃
   ┃ doc.md:6:1

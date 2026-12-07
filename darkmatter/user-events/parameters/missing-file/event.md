@@ -100,6 +100,10 @@ The document `{{ err.detail.reference }}` does not exist. Create it, or pass the
 No file exists at `{{ err.detail.reference }}`. Pass the path of an existing file.
 ::end-block
 
+::block when="err.detail.reason == 'document_argument' && !err.detail.setter && !err.detail.literal_glob"
+Check the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.
+::end-block
+
 ::block when="err.detail.reason == 'system_prompt_file_not_found' || err.detail.reason == 'system_prompt_file_unresolvable'"
 The system prompt file `{{ err.detail.reference }}` does not exist. Create it, or pass the path of an existing file.
 ::end-block

@@ -14,6 +14,15 @@ flowchart LR
     C --> L[Terminal or HTML entry]
 ```
 
+The message is written by the code's Markdown template in
+`darkmatter/user-events/`, never by Claudine's Rust: a producer sends typed
+facts and the template turns them into the title, the explanation, and the
+remedy. The report record and lifecycle `err.message` hold that prose alone.
+Only the terminal or HTML entry adds the source excerpt a template places,
+cut from text captured when the problem was found. The shared contract has
+the full flow:
+[From capture to each reader](darkmatter/docs/errors/user-events.md#from-capture-to-each-reader).
+
 ## Public records and internal snapshots
 
 Public codes have slash-separated segments: `agent/plan-capped/weekly` has
@@ -88,7 +97,12 @@ message. `diagnostics/user_events/runtime_facts.rs` therefore filters every
 loosely typed bag (a run summary's detail or a snapshot's) before capture.
 `owns(code)` says whether a code belongs to those three families, and
 `admitted(code)` lists the facts its template declares; anything else in the
-bag is dropped.
+bag is dropped. `admitted` is a list kept by hand, one arm per template: it
+is not read from the template. A fact added to one of these templates reaches
+a run summary's or a snapshot's event only after its name and type are added
+to that template's arm, and the tests beside it
+(`tests::agent_session_proofs`, `tests::runtime_proofs`) drive every code
+with a full bag to keep the two in step.
 
 For example, a run summary with the kind `rate_limit`, the provider's text
 `"429 Too Many Requests"`, and a five-second retry delay produces:
@@ -253,8 +267,10 @@ A duration written in document frontmatter instead remains
 Human delivery uses `user_events::presentation::LogEntry` with timestamps on
 Claudine entries. Existing dry-run, preview, silent and lifecycle stream routes
 remain in force. Raw provider output, tool calls and final session prose stay
-on their existing routes. A failed template uses a literal fallback with the
-original facts and verdict; it never dispatches another failure.
+on their existing routes. A template that cannot be prepared for an
+occurrence uses a literal fallback ("The message for this event could not be
+prepared.", under the code as its title) with the original facts, severity,
+time, cause, and verdict; it never dispatches another failure.
 
 ## Migrate a consumer
 
@@ -365,9 +381,24 @@ is to *type it*, not to code the prose.
 The editor reads the shared Darkmatter user-event catalog for code completions
 and guarded detail fields. It completes codes in `when: "err.code == '…'"`,
 flags unknown codes, and checks `err.detail.<field>` under a guard that proves
-the code. Update the event template when adding a detail field, then run
-`just shipped-schemas` from the repository root to refresh the indexed field
-names in the lifecycle artifact. Run `just user-event-catalog --check` from
+the code. To add a detail field:
+
+1. Send the fact from the producer, as a typed value, never a sentence.
+2. Declare it in the template's `$schema.detail`, and either read it in the
+   title or body or list it under `detail-usage` with its reader
+   (`lifecycle` or `report`). An unread, unlisted declaration fails the
+   catalog check.
+3. Add its path to the producer's entry in Darkmatter's
+   `user_events::producer_contracts` and extend the test that proves the
+   entry by driving the real producer.
+4. For an `agent/*`, `session/*`, or `system/*` template, add the name and
+   type to that template's arm of `runtime_facts.rs::admitted`.
+5. Run `just user-event-catalog --write` from `darkmatter/` to regenerate
+   the inventory and the gallery, then `just shipped-schemas` from the
+   repository root to refresh the indexed field names in the lifecycle
+   artifact (`claudine/lib/generated/globals.lifecycle.json`).
+
+Run `just user-event-catalog --check` from
 `darkmatter/` to verify declarations and examples. See
 [Host Lifecycle Artifacts → Error codes in a handler](darkmatter/docs/topics/lifecycle/host-artifact.md#error-codes-in-a-handler).
 

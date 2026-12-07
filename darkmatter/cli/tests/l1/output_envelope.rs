@@ -1081,7 +1081,7 @@ fn a_document_error_from_render_is_one_entry_at_its_line() {
     assert!(!output.stderr.contains(&0x1b), "{stderr:?}");
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
     assert!(stderr.starts_with("■ Error: Malformed Frontmatter (frontmatter/malformed)\n"), "{stderr}");
-    assert!(stderr.contains("┃ doc.md:3:1\n┃ 3 │ ---\n┃   │ ^\n"), "{stderr}");
+    assert!(stderr.contains("┃ doc.md:3:1\n┃ ▶ ---\n┃   ^\n"), "{stderr}");
 }
 
 /// A file argument that resolves to nothing is an entry that keeps its
@@ -1096,7 +1096,8 @@ fn an_unresolved_file_argument_is_one_entry_with_its_hint() {
     assert_eq!(stderr.matches("■ ").count(), 1, "{stderr}");
     assert!(stderr.starts_with("■ Error: Missing File for Parameter: nope.md (parameters/missing-file)\n┃ No file exists at `nope.md`. Pass the path of an existing file.\n"), "{stderr}");
     assert!(stderr.contains("┃ failure: no-match\n"), "{stderr}");
-    assert!(common::unwrapped(&stderr).contains("hint: Check the path, or the sigil"), "{stderr}");
+    assert!(common::unwrapped(&stderr).contains("Check the path, or the sigil it starts with: `@` is a magic path"), "{stderr}");
+    assert!(!stderr.contains("hint:"), "{stderr}");
 }
 
 /// A repository argument failure has its own entry without an authored excerpt.
@@ -1110,7 +1111,7 @@ fn a_repository_argument_error_uses_a_classified_entry_without_document_excerpt(
     assert!(output.stdout.is_empty());
     assert!(stderr.starts_with("■ Error: Invalid Command Argument (command/invalid-value)\n"), "{stderr}");
     assert!(common::unwrapped(&stderr).contains("`md schema triggers` needs a document inside a repository"), "{stderr}");
-    assert!(!stderr.contains(" │ "), "{stderr}");
+    assert!(!stderr.contains('▶') && !stderr.contains(" │ "), "{stderr}");
 }
 
 /// A data output carries the failure in its value; stderr stays empty.
@@ -1294,8 +1295,8 @@ fn a_missing_frontmatter_file_reports_its_entry_on_stderr() {
         "┃ The call is in `frontmatter(\"missing.md\").title`.\n",
         "┃\n",
         "┃ doc.md:4:8\n",
-        "┃ 4 │ Value: {{ frontmatter(\"missing.md\").title }}\n",
-        "┃   │        ^\n",
+        "┃ ▶ Value: {{ frontmatter(\"missing.md\").title }}\n",
+        "┃          ^\n",
     );
     assert_eq!(stderr_of(&output).replace("\r\n", "\n"), expected);
 }

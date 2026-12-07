@@ -362,7 +362,6 @@ fn refusal(text: &str) -> darkmatter::user_events::template::TemplateError {
 #[test]
 fn strict_templates_account_for_every_declared_leaf() {
     let template = PreparedTemplate::parse(RESUME, &strict(READS_ALL)).unwrap();
-    assert!(template.migration_findings().is_empty());
     let message = template.render_value(template.example()).unwrap().message;
     let (model, provider, binary) = (message.find("`model`").unwrap(), message.find("`provider`").unwrap(), message.find("`binary`").unwrap());
     assert!(model < provider && provider < binary, "{message}");
@@ -477,21 +476,17 @@ fn detail_usage_metadata_matrix_fails_whole_and_keeps_absent_distinct() {
 }
 
 #[test]
-fn no_shipped_template_is_legacy_and_an_unread_declaration_fails_strictly() {
-    assert!(darkmatter::user_events::catalog::LEGACY_DETAIL_USAGE.is_empty(), "no template is exempt from declaration accounting");
-    let catalog = darkmatter::user_events::catalog::embedded_catalog().unwrap();
-    for template in catalog.templates() {
-        assert!(template.migration_findings().is_empty(), "{} reports migration findings", template.prefix());
-    }
+fn an_unread_declaration_fails_strictly_and_usage_entries_are_checked() {
     let source = include_str!("../../../user-events/session/runaway/event.md");
-    assert!(PreparedTemplate::parse("session/runaway", source).unwrap().migration_findings().is_empty());
+    PreparedTemplate::parse("session/runaway", source).unwrap();
     let undeclared_reader = source.replacen("        certain: boolean", "        hint: string -> a declared fact no line reads\n        certain: boolean", 1);
     assert_ne!(undeclared_reader, source, "the edit must add a declaration");
     let error = PreparedTemplate::parse("session/runaway", &undeclared_reader).unwrap_err();
     assert_eq!((error.classification.as_str(), reason_of(&error)), ("schema/not-allowed", "unread_detail"));
     assert_eq!(error.problem.as_ref().unwrap().subject.as_deref(), Some("hint"));
     assert!(error.offset > 0);
-    assert!(PreparedTemplate::parse_declaration("session/runaway", &undeclared_reader).unwrap().migration_findings().is_empty());
+    // An editor may hold an incomplete body, so the declaration alone is not accounted.
+    PreparedTemplate::parse_declaration("session/runaway", &undeclared_reader).unwrap();
     let justified = undeclared_reader.replacen("detail-usage:\n", "detail-usage:\n    hint: lifecycle\n", 1);
     assert_eq!(reason_of(&PreparedTemplate::parse("session/runaway", &justified).unwrap_err()), "unproven_usage_entry");
     let invalid_usage = source.replacen("detail-usage:\n", "detail-usage:\n    provider: lifecycle\n", 1);

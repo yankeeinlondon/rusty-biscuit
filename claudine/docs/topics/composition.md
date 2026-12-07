@@ -495,7 +495,7 @@ Steps:
      a missing closing `---`, or anything else outside that repair fails with
      `output/invalid-value`. A failure handler can read `err.location.file`
      and any proven `err.location.line`. When the comparison proves that the
-     agent wrote the line, `err.detail.source` is `agent`. The rollback below
+     agent wrote the line, `err.detail.agent_edit` is `true`. The rollback below
      restores the baseline.
    - The three closure-owned nodes (`prompt`, `hash`, `last_updated`) are
      restored textually from the pre-run snapshot with Darkmatter's
@@ -698,9 +698,12 @@ initialize → launch validation → start → provider → inline closure → v
   in schema declaration order, so both ends of a run look alike. A property that
   is present and valid prints as satisfied, so the author sees the whole schema
   and not only the failures.
-- A failed verdict carries `output/empty`, `output/unchanged` (with
-  `err.detail.reason` = `empty` / `unchanged`) or `output/invalid-value`
-  (with `err.detail.properties[]` carrying `property`, `message`, and `kind`),
+- A failed verdict carries `output/empty` (`err.detail.reason` is
+  `body_empty`), `output/unchanged` (`body_unchanged`), or
+  `output/invalid-value` (`completion_schema`, with `err.detail.problems[]`
+  carrying each problem's `property`, its `kind` of `missing` or `invalid`,
+  and a `reason` token such as `missing_required`; there is no per-problem
+  message, because the code's template writes the sentence),
   fires `failure` **before** `success` can run, and enters ordinary recovery:
   `retry`, `resume`, and `proxy` recover it exactly as they recover a provider
   failure. The process exits non-zero only when none of them does.
@@ -943,22 +946,26 @@ grouped `not checked` lines, and summary. For example, an unclosed expression
 in a prompt produces:
 
 ```text
-■ Error (expression/malformed)
-┃ interpolation of `upper(name` failed: parse error: Expected ')', found
-┃ '<EOF>' at position 10
+■ Error: Malformed Expression (expression/malformed)
+┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
+┃ Check for an unbalanced bracket or quote, a missing operand, or a stray pair of
+┃ double braces inside the expression.
 ┃
-┃ doc.md:5:7
-┃ 5 │ Hello {{ upper(name }}.
-┃   │       ^
+┃ The expression parser reported: ``expected an expression after `+` at position 7``
 ┃
-┃ hint: review the expression and the values it references
+┃ doc.md:3
 ```
 
-An entry shows its recorded severity and code, message, evidence, location,
-and hint. A known authored location can include one numbered source line and
-a caret at a proven column. A known line without a column shows the line
-alone. The line comes from source already retained by the run; rendering
-never reopens the file. Paths and source text are literal text, and a proven
+An entry shows its recorded severity, title, and code, then the message its
+code's template writes: what happened, the remedy, and any text quoted from
+outside, such as the parser's words above. There is no separate `hint:`
+line. Evidence and the location follow. Where the template places an excerpt
+of the authored site, the entry shows those lines under the location, each
+line of the site flagged with `▶` and with no line numbers; see
+[Excerpts an event message places](darkmatter/docs/errors/README.md#excerpts-an-event-message-places).
+The lines come from source already retained by the run; rendering
+never reopens the file. A lifecycle handler's `err.message` and the JSON
+record hold the message without those lines. Paths and source text are literal text, and a proven
 location is linked when stderr supports hyperlinks. Colors and width follow
 stderr; a pipe, `--plain`, or `NO_COLOR` uses the same layout without styling.
 
@@ -1710,14 +1717,28 @@ The drop-and-retry for invalid optionals is automatic, and each drop prints a
 warning entry naming the value and why it failed:
 
 ```text
-■ Warning (parameters/invalid-type)
-┃ dropped optional schema property `topic` (from frontmatter, at pre-validation): "missing" is not one of "a"
+■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+┃ `topic` breaks a rule its declaration sets. Change the value so it meets
+┃ the rule.
 ┃
-┃ hint: give `topic` a value its schema accepts, or remove it
+┃ The validator reported: `"missing" is not one of "a"`
+┃
+┃ The run discarded this optional value and goes on without it.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ opt.md:2:8
+┃ ▶ topic: missing
+┃          ^
+┃
+┃ dropped optional schema property `topic` (from frontmatter, at pre-
+┃ validation): "missing" is not one of "a"
 ```
 
-When the run has an authored location, it also shows that location and its
-retained source line.
+The entry's code is the one the schema problem has (here
+`parameters/invalid-value`, because `missing` is not a member of the enum).
+When the value has an authored location, as here, the entry shows that
+location and the line as written.
 
 When a setter or a task's `with:` supplied the invalid value, only that value
 is reported (`from override`), without a document line; the value the document
@@ -1755,25 +1776,39 @@ $schema:
 
 ```text
 doc.md
-  ■ Warning (parameters/invalid-type)
-  ┃ dropped optional schema property `topic` (from frontmatter, at
-  ┃ composition): "missing" is not one of "a"
+  ■ Warning: Invalid Value for Parameter: topic (parameters/invalid-value)
+  ┃ `topic` breaks a rule its declaration sets. Change the value so it meets
+  ┃ the rule.
+  ┃
+  ┃ The validator reported: `"missing" is not one of "a"`
+  ┃
+  ┃ The run discarded this optional value and goes on without it.
+  ┃
+  ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:2:8
+  ┃ ▶ topic: "{{ 'missing' }}"   # optional, enum(a)
+  ┃          ^
   ┃
-  ┃ hint: give `topic` a value its schema accepts, or remove it
+  ┃ dropped optional schema property `topic` (from frontmatter, at
+  ┃ composition): "missing" is not one of "a"
 
-  ■ Error (parameters/invalid-type)
-  ┃ "many" is not of type "number"
+  ■ Error: Wrong Type for Parameter: /count (parameters/invalid-type)
+  ┃ `/count` has the wrong type for its declaration. Change the value to the
+  ┃ declared type.
   ┃
-  ┃ property: count
+  ┃ The validator reported: `"many" is not of type "number"`
+  ┃
+  ┃ The value comes from the document's frontmatter.
   ┃
   ┃ doc.md:3:8
-  ┃ 3 │ count: many                # required number
-  ┃   │        ^
+  ┃   ---
+  ┃   topic: "{{ 'missing' }}"   # optional, enum(a)
+  ┃ ▶ count: many                # required number
+  ┃   $schema:
+  ┃     topic: enum(a)
   ┃
-  ┃ hint: correct the frontmatter so it satisfies the declared `$schema` (or
-  ┃ baseline schema)
+  ┃ property: count
 ```
 
 `Missing` means a top-level property is absent. A field missing *inside* a

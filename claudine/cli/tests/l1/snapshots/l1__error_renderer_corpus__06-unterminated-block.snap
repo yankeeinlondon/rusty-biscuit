@@ -8,8 +8,8 @@ real entries:
 ┃ document ends inside it. Add `::end-block` where the block should end.
 ┃
 ┃ doc.md:5:1
-┃ 5 │ ::block when="name == 'World'"
-┃   │ ^
+┃ ▶ ::block when="name == 'World'"
+┃   ^
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -20,8 +20,8 @@ doc.md
   ┃ the document ends inside it. Add `::end-block` where the block should end.
   ┃
   ┃ doc.md:5:1
-  ┃ 5 │ ::block when="name == 'World'"
-  ┃   │ ^
+  ┃ ▶ ::block when="name == 'World'"
+  ┃   ^
 
 doc.md uses Goose model default (provider default)
 

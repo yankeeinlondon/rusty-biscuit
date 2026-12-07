@@ -1670,12 +1670,13 @@ CLI skips that one trigger, applies the valid ones as usual, and prints one
 warning for it before the provider starts:
 
 ```text
-■ Warning (schema/malformed)
-┃ ignoring invalid schema trigger /home/me/schemas/memory.yaml: invalid schema-trigger: found unknown keys: title, notes
+■ Warning: Malformed Schema (schema/malformed)
+┃ A field of this schema-trigger file is malformed. The file may hold only
+┃ `kind`, `name`, `description`, `match`, `$schema`, and `types`, and `match`
+┃ must follow the trigger match grammar. Remove any other key, and correct
+┃ the field the location names.
 ┃
 ┃ /home/me/schemas/memory.yaml
-┃
-┃ hint: fix or remove the trigger file; a real run skips it with this warning
 ```
 
 - **One warning per trigger per invocation.** Claudine loads a document's

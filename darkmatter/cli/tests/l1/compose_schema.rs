@@ -728,7 +728,7 @@ fn defaults_fill_missing_and_null_values_without_editing_the_source() {
 }
 
 /// A missing eager-file target a schema default supplied has no frontmatter
-/// text to correct: the block's hint names the default, in the type file a
+/// text to correct: the entry names the default, in the type file a
 /// `Name@file` import read it from, instead of the frontmatter.
 #[test]
 fn compose_hint_directs_a_default_problem_to_the_importing_types_file() {
@@ -745,7 +745,7 @@ fn compose_hint_directs_a_default_problem_to_the_importing_types_file() {
 
     // A color terminal styles the backticked spans; plain output keeps them.
     let words = words.replace('`', "");
-    assert!(words.contains("Repair the schema default at schema location /properties/doc/default in"), "{stderr}");
-    assert!(words.contains("types.yaml, or set doc in the frontmatter"), "{stderr}");
-    assert!(!words.contains("Correct the frontmatter"), "{stderr}");
+    assert!(words.contains("The value is the schema default declared at /properties/doc/default in"), "{stderr}");
+    assert!(words.contains("types.yaml. Fix the default in the schema, or supply a value that replaces it."), "{stderr}");
+    assert!(!words.to_lowercase().contains("correct the frontmatter"), "{stderr}");
 }

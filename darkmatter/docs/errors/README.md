@@ -17,50 +17,62 @@ Darkmatter shows a problem with a document in one of two forms:
 
 An entry is one finding drawn as a header and a body. The header gives the
 severity, prepared title and code; the body sits beside a thick bar and holds everything
-else, in a fixed order. For a document `e.md` whose fourth line has an
-unclosed call:
+else, in a fixed order. For a document `doc.md` whose third line holds the
+unfinished expression `title +`:
 
 ```text
-$ md compose e.md
-■ Error: Invalid Expression (expression/malformed)
-┃ interpolation of `upper(name` failed: parse error: Expected ')', found '<EOF>' at position 10
+■ Error: Malformed Expression (expression/malformed)
+┃ The expression `title +` is not valid expression syntax, so it cannot be evaluated.
+┃ Check for an unbalanced bracket or quote, a missing operand, or a stray pair of
+┃ double braces inside the expression.
 ┃
-┃ e.md:4:7
-┃ 4 │ Hello {{ upper(name }}.
-┃   │       ^
+┃ The expression parser reported: ``expected an expression after `+` at position 7``
 ┃
-┃ hint: review the expression and the values it references
+┃ doc.md:3
 ```
 
-From top to bottom, an entry shows:
+The explanation, the remedy, and the quoted parser message all come from the
+code's message template (`darkmatter/user-events/expression/malformed/event.md`);
+the code that found the problem supplied only the expression, the parser's
+words, and the location. From top to bottom, an entry shows:
 
 1. **The header**, `■ <Severity>: <Title> (<code>)`. The severity is `Error`,
    `Warning`, or `Info`, as recorded. On a color terminal the square and the
    bar share the severity's color: red for an error, orange for a warning,
    blue for info. A pipe, `--output plain`, or `NO_COLOR` draws the same
    layout with no color.
-2. **The prepared Markdown message**, selected from the embedded template catalog.
-3. **Evidence**, one line each, when the finding has it: notes, the
-   reference as written (`::file ./gone.md`), where it resolved
-   (`resolved to gone.md`), the failure class (`failure: no-match`, see
-   [File reference failures](./file-reference-failures.md)), `did you mean:
-   …` suggestions, authored descriptions for schema problems, and who supplied a
-   value the document did not write. A local file miss in an expression may
-   scan nearby names when preparing terminal output. JSON output and editor
-   diagnostics skip that scan.
-4. **The location**, `path:line:column`, with the path relative to the
-   directory `md` was run in. On a terminal that supports OSC 8 links, the
-   location is a link to the file. Below it, when the position is proven
-   (see [Source excerpts](#source-excerpts)), the authored line and a caret,
-   unless the message already placed an excerpt of that site (see
+2. **The prepared Markdown message**, written by the code's template in the
+   embedded catalog: what happened, the remedy, any text quoted from outside
+   (a parser, the operating system, a provider), and each source excerpt the
+   template places, under its own location (see
    [Excerpts an event message places](#excerpts-an-event-message-places)).
+3. **Evidence** the template does not write, one line each, when the finding
+   has it: the position inside a data file (`data: rows.yaml:4:8 (/1/age)`),
+   authored descriptions for schema problems, the iteration that reached
+   the problem, and a line a host adds for its own context (Claudine names
+   the provider and its exit code). For a reference problem outside the `transclude`, `link`,
+   and `image` families, whose templates list these themselves, the entry
+   also shows the reference as written, where it resolved, and the failure
+   class (`failure: no-match`, see
+   [File reference failures](./file-reference-failures.md)). A local file
+   miss in an expression may scan nearby names when preparing terminal
+   output. JSON output and editor diagnostics skip that scan.
+4. **The location**, `path:line:column`, with the path relative to the
+   launch directory. On a terminal that supports OSC 8 links, the
+   location is a link to the file. A location the message already linked
+   above a placed excerpt is not repeated here. No source line is added
+   here: source text appears only where the template placed it.
 5. **Related locations**, such as `other.md:7:2: first declared here`.
 6. **Inclusion context**: for a problem inside a transcluded document, the
    chain that reached it, outermost first (`included from guide.md:3 →
    part.md:3`).
-7. **The hint**, `hint: …`, when the finding has one.
 
-Blank lines separate the message, the location, and the hint. Every word of
+A classified entry has no `hint:` line, and a Darkmatter finding's hint and
+notes are not shown on it: the remedy is part of the message. Only a record with no classified event, drawn
+by `DiagnosticEntry` (see [From the library](#from-the-library)), keeps its
+`hint: …` line and its notes.
+
+Blank lines separate the message, the evidence, and the location. Every word of
 the body that came from a document (a path, a value, a line of source) is
 shown as literal text: it never becomes styling, a link, or a terminal
 control.
@@ -68,58 +80,63 @@ control.
 Claudine shows local occurrence time in the header. `md --timestamps` opts
 into that time for human entries. Machine and lifecycle records always retain
 the original UTC `at`. See [the shared user-event contract](./user-events.md)
-for template authoring, migration, detail and cause fields.
+for template authoring, detail and cause fields.
 
 A warning made blocking by [`--deny`](../cli/policy.md) keeps its `Warning`
 header; the command still exits 1.
 
 ### Source excerpts
 
-An excerpt is one line of the file as you wrote it. It appears only when
-Darkmatter has proven that the finding's position is where you wrote the
-construct, so it never points at the wrong line:
+An excerpt is text of the file as you wrote it. A classified entry shows one
+only where its message template places it (see
+[Excerpts an event message places](#excerpts-an-event-message-places)), and
+only when the authored text of that site was captured as the problem was
+found, so it never points at the wrong line:
 
 | What is known | What the entry shows |
 | --- | --- |
-| line and column | the location, the numbered line, and a caret under the column |
-| line only | the location (`u.md:4`) and the numbered line, with no caret |
+| the authored text of the site, and a template that places it | the location, then the site's lines with the context the template asks for |
+| a line, with no captured text or no placement | the location (`u.md:4`, or `u.md:4:7` with a column) |
 | the file, but no proven position | the path alone |
 | a value supplied from outside the document (`--set`, a setter, a host such as Claudine), an inserted construct, or a position proven only in rewritten text | the location, with no excerpt |
 
-Library hosts that retain the source used to prove a finding's location can
-attach its line with `FindingReport::filling_excerpts`. The callback returns
-a `DiagnosticExcerpt` from that retained text; it does not reopen files.
-Excerpts remain display-only and do not change report data or equality.
-
-A line-only location, here an undeclared property:
+For example, a template that places `::code {{ err.location }}` still
+renders this when the producer held no authored text for the site:
 
 ```text
 ■ Warning: Undefined Variable: nmae (interpolate/undefined-untyped)
-┃ `nmae` at /work/u.md:4 is an undeclared document property (unknown type; `null` unless supplied at runtime)
+┃ A substitution reads `nmae`, which has no value at run time and no type in the
+┃ document's `$schema`. Did you mean `name`?
 ┃
-┃ u.md:4
-┃ 4 │ Hello {{ nmae }}.
+┃ Check the spelling. If the value is optional, declare it in the document's `$schema`
+┃ so an empty value is expected.
+┃
+┃ doc.md:5
 ```
 
-A value the document did not write names the file alone and says where the
-value came from (see the
-[message standard](./message-standard.md#origins-are-honest)):
+A value the document did not write names the file alone, and the message
+says where the value came from (see the
+[message standard](./message-standard.md#origins-are-honest)).
+
+#### The one-line excerpt of an unclassified record
+
+A record with no classified event, drawn by `DiagnosticEntry`, shows at most
+one numbered line under its location, with a caret under the column when the
+column is proven:
 
 ```text
-$ md compose u.md --set '{"name":"{{ nope( }}"}'
-■ Error: Invalid Expression (expression/malformed)
-┃ interpolation of `nope(` failed: parse error: Expected expression, found '<EOF>' at position 5
-┃
-┃ the value of `name` came from a command-line override (`--set`), not from the document
-┃
-┃ u.md
-┃
-┃ hint: review the expression and the values it references
+┃ e.md:4:7
+┃ 4 │ Hello {{ upper(name }}.
+┃   │       ^
 ```
 
-The excerpt is drawn so the caret stays under the right character: a tab
-advances to the next four-cell stop, and a control character is shown as an
-escape (`\e`, `\x07`). When the line is wider than the entry, the excerpt
+Library hosts that retain the source used to prove such a record's location
+can attach its line with `FindingReport::filling_excerpts`. The callback
+returns a `DiagnosticExcerpt` from that retained text; it does not reopen
+files. Excerpts remain display-only and do not change report data or
+equality. The line is drawn so the caret stays under the right character: a
+tab advances to the next four-cell stop, and a control character is shown as
+an escape (`\e`, `\x07`). When the line is wider than the entry, the excerpt
 shows one slice of it that holds the caret, with `…` where it was cut.
 
 #### Excerpts an event message places
@@ -131,8 +148,8 @@ when the problem was found:
 
 ```text
 ■ Error: Removed Parameter: pre_checks (parameters/removed)
-┃ The `pre_checks` key was removed. Use the `initialize` or `start`
-┃ lifecycle event instead.
+┃ `pre_checks` has been removed. Run checks in the initialize or start lifecycle event
+┃ instead.
 ┃
 ┃ doc.md:2
 ┃   ---
@@ -149,9 +166,9 @@ when the problem was found:
   site; it defaults to 2. The lines stay inside the authored region: a
   frontmatter site shows the `---` fences, as above, a body site never shows
   frontmatter, and blank lines at either edge are dropped.
-- A placed excerpt replaces the one-line excerpt described above, and its
-  location is not repeated in the evidence below. A related row whose site
-  is placed keeps only its note.
+- A placed excerpt is the only source text a classified entry shows, and
+  its location is not repeated in the evidence below. A related row whose
+  site is placed keeps only its note.
 - When nothing was captured for the site (a value supplied from outside the
   document, a cause or related index that does not exist), the template's
   placement shows nothing and the entry keeps its normal location.
@@ -186,36 +203,22 @@ expression that cannot be evaluated:
 ```text
 $ md compose doc.md
 doc.md
-  ■ Error (link/missing-file)
-  ┃ file not found in hyperlink
-  ┃
-  ┃ hyperlink ./missing-one.md
-  ┃ resolved to missing-one.md
-  ┃ failure: no-match
-  ┃
-  ┃ doc.md:1:1
-  ┃ 1 │ [one](./missing-one.md)
-  ┃   │ ^
-  ┃
-  ┃ hint: create missing-one.md, or correct the hyperlink reference
+  ■ Error: Missing File for Link: ./missing-one.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing-one.md`. Create the file, or
+  ┃ correct the link.
+  ┃ …
 
-  ■ Error (link/missing-file)
-  ┃ file not found in hyperlink
-  ┃
-  ┃ hyperlink ./missing-two.md
-  ┃ resolved to missing-two.md
-  ┃ failure: no-match
-  ┃
-  ┃ doc.md:2:1
-  ┃ 2 │ [two](./missing-two.md)
-  ┃   │ ^
-  ┃
-  ┃ hint: create missing-two.md, or correct the hyperlink reference
+  ■ Error: Missing File for Link: ./missing-two.md (link/missing-file)
+  ┃ No file exists at the hyperlink destination `./missing-two.md`. Create the file, or
+  ┃ correct the link.
+  ┃ …
 
-  ℹ not checked: empty body (the document did not compose: interpolation of `1 / 0` failed: division(): Division by zero)
+  ℹ not checked: empty body (the document did not compose: …)
 
 Checked doc.md: 2 errors, 0 warnings, 1 check not run
 ```
+
+Each `…` stands for the rest of that entry or row, left out here.
 
 ### Where entries appear
 
@@ -240,10 +243,13 @@ color, and link support, whatever stdout is. A piped stream is not wrapped.
 
 ### From the library
 
-A library caller draws an entry with
-`darkmatter::findings::DiagnosticEntry::new(&diagnostic, launch_dir)`, a
-`TerminalRenderable`, so it renders with `render(&terminal)` like any other
-component. Paths under `launch_dir` are shown relative to it.
+A library caller draws a classified occurrence with
+`darkmatter::user_events::presentation::LogEntry::new(&occurrence, launch_dir)`
+(see [Render an entry for each reader](./user-events.md#render-an-entry-for-each-reader)),
+and a record with no classified event with
+`darkmatter::findings::DiagnosticEntry::new(&diagnostic, launch_dir)`. Both
+are `TerminalRenderable`, so they render with `render(&terminal)` like any
+other component. Paths under `launch_dir` are shown relative to it.
 
 The excerpt and any extra evidence lines ride on the record as display
 metadata (`Diagnostic::display`): they are for the terminal only, are never

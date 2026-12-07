@@ -21,8 +21,7 @@ pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value
     if record.event.occurrence().is_some() { return; }
     let object = detail.as_object_mut().expect("typed document detail is an object");
     object.insert("certain".into(), certain.into());
-    // Supporting evidence reaches only a template that declares it; a migrated
-    // template writes its explanation from typed facts instead of this prose.
+    // Supporting evidence reaches only a template that declares it.
     let declares = |field: &str| declares_detail(code, field);
     for (name, value) in [
         ("data_location", serde_json::to_value(&record.data_location)),
@@ -32,8 +31,6 @@ pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value
         let value = value.expect("diagnostic evidence serializes");
         if !value.is_null() && declares(name) { object.insert(name.into(), value); }
     }
-    if let Some(hint) = &record.hint && declares("hint") { object.insert("hint".into(), hint.clone().into()); }
-    if !record.notes.is_empty() && declares("notes") { object.insert("notes".into(), serde_json::json!(record.notes)); }
     if let Some(reference) = &record.reference_details {
         if let Some(target) = &reference.reference && declares("reference") { object.entry("reference").or_insert_with(|| target.clone().into()); }
         // A reference template's `property` names a section key, not the construct.
@@ -41,16 +38,6 @@ pub fn attach_with_origin(record: &mut Diagnostic, code: &str, mut detail: Value
         if let Some(construct) = &reference.construct && declares("property") && !template_owns_reference_evidence(code)
             && !object.contains_key("construct")
         { object.entry("property").or_insert_with(|| construct.clone().into()); }
-        if declares("reference_details") {
-            let mut value = serde_json::json!({
-                "reason": reference.reason, "construct": reference.construct,
-                "reference": reference.reference, "failure": reference.failure,
-                "base": reference.base, "resolved": reference.resolved,
-                "searched": reference.searched, "suggestions": reference.suggestions,
-            });
-            value.as_object_mut().expect("reference evidence is an object").retain(|_, value| !value.is_null());
-            object.insert("reference_details".into(), value);
-        }
     }
     if let Some(expected) = &record.expected_type && declares("expected_type") { object.insert("expected_type".into(), expected.clone().into()); }
     if let Some(actual) = &record.actual_type && declares("actual_type") { object.insert("actual_type".into(), actual.clone().into()); }
@@ -211,30 +198,23 @@ fn evidence(record: &Diagnostic, code: &str, detail: &Value) -> crate::findings:
     evidence.data_location = record.data_location.clone();
     evidence.trail = record.trail.clone();
     evidence.inserted = record.source.as_ref().is_some_and(|source| source.inserted);
+    // Every template writes its explanation and remedy from typed facts, so
+    // the record's own hint and notes never reach a classified entry. What
+    // is left in `evidence.notes` is the display-only evidence a producer
+    // added (a failure class, a grant, a supplier).
     if template_owns_reference_evidence(code) {
-        // The template writes the remedy and the resolver's lists from the
-        // facts. Only nearby files a terminal lists after capture (see
-        // `add_terminal_file_suggestions`) stay as display evidence, since
-        // the frozen facts cannot gain them.
+        // The template also writes the resolver's lists. Only nearby files a
+        // terminal lists after capture (see `add_terminal_file_suggestions`)
+        // stay as display evidence, since the frozen facts cannot gain them.
         evidence.notes.clear();
         evidence.reference_details = record.reference_details.as_ref()
             .and_then(|details| details.suggestions.clone())
             .filter(|_| detail.get("suggestions").is_none())
             .map(|suggestions| crate::findings::ReferenceDetails { suggestions: Some(suggestions), ..Default::default() });
-        return evidence;
-    }
-    if template_states_all_evidence(code) { evidence.notes.clear(); }
-    if template_owns_remedy(code) { return evidence; }
-    for note in record.hint.iter().chain(&record.notes) {
-        if !evidence.notes.contains(note) { evidence.notes.push(note.clone()); }
+    } else if template_states_all_evidence(code) {
+        evidence.notes.clear();
     }
     evidence
-}
-
-/// The migrated families whose templates write the remedy from typed facts,
-/// so a producer's hint and notes would repeat it beneath the message.
-fn template_owns_remedy(code: &str) -> bool {
-    matches!(code.split('/').next(), Some("data" | "directive" | "code-block" | "heading" | "style" | "body" | "command" | "changes" | "output" | "sequence" | "lifecycle" | "loop" | "agent" | "session" | "shell" | "system" | "internal"))
 }
 
 /// The execution families whose templates state every supporting sentence
@@ -245,8 +225,9 @@ fn template_states_all_evidence(code: &str) -> bool {
     matches!(code.split('/').next(), Some("shell" | "system" | "internal"))
 }
 
-/// The reference families whose templates own every generated supporting
-/// sentence: hints, notes, and resolver rows never reach their evidence.
+/// The reference families, whose facts carry the resolver's evidence
+/// (`reference`, `construct`, `base`, `searched`, `suggestions`) under their
+/// own names, so resolver rows never reach their display evidence.
 pub(crate) fn template_owns_reference_evidence(code: &str) -> bool {
     matches!(code.split('/').next(), Some("transclude" | "link" | "image"))
 }

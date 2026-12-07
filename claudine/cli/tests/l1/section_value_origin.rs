@@ -104,7 +104,7 @@ fn an_inline_prompt_blank_section_keeps_its_code_and_line() {
     assert_eq!(row["location"]["line"], 3, "{row:#?}");
     assert_eq!(row["detail"]["reason"], "section_shape", "{row:#?}");
     assert!(row["message"].as_str().is_some_and(|message| message.contains("`prologue: []`") && !message.contains("::file")), "{row:#?}");
-    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "3 │ prologue:"]);
+    assert_live_refusal(&fixture, &["inline-compose", "inl.md"], &["(parameters/invalid-type)", "inl.md:3 ▶ prologue:"]);
 }
 
 /// The prompt of a direct or inline composition writing `key: ./old.md`.

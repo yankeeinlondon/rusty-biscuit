@@ -1,7 +1,7 @@
 //! The schema hint of a removed or misspelled key through `md`'s published
 //! surfaces: `md schema validate` (human `hint:` row and JSON `hint`) and
-//! `md compose --output json` (the diagnostic's `hint`). A problem without a
-//! proven hint keeps its existing record.
+//! `md compose` (the diagnostic's typed detail and its shipped message, which
+//! states the hint). A problem without a proven hint keeps its existing record.
 
 use crate::common;
 
@@ -51,8 +51,13 @@ fn schema_validate_human_output_shows_the_hint_row() {
     assert!(text.contains("hint: did you mean `name`?"), "{text}");
 }
 
+/// A removed key through the real `md compose`, as a plain 80-column
+/// terminal and as `--output json`: the shipped template's title and prose,
+/// its typed detail, and the authored line where the template places it.
 #[test]
-fn compose_json_diagnostics_carry_the_removed_key_code_and_hint() {
+fn compose_reports_a_removed_key_from_its_shipped_template_in_plain_and_json() {
+    const REMEDY: &str = "`/setup` has been removed from this schema. Remove it from the document.";
+    const REPLACEMENT: &str = "use a preceding `side_effect:` task";
     let fixture = CliProcessFixture::named("schema_key_hints_compose");
     let document = fixture.write_file("cwd/doc.md", DOCUMENT);
     let output = fixture
@@ -61,7 +66,7 @@ fn compose_json_diagnostics_carry_the_removed_key_code_and_hint() {
         .arg(&document)
         .output()
         .unwrap();
-    assert!(!output.status.success());
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| {
         panic!("{error}: {}", String::from_utf8_lossy(&output.stdout))
     });
@@ -70,12 +75,53 @@ fn compose_json_diagnostics_carry_the_removed_key_code_and_hint() {
         .iter()
         .find(|diagnostic| diagnostic["code"] == "parameters/removed")
         .unwrap_or_else(|| panic!("{diagnostics:#?}"));
-    assert_eq!(removed["detail"]["replacement"], "use a preceding `side_effect:` task");
+    assert_eq!(removed["title"], "Removed Parameter: /setup", "{removed:#}");
+    assert_eq!(removed["severity"], "error", "{removed:#}");
+    assert_eq!((&removed["location"]["line"], &removed["location"]["column"]), (&serde_json::json!(7), &serde_json::json!(1)), "{removed:#}");
+    let mut detail = removed["detail"].as_object().unwrap_or_else(|| panic!("{removed:#}")).clone();
+    let problems = detail.remove("validation_problems").unwrap_or_else(|| panic!("{removed:#}"));
+    assert_eq!(
+        Value::Object(detail),
+        serde_json::json!({"reason": "removed_key", "property": "/setup", "via": "frontmatter", "schema_path": "/properties/setup",
+            "replacement": REPLACEMENT, "certain": true}),
+        "{removed:#}"
+    );
+    let problems: Vec<_> = problems.as_array().unwrap().iter()
+        .map(|problem| (problem["code"].as_str().unwrap(), problem["property"].as_str().unwrap(), problem["location"]["line"].as_u64().unwrap()))
+        .collect();
+    assert_eq!(problems, [("parameters/removed", "/setup", 7), ("parameters/unknown", "/nmae", 6)], "{removed:#}");
+    // A JSON message is Markdown, so a backtick inside a quoted value is escaped.
+    let message = removed["message"].as_str().unwrap_or_else(|| panic!("{removed:#}"));
+    assert!(message.starts_with(&format!("{REMEDY}\n\nThe schema says to use instead: {}\n\n", REPLACEMENT.replace('`', "\\`"))), "{message}");
+    for absent in ["setup: true", "::code", "▶", "could not be prepared"] {
+        assert!(!message.contains(absent), "{absent:?} in {message}");
+    }
     let unknown = diagnostics
         .iter()
         .find(|diagnostic| diagnostic["code"] == "parameters/unknown")
         .unwrap_or_else(|| panic!("{diagnostics:#?}"));
     assert_eq!(unknown["detail"]["suggestions"], serde_json::json!(["name"]));
+    for record in [removed, unknown] {
+        for retired in ["hint", "notes", "explanation", "reference_details"] {
+            assert!(record["detail"].get(retired).is_none() && record.get(retired).is_none(), "{retired}: {record:#}");
+        }
+    }
+
+    let plain = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["compose", "--disable", "baseline-schema"]).arg(&document).output().unwrap();
+    let stderr = String::from_utf8_lossy(&plain.stderr).replace("\r\n", "\n");
+    assert_eq!(plain.status.code(), Some(1), "{stderr}");
+    assert!(plain.stdout.is_empty(), "{plain:?}");
+    assert!(!stderr.contains('\x1b'), "{stderr:?}");
+    assert_eq!(stderr.matches("■ Error: Removed Parameter: /setup (parameters/removed)\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("┃ {REMEDY}\n")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(&format!("┃ The schema says to use instead: {REPLACEMENT}\n")).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:7:1\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ ▶ setup: true\n").count(), 1, "{stderr}");
+    let (location, line) = (stderr.find("┃ doc.md:7:1\n").unwrap(), stderr.find("┃ ▶ setup: true\n").unwrap());
+    assert!(stderr.find(REMEDY).unwrap() < location && location < line, "{stderr}");
+    assert!(!stderr.contains('│'), "no line-number gutter: {stderr}");
+    assert!(!stderr.contains("could not be prepared") && !stderr.contains("::code"), "{stderr}");
 }
 
 #[test]
@@ -114,7 +160,8 @@ fn compose_near_miss_advice_shows_the_authored_key_and_edit_once() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert_eq!(stderr.matches("`/promt` is not a declared key").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ doc.md:6:1\n").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("did you mean `prompt`?").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ Did you mean:\n┃\n┃ - `prompt`\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("`prompt`").count(), 1, "{stderr}");
 }
 
 #[test]
@@ -131,5 +178,6 @@ fn denied_near_miss_advice_shows_the_authored_key_and_edit_once() {
     assert_eq!(stderr.matches("`/promt` is not a declared key").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("(parameters/unknown)").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("doc.md:6:1").count(), 1, "{stderr}");
-    assert_eq!(stderr.matches("did you mean `prompt`?").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("Did you mean:- `prompt`").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("`prompt`").count(), 1, "{stderr}");
 }

@@ -618,5 +618,5 @@ fn the_terminal_entries_show_the_records_the_data_output_carries() {
         let location = format!("┃ doc.md:{}:{}", record["location"]["line"], record["location"]["column"]);
         assert!(stderr.lines().any(|line| line == location), "{location:?} in: {stderr}");
     }
-    assert!(stderr.lines().any(|line| line.starts_with("┃ 6 │ Body {{ min(flag, 5) }}")), "the authored line: {stderr}");
+    assert!(stderr.lines().any(|line| line.starts_with("┃ ▶ Body {{ min(flag, 5) }}")), "the authored line: {stderr}");
 }

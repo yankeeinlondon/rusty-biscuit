@@ -11,11 +11,9 @@ real entries:
 ┃ A plain value that contains `: ` or ` #`, or starts with a character such as
 ┃ `@` or `*`, must be quoted.
 ┃
-┃ check the YAML between the leading `---` markers for syntax errors
-┃
 ┃ doc.md:4:1
-┃ 4 │ ---
-┃   │ ^
+┃ ▶ ---
+┃   ^
 
 dry report:
 Dry run (no commands run)
@@ -29,11 +27,9 @@ command line
   ┃ A plain value that contains `: ` or ` #`, or starts with a character such
   ┃ as `@` or `*`, must be quoted.
   ┃
-  ┃ check the YAML between the leading `---` markers for syntax errors
-  ┃
   ┃ doc.md:4:1
-  ┃ 4 │ ---
-  ┃   │ ^
+  ┃ ▶ ---
+  ┃   ^
 
 Dry run found 1 error and 0 warnings; 0 checks not run. Previewed 0 of 0 tasks.
 

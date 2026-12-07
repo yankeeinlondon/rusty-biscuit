@@ -78,6 +78,6 @@ fn a_preflight_report_and_its_last_line_name_the_write() {
 fn a_preflight_schema_row_names_the_write_not_the_caller(#[case] path: &str, #[case] root: &str) {
     let words = refused("launch-origin-report-schema", path, root, &[]);
     assert!(words.contains("/count") && words.contains("abc"), "{words}");
-    assert!(words.contains(SET), "{words}");
+    assert!(words.contains("The value comes from a setter."), "{words}");
     assert!(!words.contains("command-line"), "{words}");
 }

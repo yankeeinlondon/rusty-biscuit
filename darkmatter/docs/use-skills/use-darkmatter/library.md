@@ -292,10 +292,14 @@ the located copy, whichever came first.
   resolved path, searched locations, and up to three suggestions.
 - To show one record on a terminal the way `md` does, render
   `DiagnosticEntry::new(&diagnostic, Some(launch_dir))` (a
-  `TerminalRenderable`): a `■ Error: Title (code)` header, then the message,
+  `TerminalRenderable`): a `■ Error (code)` header, then the message,
   evidence, location, authored line, and hint beside a bar.
-  `report.render_human(..)` draws every finding this way under its subject
-  heading. The authored line comes from `Diagnostic::excerpt()`, display
+  `report.render_human(..)` draws every finding under its subject heading.
+  A record that carries a classified occurrence is drawn from it instead, as
+  a `LogEntry` (see below): its message comes from the code's template, it
+  has no `hint:` row, and it shows source lines only where that template
+  places them. For a record without one, the authored line comes from
+  `Diagnostic::excerpt()`, display
   data that is never serialized and is dropped when the record's location
   changes (`set_location`); attach one with `with_excerpt` only from text
   that proved the location. A host holding that source can fill missing
@@ -309,7 +313,9 @@ the located copy, whichever came first.
 - Write messages to the four-part standard in
   `darkmatter/docs/errors/message-standard.md`: what failed (the author's
   construct), where (a proven position, else the file alone), why (only the
-  cause that applies), and how to fix it (the hint).
+  cause that applies), and how to fix it (the `hint` argument of
+  `Diagnostic::actionable`; a classified code's message template writes the
+  fix into its message instead).
 
 ## Evaluate one expression
 

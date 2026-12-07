@@ -199,7 +199,7 @@ fn test_get_malformed_frontmatter_shows_its_entry_with_the_offending_line() {
     assert!(stderr.lines().next().is_some_and(|line| line.starts_with("■ Error: ") && line.ends_with("(frontmatter/malformed)")), "stderr: {stderr}");
     assert_eq!(stderr.matches("■ ").count(), 1, "one entry. stderr: {stderr}");
     assert!(
-        stderr.contains("┃ 4 │   - id: '@' magic lookup emits results\n┃   │             ^"),
+        stderr.contains("┃ ▶   - id: '@' magic lookup emits results\n┃               ^"),
         "offending line must be shown. stderr: {stderr}"
     );
 }

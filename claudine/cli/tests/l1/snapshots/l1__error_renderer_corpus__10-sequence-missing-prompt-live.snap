@@ -11,12 +11,12 @@ task build (sequence[1])
   ┃ The `prompt:` reference `./missing-step.md` names no document. Create the
   ┃ document before a real run, or correct the reference.
   ┃
+  ┃ seq.yaml:6:13
+  ┃ ▶     prompt: ./missing-step.md
+  ┃               ^
+  ┃
   ┃ prompt: ./missing-step.md
   ┃ resolved to missing-step.md (relative to seq.yaml)
   ┃ failure: no-match
-  ┃
-  ┃ seq.yaml:6:13
-  ┃ 6 │     prompt: ./missing-step.md
-  ┃   │             ^
 
 The run stopped at: prompt file `./missing-step.md` could not be resolved: file not found

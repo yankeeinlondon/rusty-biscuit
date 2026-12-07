@@ -136,12 +136,15 @@ An argument is parsed before anything is read, so text that is not valid referen
 $ ls
 @   doc.md
 $ md get @ title --output plain   # a bare `@` is an introducer with no path
-■ Error (parameters/missing-file)
-┃ Failed to load file: "@"
+■ Error: Malformed Path for Parameter: @ (parameters/malformed-path)
+┃ The argument `@` cannot be resolved: it is not a valid file reference. Pass the path of a local file.
+┃
+┃ A relative path stays inside the repository, and a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
+┃
+┃ The value comes from the caller.
 ┃
 ┃ file reference syntax is invalid: the `@` sigil requires a relative payload: `@`
 ┃ failure: invalid-reference
-┃ hint: A relative path stays inside the repository; a file whose name starts with `@`, `&`, `^`, or `!` is spelled with `./` (`./@`).
 $ md get ./@ title --output plain # `./` names the literal file
 Literal
 ```

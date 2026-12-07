@@ -1,6 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
@@ -12,8 +12,8 @@ task review (sequence[0])
   ┃ not a task target.
   ┃
   ┃ seq.yaml:4:13
-  ┃ 4 │     prompt: ./ask.md -> rows
-  ┃   │             ^
+  ┃ ▶     prompt: ./ask.md -> rows
+  ┃               ^
 
   ℹ not checked: provider, inputs (the task could not be read)
 

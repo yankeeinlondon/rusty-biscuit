@@ -1036,26 +1036,18 @@ fn glob_placement(error: &biscuit_file::GlobReferenceError, directive: bool) -> 
         return Placement::token("transclude/not-readable", "io")
             .field("file", biscuit_file::to_forward_slash_string(path)).field("os_error", source.to_string());
     }
-    if directive { return directive_glob_placement(error); }
-    let (code, pattern) = match error {
-        GlobReferenceError::InvalidGlob { pattern, .. } | GlobReferenceError::MalformedPrefix { pattern, .. } =>
-            (if directive { "directive/invalid-option" } else { "expression/arguments/invalid-value" }, Some(pattern)),
-        GlobReferenceError::NoPositivePattern =>
-            (if directive { "directive/invalid-option" } else { "expression/arguments/invalid-value" }, None),
-        GlobReferenceError::RejectedPrefix { pattern, .. } | GlobReferenceError::RelativeTreeEscape { pattern, .. }
-        | GlobReferenceError::OutsideRepository { pattern, .. } | GlobReferenceError::Unresolvable { pattern, .. } =>
-            (if directive { "directive/not-allowed" } else { "expression/not-allowed" }, Some(pattern)),
-        GlobReferenceError::InvalidContext(_) => (if directive { "directive/not-allowed" } else { "expression/not-allowed" }, None),
-        GlobReferenceError::Io { .. } => unreachable!("an unreadable search path returned above"),
-    };
-    let mut placement = Placement::new(code, error);
-    if let Some(pattern) = pattern { placement = placement.field("reference", pattern.clone()); }
-    placement
+    let placement = glob_refusal_placement(error);
+    if directive { return placement; }
+    // A function's glob argument is refused with the same token and facts,
+    // under the expression code that corresponds to the directive one.
+    let code = if placement.code == "directive/invalid-option" { "expression/arguments/invalid-value" } else { "expression/not-allowed" };
+    Placement { code, ..placement }
 }
 
-/// A directive's glob reference refused before any search: a token naming
-/// the native variant, the pattern as written, and the glob compiler's words.
-fn directive_glob_placement(error: &biscuit_file::GlobReferenceError) -> Placement {
+/// A glob reference refused before any search, as a directive reports it: a
+/// token naming the native variant, the pattern as written, and the glob
+/// compiler's words.
+fn glob_refusal_placement(error: &biscuit_file::GlobReferenceError) -> Placement {
     use biscuit_file::GlobReferenceError;
     let placement = match error {
         GlobReferenceError::InvalidGlob { message, .. } => Placement::token("directive/invalid-option", "invalid_glob")

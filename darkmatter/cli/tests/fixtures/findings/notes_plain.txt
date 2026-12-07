@@ -3,8 +3,8 @@ notes.md
   ┃ No file exists at `./missing.md`, which `::file` names. Create the file, or correct the reference.
   ┃
   ┃ notes.md:6:1
-  ┃ 6 │ ::file ./missing.md
-  ┃   │ ^
+  ┃ ▶ ::file ./missing.md
+  ┃   ^
 
   ■ Warning: Empty Document Body (body/empty)
   ┃ The body would be empty, so there is nothing to render or send.

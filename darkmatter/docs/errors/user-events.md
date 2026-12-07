@@ -5,6 +5,52 @@ with a typed classification and serialize its facts independently of its
 presentation. The CLI, lifecycle `err` values, and DMLS expose this classified record.
 Routine notices keep their existing command-specific shape.
 
+## Start here
+
+A **user event** is an error or warning with a registered code such as
+`schema/unknown`. Two parties make one:
+
+- the **producer**, the Rust code that detects the problem, supplies typed
+  facts (a name, a count, a reason token) and, when it holds it, the authored
+  source the problem sits in;
+- the code's **template**, a Markdown file at
+  `darkmatter/user-events/<code>/event.md`, writes every word a person reads:
+  the title, the explanation, and the remedy.
+
+Rewording a message therefore means editing Markdown, never Rust.
+
+| You want to | Read |
+| --- | --- |
+| reword a message, or add a hint for one tool | [Write the body](#write-the-body) |
+| add, rename, or remove a fact | [Account for every declared fact](#account-for-every-declared-fact) |
+| show the authored lines a problem sits in | [Write the body](#write-the-body), "The source excerpt" |
+| handle an error from a document | [Use the record in a lifecycle](#use-the-record-in-a-lifecycle) |
+| know what a program receives and what a person sees | [What each reader receives](#what-each-reader-receives) |
+| raise an event from Rust | [Capture and finish a record](#capture-and-finish-a-record) |
+
+### From capture to each reader
+
+```mermaid
+flowchart LR
+    F[Producer: typed facts] --> T
+    S[Producer: captured authored source] --> H
+    T[Passive preparation:<br/>select the template, verify it,<br/>account for every declared fact] --> M[Prose record:<br/>title and message]
+    T --> P[Presentation plan:<br/>prose and excerpt placements]
+    M --> J[JSON record]
+    M --> L[Lifecycle err]
+    P --> H[Human entry]
+    H --> X[Terminal]
+    H --> Y[HTML]
+    H --> Z[Editor hover:<br/>Markdown or plain]
+```
+
+**Passive** means the template is parsed and checked, and its expressions are
+evaluated against the facts, without reading a file, the network, the
+environment, or the clock, and without composing the template as a document.
+The prose record is what programs and lifecycle handlers receive. The
+presentation plan adds the places where the template asked for a source
+excerpt; only the human views fill them, from source the producer captured.
+
 ## Select a classification
 
 A classification names the construct and problem, with an optional narrower
@@ -97,11 +143,14 @@ keeps outer-to-inner `included`, `iteration`, `task`, `group`, and `sequence`
 frames. Iterations retain their original zero-based index or mapping key and
 collection; host frames retain their property path. `EventRelated` pairs a
 location with a note. Excerpts, byte spans, and internal identity stay outside
-the serialized record. Reference events retain their typed target and search
-candidates in `detail.reference_details`; these fields remain available in
-machine reports as well as human entries. `parameters/missing-file` and
-`parameters/malformed-path` have no `reference_details`: the reference as
-written is `detail.reference` and the failure class is `detail.failure`.
+the serialized record. Reference events (`transclude/*`, `link/*`,
+`image/*`) carry the resolver's evidence as facts of their own: the reference
+as written in `detail.reference`, the construct that wrote it in
+`detail.construct`, the failure class in `detail.failure`, and, when the
+resolver established them, `detail.base`, `detail.resolved`,
+`detail.searched`, and `detail.suggestions`. There is no nested
+`reference_details` object. These facts are available in machine reports as
+well as human entries.
 
 `detail` holds facts, never sentences. A producer supplies a name, a count, a
 type, or a reason token such as `action_placement`; the code's template turns
@@ -209,30 +258,37 @@ at runtime. A short CLI invocation prepares only its selected templates and
 ancestors, cached for reuse. Authoring tools and the required catalog verifier
 prepare and check the full inventory. `user_events::catalog::EventOccurrence::new(facts)` captures one
 occurrence, and `finished()` returns a shared `Arc<UserEvent>`. Cloning the
-occurrence preserves its memoized result, observation time, and facts. A
-preparation failure uses the classification as its title and a literal fallback
-message while keeping the producer's severity and original result.
+occurrence preserves its memoized result, observation time, and facts.
+
+When a template cannot be prepared for an occurrence (for example, a producer
+sent a fact the template does not declare), the entry falls back to a literal
+message with the classification as its title:
+
+```text
+■ Warning: interpolate/not-allowed (interpolate/not-allowed)
+┃ The message for this event could not be prepared.
+```
+
+The fallback keeps the producer's severity, observation time, facts, cause,
+and terminal delivery claim, and the operation that raised the event returns
+the result it would have returned anyway. Darkmatter never raises a second
+event about the template failure. A fallback has no presentation plan, so it
+shows no excerpt.
 
 The catalog selects the longest registered template prefix. For example,
 `agent/plan-capped/5-hour` selects the `agent/plan-capped` template, while
 `agent/plan-capped/weekly` selects its weekly override. Both templates preserve
 the same inherited detail types and optional fields.
 Active coverage is explicit; registration alone does not require a template for
-an unmigrated producer. Undefined document-property and closed-object member
+a code no producer raises yet. Undefined document-property and closed-object member
 reads attach occurrences in composition, Claudine, and DMLS. Document checks
 also attach typed occurrences for parameters, frontmatter, schema definitions,
 expressions, directives, transclusions, collections, data, references, headings,
 styles, lists, and code-block languages. Execution and provider verdicts also
 carry typed occurrences shared by reports, handlers and display.
 
-```mermaid
-flowchart LR
-    F[Captured facts] --> C[Longest template prefix]
-    C --> V[Validate facts and prepare message]
-    V --> E[Shared finished event]
-    V -->|Preparation fails| B[Literal fallback with original facts]
-    B --> E
-```
+See [From capture to each reader](#from-capture-to-each-reader) for the whole
+path.
 
 ## Read an undefined-value occurrence
 
@@ -273,7 +329,7 @@ spelling suggestion the analyzer proved.
 An occurrence retains its original observation time and display evidence
 across report clones. Read that evidence through
 `warning.event.occurrence().map(|event| event.evidence())`; it includes the
-source excerpt the producer already held and never rereads the file.
+authored source the producer already held and never rereads the file.
 Evidence, preparation metadata, warning identity, and deduplication keys
 remain outside the event's serialized record. Supplied values with no
 provable authored position carry no borrowed line or column.
@@ -326,8 +382,9 @@ the wrong shape uses `schema/invalid-type`; a slot expression that fails uses
 its typed `expression/*` classification.
 
 Reference projections reuse the issue's captured occurrence across clones and
-legacy/rich report views. `detail.reference_details` carries the existing
-base, resolved or searched candidate paths, and spelling suggestions. No
+legacy/rich report views. `detail.base`, `detail.resolved`,
+`detail.searched`, and `detail.suggestions` carry the base directory, the
+resolved or searched candidate paths, and spelling suggestions. No
 candidate is selected automatically. A failed fragment-target load keeps its
 typed immediate cause, such as `frontmatter/malformed`, instead of trying to
 recover a classification from its displayed error text. Context-availability
@@ -341,8 +398,9 @@ where the command checks those warnings.
 DMLS attaches document events as `data.user_event` while preserving each
 published diagnostic's protocol severity, source range, related positions,
 and code-action payload. The published code comes from the finished event.
-Read `data.user_event.message` for the prepared Markdown. Hover uses that
-prepared message when showing the classified diagnostic. Passive checks
+Read `data.user_event.message` for the prepared Markdown. Hover shows the
+entry's human view: that message plus any excerpt its template places, cut
+from the source retained with the published document version. Passive checks
 set `detail.certain: false`. An
 observed worker result retains the certainty of the check that ran. Reusing
 one analysis snapshot reuses its captured occurrences. A host retaining a more
@@ -625,11 +683,12 @@ HTTP response retains its status and URL. An unsupported scheme such as
 
 `user_events::presentation::LogEntry` presents a captured occurrence without
 reading its source again. The title, classification, severity, Markdown body,
-proven location, related positions, notes, and excerpt use one structured
-`StatusBlock`. When the template places an excerpt with `::code`, the entry
-shows it at that point in the body, cut from source captured at observation,
-and drops the older one-line excerpt for that entry; the machine `message`
-never contains it. Terminal and HTML rendering share that tree; links, lists, and
+placed excerpts, proven location, and related positions use one structured
+`StatusBlock`. Source text appears only where the template places it with
+`::code`: the entry shows the excerpt at that point in the body, cut from
+source captured at observation. An entry whose template places no excerpt
+shows its location links and no source lines. Terminal and HTML rendering
+share that tree; links, lists, and
 code blocks retain their structure. Plain output includes the severity as text,
 and the rectangle marker and body bar use the severity color where supported.
 
@@ -672,16 +731,49 @@ them on close. It chooses the narrowest matching range, then publication
 order. Without a current event it uses the existing hover provider. Protocol
 ranges, related positions, severity and code-action data remain intact.
 
-```mermaid
-flowchart LR
-    P[Typed producer and captured evidence] --> E[Shared finished event]
-    E --> D[Machine record]
-    E --> L[Lifecycle projection]
-    E --> V[LogEntry render tree]
-    V --> T[Terminal]
-    V --> H[HTML]
-    V --> M[Markdown or plain editor view]
+### What each reader receives
+
+Every reader gets the same title, prose, facts, classification, and time.
+Only the human views add source text:
+
+| Reader | Title and prose | Placed excerpt | Where the site is named |
+| --- | --- | --- | --- |
+| JSON record (`md --output json`, `serde_json::to_value(&entry)`, DMLS `data.user_event`) | yes | never | the `location` object |
+| lifecycle `err` (`err.title`, `err.message`) | yes | never | `err.location` |
+| terminal, HTML, editor Markdown, editor plain text | yes | where the template placed it, when source was captured | a location link above each excerpt, or below the body when none is placed |
+
+For a removed `pre_checks` key, a person sees the excerpt:
+
+```text
+■ Error: Removed Parameter: pre_checks (parameters/removed)
+┃ `pre_checks` has been removed. Run checks in the initialize or start lifecycle event
+┃ instead.
+┃
+┃ doc.md:2
+┃   ---
+┃ ▶ pre_checks:
+┃ ▶   - command: test
+┃   ---
 ```
+
+A program and a lifecycle handler receive the prose alone, with no source
+text and no `::code` line (abridged):
+
+```json
+{
+  "code": "parameters/removed",
+  "title": "Removed Parameter: pre_checks",
+  "message": "`pre_checks` has been removed. Run checks in the initialize or start lifecycle event instead.",
+  "location": { "file": "doc.md", "line": 2 },
+  "detail": { "reason": "removed_validation_key", "property": "pre_checks", "certain": true }
+}
+```
+
+A location that a placed excerpt already links is not linked a second time
+below the body. The four human views show the same prose and the same
+excerpt lines in the same order; glyphs, wrapping, and links follow each
+target. [From capture to each reader](#from-capture-to-each-reader) shows the
+path.
 
 Generate a deterministic comparison with
 `cargo run -p darkmatter --example user_event_gallery` from the repository root.
@@ -698,6 +790,33 @@ facts, and a Markdown message body. The title and body write every word of the
 message: what happened, in the author's terms, and a remedy specific to this
 code. The producer supplies only facts. The title names the thing involved
 whenever the event knows it ("Removed Parameter: pre_checks").
+
+A fact is a value with a type: a name, a count, a path, a list of changed
+settings, or a `reason` token that names which case applies. A sentence is
+never a fact. Compare what a producer may send:
+
+```yaml
+# Facts: the template chooses the words.
+detail: {reason: removed_validation_key, property: pre_checks}
+
+# Refused: prose the producer wrote. No template declares `hint`, `notes`,
+# `explanation`, or a sentence in `reason`.
+detail: {reason: "the key `pre_checks` was removed", hint: "use initialize"}
+```
+
+One kind of text is a fact: words quoted from outside the tool or from
+something an author wrote. Declare it under a name that says whose words they
+are (`os_error`, `provider_message`, `parser_message`, `validator_message`,
+`authored_message`, `description`) and show it as a quotation after the
+template's own explanation:
+
+```markdown
+The file `{{ err.detail.path }}` could not be read.
+
+::block when="err.detail.os_error"
+The operating system reported: `{{ err.detail.os_error }}`
+::end-block
+```
 
 The example must raise a code that selects that exact template. Derived
 classification fields, default severity, `app: md`, and absent trail and
@@ -784,11 +903,23 @@ as a code block at that point of the message. The target is exactly
 shown above and below the site (default `2`):
 
 ```markdown
-The `{{ err.detail.name }}` key was removed. Use the `initialize` or `start`
-lifecycle event instead.
+`{{ err.detail.property }}` has been removed. Run checks in the `initialize`
+or `start` lifecycle event instead.
 
 ::code {{ err.location }} context=1
 ```
+
+| Placement | Shows |
+| --- | --- |
+| `::code {{ err.location }}` | the event's own site, with two lines of context |
+| `::code {{ err.location }} context=0` | the site alone |
+| `::code {{ err.related[0] }}` | the first related site, such as an earlier declaration |
+| `::code {{ err.cause.location }}` | the site of the immediate cause |
+
+A site is an **anchor**, not a line number: the file the author wrote the
+text in, plus either a frontmatter property path (`sequence[2].prompt`) or
+the offending source text itself. A property that reached the document from a
+parent or a transcluded file points at the file that wrote it.
 
 The excerpt is cut from the source captured when the problem was found, so
 rendering never opens a file. It has no line numbers; every line of the site
@@ -799,8 +930,9 @@ has a column, the link names it too, as `file:line:column` (for example
 the `---` fences, a body site never shows frontmatter, and blank lines at the
 edges are dropped. When nothing was captured for the target (a value supplied
 from outside the document, a missing cause or related index), the placement
-renders nothing and the entry keeps its normal location. A placed excerpt
-replaces the older one-line excerpt for that entry. See
+renders nothing and the entry keeps its normal location. Nothing else adds
+source text to an entry: a template that places no excerpt gets location
+links only. See
 [Excerpts an event message places](./README.md#excerpts-an-event-message-places)
 for the rendered result.
 
@@ -821,23 +953,86 @@ functions and any function that reads a file, the network, the environment,
 or the clock are refused, as are mutation, dynamic indexes, other
 directives, executable fences, HTML, and substitutions in structural
 Markdown positions. Plain fenced code and triple-brace escapes stay literal.
-Substituted strings and captured source become literal text, never parsed
-again as expressions or directives; control characters are removed and value
-newlines become spaces. Guard an optional field with a conditional:
+Guard an optional field with a conditional:
 
 ```markdown
 {{ err.detail.suggestion ? "Try " + err.detail.suggestion : "Check the spelling." }}
 ```
+
+**Inserted values are literal text.** Whatever a fact holds, the reader sees
+those characters: a substituted string, a `template_value` quotation, and a
+placed excerpt are never parsed again as Markdown, HTML, an expression, or a
+directive. Control characters are removed and a newline inside a value
+becomes a space. For a fact `name` holding
+`[value](https://invalid.example) {{ untouched }} <b>literal</b>`:
+
+```markdown
+A substitution reads `{{ err.detail.name }}`, which has no value at run time and no type in the document's `$schema`.
+```
+
+```text
+┃ A substitution reads `[value](https://invalid.example) {{ untouched }}
+┃ <b>literal</b>`, which has no value at run time and no type in the document's
+┃ `$schema`.
+```
+
+No link, bold text, or second substitution appears in any view. Write the
+Markdown you want (backticks, emphasis, list markers) in the template around
+the value, never inside the fact.
 
 A refusal carries a registered code and a typed reason token in its
 diagnostic data, so tools tell refusals apart without reading the message:
 
 | Refused | Code | Reason |
 | --- | --- | --- |
+| an expression that does not parse | `expression/malformed` | `invalid_expression` |
 | a root other than `err`, an undeclared field, a computed index | `expression/unknown` | `unknown_root`, `undeclared_member` |
-| a line or column read, a host or effectful call | `expression/not-allowed` | `coordinate_read`, `host_call`, `effectful_call` |
-| a bad `::code` target, a bad `::map` source, an unknown, duplicate, or invalid option | `directive/invalid-option` | `invalid_target`, `invalid_source`, `unknown_option`, `duplicate_option`, `invalid_context`, `missing_condition` |
+| a line or column read, a host or effectful call, a substitution in a structural Markdown position or beside HTML | `expression/not-allowed` | `coordinate_read`, `host_call`, `effectful_call`, `unsafe_substitution` |
+| a pure function called with the wrong arguments, or `template_value` with anything but `err.location` | `expression/arguments/missing`, `expression/arguments/too-many`, `expression/arguments/invalid-type`, `expression/arguments/invalid-value`, `expression/arguments/ambiguous` | `invalid_arguments` |
+| a `::word` line that names no directive | `directive/unknown` | `unknown_directive` |
+| a bad `::code` target, a bad `::map` source, an unknown, duplicate, or invalid option, a `::block` without `when` | `directive/invalid-option` | `invalid_target`, `invalid_source`, `unknown_option`, `duplicate_option`, `invalid_context`, `missing_condition` |
 | any other directive, a nested `::map`, a `::map` callback | `directive/not-allowed` | `forbidden_directive`, `nested_map`, `map_callback` |
+| a `::block` or `::map` that is never closed | `directive/unclosed` | `unclosed` |
+| an `::end-block` or `::end-map` that closes nothing | `directive/unopened` | `unopened` |
+
+The declaration checks in
+[Account for every declared fact](#account-for-every-declared-fact) add the
+`schema/*` rows. Every refusal publishes the same three facts: `reason` (the
+token above), `property` (where in the template: `title`, `body`, or a
+frontmatter path such as `detail-usage.certain`), and, when the refusal
+concerns one, `name` (the field, function, directive, option, or reader
+involved). A tool or a lifecycle handler that receives one of these records
+tells them apart by code and token, never by message text:
+
+```yaml
+failed:
+    # A fact the template declares but nobody reads.
+    - when: "err.code == 'schema/not-allowed' && err.detail.reason == 'unread_detail'"
+      warn: "Read {{ err.detail.name }} in the template, or name its reader in detail-usage."
+    # A detail-usage entry for a field that is not declared.
+    - when: "err.code == 'schema/unknown' && err.detail.reason == 'unknown_usage_path'"
+      warn: "{{ err.detail.property }} names {{ err.detail.name }}, which is not declared."
+    # A read of a field the template does not declare.
+    - when: "err.code == 'expression/unknown' && err.detail.reason == 'undeclared_member'"
+      warn: "Declare {{ err.detail.name }} under $schema.detail."
+    # A line number, a host function, or a function that reads something.
+    - when: "err.code == 'expression/not-allowed'"
+      warn: "{{ err.detail.name }} cannot be used in a template ({{ err.detail.reason }})."
+    # A ::code, ::map, or ::block line written the wrong way.
+    - when: "err.code == 'directive/invalid-option' && err.detail.reason == 'invalid_target'"
+      warn: "::code takes err.location, err.related[N], or err.cause.location."
+    # A directive templates do not admit, such as ::file.
+    - when: "err.code == 'directive/not-allowed' && err.detail.reason == 'forbidden_directive'"
+      warn: "{{ err.detail.name }} is not available in a template."
+    # Every template refusal about a directive, whatever its code.
+    - when: "err.type == 'directive'"
+      warn: "Check the directive in {{ err.detail.property }}."
+```
+
+The first six items each match one code and one typed reason. The last
+matches a whole family by its type segment; see
+[Use the record in a lifecycle](#use-the-record-in-a-lifecycle) for the two
+forms.
 
 ### Account for every declared fact
 
@@ -853,15 +1048,42 @@ detail-usage:
     certain: lifecycle
 ```
 
-A `detail-usage` entry is refused when it names an undeclared field
-(`schema/unknown`, `unknown_usage_path`), a field the template already reads
-(`read_usage_entry`), an unknown reader (`unknown_consumer`), or a field no
-real producer of the code supplies (`unproven_usage_entry`). The last check
-reads the producer index in `user_events::producer_contracts`, where each
-entry is proven by a test that drives the real producer. An unread
-declaration without an entry is `schema/not-allowed` with `unread_detail`.
-Templates whose family has not been migrated yet only report unread
-declarations for now; every other refusal already fails.
+Keys are paths below `detail`: members are dotted and an element of a list
+of objects is written `[]`. A nested object is not one fact; each of its
+members is, so each needs its own read or its own entry:
+
+```yaml
+detail-usage:
+    certain: lifecycle
+    schema_default.path: report
+    validation_problems[].code: lifecycle
+```
+
+Every template is held to this, with no exceptions. Preparation fails, in
+`md schema validate`, in the editor, and in `just user-event-catalog
+--check`, on any of these:
+
+| Problem | Code | Reason |
+| --- | --- | --- |
+| a declared fact that is neither read nor listed | `schema/not-allowed` | `unread_detail` |
+| an entry for a fact the title or body already reads | `schema/not-allowed` | `read_usage_entry` |
+| an entry for a fact no active producer of the code supplies | `schema/not-allowed` | `unproven_usage_entry` |
+| an entry whose path is not a declared fact | `schema/unknown` | `unknown_usage_path` |
+| a reader other than `lifecycle` or `report` | `schema/unknown` | `unknown_consumer` |
+| `detail-usage` that is not a mapping, or a reader that is not text | `schema/invalid-type` | `invalid_detail_usage_shape`, `invalid_consumer_type` |
+| a child template that changes an inherited fact's type, constraints, or presence | `schema/conflict` | `inherited_contract_changed` |
+
+The `unproven_usage_entry` check stops a template from keeping an unused
+field by writing a reader beside it. It reads the producer index in
+`user_events::producer_contracts`, where each entry is proven by a test that
+drives the real producer; an example in a template proves nothing.
+
+To add a fact: send it from the producer, declare it in `$schema.detail`,
+read it in the body (or list it in `detail-usage`), add its path to the
+producer's entry in `producer_contracts`, and extend that entry's test. A
+producer that sends a fact the template does not declare fails the closed
+schema, and the event falls back to its literal message; fix the producer or
+the template, never widen the declaration to make it pass.
 
 ### Check a template
 
@@ -875,6 +1097,19 @@ document actions. Editor completion exposes event facts and the declared detail
 fields. DMLS uses active classifications and retains field `path` and
 failure reasons in diagnostic data. It offers facts-only completion in the
 title and body without observations or imports from the detail declaration.
+In a template the editor completes:
+
+| Where you type | Offered |
+| --- | --- |
+| `{{ ` in the title or body | `err`, `i` inside a `::map`, the pure built-in functions, and `template_value` |
+| `err.`, `err.detail.`, `i.` | the record's members and the declared facts; a location's `line` and `column` are never offered |
+| `::` at the start of a body line | `::block`, `::end-block`, `::map`, `::end-map`, `::code` |
+| after a `::code {{ … }}` target | `context=` |
+| a value under `detail-usage:` | `lifecycle`, `report` |
+
+Each refusal is a diagnostic on the token it names, published under its
+registered code with the `reason`, `property`, and `name` facts described
+under [Write the body](#write-the-body).
 Lifecycle completion uses the classification and prepared template schemas.
 Exact codes expose their detail fields; type-only conditions expose the
 intersection across reachable events, narrowed further by subtype and kind.
@@ -908,6 +1143,12 @@ failed:
     - when: "err.code == 'interpolate/undefined-untyped'"
       warn: "Check the variable {{ err.detail.name }}: {{ err.message }}"
 ```
+
+`err.message` is the template's prose: the same text as the JSON record's
+`message`, with no source excerpt in it (see
+[What each reader receives](#what-each-reader-receives)). `err.detail.reason`,
+where a code has one, is a token to compare, never a sentence to print as an
+explanation.
 
 Use a partial classification condition to include a raisable parent and all
 its child codes. Ordinary code equality remains exact:
@@ -1014,15 +1255,29 @@ failure:
 
 ### Supporting context added by a host
 
-A host can add a published supporting note to a captured diagnostic with
-`Diagnostic::with_note`. The resulting entry keeps its original observation
-time, classification, cause and terminal delivery identity, and includes the
-new context in `detail.notes` when the code's template declares `notes`; no
-shipped template declares it, so a shipped event carries no notes.
-`with_display_note` adds presentation evidence
-for human entries only. Neither operation re-reads the source document. A
-note is evidence, such as a neutral label or quoted outside text; an
-explanation or a remedy belongs in the code's template, never in a note.
+A classified entry says only what its template writes. A Darkmatter
+finding's `hint`, its notes (`Diagnostic::with_note`), and its display notes
+(`Diagnostic::with_display_note`) stay on the finding for reports that print
+an unclassified record; they never reach `err.detail`, the event's message,
+or its log entry. To tell the reader something more, add a typed fact and
+write the sentence in the template:
+
+```yaml
+# Not this: a note the entry will not show.
+#   diagnostic.with_note("the value came from --set")
+# This: a fact the template turns into words.
+detail: {reason: type_mismatch, property: /count, via: caller}
+```
+
+```markdown
+::block when="err.detail.via == 'caller'"
+The value comes from the caller, not from the document.
+::end-block
+```
+
+Context that is not a sentence still travels as data: the enclosing calls in
+`trail`, and other sites in `related`, whose `note` is a neutral label such
+as "previous declaration", never an explanation or a remedy.
 
 Enclosing placement retains the producer's supporting `related` locations
 and appends newly proven sites without duplication. For example, a failed

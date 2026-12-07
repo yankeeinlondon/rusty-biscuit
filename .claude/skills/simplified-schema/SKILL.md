@@ -333,3 +333,32 @@ Code maps in this skill: [defaults.md](defaults.md) (presence, `null`, default a
 - **rust-testing** — test tiers, `just` recipes, CI test-input rules.
 
 A host already holding the original YAML parse can use `LoadedYamlDocument::admit_parsed` for whole-document numeric and key admission, with a shared `PositionMap::deferred_projection` over its parsed mapping order.
+
+## Position queries by path
+
+`positions.rs::PositionMap` answers two kinds of question from one projected
+tree. Details and examples:
+[diagnostics](simplified-schema/docs/topics/diagnostics.md).
+
+- **By problem:** `locate_all` / `locate_projected` fill `line` and `column`;
+  `byte_range(&problem)` gives the token a problem is reported at. Lenient
+  below an alias: a path under `*name` reports the `*name` token
+  (`locate_range_in(…, exact = false)`).
+- **By path:** `exact_range(&segments, key)` gives the whole authored value
+  at `segments` (`key: None`, every line of a block value) or the token of
+  `key` inside the mapping at `segments` (`Some(key)`).
+  `exact_offset` is `exact_range(..).map(|span| span.start)`; keep it that
+  way, so the two cannot disagree. List items are addressed by index as a
+  string (`["sequence", "1"]`).
+- **Exact means no invention** (`locate_range_in(…, exact = true)`): a
+  missing key or value, an alias-expanded descendant, and a map with no
+  authored tree (`PositionSource` other than `Located`: empty, or top-level
+  only) return `None`. An alias itself is located at its `*name` token.
+  Never add a fallback to a nearby node here: Darkmatter's user-event
+  anchors (`darkmatter/lib/src/user_events/source.rs`) mark a property from
+  its key range through its value range and quote the value range as
+  authored text, and an invented range would mark or quote text the author
+  did not write.
+- Offsets index the text the map was built from (the YAML alone for
+  `build_position_map`/`deferred`; the enclosing text for
+  `deferred_projection`). Tests: `lib/tests/l1/exact_ranges.rs`.

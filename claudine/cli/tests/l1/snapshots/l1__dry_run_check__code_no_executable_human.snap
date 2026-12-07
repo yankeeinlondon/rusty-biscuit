@@ -1,6 +1,6 @@
 ---
 source: claudine/cli/tests/l1/dry_run_check.rs
-expression: human.stderr
+expression: "portable_text(&fixture, &human.stderr)"
 ---
 Dry run of seq.yaml (no commands run)
 
@@ -11,8 +11,8 @@ task metadata (sequence[0])
   ┃ document: `compose:`, `inline-compose:`, or `prompt:`.
   ┃
   ┃ seq.yaml:2:5
-  ┃ 2 │   - name: metadata
-  ┃   │     ^
+  ┃ ▶   - name: metadata
+  ┃       ^
 
   ℹ not checked: provider, inputs (no executable)
 

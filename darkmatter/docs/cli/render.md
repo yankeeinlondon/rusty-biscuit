@@ -285,15 +285,18 @@ order found:
 
 ```text
 $ md render notes.md --style missing.yaml --output plain   # line 3 of notes.md is `  magin: 4`, under `style:`
-■ Warning (style/unknown)
-┃ unknown style key `style.magin`
+■ Warning: Unknown Style Key: style.magin (style/unknown)
+┃ `style.magin` is not a style key, so its value is ignored. Correct its spelling, or remove it.
 ┃
 ┃ notes.md:3:3
-■ Error (parameters/missing-file)
-┃ Failed to load file: "missing.yaml"
+■ Error: Missing File for Parameter: missing.yaml (parameters/missing-file)
+┃ No file exists at `missing.yaml`. Pass the path of an existing file.
+┃
+┃ Check the path, or the sigil it starts with: `@` is a magic path, `&` is the repository root, and `^` is repository-scoped.
+┃
+┃ The value comes from the caller.
 ┃
 ┃ failure: no-match
-┃ hint: Check the path, or the sigil: `@` magic, `&` repository root, `^` repository-scoped.
 ```
 
 A data output lists the same records:

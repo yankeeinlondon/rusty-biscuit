@@ -13,5 +13,3 @@
 ┃   ---
 ┃
 ┃ property: count
-┃ correct the frontmatter so it satisfies the declared `$schema` (or baseline
-┃ schema)
