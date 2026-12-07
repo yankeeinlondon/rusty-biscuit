@@ -25,6 +25,7 @@ $schema:
     implement-model: string(required) -> the model that provider runs
     review-agent: string(required) -> the provider that reviews the implementation
     review-model: string(required) -> the model that provider runs
+    spec-path: string(isolated) -> the absolute path of `spec`, written in `initialize` for the task guards and the `success` event
 implement-agent: claude
 implement-model: opus
 review-agent: codex
@@ -35,13 +36,14 @@ review-model: gpt-6.2-sol
 # the spec's file.
 initialize:
     # A task's `when:` reads a relative `spec=` setter as it was typed and then
-    # fails to find the file; writing the prepared (absolute) path back makes
-    # every later read agree.
-    - set: { spec: "{{ spec }}" }
+    # fails to find the file, so the guards and the `success` event read this
+    # prepared (absolute) copy. Writing it back to `spec` itself would leave a
+    # dry run unable to evaluate the properties `fix.yaml` derives from `spec`.
+    - set: { spec-path: "{{ spec }}" }
 
 sequence:
     - name: "Implementation"
-      when: "frontmatter(spec, 'implemented') != true"
+      when: "frontmatter(spec-path, 'implemented') != true"
       compose: ./_implement/implement-plan.md
       with:
           agent: "{{ implement-agent }}"
@@ -49,17 +51,17 @@ sequence:
     # The implementation can end without an implemented spec and without
     # failing: a hold on the plan (`stop-before-phase`) stops it early.
     - name: "Review / Fix Cycle"
-      when: "frontmatter(spec, 'implemented') == true"
+      when: "frontmatter(spec-path, 'implemented') == true"
       sequence: ./fix.yaml
     - name: "Reporting and Lessons Learned"
-      when: "frontmatter(spec, 'ready') == true"
+      when: "frontmatter(spec-path, 'ready') == true"
       compose: ./_implement/summarize.md
       with:
           agent: "{{ implement-agent }}"
           model: "{{ implement-model }}"
 
 success:
-    - when: "frontmatter(spec, 'implemented') != true"
+    - when: "frontmatter(spec-path, 'implemented') != true"
       then:
           - warn: "`{{ parent_dir(spec) }}` is not marked as implemented, so the review/fix cycle and the summary did not run; see the plan and the implementation log beside the spec"
           - message: "⏸️ the implementation of `{{ parent_dir(spec) }}` stopped before the spec was marked implemented; the review/fix cycle did not run"

@@ -15,15 +15,11 @@ $schema:
     implement-model: string(required) -> the model that provider runs
     review-agent: string(required) -> the provider that reviews
     review-model: string(required) -> the model that provider runs
-    latest-review: string(isolated) -> the newest `review-N.md` beside the spec, read again at the start of every pass
-
-# See `../fix.yaml`: makes a relative `spec=` setter read the same everywhere.
-initialize:
-    - set: { spec: "{{ spec }}" }
+    latest-review: string -> the newest `review-N.md` beside the spec, read again at the start of every pass
 
 # A property derived in frontmatter holds its value from the start of a pass
 # and is not what a task's `when:` reads, so the latest review is written as
-# runtime state. It is `isolated`; the rulings task receives it through `with:`.
+# runtime state. It is not `isolated`: the inline `rulings` sequence reads it.
 start:
     - set:
           latest-review: "{{ file_exists(dirname(spec) + '/review-1.md') ? find_last_index(dirname(spec) + '/review-1.md') : null }}"
