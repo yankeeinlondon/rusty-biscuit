@@ -32,6 +32,20 @@ context, including leaves of a mapping contributed by different documents.
 
 [Functional specification](./spec.md)
 
+### Refreshed on 2026-12-08 against the current tree
+
+Every cited path and symbol was rechecked after `2026-12-05-event-templates-own-their-messages`
+landed. The functions, types, tests, and recipes this plan names still exist with the behavior it
+describes, and nothing it says to add exists yet. These points changed.
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| `Supplier` in Darkmatter's `value_origin.rs` is now typed: a `SupplySite` operation, `SupplyFacts` names, typed constructors, and an optional captured site. The operation token is a closed enum in each event template's `$schema.detail`. | Rule 2 now says to carry the typed `Supplier` unchanged, keep the source tier beside it, and stay inside the existing operation tokens. |
+| `located_diagnostic_guard.rs` in `claudine/lib/tests/l1/`, `claudine/cli/tests/l1/`, and `darkmatter/lib/tests/l1/` lists every construction of a located diagnostic by file and enclosing item. The Claudine CLI table names `commands/document_check/{mod,preview,selection}.rs`, `commands/compose/prep.rs`, and `wrap/harness_orch/loop_control.rs`, which this plan edits. | Rule 13 now says to update the tables when a listed construction moves or a new one is added. |
+| The type that owns `align_state` in Darkmatter's `compose/nested.rs` is `NestedCompose`. | Rule 3 named `NestedComposition`; corrected. |
+| `project_caller_flags` has a third caller, `Check::run` in `commands/document_check/mod.rs`, for the passive check. | The Invocation Projection task now names it with the compose and sequence entries. |
+| Two files are named `shipped_prompts.rs` (`claudine/cli/tests/l1/` and `claudine/cli/tests/prompts/`), and only the `test-prompts` recipe in `claudine/justfile` accepts a test filter. | The Prompt Migration and Skill Publication tasks now give the full path and the directory. |
+
 ## Phase 1 — Establish canonical input layers
 
 Use the current worktree as the source baseline and preserve the existing in-progress edits. Run the
@@ -58,7 +72,13 @@ explicitly exclude a performance spike.
 2. **Record the winner where it wins.** Extend Darkmatter's `value_origin.rs` and `ComposeReport`
    with a shared winner map keyed by typed `ValuePathSegment` paths, using subtree roots when one
    source owns a whole value. Each entry carries a source tier, `Supplier`, and
-   `FileResolutionContext`. Record document, inherited, immediate input, invocation, runtime, data
+   `FileResolutionContext`. `Supplier` is typed: it holds a `SupplySite` operation, the names
+   `Supplier::facts` reports, and any captured authored site. Carry the supplier the sender or call
+   site already built (`Supplier::task_with`, `Supplier::lifecycle_action`,
+   `Supplier::lifecycle_set`, `Supplier::setter`) unchanged, including its `written_at` and
+   `with_captured` site, and never rebuild one from its noun. Keep the source tier as its own field
+   of the entry. The operation token is a closed enum in each event template's `$schema.detail`, so
+   under Rule 13 use the existing `SupplySite` values and add none. Record document, inherited, immediate input, invocation, runtime, data
    default, and schema default winners through `prepare_frontmatter_for_compose`,
    `apply_setter_plan`, `apply_data_defaults`, and schema preparation. Keep data/template status
    independent of tier. Take inherited data from the composed value and use the source map for its
@@ -77,7 +97,7 @@ explicitly exclude a performance spike.
    Retain an already resolved file's identity, raw spelling, and original supplier across calls.
    Carry known winning origins through Darkmatter's local `markdown_child_options` and
    `inherited_child_options`, including the reference graph, preflight collection, and
-   `NestedComposition::align_state`. Those are the existing local edges that forward values. This
+   `NestedCompose::align_state`. Those are the existing local edges that forward values. This
    preserves the supplier across a chain that ends in a local inclusion, with the remote builder
    still receiving zero ambient data or provenance. Keep directly authored inclusion setter and
    untyped reference behavior. Invocation setters use the launch context, `with:` uses the directive
@@ -220,7 +240,10 @@ explicitly exclude a performance spike.
     lifecycle action parser, and feed their admitted maps to the builder. Retain existing
     optional-value handling and existing error codes, typed details, attempted target, and supplier
     spans. This is a change to input layering, with no new file loader, format, error code, or DMLS
-    taxonomy.
+    taxonomy. The `located_diagnostic_guard.rs` tables in `claudine/lib/tests/l1/`,
+    `claudine/cli/tests/l1/`, and `darkmatter/lib/tests/l1/` list every construction of a located
+    diagnostic by file and enclosing item. When this work moves a listed construction to another item or adds one, update the table
+    in the same change and retain the captured site.
 
 14. **Preserve prompt permissions.** Keep the inputs each PR route passes explicitly and keep the
     authored execution identity on `prompts/commit.md`, `prompts/_reviews/feature-review.md`,
@@ -263,8 +286,9 @@ explicitly exclude a performance spike.
 
 - [ ] **Invocation Projection**
   - Convert `commands/compose/setters.rs::project_caller_flags`,
-    `compose/prep.rs::run_composition_inner`, and `commands/sequence.rs::run_sequence_inner` to
-    create or consume the projected invocation inputs. Keep child-entry parameters separate from
+    `compose/prep.rs::run_composition_inner`, `commands/sequence.rs::run_sequence_inner`, and the
+    passive check's call in `commands/document_check/mod.rs` (`Check::run`) to create or consume
+    the projected invocation inputs. Keep child-entry parameters separate from
     ordinary CLI arguments. Preserve the original `InvocationContext` capture and derive the child's
     source environment through the existing document capture path.
   - Make root `default-values` projection available during both planning and prepared rereads. Leave
@@ -481,7 +505,7 @@ explicitly exclude a performance spike.
     isolated permissions. Keep the working routes and their permission policy as established in Rule
     14. Use named copies in `claudine/cli/tests/fixtures/frozen_prompts/` for behavior tests and
     keep live-source comparisons under `claudine/cli/tests/prompts/`. Add a named
-    `shipped_review_router_inputs` test in `shipped_prompts.rs` that checks the unpinned review
+    `shipped_review_router_inputs` test in `claudine/cli/tests/prompts/shipped_prompts.rs` that checks the unpinned review
     targets receive the Codex identity without the router's bypass.
   - Verify the audit against `prompts/review.md`, `implement.md`, `finalize-spec.md`,
     `open-rulings.md`, `pr.md`, `_pr/`, and the three YAML routers named in Rule 14. Record the
@@ -496,8 +520,8 @@ explicitly exclude a performance spike.
     descriptions, then run `just publish-skills` from `claudine/`. Inspect the installed
     `use-claudine` text for rendered precedence, examples, and literal interpolation, and review the
     recipe's generated research summaries for unrelated drift. Check links and examples in both
-    areas and use `just lint-lifecycle-doc-facets` for the Claudine lifecycle docs. Run
-    `just test-prompts shipped_review_router_inputs` and
+    areas and use `just lint-lifecycle-doc-facets` for the Claudine lifecycle docs. From
+    `claudine/`, run `just test-prompts shipped_review_router_inputs` and
     `just test-prompts shipped_implement_router_runs_real_proxy_handoff`.
 
 ## Phase 6 — Verify the integrated behavior
