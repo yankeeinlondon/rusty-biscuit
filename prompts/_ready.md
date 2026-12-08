@@ -8,7 +8,7 @@
             - a poorly constructed test that will not adequately test what it intends to
             - a test that will become unstable over time (e.g., using source code in the repo to test versus creating a static fixture to run the test on, etc.)
             - testing gaps for functionality derived from new or changed code from the specification
-            - a slow test (5 s or longer) in the implementer's recorded runs or your own that the implementation record does not list as still slow after two attempts: it is a finding, and a record that reports such a run as passing without naming it is wrong (see "Slow Tests: Two Attempts, Then Report"). A slow test the record does list that way is not a finding and does not count against readiness; repeat it in your review as reported
+            - a slow test (5 s or longer) among the tests this spec's change added or modified, measured on the host this review runs on, for which the record shows no attempt at all (see "Slow Tests: Two Attempts, Then Report"): it is a finding, raised once. When a later review finds an attempt recorded, the finding is closed, whether or not the test is still slow and however the attempt was written up
                 - Note: you do not need to validate tests which were external to the changes imposed by the spec; anything glaring you notice there is still a finding
     - things that should NOT contribute to **readiness** include:
         - Evidence/Proof of cross-os results (this will be done as part of CI/CD)
@@ -17,6 +17,7 @@
             - we will treat human based reviews as being an external process to this review that will happen _after_ we've completed the review/fix cycle
         - a guarantee stronger than the spec states, including one an earlier repair cycle wrote into a `docs/` page; when such a page overpromises, the finding is to narrow the page
         - inputs only a contrived or adversarial test can produce
+        - any other slow test: one in code this spec did not change, one measured on another operating system, one the record lists as still slow, or one whose recorded attempt is missing a name or a figure. Repeat these under a `### Reported slow tests` heading as reported; a gap in the record is corrected there, in your own words, and is never a finding
 - set the `findings` frontmatter property to every finding in the review, high, medium, and low, whether or not `ready` is `true`:
     - write each entry as a mapping with `id`, `priority` (`high`, `medium`, or `low`), and `description` (the finding's title; no details), and add `blocked: true` when it waits on a `human-in-the-loop` item:
 
