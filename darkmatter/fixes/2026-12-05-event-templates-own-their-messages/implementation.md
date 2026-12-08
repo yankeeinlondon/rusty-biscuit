@@ -164,7 +164,7 @@ its native hint: the template states the remedy.
 | `DocumentArgumentError` hint prose | `document_argument` token with `reference`, `failure`, `via`, `setter` |
 | missing-document glob prose | `literal_glob: true` |
 | Claudine model-source and provider-line notes | `via`/`variable`/`file`, `forwarded`, `line_shown` |
-| stored-hash reader reason | `malformed_stored_hash` + `validator_message` |
+| stored-hash reader reason | `malformed_stored_hash` + typed `hash_failure` and operands |
 | `reference_details` on `missing-file`/`malformed-path` | the top-level `reference` and `failure` |
 
 ### Producer index entries
@@ -186,7 +186,7 @@ its native hint: the template states the remedy.
 | --- | --- |
 | config `reason` (native message) and `file` | token + `revision` (`user`/`repository_head`/`repository_worktree`), `property` (pointer), `target`, per-reason `name`/`value`/`expanded`/`reference`/`next`, quoted `validator_message`/`parser_message`; the file lives only in `location` |
 | registration "host registration … is not loaded …" composed text | `RegistrationReason` token + typed operands (`value`, `other`, `companion`, `expected_digest`/`actual_digest`, `kinds`, `rows_property`, `namespace`, `member_name`, `root`, `host`/`recorded`, `functions`, `manifests`, `function`, `declared_name`, `hosts`, `importer`, `field`/`absent`, `version`, `bundle`), entry identity `reference`/`name`/`property`, quoted `os_error`/`parser_message`/`validator_message`; `RegistrationDiagnostic.message` keeps the prose for compatibility |
-| Claudine `error.to_string()` / `from_config_problem` "`ptr`: message" | tokens with typed operands; untyped `ConfigValidation(String)` and protect/policy refusals quote the string as `description` (see decisions) |
+| Claudine `error.to_string()` / `from_config_problem` "`ptr`: message" | typed `Refusal` / `ConfigRule` with rule tokens and operands; generated explanations are no longer quoted as `description` |
 | dry-run config `hint` prose | `real_run` (`refuses_permission`/`refuses_file`) |
 
 ### Producer index entries
@@ -210,7 +210,7 @@ its native hint: the template states the remedy.
 | Removed field | Replacement facts |
 | --- | --- |
 | `reason` = native `Display` ("Unknown function: x", "parse error …") | snake_case token (`unknown_function`, `parse`, `type`, `task_when`, `provider_circular`, `iteration_limit`, …) plus `name`, `property`, `expression`, `arguments[].{position,expected_type,actual_type}`, `suggestion`, `limit`/`used`/`requested`/`limit_kind`, `list.{key,row,id}`, `via`, `actual_type`, `task` |
-| parser / callback / OS text | quoted only as `parser_message`, `description`, `os_error` |
+| parser / callback / OS text | internal expression and callback failures send syntax/rule facts and operands; external parser and OS words remain named quotations |
 | DMLS `what: error-code` | `reason: unknown_error_code` with `name`, `host_registered`, `suggestion`; undeclared `err.detail` member is `undeclared_event_member` |
 | "did you mean" prose | template wording from `suggestion`; `md` and `claudine` guidance differ via `err.app` |
 | slot refusal host sentence (`admission_detail_reason`), list `TemplateExpression` prose | tokens (Phase 2 carry-over) |
@@ -230,7 +230,7 @@ its native hint: the template states the remedy.
 | Code | Removed prose | Replacement facts |
 | --- | --- | --- |
 | `data/*` | `DataError` `Display` as `reason` | token + `contract`, `object_arm`/`list_arm`/`element`/`arm`, `type_name`, `file`, `extension`, `format`, `parser_error` (syntax only), `names`/`fields`/`line`, `columns[]{column,name,collides_with,key}`, `option`/`item`/`value`/`expected_type`/`actual_type` |
-| `directive/*` | parser `Display` | token + `directive`, `opening`, `option`, `value`, `reference`, `base_dir`; parser sentences quoted as `parser_message` |
+| `directive/*` | parser `Display` | typed `failure` and operands including `directive`, `option`, `other_option`, `expected`, `found`, and `syntax`; internal parser sentences are no longer quotations |
 | `heading/*` | issue `Display` | `name`, `position`, `level`, `root_level`/`previous_level`, `count`, `would_become` |
 | `style/*` | problem `Display` | `StyleProblemKind` operands (`first`/`second`, `actual_type`, `value`, `validator_message`, `suggestions`, `property`, `via`) |
 | `body/empty` | "the composed body is empty: …" + `hint` | `reason`, `blocks[]`, `input`, `overrides`, `certain` |
@@ -285,3 +285,13 @@ The Phase 4–6 family changes and final checks are recorded in
 `./implementation-log.md`. Review correction (2026-12-06): the earlier text
 said these migrations were still to come; the source and catalog check above
 show that their verifier migration has landed.
+
+Review correction (2026-12-07): four inventory rows still described the
+initial migration after the first review's repair had replaced the generated
+quotations. Stored hashes now send `hash_failure`; Claudine configuration
+refusals send typed rules; internal expression/callback and directive failures
+send typed syntax/rule operands. Verified against the producers and templates,
+the passing `user_event_*_producers`, `user_event_sentences`,
+`compose_typed_event_facts`, and Claudine configuration-projection tests, and
+`just user-event-catalog --check`. This corrects the migration inventory; it
+does not close the remaining findings in `./review-2.md`.
