@@ -3,7 +3,7 @@ kind: plan
 total-phases: 3
 created: 2026-12-06
 status: planned
-phase: 3
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -31,9 +31,41 @@ docs_created_during_phase_2: []
 skills_files_updated_during_phase_2:
     - .claude/skills/claudine/SKILL.md
     - .claude/skills/os/build-hosts.md
+source_files_during_phase_3: []
+docs_updated_during_phase_3:
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - claudine/README.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/SKILL.md
 packages:
     - claudine
     - claudine-cli
+source-code:
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/shape.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/runtime_fixture.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/task/tests/group_freshness.rs
+    - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+    - claudine/cli/tests/l1/sequence_shell_templates.rs
+    - claudine/cli/tests/l1/guarded_shell_values.rs
+    - claudine/cli/tests/l1/loop_break.rs
+documentation:
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - claudine/README.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/os/build-hosts.md
+completed-phase: 3
+implemented: true
 ---
 
 # Fix sequence shell template schema lookup
@@ -329,7 +361,7 @@ baseline slices after they converge. All sessions are non-interactive.
 
 ### Wave 2
 
-- [ ] **Document approval scope**
+- [x] **Document approval scope**
   - In `claudine/docs/topics/pre-flight-checks.md` under **Sequence Execution**,
     show a root with a first task and `sequence: ./nested.yaml`, then the
     referenced document’s `$schema` and an inline `echo inner {{ input }}`
@@ -349,7 +381,7 @@ baseline slices after they converge. All sessions are non-interactive.
     `claudine/` with a temporary destination argument and check the composed
     excerpt.
 
-- [ ] **Verify exact reproduction**
+- [x] **Verify exact reproduction**
   - Build the current worktree with
     `cargo build --locked --color=never -p claudine-cli --bin claudine --message-format=json-render-diagnostics`
     and take the executable path from the `claudine` compiler artifact. Run
@@ -361,7 +393,7 @@ baseline slices after they converge. All sessions are non-interactive.
 
 ### Final checkpoint
 
-- [ ] **Record verified results**
+- [x] **Record verified results**
   - Run `just test` and `just lint` in `claudine/` after the wave converges.
     Fix failures caused by this change and rerun the affected checks. Check the
     diff for unrelated edits, added policy exceptions, document drift, and

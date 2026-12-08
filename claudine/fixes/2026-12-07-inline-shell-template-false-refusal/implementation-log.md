@@ -28,6 +28,15 @@ docs_created_during_phase_2: []
 skills_files_updated_during_phase_2:
     - .claude/skills/claudine/SKILL.md
     - .claude/skills/os/build-hosts.md
+source_files_during_phase_3: []
+docs_updated_during_phase_3:
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - claudine/README.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/SKILL.md
 packages:
     - claudine
     - claudine-cli
@@ -108,33 +117,41 @@ decisions-for-review:
         assertion as written. The alternative was to compare the path text
         without touching the file system, which would weaken the check on
         operating systems that spell the same path two ways.
-message-to-agent: |-
-    Phase 2 is complete: the lookup and freshness correction is in, and all
-    21 `shell_schema_owner_` tests pass (the 18 from Phase 1 plus three I
-    added). `just test` and `just lint` in `claudine/` were green on Linux.
-    For Phase 3:
-    (1) The names to use in docs and the skill: `Loader::shell_schema_owner`
-    (the sequence document that types the walk's shell placeholders),
-    `PreflightTask::shell_schema_owner` (restored by `restore_task_owner` on
-    every reread), `Loader::owner_schema` (now takes no origin; one
-    preparation per owner per walk in `owner_schemas`), and
-    `prepare_owner_schema`, which records the schema files in the graph's
-    captured sources so `PreflightGroup::sources` includes them.
-    (2) I already corrected one sentence in `.claude/skills/claudine/SKILL.md`
-    (near "seed_steps") that said `owner_schema` types none of a root
-    reference's rows. The **Structured shell authorization** section is
-    still yours to update.
-    (3) Scope facts the docs should state, each pinned by a test: an inline
-    list, an inline group, an inline container's events, and rows selected
-    as data (`./rows.yaml -> rows`) are typed by the enclosing sequence
-    document; a whole referenced sequence document (YAML or Markdown, also
-    as a root `sequence:` reference) is typed by its own `$schema`; a
-    `kind: task` file, a group file, and a catalog group are untyped
-    (`string`).
-    (4) A Markdown sequence document cannot author a `shell:` row; its
-    commands live in its events. Use a YAML document for the docs example.
-    (5) Read the "Cross-OS check" entry in the log's Phase 2 section before
-    your own cross-OS run.
+    - |-
+        The documentation example is not the spec's reproduction verbatim.
+        The plan asked for the two-file example with the referenced
+        document's schema; the reproduction declares `input` as a file in
+        both documents. In `pre-flight-checks.md` the root declares it as a
+        plain string and only the referenced document declares a file, so a
+        reader can see which of the two declarations decides the approved
+        shape. I ran that variant against the built binary and it behaves as
+        the page says. The alternative is the reproduction as written, which
+        is shorter to cross-check against the spec but cannot show which
+        document wins. Switching is a one-line change in the first code
+        block of the new subsection.
+source-code:
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/shape.rs
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/runtime_fixture.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/task/tests/group_freshness.rs
+    - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+    - claudine/cli/tests/l1/sequence_shell_templates.rs
+    - claudine/cli/tests/l1/guarded_shell_values.rs
+    - claudine/cli/tests/l1/loop_break.rs
+documentation:
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - claudine/README.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/os/build-hosts.md
+completed-phase: 3
+implemented: true
 ---
 
 # Implementation Log for 2026-12-07-inline-shell-template-false-refusal (3 phases)
@@ -464,5 +481,210 @@ either package.
 - After the two CLI test splits: `just test-slice 'test(/^guarded_shell_values::/) | test(/^loop_break::/)'`
   35 of 35 on Linux; `just lint` clean; `just check-tier-coverage claudine`
   reports no stranded test.
-- Both Phase 2 plan tasks are checked off. Nothing is skipped or failing on
-  Linux. Phase 3 (docs, the reproduction run, the final checkpoint) remains.
+- Both Phase 2 plan tasks are checked off. Every executed Linux test passed;
+  the full run reported 16 skipped tests. Phase 3 (docs, the reproduction run,
+  the final checkpoint) remains.
+
+## Phase 3
+
+Phase 3 documents the rule and verifies the fix end to end. It changes no
+source file: every edit is a `docs/` page, the README, a skill, or this
+fix's plan and log.
+
+- Worktree HEAD at the start of the phase: `0aa8f026bef84fd95e805ee739048980e989d6c9`
+- Host: Linux
+
+### Documentation
+
+| File | Change |
+| --- | --- |
+| `claudine/docs/topics/pre-flight-checks.md` | New subsection **Which document types a placeholder** under *Sequence Execution*: the two-file example, the `template echo inner {{ file }}` rule and the broader `{{ string }}` rule that records the same `file` shape, a table of which `$schema` types a command by where it is written, the admission-only role of an inline `$schema`, and the reread that can only refuse (with a flow diagram and the `shell/failed` / `approval_closed` outcome). |
+| `claudine/docs/topics/flow-control/sequences.md` | The paragraph under the frozen task graph example now says the reread types commands as the audit did, and that a group's own files include the schema files that type its placeholders, with a schema-only-edit example. |
+| `claudine/README.md` | One sentence in the shell approval overview: placeholders are typed by the sequence document the command is written in. |
+| `claudine/docs/use-skills/use-claudine/sequences.md` | The approval excerpt gains the owner rule, a fenced example, the untyped files, the refusal code, and a pointer to the canonical page. |
+| `.claude/skills/claudine/SKILL.md` | **Structured shell authorization** gains a paragraph naming `Loader::shell_schema_owner`, `PreflightTask::shell_schema_owner`, `restore_task_owner`, `Loader::owner_schema` / `owner_schemas`, `prepare_owner_schema`, the scope boundaries, and the pinning tests. |
+
+Each example in the docs was run against the worktree binary in a temp
+directory before it was kept:
+
+- root declares `input: string(required)`, `nested.yaml` declares
+  `file(required)`, run with `input=notes.md --yolo`: exit 0, `first`, then
+  `inner <absolute path of notes.md>`
+- the same with an inline `$schema: {input: string(required)}` on the
+  `inline` container: exit 0, same output (the inline declaration types no
+  command)
+- without `--yolo`, a user policy of `exact echo first` plus
+  `template echo inner {{ file }}`: exit 0; with
+  `template echo inner {{ string }}` instead: exit 0; with
+  `exact echo inner notes.md` instead: exit 1 at pre-flight, naming
+  `sequence[0].sequence[0].shell` in `nested.yaml`, before `first` runs
+
+`just publish-skills <temp dir>` from `claudine/` composed the caller skill.
+The published excerpt keeps `{{ input }}` and `{{ file }}` inside the fenced
+blocks and prints the prose rule as `template echo inner {{ string }}` (it is
+written with triple braces in the source, because prose in a composed skill
+is interpolated). The recipe left no other change in the worktree.
+
+Departure from the plan's wording: the docs example declares `input` as
+`string` in the root and `file` in the referenced document, where the
+reproduction declares `file` in both (see `decisions-for-review`).
+
+### Exact reproduction
+
+Built with `cargo build --locked --color=never -p claudine-cli --bin
+claudine --message-format=json-render-diagnostics`; the compiler artifact
+names `target/debug/claudine`. Run from `./reproduction/`:
+
+- `claudine sequence root.yaml input=input.md --yolo`: exit `0`. Step 1
+  prints `first`; step 2 prints `inner` followed by the absolute path of
+  `reproduction/input.md`; the run ends "2 succeeded, 0 failed". Before the
+  fix this run exited `1` at step 2 with "first appeared after sequence
+  approval closed".
+- the same with `--dry-run --json`: exit `0`, `"outcome": "success"`,
+  `errors: 0`, `warnings: 0`, `info: 2`. The two findings are
+  `dm.check.not_checked` ("a dry run runs no commands"), one for `first` and
+  one whose trail is `nested` → `inline` → `inner`.
+
+`echo` leaves no trace, so the independent evidence that a dry run executes
+nothing is `shell_schema_owner_passive_cli`, whose native recorder stays
+empty for the same two-file graph.
+
+### Requirement-to-test mapping
+
+No test was added or changed in this phase; it changed no behavior. The
+mapping for the fix as a whole (all L1, named `shell_schema_owner_…`):
+
+| Spec criterion | Tests |
+| --- | --- |
+| 1: the reproduction runs | `sequence_shell_templates::shell_schema_owner_yolo` (spawned CLI, native recorder), `referenced_owner_schema::shell_schema_owner_unchanged_source_runs`, and the worktree run above |
+| 2: launch walk and both rereads agree on the declared type | `prepared_shell_values_tests::shell_schema_owner_initial_and_reread_agree`, `…_schema_file_resolves_beside_the_owner`, `…_skipped_predecessor_keeps_the_declared_type`, `…_types_an_empty_containers_success_shell`, `…_types_an_inline_group_leg`, `…_inline_and_extracted_lists_agree`, `…_root_reference_types_rows_by_the_referenced_document` |
+| scope boundaries | `…_selected_rows_take_the_owners_type`, `…_standalone_task_file_falls_back_to_string`, `…_group_file_falls_back_to_string` |
+| 3: saved rules | `sequence_shell_templates::shell_schema_owner_saved_file`, `…_broad_string_rule_records_the_file_shape`, `…_exact_rules_never_cover_the_later_template` |
+| 4: the reread still refuses | `referenced_owner_schema::shell_schema_owner_new_template_is_refused`, `…_changed_declaration_is_refused`, `group_freshness::shell_schema_owner_group_schema_edit_is_refused` |
+| 5: dry run | `check_tree_tests::shell_schema_owner_dry_run_uses_the_document_declaration`, `sequence_shell_templates::shell_schema_owner_passive_cli` |
+
+The Input Robustness Matrix does not apply: the fix selects an existing
+schema projection through existing loaders and adds no parser, loader, or
+field validator.
+
+### Gates on Linux
+
+The scope calculator decided whether the gates could be skipped:
+
+```sh
+git status --porcelain --untracked-files=all | awk '{print $NF}' \
+  | xargs python3 scripts/ci/affected_scope.py
+```
+
+It returned `"packages": ["darkmatter"]`, `"change_class": "package"`:
+Darkmatter has tests that read the changed documents. The gates were
+therefore run.
+
+- Bracket 1 (tests that read what changed): no symbol changed, so the
+  bracket is the eight Darkmatter tests the plan's narrowed cell names:
+  `schema_roots::no_doc_or_skill_names_the_singular_schema_variable`,
+  `trigger_spelling_guard::no_active_file_spells_a_renamed_trigger_form`,
+  and `shipped_schema_corpus::shipped_markdown_inline_schemas_parse_passively`
+  and `…::shipped_markdown_named_type_references_resolve`, each for
+  `claudine_docs`, `claudine_fixes`, and `skills`. Run with
+  `just test-slice` in `darkmatter/`: 8 run, 8 passed, none slow.
+- Bracket 2: `just test --no-fail-fast` in `claudine/`: 17,134 run, 17,134
+  passed, 16 skipped, 623 s. "L1 run recorded: 17134 test(s), none at or
+  above 5.0s", so there is no slow test to report on Linux.
+- `just lint` in `claudine/`: clean.
+- Bracket 3 was skipped: this phase changed no source file, so no exported
+  signature, type, or compared output changed.
+
+### Final diff check
+
+The phase's diff is five documentation and skill files plus this fix's plan
+and log. It adds no policy exception and changes no value, task order, or
+diagnostic. Earlier phases' edits are committed and untouched.
+
+### Review notes carried from earlier phases
+
+- **Group schema dependency edge.** A group that uses a typed placeholder
+  now counts its sequence document's schema files among its own files, so a
+  schema-only edit makes it prepare again at its start. Documented in
+  `sequences.md`; pinned by `shell_schema_owner_group_schema_edit_is_refused`.
+- **Data-list scope.** Rows selected as data are typed by the document that
+  holds the `sequence:` key; a `$schema` in the data file checks rows only.
+- **Standalone-task scope.** A `kind: task` file, a group file, and a
+  catalog group are typed by no document; their placeholders are `string`.
+
+All three are stated in the new docs table and listed in
+`decisions-for-review` where a reviewer could reverse them.
+
+### Cross-OS check
+
+The check applies to the plan as a whole: Phase 2 compares canonical paths
+(the owner key) and adds file reads (schema files captured for freshness),
+and the new tests spawn the CLI. No phase adds `#[cfg(...)]` code. It ran
+after every Linux gate above was green: `just cross-check claudine`, then
+`just cross-check claudine-cli`, on the three rigs at once, each to
+completion, against this phase's working tree.
+
+| OS (rig) | `claudine` | `claudine-cli` |
+| --- | --- | --- |
+| Windows (build-win) | 8,003 run, 0 failed, 0 slow | 7,552 run, 0 failed, 629 slow |
+| WSL (build-wsl) | 8,102 run, 0 failed, 0 slow | 8,711 run, 0 failed, 1,110 slow |
+| macOS (bolt) | 8,102 run, 0 failed, 0 slow | 8,710 run, 1 failed, 0 slow |
+
+All 21 `shell_schema_owner_` tests passed on every OS.
+
+**The macOS failure** is
+`dry_run_launch_values::durations::a_step_warning_below_its_step_timeout_launches`,
+a test this fix does not touch. Its fake agent ended with exit code 137
+(killed) before it recorded its launch, so the test counted 0 launches
+where it expects 1; the test's own timeouts are 4 and 5 minutes, so it was
+not a timeout. Rerun alone on the rig three times
+(`just cross-check claudine-cli --os macos a_step_warning_below_its_step_timeout_launches`):
+passed each time in 1.3 s. It is recorded as load-sensitive; nothing was
+changed, no fix round was spent, and `os-failing` is not set. The cause of
+the kill was not established.
+
+### Slow tests
+
+One list, by cause. Linux and macOS had none in either package, and the
+`claudine` library had none on any OS.
+
+- **Windows, 629 `claudine-cli` tests at or above 5 s in the package run;
+  WSL, 1,110.** These are the same groups Phase 2 reported (680 and 1,119
+  then): tests across unrelated modules that each spawn the CLI, slow only
+  while the whole package runs on rigs that share one machine. The slowest
+  were `dry_run_body_mode::selection_data_on_containers_points_to_the_child_prompt`
+  (15.7 s on Windows, 18.3 s on WSL) and
+  `dry_run_task_turn_writes::a_task_file_sequence_s_events_reach_the_following_sibling::start::unrelated`
+  (12.1 s on Windows). Phase 2's attempt was a measurement of five of them
+  alone (2.6–4.4 s). This phase added one measurement, below, and changed
+  nothing; no second attempt was made, because the remaining cause is how
+  much the rigs spawn at once, not any one test. The full lists are in each
+  rig's `slow-tests.jsonl`.
+- **One of this fix's tests is in the Windows group:**
+  `sequence_shell_templates::shell_schema_owner_saved_file`, 5.144 s in the
+  Windows package run and 2.436 s alone on the same rig (1.5 s on WSL and
+  2.0 s on macOS in their package runs; about 1 s on Linux). It spawns the
+  CLI once, which runs two recorder commands; there is nothing left to
+  remove without dropping an assertion. Its siblings in the same run:
+  `shell_schema_owner_yolo` 3.0 s, `shell_schema_owner_passive_cli` 2.0 s.
+
+### Closing state
+
+- All three Phase 3 plan tasks are checked off; the plan and this log carry
+  `completed-phase: 3` and `implemented: true`, and the spec carries
+  `implemented: true`.
+- Every executed Linux test passed; the full run reported 16 skipped tests.
+  In-flight specs and plans keep their existing wording; only the docs and
+  skills listed above changed.
+- The fix is implementation complete and ready for review.
+
+### Record correction — 2026-12-08
+
+Review 1 corrected the Phase 2 and Phase 3 closing statements that said no
+Linux tests were skipped. Both phases' full-suite results above explicitly
+report 16 skipped tests, and the source contains intentionally ignored
+measurement and subprocess-helper tests. The accurate statement is that
+every executed Linux test passed, with 16 skips reported by the full runs.
+This correction comes from checking those recorded summaries against the
+test declarations; it does not claim another full-suite run. All 21
+`shell_schema_owner_` regressions executed and passed again during review.
