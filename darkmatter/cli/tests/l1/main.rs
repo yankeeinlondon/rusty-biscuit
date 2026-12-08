@@ -121,6 +121,7 @@ mod list_data;
 mod load_data;
 mod md_process_fixture;
 mod path_lookup_guard;
+mod located_diagnostic_guard;
 mod policy_verbs;
 mod prose_escape_guard;
 mod reference_bare_schema;

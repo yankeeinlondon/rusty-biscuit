@@ -263,6 +263,7 @@ mod object_spread;
 mod observed_validation;
 mod path_function_contracts;
 mod path_lookup_guard;
+mod located_diagnostic_guard;
 mod nested_composition;
 mod persistent_cache_disabled;
 mod predict_conflicts;

@@ -37,6 +37,7 @@ mod kimi_wire;
 mod lifecycle_control_flow_spike;
 mod lifecycle_lift_ready_guard;
 mod lifecycle_one_implementation_guard;
+mod located_diagnostic_guard;
 mod messaging_delivery;
 mod messaging_spawn_guard;
 mod model_catalog_integration;

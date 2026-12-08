@@ -319,6 +319,7 @@ mod lifecycle_mutation_lifetime;
 mod lifecycle_message_drain_console_windows;
 mod lifecycle_message_drain_interrupt;
 mod lifecycle_one_implementation_guard;
+mod located_diagnostic_guard;
 // Installs the `claudine-argv-recorder` and `claudine-fake-goose` fixture
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]

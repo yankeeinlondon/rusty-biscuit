@@ -183,6 +183,7 @@ source-inputs = [
   "biscuit-hash/lib/src/json.rs",
   "biscuit-hash/lib/src/xx.rs",
   "darkmatter/cli/tests/common/context_guard.rs",
+  "darkmatter/cli/tests/common/located_diagnostic_guard.rs",
   "darkmatter/cli/tests/common/path_lookup_guard.rs",
   "darkmatter/cli/tests/common/source_scan.rs",
   "darkmatter/lib/src/config/registration.rs",

@@ -25,6 +25,7 @@ mod claudine_schema_discovery;
 mod content_policy_baseline;
 mod edit_action_editor;
 mod context_construction_guard;
+mod located_diagnostic_guard;
 mod core_schema_types;
 mod current_member_sites;
 mod current_member_diagnostics;
