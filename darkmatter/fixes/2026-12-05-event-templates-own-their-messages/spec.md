@@ -8,7 +8,7 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.1-sol
 reviewed-on: 2026-12-05
-review-iterations: 2
+review-iterations: 5
 implemented: true
 implemented-by: claude/opus
 related:
@@ -33,7 +33,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
-ready: false
+ready: true
 human-review: false
 ---
 
@@ -279,7 +279,11 @@ Rules for the directive:
   retain it and the available context. The `inline-compose` sequence
   mismatch, which shows no excerpt today, points at the `sequence` key only
   when that key was authored; a supplied overlay is attributed to its proven
-  supplier instead.
+  supplier instead. **Amended 2026-12-08 by the author's ruling on review 4,
+  item 2:** the located-diagnostic guard and its named exception list define
+  this requirement, which is met when every place that builds a located
+  diagnostic in Darkmatter and Claudine either retains its captured site or
+  is on that list with its reason; a listed site is accepted behavior.
 
 **What else a template may use (rulings 7 to 9).** A template is written in
 the same language as any Darkmatter document, limited to constructs that
