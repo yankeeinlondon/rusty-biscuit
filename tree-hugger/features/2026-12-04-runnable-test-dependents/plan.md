@@ -11,6 +11,15 @@ yolo: true
 
 # Report runnable test dependents
 
+### Refreshed on 2026-12-08
+
+Checked against the tree at `3b414a04b`. No Tree Hugger source, test, doc or recipe changed
+after this plan was written; the one correction is a fixture name the plan had wrong.
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| None. `cli/tests/changed/` has never had a `Scratch` fixture; its tests use `Repo` from `cli/tests/changed/main.rs` (`Scratch` belongs to `cli/tests/symbols/main.rs`) | Phase 4 "Render test reports" now names the `Repo` fixture |
+
 ## Summary and Definition of Done
 
 Extend Tree Hugger from changed declarations and ordinary dependents to candidate test
@@ -493,7 +502,8 @@ specification](./spec.md) defines the scope.
     encoder for JSON and JSON Lines and keep coverage for test-only extra work in the report
     envelope. Include relative paths for every nested evidence and target. Add a help assertion
     for the new include value. Update `cli/tests/changed/blast_radius.rs` and its existing
-    `Scratch` fixture to compare listing facts and JSON/JSON Lines per-entry equivalence.
+    `Repo` fixture (`cli/tests/changed/main.rs`) to compare listing facts and JSON/JSON Lines
+    per-entry equivalence.
     Include all three selection kinds, unplaced rows, coverage limits, separate include modes,
     skipped/null and searched/empty, and count and existing exit behavior. Verify the located
     malformed-manifest CLI case from rule 9. Run with an isolated `TREE_HUGGER_DB` and control
