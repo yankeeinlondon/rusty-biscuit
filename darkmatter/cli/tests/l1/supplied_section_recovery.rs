@@ -86,125 +86,233 @@ fn assert_supplied_row(row: &Value, key: &str, shape: &str) {
     assert!(message.contains(&format!("`{key}:`")), "{shape}: {row}");
 }
 
-fn recovered_once(name: &str, lifecycle: bool) {
-    for key in KEYS {
-        for flag in FLAGS {
-            let shape = format!("{name} {key} {flag}");
-            let case = Case::new(name, lifecycle);
-            case.document("", "Visible body.\n");
-            let value = json!({ key: "./clip.md" }).to_string();
-            let args = [ALLOW, &[flag, &value]].concat();
-
-            let (code, report) = case.report(&args);
-            assert_eq!(code, Some(0), "{shape}: {report:#}");
-            assert!(report["document"].as_str().unwrap().contains("Visible body."), "{shape}: {report:#}");
-            assert_eq!(report["summary"]["broken"], 1, "{shape}: {report:#}");
-            let [row] = reference_rows(&report)[..] else { panic!("{shape}: one row: {report:#}") };
-            assert_supplied_row(row, key, &shape);
-
-            let plain = case.run(&args);
-            assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
-            assert!(plain.stdout.contains("Visible body."), "{shape}: {}", plain.stdout);
-            assert_eq!(plain_rows(&plain.stderr), 1, "{shape}: {}", plain.stderr);
-            assert_eq!(plain.stderr.matches(&format!("No file exists at `./clip.md`, which `{key}:` names.")).count(), 1, "{shape}: {}", plain.stderr);
-            assert!(plain.stderr.contains("0 ok, 1 broken"), "{shape}: {}", plain.stderr);
-
-            // An empty `--set` list clears it, and so does the target under
-            // `--state` (a `--set` value reaches the target too, which would
-            // then include itself).
-            let empty = json!({ key: [] }).to_string();
-            let (code, report) = case.report(&[ALLOW, &["--set", &empty]].concat());
-            assert_eq!((code, reference_rows(&report).len()), (Some(0), 0), "{shape} []: {report:#}");
-            assert_eq!(report["summary"]["broken"], 0, "{shape} []: {report:#}");
-            if flag == "--state" {
-                case.file("clip.md", "Clipped.\n");
-                let (code, report) = case.report(&args);
-                assert_eq!((code, reference_rows(&report).len()), (Some(0), 0), "{shape} created: {report:#}");
-                assert!(report["document"].as_str().unwrap().contains("Clipped."), "{shape}: {report:#}");
+/// One test per `KEYS` × `FLAGS` row, each with its own fixture name.
+macro_rules! key_flag_rows {
+    ($run:ident, $name:literal, $lifecycle:literal; $($row:ident: $key:literal $flag:literal,)*) => {
+        $(
+            #[test]
+            fn $row() {
+                $run(concat!($name, "_", stringify!($row)), $lifecycle, $key, $flag);
             }
-        }
+        )*
+
+        pub(super) const ROWS: &[(&str, &str)] = &[$(($key, $flag)),*];
+    };
+}
+
+macro_rules! key_flag_tests {
+    ($($module:ident: $run:ident($name:literal, $lifecycle:literal);)*) => {
+        $(
+            mod $module {
+                use super::*;
+
+                key_flag_rows! {
+                    $run, $name, $lifecycle;
+                    prologue_state: "prologue" "--state",
+                    prologue_set: "prologue" "--set",
+                    epilogue_state: "epilogue" "--state",
+                    epilogue_set: "epilogue" "--set",
+                }
+            }
+        )*
+
+        const KEY_FLAG_TESTS: &[(&str, &[(&str, &str)])] = &[$((stringify!($module), $module::ROWS)),*];
+    };
+}
+
+key_flag_tests! {
+    ordinary_supplied_section_recovery_is_one_row: recovered_once("supplied_once", false);
+    lifecycle_supplied_section_recovery_is_one_row: recovered_once("supplied_once_lifecycle", true);
+    ordinary_denial_keeps_one_supplied_section_row: denied_after_composition("supplied_denied", false);
+    lifecycle_denial_keeps_one_supplied_section_row: denied_after_composition("supplied_denied_lifecycle", true);
+}
+
+/// A `KEYS` or `FLAGS` value without a generated test would never run.
+#[test]
+fn every_key_and_flag_has_a_generated_test() {
+    let table: Vec<_> = KEYS.iter().flat_map(|key| FLAGS.map(|flag| (*key, flag))).collect();
+    for (module, rows) in KEY_FLAG_TESTS {
+        assert_eq!(*rows, table, "{module}: add the row to `key_flag_tests!`");
     }
 }
 
-#[test]
-fn ordinary_supplied_section_recovery_is_one_row() {
-    recovered_once("supplied_once", false);
-}
+fn recovered_once(name: &str, lifecycle: bool, key: &str, flag: &str) {
+    let shape = format!("{name} {key} {flag}");
+    let case = Case::new(name, lifecycle);
+    case.document("", "Visible body.\n");
+    let value = json!({ key: "./clip.md" }).to_string();
+    let args = [ALLOW, &[flag, &value]].concat();
 
-#[test]
-fn lifecycle_supplied_section_recovery_is_one_row() {
-    recovered_once("supplied_once_lifecycle", true);
+    let (code, report) = case.report(&args);
+    assert_eq!(code, Some(0), "{shape}: {report:#}");
+    assert!(report["document"].as_str().unwrap().contains("Visible body."), "{shape}: {report:#}");
+    assert_eq!(report["summary"]["broken"], 1, "{shape}: {report:#}");
+    let [row] = reference_rows(&report)[..] else { panic!("{shape}: one row: {report:#}") };
+    assert_supplied_row(row, key, &shape);
+
+    let plain = case.run(&args);
+    assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
+    assert!(plain.stdout.contains("Visible body."), "{shape}: {}", plain.stdout);
+    assert_eq!(plain_rows(&plain.stderr), 1, "{shape}: {}", plain.stderr);
+    assert_eq!(plain.stderr.matches(&format!("No file exists at `./clip.md`, which `{key}:` names.")).count(), 1, "{shape}: {}", plain.stderr);
+    assert!(plain.stderr.contains("0 ok, 1 broken"), "{shape}: {}", plain.stderr);
+
+    // An empty `--set` list clears it, and so does the target under
+    // `--state` (a `--set` value reaches the target too, which would
+    // then include itself).
+    let empty = json!({ key: [] }).to_string();
+    let (code, report) = case.report(&[ALLOW, &["--set", &empty]].concat());
+    assert_eq!((code, reference_rows(&report).len()), (Some(0), 0), "{shape} []: {report:#}");
+    assert_eq!(report["summary"]["broken"], 0, "{shape} []: {report:#}");
+    if flag == "--state" {
+        case.file("clip.md", "Clipped.\n");
+        let (code, report) = case.report(&args);
+        assert_eq!((code, reference_rows(&report).len()), (Some(0), 0), "{shape} created: {report:#}");
+        assert!(report["document"].as_str().unwrap().contains("Clipped."), "{shape}: {report:#}");
+    }
 }
 
 /// An `initialize` `set` and a schema default supply a section too.
-#[test]
-fn an_assigned_or_defaulted_section_recovery_is_one_row() {
-    for key in KEYS {
-        for (name, lifecycle, frontmatter) in [
-            ("assigned", false, format!("initialize:\n  - set:\n      {key}: ./clip.md\n")),
-            ("assigned_over", false, format!("initialize:\n  - set:\n      {key}: ./clip.md\n{key}: ./old.md\n")),
-            ("defaulted", false, format!("$schema:\n  {key}: string(default(./clip.md))\n")),
-            ("defaulted_lifecycle", true, format!("$schema:\n  {key}: string(default(./clip.md))\n")),
-        ] {
-            let case = Case::new(name, lifecycle);
-            case.file("old.md", "Old.\n");
-            case.document(&frontmatter, "Visible body.\n");
-            let (code, report) = case.report(ALLOW);
-            assert_eq!(code, Some(0), "{name} {key}: {report:#}");
-            assert_eq!(report["summary"]["broken"], 1, "{name} {key}: {report:#}");
-            assert_eq!(reference_rows(&report).len(), 1, "{name} {key}: {report:#}");
-        }
+fn assigned_or_defaulted(key: &str) {
+    for (name, lifecycle, frontmatter) in [
+        ("assigned", false, format!("initialize:\n  - set:\n      {key}: ./clip.md\n")),
+        ("assigned_over", false, format!("initialize:\n  - set:\n      {key}: ./clip.md\n{key}: ./old.md\n")),
+        ("defaulted", false, format!("$schema:\n  {key}: string(default(./clip.md))\n")),
+        ("defaulted_lifecycle", true, format!("$schema:\n  {key}: string(default(./clip.md))\n")),
+    ] {
+        let case = Case::new(&format!("{name}_{key}"), lifecycle);
+        case.file("old.md", "Old.\n");
+        case.document(&frontmatter, "Visible body.\n");
+        let (code, report) = case.report(ALLOW);
+        assert_eq!(code, Some(0), "{name} {key}: {report:#}");
+        assert_eq!(report["summary"]["broken"], 1, "{name} {key}: {report:#}");
+        assert_eq!(reference_rows(&report).len(), 1, "{name} {key}: {report:#}");
     }
 }
 
-/// One row per slot per occurrence: `(setter value, body, rows)`. A `--set`
-/// value reaches each included child too; `--state` fills only the root.
-fn repeated(name: &str, lifecycle: bool) {
+macro_rules! key_tests {
+    ($($key:ident,)*) => {
+        mod an_assigned_or_defaulted_section_recovery_is_one_row {
+            use super::*;
+
+            $(
+                #[test]
+                fn $key() {
+                    assigned_or_defaulted(stringify!($key));
+                }
+            )*
+        }
+
+        const KEY_TESTS: &[&str] = &[$(stringify!($key)),*];
+    };
+}
+
+key_tests! {
+    prologue,
+    epilogue,
+}
+
+/// A `KEYS` value without a generated test would never run.
+#[test]
+fn every_key_has_a_generated_test() {
+    assert_eq!(KEY_TESTS, KEYS, "add the key to `key_tests!`");
+}
+
+/// One row per slot per occurrence: `(row, flag, setter value, body, rows)`.
+/// A `--set` value reaches each included child too; `--state` fills only the
+/// root.
+fn repeated_cases() -> Vec<(&'static str, &'static str, String, &'static str, usize)> {
     let child_twice = "::file ./child.md\n\n::file ./child.md\n\nVisible.\n";
     let child_once = "::file ./child.md\n\nVisible.\n";
     let list = |key: &str, n: usize| json!({ key: vec!["./clip.md"; n] }).to_string();
     let both = json!({ "prologue": "./clip.md", "epilogue": "./clip.md" }).to_string();
-    let cases: Vec<(&str, String, &str, usize)> = vec![
-        ("--set", list("prologue", 2), "Visible.\n", 2),
-        ("--set", list("epilogue", 2), "Visible.\n", 2),
-        ("--state", list("prologue", 2), "Visible.\n", 2),
-        ("--state", list("epilogue", 2), "Visible.\n", 2),
-        ("--set", list("prologue", 1), "Visible.\n", 1),
-        ("--set", both.clone(), "Visible.\n", 2),
-        ("--state", both.clone(), "Visible.\n", 2),
+    vec![
+        ("set_two_prologues", "--set", list("prologue", 2), "Visible.\n", 2),
+        ("set_two_epilogues", "--set", list("epilogue", 2), "Visible.\n", 2),
+        ("state_two_prologues", "--state", list("prologue", 2), "Visible.\n", 2),
+        ("state_two_epilogues", "--state", list("epilogue", 2), "Visible.\n", 2),
+        ("set_one_prologue", "--set", list("prologue", 1), "Visible.\n", 1),
+        ("set_both", "--set", both.clone(), "Visible.\n", 2),
+        ("state_both", "--state", both.clone(), "Visible.\n", 2),
         // The root slot and one slot in each of the child's occurrences.
-        ("--set", json!({ "prologue": "./clip.md" }).to_string(), child_twice, 3),
-        ("--set", json!({ "prologue": "./clip.md" }).to_string(), child_once, 2),
-        ("--set", list("epilogue", 2), child_twice, 6),
-        ("--set", both, child_twice, 6),
-        ("--state", json!({ "prologue": "./clip.md" }).to_string(), child_twice, 1),
-    ];
-    let case = Case::new(name, lifecycle);
+        ("set_prologue_child_twice", "--set", json!({ "prologue": "./clip.md" }).to_string(), child_twice, 3),
+        ("set_prologue_child_once", "--set", json!({ "prologue": "./clip.md" }).to_string(), child_once, 2),
+        ("set_two_epilogues_child_twice", "--set", list("epilogue", 2), child_twice, 6),
+        ("set_both_child_twice", "--set", both, child_twice, 6),
+        ("state_prologue_child_twice", "--state", json!({ "prologue": "./clip.md" }).to_string(), child_twice, 1),
+    ]
+}
+
+/// The `repeated_cases` row named `row`, in a fixture of its own.
+fn repeated(name: &str, lifecycle: bool, row: &str) {
+    let case = Case::new(&format!("{name}_{row}"), lifecycle);
     case.file("child.md", "Child.\n");
-    for (flag, value, body, expected) in cases {
-        let shape = format!("{name} {flag} {value} {body:?}");
-        case.document("", body);
-        let args = [ALLOW, &[flag, &value]].concat();
-        let (code, report) = case.report(&args);
-        assert_eq!(code, Some(0), "{shape}: {report:#}");
-        let rows = reference_rows(&report);
-        assert_eq!(rows.len(), expected, "{shape}: {report:#}");
-        assert!(rows.iter().all(|row| row["severity"] == "error" && row["message"].as_str().is_some_and(|message| message.contains("Create the file"))), "{shape}: {report:#}");
-        assert_eq!(report["summary"]["broken"], expected, "{shape}: {report:#}");
-        let plain = case.run(&args);
-        assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
-        assert_eq!(plain_rows(&plain.stderr), expected, "{shape}: {}", plain.stderr);
-    }
+    let (_, flag, value, body, expected) = repeated_cases().into_iter().find(|case| case.0 == row).expect("a `repeated_cases` row");
+    let shape = format!("{name} {flag} {value} {body:?}");
+    case.document("", body);
+    let args = [ALLOW, &[flag, &value]].concat();
+    let (code, report) = case.report(&args);
+    assert_eq!(code, Some(0), "{shape}: {report:#}");
+    let rows = reference_rows(&report);
+    assert_eq!(rows.len(), expected, "{shape}: {report:#}");
+    assert!(rows.iter().all(|row| row["severity"] == "error" && row["message"].as_str().is_some_and(|message| message.contains("Create the file"))), "{shape}: {report:#}");
+    assert_eq!(report["summary"]["broken"], expected, "{shape}: {report:#}");
+    let plain = case.run(&args);
+    assert_eq!(plain.code, Some(0), "{shape}: {}", plain.stderr);
+    assert_eq!(plain_rows(&plain.stderr), expected, "{shape}: {}", plain.stderr);
 }
 
-#[test]
-fn ordinary_repeated_supplied_slots_keep_their_rows() {
-    repeated("supplied_repeated", false);
+/// One test per `repeated_cases` row on each route.
+macro_rules! repeated_tests {
+    ($($row:ident,)*) => {
+        mod ordinary_repeated_supplied_slots_keep_their_rows {
+            use super::*;
+
+            $(
+                #[test]
+                fn $row() {
+                    repeated("supplied_repeated", false, stringify!($row));
+                }
+            )*
+        }
+
+        mod lifecycle_repeated_supplied_slots_keep_their_rows {
+            use super::*;
+
+            $(
+                #[test]
+                fn $row() {
+                    repeated("supplied_repeated_lifecycle", true, stringify!($row));
+                }
+            )*
+        }
+
+        const REPEATED_TESTS: &[&str] = &[$(stringify!($row)),*];
+    };
 }
 
+repeated_tests! {
+    set_two_prologues,
+    set_two_epilogues,
+    state_two_prologues,
+    state_two_epilogues,
+    set_one_prologue,
+    set_both,
+    state_both,
+    set_prologue_child_twice,
+    set_prologue_child_once,
+    set_two_epilogues_child_twice,
+    set_both_child_twice,
+    state_prologue_child_twice,
+}
+
+/// A `repeated_cases` row without a generated test would never run, and a
+/// name used twice would run two rows in one fixture.
 #[test]
-fn lifecycle_repeated_supplied_slots_keep_their_rows() {
-    repeated("supplied_repeated_lifecycle", true);
+fn every_repeated_case_has_a_generated_test() {
+    let table: Vec<_> = repeated_cases().into_iter().map(|case| case.0).collect();
+    assert_eq!(table, REPEATED_TESTS, "add the row to `repeated_tests!`");
+    assert_eq!(table.iter().collect::<std::collections::BTreeSet<_>>().len(), table.len(), "row names are unique");
 }
 
 /// A `set` on two directives reaching one child: one row per occurrence.
@@ -228,115 +336,136 @@ fn a_directive_set_section_keeps_one_row_per_child_occurrence() {
 
 /// A policy stop after composition began adds only its own row: an empty
 /// body denied, or a tolerated child failure denied.
-fn denied_after_composition(name: &str, lifecycle: bool) {
-    for key in KEYS {
-        for flag in FLAGS {
-            for (body, deny, broken) in [
-                ("", "body/empty", 1),
-                // `--set` reaches the failing child, whose slot is its own.
-                ("Visible.\n\n::file ./child.md\n", "expression/arguments/invalid-value", if flag == "--set" { 2 } else { 1 }),
-            ] {
-                let shape = format!("{name} {key} {flag} {deny}");
-                let case = Case::new(name, lifecycle);
-                case.file("child.md", "{{ 1 / 0 }}\n");
-                case.document("", body);
-                let value = json!({ key: "./clip.md" }).to_string();
-                let args = [ALLOW, &[flag, &value]].concat();
+fn denied_after_composition(name: &str, lifecycle: bool, key: &str, flag: &str) {
+    for (body, deny, broken) in [
+        ("", "body/empty", 1),
+        // `--set` reaches the failing child, whose slot is its own.
+        ("Visible.\n\n::file ./child.md\n", "expression/arguments/invalid-value", if flag == "--set" { 2 } else { 1 }),
+    ] {
+        let shape = format!("{name} {key} {flag} {deny}");
+        let case = Case::new(name, lifecycle);
+        case.file("child.md", "{{ 1 / 0 }}\n");
+        case.document("", body);
+        let value = json!({ key: "./clip.md" }).to_string();
+        let args = [ALLOW, &[flag, &value]].concat();
 
-                let (code, allowed) = case.report(&args);
-                assert_eq!(code, Some(0), "{shape} control: {allowed:#}");
-                assert!(allowed["document"].is_string(), "{shape} control: {allowed:#}");
+        let (code, allowed) = case.report(&args);
+        assert_eq!(code, Some(0), "{shape} control: {allowed:#}");
+        assert!(allowed["document"].is_string(), "{shape} control: {allowed:#}");
 
-                let args = [&args[..], &["--deny", deny]].concat();
-                let (code, report) = case.report(&args);
-                assert_eq!(code, Some(1), "{shape}: {report:#}");
-                assert_eq!(report["document"], Value::Null, "{shape}: {report:#}");
-                assert_eq!(report["summary"]["broken"], broken, "{shape}: {report:#}");
-                assert_eq!(rows(&report, MISSING).len(), broken, "{shape}: {report:#}");
-                assert_eq!(reference_rows(&report).len(), broken, "{shape}: {report:#}");
-                assert_eq!(rows(&report, deny).len(), 1, "{shape}: {report:#}");
+        let args = [&args[..], &["--deny", deny]].concat();
+        let (code, report) = case.report(&args);
+        assert_eq!(code, Some(1), "{shape}: {report:#}");
+        assert_eq!(report["document"], Value::Null, "{shape}: {report:#}");
+        assert_eq!(report["summary"]["broken"], broken, "{shape}: {report:#}");
+        assert_eq!(rows(&report, MISSING).len(), broken, "{shape}: {report:#}");
+        assert_eq!(reference_rows(&report).len(), broken, "{shape}: {report:#}");
+        assert_eq!(rows(&report, deny).len(), 1, "{shape}: {report:#}");
 
-                let plain = case.run(&args);
-                assert_eq!(plain.code, Some(1), "{shape}: {}", plain.stderr);
-                assert!(plain.stdout.is_empty(), "{shape}: {}", plain.stdout);
-                assert_eq!(plain_rows(&plain.stderr), broken, "{shape}: {}", plain.stderr);
-                assert_eq!(plain.stderr.matches(deny).count(), 1, "{shape}: {}", plain.stderr);
-            }
-        }
+        let plain = case.run(&args);
+        assert_eq!(plain.code, Some(1), "{shape}: {}", plain.stderr);
+        assert!(plain.stdout.is_empty(), "{shape}: {}", plain.stdout);
+        assert_eq!(plain_rows(&plain.stderr), broken, "{shape}: {}", plain.stderr);
+        assert_eq!(plain.stderr.matches(deny).count(), 1, "{shape}: {}", plain.stderr);
     }
-}
-
-#[test]
-fn ordinary_denial_keeps_one_supplied_section_row() {
-    denied_after_composition("supplied_denied", false);
-}
-
-#[test]
-fn lifecycle_denial_keeps_one_supplied_section_row() {
-    denied_after_composition("supplied_denied_lifecycle", true);
 }
 
 /// Stops before composition keep the reference row alone, beside only the
 /// independent dependency refusal.
-#[test]
-fn an_early_stop_keeps_one_supplied_section_row() {
-    for lifecycle in [false, true] {
-        for flag in FLAGS {
-            let value = json!({ "prologue": "./clip.md" }).to_string();
-            let case = Case::new("supplied_early_stop", lifecycle);
-            case.document("", "Visible.\n");
-            let (code, report) = case.report(&[flag, &value]);
-            assert_eq!(code, Some(1), "{report:#}");
-            assert_eq!(report["document"], Value::Null, "{report:#}");
-            assert_eq!(reference_rows(&report).len(), 1, "{report:#}");
-            assert_eq!(report["diagnostics"].as_array().unwrap().iter().filter(|row| row["severity"] != "info").count(), 1, "{report:#}");
+fn early_stop(name: &str, lifecycle: bool) {
+    for flag in FLAGS {
+        let value = json!({ "prologue": "./clip.md" }).to_string();
+        let case = Case::new(&format!("{name}_{}", flag.trim_start_matches('-')), lifecycle);
+        case.document("", "Visible.\n");
+        let (code, report) = case.report(&[flag, &value]);
+        assert_eq!(code, Some(1), "{report:#}");
+        assert_eq!(report["document"], Value::Null, "{report:#}");
+        assert_eq!(reference_rows(&report).len(), 1, "{report:#}");
+        assert_eq!(report["diagnostics"].as_array().unwrap().iter().filter(|row| row["severity"] != "info").count(), 1, "{report:#}");
 
-            case.document("name: '$(touch marker)'\nepilogue: './{{ name }}.md'\n", "Visible.\n");
-            let (code, report) = case.report(&[ALLOW, &[flag, &value]].concat());
-            assert_eq!(code, Some(1), "{report:#}");
-            assert_eq!(report["document"], Value::Null, "{report:#}");
-            assert_eq!(reference_rows(&report).len(), 1, "{report:#}");
-            assert_eq!(rows(&report, "transclude/not-ready").len(), 1, "{report:#}");
-            assert!(!case.fixture.cwd().join("marker").exists(), "the command ran");
-        }
+        case.document("name: '$(touch marker)'\nepilogue: './{{ name }}.md'\n", "Visible.\n");
+        let (code, report) = case.report(&[ALLOW, &[flag, &value]].concat());
+        assert_eq!(code, Some(1), "{report:#}");
+        assert_eq!(report["document"], Value::Null, "{report:#}");
+        assert_eq!(reference_rows(&report).len(), 1, "{report:#}");
+        assert_eq!(rows(&report, "transclude/not-ready").len(), 1, "{report:#}");
+        assert!(!case.fixture.cwd().join("marker").exists(), "the command ran");
+    }
+}
+
+mod an_early_stop_keeps_one_supplied_section_row {
+    use super::*;
+
+    #[test]
+    fn ordinary() {
+        early_stop("supplied_early_stop", false);
+    }
+
+    #[test]
+    fn lifecycle() {
+        early_stop("supplied_early_stop_lifecycle", true);
     }
 }
 
 /// Authored, computed, and quoted-body targets keep one recovered reference
-/// with its authored position; a stdin target keeps composition's one warning.
-#[test]
-fn located_and_compose_only_recoveries_keep_one_report() {
-    for lifecycle in [false, true] {
-        for (frontmatter, body, line) in [
-            ("prologue: ./clip.md\n", "Visible.\n", true),
-            ("name: clip\nepilogue: './{{ name }}.md'\n", "Visible.\n", true),
-            ("", "Visible.\n\n::file \"./clip.md\"\n", true),
-        ] {
-            let case = Case::new("located_recovery", lifecycle);
-            case.document(frontmatter, body);
-            let (code, report) = case.report(ALLOW);
-            assert_eq!(code, Some(0), "{report:#}");
-            let [row] = reference_rows(&report)[..] else { panic!("one row: {report:#}") };
-            assert_eq!(row["severity"], "error", "{report:#}");
-            assert_eq!(row["location"]["line"].is_u64(), line, "{report:#}");
-            assert_eq!(report["summary"]["broken"], 1, "{report:#}");
-            let plain = case.run(ALLOW);
-            assert_eq!(plain_rows(&plain.stderr), 1, "{}", plain.stderr);
-        }
+/// with its authored position.
+fn located(name: &str, lifecycle: bool) {
+    for (frontmatter, body, line) in [
+        ("prologue: ./clip.md\n", "Visible.\n", true),
+        ("name: clip\nepilogue: './{{ name }}.md'\n", "Visible.\n", true),
+        ("", "Visible.\n\n::file \"./clip.md\"\n", true),
+    ] {
+        let case = Case::new(name, lifecycle);
+        case.document(frontmatter, body);
+        let (code, report) = case.report(ALLOW);
+        assert_eq!(code, Some(0), "{report:#}");
+        let [row] = reference_rows(&report)[..] else { panic!("one row: {report:#}") };
+        assert_eq!(row["severity"], "error", "{report:#}");
+        assert_eq!(row["location"]["line"].is_u64(), line, "{report:#}");
+        assert_eq!(report["summary"]["broken"], 1, "{report:#}");
+        let plain = case.run(ALLOW);
+        assert_eq!(plain_rows(&plain.stderr), 1, "{}", plain.stderr);
+    }
+}
 
-        let case = Case::new("stdin_recovery", lifecycle);
-        let gone = biscuit_file::to_forward_slash_string(&case.fixture.cwd().join("gone.md"));
-        let event = if lifecycle { LIFECYCLE } else { "" };
-        for body in [format!("---\n{event}---\n::file {gone}\n\nVisible.\n"), format!("---\n{event}prologue: {gone:?}\n---\nVisible.\n")] {
-            let output = case.fixture.command().args(["compose", "--output", "json"]).args(ALLOW)
-                .write_stdin(body.clone()).output().unwrap();
-            let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
-            assert_eq!(output.status.code(), Some(0), "{body}: {report:#}");
-            let [row] = reference_rows(&report)[..] else { panic!("{body}: one row: {report:#}") };
-            assert_eq!(row["severity"], "warn", "{body}: {report:#}");
-            let plain = case.fixture.command().arg("compose").args(ALLOW).write_stdin(body.clone()).output().unwrap();
-            let stderr = String::from_utf8_lossy(&plain.stderr);
-            assert_eq!(plain_rows(&stderr), 1, "{body}: {stderr}");
-        }
+/// A stdin target keeps composition's one warning.
+fn stdin_recovered(name: &str, lifecycle: bool) {
+    let case = Case::new(name, lifecycle);
+    let gone = biscuit_file::to_forward_slash_string(&case.fixture.cwd().join("gone.md"));
+    let event = if lifecycle { LIFECYCLE } else { "" };
+    for body in [format!("---\n{event}---\n::file {gone}\n\nVisible.\n"), format!("---\n{event}prologue: {gone:?}\n---\nVisible.\n")] {
+        let output = case.fixture.command().args(["compose", "--output", "json"]).args(ALLOW)
+            .write_stdin(body.clone()).output().unwrap();
+        let report: Value = serde_json::from_slice(&output.stdout).expect("one JSON report");
+        assert_eq!(output.status.code(), Some(0), "{body}: {report:#}");
+        let [row] = reference_rows(&report)[..] else { panic!("{body}: one row: {report:#}") };
+        assert_eq!(row["severity"], "warn", "{body}: {report:#}");
+        let plain = case.fixture.command().arg("compose").args(ALLOW).write_stdin(body.clone()).output().unwrap();
+        let stderr = String::from_utf8_lossy(&plain.stderr);
+        assert_eq!(plain_rows(&stderr), 1, "{body}: {stderr}");
+    }
+}
+
+mod located_and_compose_only_recoveries_keep_one_report {
+    use super::*;
+
+    #[test]
+    fn ordinary_located() {
+        located("located_recovery", false);
+    }
+
+    #[test]
+    fn lifecycle_located() {
+        located("located_recovery_lifecycle", true);
+    }
+
+    #[test]
+    fn ordinary_stdin() {
+        stdin_recovered("stdin_recovery", false);
+    }
+
+    #[test]
+    fn lifecycle_stdin() {
+        stdin_recovered("stdin_recovery_lifecycle", true);
     }
 }

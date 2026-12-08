@@ -252,3 +252,20 @@ Nextest test group (`repo-deps-fixture-compiles`, `max-threads = 4`, in
 its time is not counted, and the run's wall-clock stayed about 10.8 s. Keep
 cheap inspections out of the group, and add a new fixture-compiling test to
 the group's override filter.
+
+### 12. A module's tests slow together on Windows, an empty test included
+
+When every test of one module takes 5-8 s in a package run on native
+Windows, even one that takes 0.03 s alone, the time may be in launching the
+processes, not in the tests. Print, at the first and last line of each test,
+the time since the process was created and its CPU time (`GetProcessTimes`),
+and compare with Nextest's figure: Darkmatter's `base_schema_end_to_end`
+bodies took 0.7 s or less, each process waited 0.2-0.5 s before its first
+line, and the launches came one after another, so each of twenty tests
+started together counted the launches ahead of it (the `os` skill's
+`windows.md`). Nothing in the tests was left to cut, so a Windows-only
+Nextest test group bounds the queue (`darkmatter-windows-base-schema`,
+`max-threads = 3`): 8.5 s → 2.2 s at most in the package run, same total.
+Run the module beside a cheap module that sorts before it and one after; a
+filtered run of the module alone cannot tell this from a slow start of the
+whole run.

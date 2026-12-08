@@ -200,6 +200,23 @@ as a `git diff --cached --binary <base>` built with a temporary
   `cross-check` sends `bash -lc 'bash "$0"' <script>` instead. Suspect this
   whenever a login-shell remote command reports a failure that the output
   contradicts.
+- **A Windows leg and a WSL leg running at the same time slow each other
+  severalfold.** Measured 2026-12-07 on `claudine-cli` L1: together, WSL took
+  2,599 s with 1,907 tests at or above 5 s and Windows 2,147 s with 1,431;
+  one at a time, WSL took 878 s with none and Windows 1,291 s with 499. A
+  macOS leg alongside either changes nothing. When a slow-test count from
+  these two rigs matters, run `--os windows` to completion before starting
+  `--os wsl`; a timing from an overlapped pair says nothing about the test.
+- **To time tests one at a time on a rig, add `--test-threads 1` and the test
+  names.** `just cross-check claudine-cli --os windows --test-threads 1
+  <name> <name> …` runs the named tests serially on an otherwise idle rig.
+  The expected-test listing refuses the flag (`cross-check-manifest-exit: 1`),
+  so the leg publishes no observation; the tests still run and each `PASS [
+  …s]` line is that test alone. Keep a batch to about fifty names: the list
+  travels on one command line. Measured 2026-12-07: the 499 `claudine-cli`
+  tests at 5.0–8.4 s in the Windows package run took 2.2–5.0 s this way
+  (median 3.0 s), so a Windows package figure near 5 s is mostly competition
+  for the rig, not the test.
 - **A `macos` leg builds its archive, then fails with `just: command not
   found`.** Fixed on bolt on 2026-12-07 by installing `just` into
   `~/.cargo/bin` (the Homebrew copy was removed). Before that, `just` was only

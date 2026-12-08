@@ -25,6 +25,7 @@
 //! | Git plumbing | `GIT_DIR`/`GIT_WORK_TREE`/`GIT_INDEX_FILE`/`GIT_COMMON_DIR`/`GIT_OBJECT_DIRECTORY` and the `GIT_CONFIG_*` family removed; `GIT_CONFIG_NOSYSTEM=1` set so the host's system gitconfig never applies |
 //! | rendering | `COLUMNS`, `LINES`, `TERM`, `COLORTERM`, `COLORFGBG`, `CLICOLOR_FORCE`, `FORCE_COLOR`, inherited `NO_COLOR` removed; `NO_COLOR=1` set. A test whose subject *is* rendering policy declares its own values with [`MdCommandBuilder::rendering_input`] |
 //! | PATH | fixture `bin` + [`minimal_system_path`] |
+//! | login shell | inherited `SHELL` removed, so `md` never starts the host's login shell to look up an alias or classify a name. A test whose subject is the login shell declares its own with [`MdCommandBuilder::application_input`] |
 //!
 //! The darkmatter cache root has no environment form — persistent remote
 //! caching is opt-in through the compose-only `--cache-root` flag, and without
@@ -839,6 +840,10 @@ pub fn inherited_scrub_keys() -> Vec<OsString> {
         "BASELINE_SCHEMA",
         "SCHEMAS_DIR",
         "OUTPUT_COLUMNS",
+        // The login shell `md` asks about a command name it cannot find on
+        // `PATH`: an inherited one runs the host's profile, and one that
+        // does not answer costs the two-second lookup bound.
+        "SHELL",
     ];
     let mut keys: Vec<OsString> = std::env::vars_os()
         .map(|(key, _)| key)

@@ -194,8 +194,13 @@ pub fn is_same_binary(candidate: &std::path::Path, built: &std::path::Path) -> b
 /// last capture instead of being killed silently.
 const SENTINEL_TIMEOUT: Duration = Duration::from_secs(20);
 
-/// Let the terminal's capabilities drive rich output independent of user preferences.
-pub const TTY_COLOR_ENV: &[(&str, &str)] = &[("NO_COLOR", ""), ("FORCE_COLOR", ""), ("CLICOLOR_FORCE", "")];
+/// Unforced rich output on a truecolor terminal, independent of user preferences.
+///
+/// The color depth is stated because a pane's own `COLORTERM` is whatever its
+/// terminal server was started with. Nothing here selects hyperlinks, which
+/// stay with the terminal's identity.
+pub const TTY_COLOR_ENV: &[(&str, &str)] =
+    &[("NO_COLOR", ""), ("FORCE_COLOR", ""), ("CLICOLOR_FORCE", ""), ("COLORTERM", "truecolor")];
 
 fn wait_for_tmux_sentinel(
     harness: &mut TmuxHarness,

@@ -17,7 +17,7 @@
 use crate::common::CliProcessFixture;
 
 /// What `initialize` does before the checks run.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 enum Mutation {
     /// `set: { target: ./new.md }`.
     Set,
@@ -161,17 +161,42 @@ const MUTATIONS: [Mutation; 6] = [
     Mutation::None,
 ];
 
-macro_rules! constructs {
-    ($($name:ident: $construct:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            for mutation in MUTATIONS {
+/// One test per `MUTATIONS` row, so a construct's rows run in parallel.
+macro_rules! mutation_rows {
+    ($construct:expr; $($name:ident: $mutation:expr,)*) => {
+        $(
+            #[test]
+            fn $name() {
                 for present in [Present::Old, Present::New] {
-                    assert_row(mutation, $construct, present);
+                    assert_row($mutation, $construct, present);
                 }
             }
-        }
-    )*};
+        )*
+
+        pub(super) const ROWS: &[Mutation] = &[$($mutation),*];
+    };
+}
+
+macro_rules! constructs {
+    ($($name:ident: $construct:expr;)*) => {
+        $(
+            mod $name {
+                use super::*;
+
+                mutation_rows! {
+                    $construct;
+                    set: Mutation::Set,
+                    rewrite_own_frontmatter: Mutation::RewriteOwnFrontmatter,
+                    create_file: Mutation::CreateFile,
+                    append_to_file: Mutation::AppendToFile,
+                    unrelated: Mutation::Unrelated,
+                    none: Mutation::None,
+                }
+            }
+        )*
+
+        const GENERATED: &[(&str, &[Mutation])] = &[$((stringify!($name), $name::ROWS)),*];
+    };
 }
 
 constructs! {
@@ -179,6 +204,14 @@ constructs! {
     a_code_directive_reads_the_post_initialize_target: Construct::Code;
     a_prologue_reads_the_post_initialize_target: Construct::Prologue;
     an_epilogue_reads_the_post_initialize_target: Construct::Epilogue;
+}
+
+/// A `MUTATIONS` row without a generated test would never run.
+#[test]
+fn every_mutation_has_a_generated_test_for_every_construct() {
+    for (construct, rows) in GENERATED {
+        assert_eq!(*rows, MUTATIONS, "{construct}: add the row to `constructs!`");
+    }
 }
 
 /// R24-F4.3: an assignment that empties a section or turns a block's

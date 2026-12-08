@@ -22,6 +22,13 @@ have no declared override at all: handing one back re-contaminates the child.
 `cli/tests/common/protected_env.rs` is the shared classification both the
 builder and the guard read.
 
+`SHELL` is one of those application inputs and is removed by default: `md`
+asks the login shell about every command name `PATH` does not carry (alias
+lookup) before it decides the command's approval, and an inherited shell that
+does not answer holds the run for the two-second lookup bound (2.1 s per such
+test on the Windows rig). A test of the login shell declares a stub with
+`application_input("SHELL", …)`.
+
 Do not hand-build an `md` command or undo isolation afterward;
 `cli/tests/l1/spawn_site_guard.rs` rejects raw spawns, post-build CWD/PATH/
 environment-clear escapes, a post-build `.env`/`.env_remove` naming any
@@ -52,6 +59,18 @@ The ordinary local L1 recipe excludes `slow_` tests and leaves the internal
 `terminal-tests` / `browser-tests` build features disabled. Tier recipes enable
 their required targets; CI enables both features when constructing all-tier
 coverage.
+
+**Located-diagnostic guard.** `located_diagnostic_guard.rs` in darkmatter
+lib, cli, dmls and claudine lib, cli runs the shared engine
+`cli/tests/common/located_diagnostic_guard.rs` over that crate's `src/`. Every
+construction of a position with a line needs an entry keyed
+`(path, item, count)`: `Captures` (the item must hold a capture spelling from
+`CAPTURE_SPELLINGS`), `CapturedBy` (the named item must), or `NoSite` with a
+reason. `LinkOnly` names an accepted file-only producer by item and a code
+`anchor`. Counts are per construction, not per route: an item whose one
+construction is reached by a capturing and a non-capturing caller says so in
+`how`. Removing a `LinkOnly` entry does not fail the guard; a changed anchor
+does. The engine's self-tests are in darkmatter-cli's guard file.
 
 **Context guards.** `context_construction_guard.rs` in darkmatter lib, cli,
 dmls, messenger lib/cli, claudine lib/cli, and claudine-gen runs the shared

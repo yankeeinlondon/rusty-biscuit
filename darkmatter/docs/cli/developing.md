@@ -58,6 +58,11 @@ exist to keep host state out of the child, so they have no declared override; us
 `ambient_context()` when the launch context itself is the subject.
 `cli/tests/common/protected_env.rs` holds the classification.
 
+The login shell is one of those application inputs. `md` asks `$SHELL` whether a command
+name it cannot find on `PATH` is an alias, and waits up to two seconds for the answer, so
+the fixture removes an inherited `SHELL`. A test about aliases or the shell predicates
+declares its own stub shell: `application_input("SHELL", &stub)`.
+
 Do not modify the working directory, PATH, or environment clearing after `build()`, and
 do not `.env`/`.env_remove` a protected key there. The L1 spawn and isolation guard
 rejects raw spawns, all of those overrides, and stale exemptions.
