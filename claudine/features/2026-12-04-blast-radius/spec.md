@@ -1,7 +1,7 @@
 ---
 kind: feature
 created: 2026-12-04
-status: human-in-the-loop
+status: finalized-spec
 area: claudine
 owner: Ken Snyder <ken@ken.net>
 needs-rulings: false
@@ -38,10 +38,6 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
-open-rulings:
-    - "Where should the test slice limit be applied to the built test list?"
-    - "How should installed tools consume the CI test-input rules?"
-    - "How should the schema offer editor-only symbol suggestions?"
 ---
 
 # `claudine blast-radius`: what a change can affect
