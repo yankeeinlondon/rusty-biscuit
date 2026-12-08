@@ -33,6 +33,19 @@ body steps, and targets launched by `proxy` and `prep`.
 
 [Functional specification](./spec.md)
 
+### Refreshed on 2026-12-08
+
+Checked against the tree after `2026-12-05-event-templates-own-their-messages` finished.
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| The root sequence's owner read is `wrap/sequence/mod.rs::root_event_values`. `root_loop_frame` prepares no values. | Rule 2 names `root_event_values` as the `Container` read. |
+| `schema/classify.rs` has `categorize_problems`. No `categorize_validation_problems` exists. | Rule 4 cites `categorize_problems`. |
+| The sequence prompt runner in `wrap/sequence/task_run.rs` is `WrapperPromptRunner`. No `HarnessPromptRunner` exists. | Rule 11 cites `WrapperPromptRunner`. |
+| A user-event template's headline is its `title` frontmatter key. | Rule 15 names the key. |
+| Each of `darkmatter/{lib,cli,dmls}` and `claudine/{lib,cli}` now has `tests/l1/located_diagnostic_guard.rs`, a source guard that fails on an unlisted construction of an authored line. | Rule 15 requires each new located construction to retain its site or be listed there. |
+| `prompts/_fix/handler.md` and `prompts/_implement/summarize.md` were added, with `eager` already on their one required input. `prompts/implement.yaml`, `prompts/fix.yaml`, and `prompts/_fix/cycle.yaml` are sequence containers. | None. Rule 16's migration list is unchanged. |
+
 ## Phase 1 — Establish the launch contract
 
 Use the current worktree as the source baseline. Keep implementation waves in order. Each wave's
@@ -59,7 +72,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
    `document_check/tasks.rs` to the prompt function. Keep owner reads in
    `preflight/inputs.rs::{push_owner, check_stored_owner}`,
    `preflight/mod.rs::prepare_whole_document` and its referenced owner preparation,
-   `task/sequence.rs`'s entered owner reads, and `wrap/sequence/mod.rs::root_loop_frame` on
+   `task/sequence.rs`'s entered owner reads, and `wrap/sequence/mod.rs::root_event_values` on
    `Container`. Keep bootstrap reads verdict-free through `prepare_bootstrap` and the existing
    `defer_schema_verdict` flag. A later pass that currently owes no launch schema verdict owes no
    new one. `document_for_mode` and `inline_prompt_text` still own the executable inline `prompt`
@@ -101,7 +114,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
    collection and the existing optional drop/retry rules for ordinary optional values. Rebase
    `status_report_from_validation`, `build_schema_status_report_for_mode`, and
    `authored_launch_verdict` on the same timing and effective metadata.
-   `classify.rs::categorize_validation_problems` already separates root missing from nested errors,
+   `classify.rs::categorize_problems` already separates root missing from nested errors,
    and `schema/mod.rs::InteractiveSchemaOptions::allowed` defines environmental collection
    eligibility. Raw JSON Schema retains its existing route-specific launch validation and
    missing-input reporting.
@@ -208,7 +221,7 @@ unattended. Use the run log for implementation evidence and departures, with rev
     handling in `classify_attempt_phase` and preserve its successful-provider completion and
     `failure` ordering. Reuse the check from the standard
     and looping sequence prompt runner after guard selection, via
-    `HarnessPromptRunner::{validate,run,run_looping_document}` in `wrap/sequence/task_run.rs`,
+    `WrapperPromptRunner::{validate,run,run_looping_document}` in `wrap/sequence/task_run.rs`,
     judging with JIT's stabilized values. The pre-unit shell-admission barrier is passive and must
     not refuse with stale pre-`initialize` facts. Emit one live finding per property and attempt.
     `commands/compose/prep.rs::prepare_and_run_active_document`,
@@ -271,9 +284,11 @@ unattended. Use the run log for implementation evidence and departures, with rev
     possible)`. Add the event template at
     `darkmatter/user-events/output/required-property/event.md`, inventory it in
     `user_events/{catalog,embedded_templates,producer_contracts}.rs`, and use the registered
-    template to supply all message text with structured severity. Define the serialized detail and
+    template to supply all message text with structured severity. `embedded_templates.rs` is
+    generated: write it with `just user-event-catalog --write` from `darkmatter/`, then confirm
+    with `--check`. Define the serialized detail and
     problem/certainty enums in `user_events/prompt_completion.rs` in Wave 1. Set the template
-    headline to `Required Prompt Property`. Use the typed problem and certainty to say whether the
+    headline (its `title`) to `Required Prompt Property`. Use the typed problem and certainty to say whether the
     property is, or may be, missing or invalid at completion. In Wave 4, build the shared conversion
     from `RequiredPropertyFinding` to a `Finding` using the registered code and a finished
     occurrence. For that code, produce facts directly so `user_events::document::attach` does not
@@ -287,7 +302,11 @@ unattended. Use the run log for implementation evidence and departures, with rev
     related declaration location and keep the owning document or task context. The registered event
     template owns the headline and message for terminal, JSON, and DMLS. Severity is error for a
     live refusal and a proven missing direct case in dry run, warning for all other completion
-    findings.
+    findings. Every new construction that gives a diagnostic an authored line
+    (`DiagnosticSource::at`, or a `DiagnosticSource`, `EventLocation`, or `WarningLocation` written
+    with a `line`) retains its captured site or is listed with its reason in the owning package's
+    `tests/l1/located_diagnostic_guard.rs`. A construction added to an item that table already
+    lists changes that item's count.
 16. **Migrate only values that need launch collection or have a dead requirement.** Apply the spec's
     exact eager list and retain the listed types. `pr.md::initialize` creates and fills `report`
     before its `start` proxies. `open`, `diagnose`, `fix`, and `triage` use existing file reports,
