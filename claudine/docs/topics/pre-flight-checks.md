@@ -788,6 +788,119 @@ sequence:
 
 Run with `out=dist`, a `permissions.shell-commands` holding `exact just clean --out dist/build` does not approve `clean`: without a terminal, pre-flight fails naming `just clean --out {{ out }}/build` before `build` runs. `template just clean --out {{ string }}/build` approves it without asking.
 
+#### Which document types a placeholder
+
+A shape names a type for each placeholder, and that type comes from one
+`$schema`: the one at the top of the **sequence document the command is
+written in**. It does not matter how deep the command sits inside that
+document, or which document started the run.
+
+Here the root runs one command, then a second sequence document:
+
+```yaml
+# root.yaml, run as: claudine sequence root.yaml input=notes.md
+kind: sequence
+$schema:
+    input: string(required)
+sequence:
+    - name: first
+      shell: "echo first"
+    - name: nested
+      sequence: ./nested.yaml
+```
+
+```yaml
+# nested.yaml
+kind: sequence
+$schema:
+    input: file(required) -> any existing file
+sequence:
+    - name: inline
+      sequence:
+          - name: inner
+            shell: "echo inner {{ input }}"
+```
+
+`inner` is written in `nested.yaml`, so `{{ input }}` takes that document's
+`file` declaration, although the root calls the same value a `string` and
+`inner` sits in an inline list two levels down. It is a later task, so it is
+approved by its shape, and either of these rules approves it without asking:
+
+```yaml
+# ~/.darkmatter.yaml
+permissions:
+    shell-commands:
+        - exact echo first
+        - template echo inner {{ file }}      # the declared type
+        # - template echo inner {{ string }}  # broader, and also covers it
+```
+
+The broad `string` rule does not loosen the check. Under either rule the run
+records the command's own shape, `echo inner {{ file }}`, and the value is
+validated as a file when `inner` runs: it reaches `echo` as one argument, the
+absolute path of `notes.md`.
+
+The document that owns a command is decided by where the command's text is
+written:
+
+| Where the command is written | Its placeholders are typed by |
+| --- | --- |
+| a task in a sequence document's `sequence:` list, an inline `sequence: [ … ]` or inline `group:` inside it at any depth, or one of those containers' lifecycle events | that sequence document's `$schema` |
+| a row selected as data (`sequence: ./rows.yaml -> rows`) | the `$schema` of the document holding the `sequence:` key; a `$schema` in the data file checks the rows and types no command |
+| a whole sequence document a task names (`sequence: ./nested.yaml`), also when the root's own `sequence:` names it | the named document's `$schema` |
+| a `kind: task` file, a group file (`group: ./legs.yaml`), or a catalog group (`name@catalog.yaml`) | nothing: every placeholder is `string` |
+
+A file in the last row can be used from several sequence documents, so no one
+of them types it. Approve its commands with `string` shapes.
+
+A `$schema` written beside an inline `sequence: [ … ]` has a different job. It
+checks the values that inline sequence receives, at its turn, and decides which
+of them are `isolated`. It never changes how a command is approved: the
+commands inside are still typed by the document's top-level `$schema`.
+
+```yaml
+# nested.yaml
+kind: sequence
+$schema:
+    input: file(required)             # types {{ input }} in every command below
+sequence:
+    - name: inline
+      $schema:
+          input: string(required)     # checks the value `inline` receives; types no command
+      sequence:
+          - name: inner
+            shell: "echo inner {{ input }}"   # still `echo inner {{ file }}`
+```
+
+**The same type on every read.** Claudine reads a container's file again when
+the container starts (see [Sequences](./flow-control/sequences.md#phase-2--just-in-time-composition)).
+That read types each command with the same rule and the document's current
+`$schema`, and it can only refuse: it never approves anything new. Each
+command it finds must already be covered by an approval recorded before the
+first task. Which approval that is depends on where the command sits (see
+[The first task and later tasks](#the-first-task-and-later-tasks)): a later
+task's command, and any command reading a late value, is covered only by its
+shape; a first-task command that was approved as its exact resolved text stays
+covered by that exact approval and needs no shape rule.
+
+```mermaid
+flowchart TD
+    A[container starts:<br/>read its file again] --> B[type each command from<br/>its sequence document's $schema]
+    B --> C{covered by an approval recorded<br/>before the first task:<br/>its shape, or a first-task<br/>command's exact text?}
+    C -- yes --> D[container runs]
+    C -- no --> E[shell/failed, approval_closed:<br/>the container never starts]
+```
+
+An unchanged document therefore always passes. A document that an earlier task
+edited is refused when the edit adds a command, changes a command's text,
+or, for a command approved by its shape, changes a declaration so that the
+same text has a new shape: with `inner` approved as `echo inner {{ file }}`,
+rewriting `nested.yaml` to declare `input: string(required)` makes it
+`echo inner {{ string }}`, which nobody approved. The refusal is
+`shell/failed` with `err.detail.reason == 'approval_closed'`, raised before
+the container's `start` event or any of its tasks (see
+[Handling a Shell Failure](#handling-a-shell-failure)).
+
 **Which values a prompt document is read with.** Discovery composes each
 prompt task's document with the values the task composes with: the task's
 `with:`, then your setters (`key=value`, `--set`), which replace a `with:`

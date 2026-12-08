@@ -38,7 +38,39 @@ finalize:
 ```
 
 Claudine approves the workflow's shell commands before its first task
-starts. A YAML task can also call the Markdown sequence using
+starts. A command with a placeholder in any task after the first is approved
+by its typed shape, and each placeholder takes its type from the `$schema` of
+the sequence document the command is written in, however deeply it is nested
+in inline lists or groups there:
+
+```yaml
+# nested.yaml, named by another document as `sequence: ./nested.yaml`
+kind: sequence
+$schema:
+    input: file(required)
+sequence:
+    - name: inline
+      sequence:
+          - name: inner
+            shell: "echo inner {{ input }}"
+```
+
+```yaml
+# ~/.darkmatter.yaml
+permissions:
+    shell-commands:
+        - template echo inner {{ file }}
+```
+
+A `template echo inner {{{ string }}}` rule covers it too. Commands in a
+`kind: task` file, a group file, or a catalog group are typed by no document:
+their placeholders are `string`. A file an earlier task edits is refused at
+its turn (`shell/failed`, `err.detail.reason == 'approval_closed'`) when the
+edit adds a command, or changes a command's text or shape. The full rule and
+its table are in `claudine/docs/topics/pre-flight-checks.md`, under "Which
+document types a placeholder".
+
+A YAML task can also call the Markdown sequence using
 `sequence: ./review.md`. The child starts with its authored frontmatter and
 inherits values subject to schema isolation. Use `prompt:` with a sibling
 `with:` to supply an explicit value, including one marked `isolated`.

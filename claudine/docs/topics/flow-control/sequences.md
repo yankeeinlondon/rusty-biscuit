@@ -1709,7 +1709,12 @@ sequence:
 When a nested container prepares, its source is still read again: its own
 lifecycle events and a group's `variables` take the current file's values, and
 a command, template, or prompt document the reread introduces is refused
-because approval has closed. The file is read at every container start, but
+because approval has closed. The reread types each command's placeholders the
+way the audit did, from the `$schema` of the sequence document the command is
+written in, so an unchanged document is never refused; an edit that changes a
+declaration, and with it the shape a command was approved by, is (see
+[Which document types a placeholder](../pre-flight-checks.md#which-document-types-a-placeholder)).
+The file is read at every container start, but
 parsed only when its text differs from the last parse in this invocation: many
 containers authored in one unchanged file share one parse, and a file an
 earlier task rewrote is parsed again, so its new events are always seen.
@@ -1719,10 +1724,29 @@ invocation, however many steps name it. A hundred steps that each name a
 different entry of one hundred-entry catalog (`g7@catalog.yaml`) parse the
 catalog once, and each step reads only its own entry.
 A group decides at its start whether to prepare again by rereading only its
-own files: the document it is authored in and every file it references. A
+own files: the document it is authored in, every file it references, and,
+when one of its commands has a placeholder, the schema files that type it. A
 group whose files are unchanged keeps the node the audit built, even when an
 earlier task rewrote some other group's file; only that other group prepares
-again at its own start.
+again at its own start. The schema files count because a declaration can
+change while the group's own text does not:
+
+```yaml
+# root.yaml
+kind: sequence
+$schema: ./inputs.schema.yaml    # declares `input: file(required)`
+sequence:
+  - name: rewrite                # rewrites inputs.schema.yaml to `input: string(required)`
+    shell: "just loosen-schema"
+  - name: checks
+    group:
+      tasks:
+        - { name: show, shell: "echo {{ input }}" }   # approved as `echo {{ file }}`
+```
+
+`checks` is unchanged, but `inputs.schema.yaml` is one of its files, so the
+group prepares again at its start, finds `echo {{ string }}`, and is refused
+with `shell/failed` (`approval_closed`) before any leg runs.
 To let a later step observe a file an earlier
 step wrote, read the file when the step runs, through a prompt document or an
 expression such as `{{ frontmatter('state.md', 'status') }}`.

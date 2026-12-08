@@ -180,7 +180,9 @@ Shell approval can fix an exact command or authorize a typed command shape,
 such as `template just clean --out {{ string }}/build`. Shape-approved commands
 validate current values and pass each containing word as one argument directly
 to the program. Later sequence tasks with placeholders require shape approval;
-missing values stop execution. See [Pre-Flight Checks](docs/topics/pre-flight-checks.md)
+missing values stop execution. A sequence command's placeholders take their
+types from the `$schema` of the sequence document the command is written in,
+however deeply it is nested there. See [Pre-Flight Checks](docs/topics/pre-flight-checks.md)
 for policy rules, supported syntax, and validation timing.
 
 **Unified Harness Execution.** Every non-dry-run `compose` and `inline-compose` run flows through `run_harness_loop` with `HarnessPromptMode::Compose` or `HarnessPromptMode::Inline`. Documents without harness frontmatter yield the empty/bare plan; the plan now carries only timeout configuration (the pre/post validation and handler-recovery DSL has been retired in favor of lifecycle stacks). The loop handles structured streaming, captured/non-structured fallback, inline closure, summary emission, and lifecycle-stack recovery (`Retry`/`Resume`/`Proxy`) through one code path.
