@@ -2244,7 +2244,9 @@ impl EffectiveSchema {
         })
     }
 
-    /// The default plan for [`Self::json_schema`].
+    /// The default plan for [`Self::json_schema`], compiled once for the
+    /// process per schema identity, or per schema content for a schema that
+    /// has no identity.
     ///
     /// ## Errors
     ///
@@ -2256,7 +2258,13 @@ impl EffectiveSchema {
         }
         let plan = match self.digest {
             Some(digest) => simplified_schema::DefaultPlan::for_identity(digest.identity, &self.json_schema, &SHARED_VALIDATOR_CACHE)?,
-            None => Arc::new(simplified_schema::DefaultPlan::compile(Arc::clone(&self.json_schema), &SHARED_VALIDATOR_CACHE)?),
+            // A whole YAML document's kind or `$schema` is prepared again
+            // for every document it judges, so the plan is shared by content.
+            None => simplified_schema::DefaultPlan::for_identity(
+                simplified_schema::validate::SchemaIdentity::canonical(SHARED_VALIDATOR_CACHE.shared_schema_hash(&self.json_schema)),
+                &self.json_schema,
+                &SHARED_VALIDATOR_CACHE,
+            )?,
         };
         Ok(self.default_plan.get_or_init(|| plan))
     }
