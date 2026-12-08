@@ -1853,7 +1853,8 @@ so a `with:` hint through it stays circular), a `$(…)` key, `agent`/`model`,
 or a key some `set` writes, in which case it stays
 authored and joins the view's late keys, so its command is a template) for the root
 events, the root steps' seed (`seed_steps`; a root `sequence: child.yaml`
-seeds from the child, and `owner_schema` types none of its rows), and a
+seeds from the child, and `owner_schema` types its rows by the child's
+`$schema`, as `Loader::shell_schema_owner` names it on every walk), and a
 referenced document's events and children. Each replaced key's authored
 value travels with its view (`Loader::step_authored`/`seed_authored`,
 installed, swapped, and restored beside `step_frontmatter`/`step_seed`;

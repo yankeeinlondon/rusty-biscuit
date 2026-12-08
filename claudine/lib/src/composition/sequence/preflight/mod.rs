@@ -465,7 +465,9 @@ impl PreflightGraph {
     /// Whether every file in `paths` still holds the bytes this graph's walk
     /// captured: a container whose own sources ([`PreflightGroup::sources`])
     /// are unchanged retains its audited node, and live variables still
-    /// resolve at each container preparation boundary.
+    /// resolve at each container preparation boundary. The sources include
+    /// the schema files that type the container's shell placeholders, so an
+    /// edit to one of them alone is a change.
     ///
     /// Reads only `paths`. `false` when `paths` is empty, or when one of them
     /// was never captured, was unreadable when captured, or cannot be read now.
@@ -1425,9 +1427,21 @@ struct Loader<'a> {
     /// `graph.prompt_references`, by its document, position, and group
     /// membership: a new reference is compared only with those it could equal.
     prompt_reference_index: HashMap<(PathBuf, TaskPosition, bool), Vec<usize>>,
-    /// The sequence source's simplified schema, which types the placeholders
-    /// of tasks it authors. Loaded on first use.
-    source_schema: Option<Option<darkmatter::markdown::schemas::EffectiveSchema>>,
+    /// The canonical path of the sequence document whose `$schema` types the
+    /// shell placeholders the walk is reading: the invoking document, or the
+    /// whole sequence document it has entered. Inline lists, inline groups,
+    /// and rows selected as data keep the enclosing document's; `None`
+    /// inside a `kind: task` file, a group file, or a catalog entry, which
+    /// belong to no sequence document.
+    ///
+    /// Kept apart from [`Self::owner`], which follows the document whose
+    /// prepared values a call reads and so also names a file that only
+    /// supplies rows.
+    shell_schema_owner: Option<PathBuf>,
+    /// Each [`Self::shell_schema_owner`]'s declaration as this walk first
+    /// read it, absent and unresolved ones included: one preparation per
+    /// document per walk, so every site of the walk is typed by one revision.
+    owner_schemas: HashMap<PathBuf, OwnerSchema>,
     /// The invocation's caller values, above the document and below the
     /// step's reserved overlay. A nested preparation also carries the runtime
     /// writes so far, which a referenced sequence document reads above its
@@ -1489,6 +1503,16 @@ struct Loader<'a> {
     prompt_memo: Option<PromptMemo>,
 }
 
+/// A sequence document's shell declaration as one walk prepared it.
+struct OwnerSchema {
+    /// `None` when the document declares no `$schema`, or it did not load.
+    schema: Option<Arc<darkmatter::markdown::schemas::EffectiveSchema>>,
+    /// The document and every schema file the preparation read: what a
+    /// group typed by this declaration adds to its
+    /// [`PreflightGroup::sources`].
+    sources: Vec<PathBuf>,
+}
+
 /// The prompt documents one check has read, by canonical path.
 pub(crate) type PromptMemo = Arc<std::sync::Mutex<HashMap<PathBuf, PromptDocument>>>;
 
@@ -1536,7 +1560,8 @@ impl<'a> Loader<'a> {
             seed_authored: Arc::default(),
             checked_group_owners: HashSet::new(),
             prompt_reference_index: HashMap::new(),
-            source_schema: None,
+            shell_schema_owner: Some(canonical(&source.resolved_path)),
+            owner_schemas: HashMap::new(),
             caller_setters: Map::new(),
             caller_layers: None,
             written_keys: HashSet::new(),
@@ -1594,7 +1619,8 @@ impl<'a> Loader<'a> {
             seed_authored: Arc::default(),
             checked_group_owners: HashSet::new(),
             prompt_reference_index: HashMap::new(),
-            source_schema: None,
+            shell_schema_owner: Some(canonical(&source.resolved_path)),
+            owner_schemas: HashMap::new(),
             caller_setters: Map::new(),
             caller_layers: None,
             written_keys: HashSet::new(),
@@ -1729,8 +1755,20 @@ impl<'a> Loader<'a> {
             self.enter(&rows_origin)?;
             self.owner = rows_origin.clone();
         }
+        let enclosing = entered.then(|| self.shell_schema_owner.replace(rows_origin.clone()));
+        let walked = self.walk_root_steps(plan, &rows_origin, entered);
+        if let Some(enclosing) = enclosing {
+            self.shell_schema_owner = enclosing;
+        }
+        walked?;
+        if entered { self.leave(); }
+        Ok(())
+    }
+
+    /// Load the root list's steps, authored in `rows_origin`.
+    fn walk_root_steps(&mut self, plan: &SequencePlan, rows_origin: &Path, entered: bool) -> Result<(), CompositionError> {
         self.seed_steps(entered)?;
-        self.record_root_item_failures(&rows_origin, plan);
+        self.record_root_item_failures(rows_origin, plan);
         let authored_list = AuthoredTask::from(plan.authored.clone());
         for (index, step) in plan.steps.iter().enumerate() {
             // A check that set unreadable items aside names each step by its
@@ -1746,7 +1784,7 @@ impl<'a> Loader<'a> {
                 in_group: false,
             };
             let seed = check::SiteSeed {
-                slot: check::Slot::Root(ordinal), name: step.name.clone(), file: &rows_origin,
+                slot: check::Slot::Root(ordinal), name: step.name.clone(), file: rows_origin,
                 property: format!("sequence[{ordinal}]"), item: &step.raw_state,
                 executable: step.executable.as_ref().map(|executable| executable.field),
                 seq: self.step_frontmatter.get("seq").cloned(),
@@ -1758,7 +1796,7 @@ impl<'a> Loader<'a> {
                 let state = reapproval::early_binding_state(&loader.step_frontmatter, loader.context.clone())?;
                 step.executable.as_ref().map(|executable| loader.load_step_task(
                     executable,
-                    &rows_origin,
+                    rows_origin,
                     &label,
                     &property,
                     &authored_list.sequence_row(&plan.source, ordinal, &step.raw_state),
@@ -1780,7 +1818,6 @@ impl<'a> Loader<'a> {
                 body_agent_advisory: None,
             });
         }
-        if entered { self.leave(); }
         Ok(())
     }
 
@@ -2133,6 +2170,7 @@ impl<'a> Loader<'a> {
             origin_dir,
             origin_path: origin.to_path_buf(),
             caller_owner: self.owner.clone(),
+            shell_schema_owner: self.shell_schema_owner.clone(),
             authored: authored.clone(),
             diagnostic: TaskDiagnosticProvenance {
                 source_path: origin.to_path_buf(),
@@ -2485,10 +2523,16 @@ impl<'a> Loader<'a> {
         let prewarm_late = self.step_derived.clone();
         self.filter_agent_evidence(&isolated_call_keys);
         let parent_isolation = self.owner_isolation.replace(Arc::clone(&child_isolation));
+        // A whole document types its own rows and events; an inline list and
+        // rows selected as data stay under the enclosing declaration.
+        let parent_shell_owner = frontmatter.is_some().then(|| self.shell_schema_owner.replace(child_key.clone()));
         let result = self.load_sequence_children(
             &plan, &mut lifecycle, &child_origin, &child_authored, label, property, entered,
             state, enclosing.is_some(), placement, recovered_items, false,
         );
+        if let Some(parent_shell_owner) = parent_shell_owner {
+            self.shell_schema_owner = parent_shell_owner;
+        }
         self.owner_isolation = parent_isolation;
         if let Some((step_frontmatter, step_derived, step_authored, owner)) = enclosing {
             self.step_frontmatter = step_frontmatter;
@@ -2617,6 +2661,7 @@ impl<'a> Loader<'a> {
         let prewarm_frontmatter = SharedFrontmatter::from(prepared.values);
         let parent_values = std::mem::replace(&mut self.step_frontmatter, prewarm_frontmatter.clone());
         let parent_owner = std::mem::replace(&mut self.owner, canonical(path));
+        let parent_shell_owner = self.shell_schema_owner.replace(canonical(path));
         let parent_layers = self.caller_layers.replace(layers);
         let parent_isolation = self.owner_isolation.replace(Arc::clone(&own_isolation));
         self.filter_agent_evidence(&isolated_call_keys);
@@ -2625,6 +2670,7 @@ impl<'a> Loader<'a> {
         );
         self.step_frontmatter = parent_values;
         self.owner = parent_owner;
+        self.shell_schema_owner = parent_shell_owner;
         self.caller_layers = parent_layers;
         self.owner_isolation = parent_isolation;
         self.leave();
@@ -2762,6 +2808,9 @@ impl<'a> Loader<'a> {
             biscuit_file::to_forward_slash_string(&path)
         );
         self.enter(&path)?;
+        // A task file belongs to no sequence document: its shell sites are
+        // untyped unless it enters a whole sequence document itself.
+        let enclosing = self.shell_schema_owner.take();
         let result = self.load_task(
             field,
             &value,
@@ -2774,6 +2823,7 @@ impl<'a> Loader<'a> {
             group_defaults,
             placement,
         );
+        self.shell_schema_owner = enclosing;
         self.leave();
         result
     }
@@ -2864,6 +2914,9 @@ impl<'a> Loader<'a> {
                     biscuit_file::to_forward_slash_string(&path)
                 );
                 self.enter_reference(&path, selected_entry)?;
+                // As a task file: a group file or catalog entry is typed by
+                // no sequence document.
+                let enclosing = self.shell_schema_owner.take();
                 let result = self.build_group(
                     group_map,
                     &path,
@@ -2874,6 +2927,7 @@ impl<'a> Loader<'a> {
                     position,
                     false,
                 );
+                self.shell_schema_owner = enclosing;
                 self.leave();
                 result
             }
@@ -3464,13 +3518,13 @@ impl<'a> Loader<'a> {
 
         self.refuse_unapprovable_reads(raw, &prepared, scope)?;
 
-        // Type each placeholder against the authoring document's schema and
-        // mark the ones that read a late value.
+        // Type each placeholder against the owning sequence document's schema
+        // and mark the ones that read a late value.
         // A `shell:` command is typed on the true side of its task's guard:
         // the guard selected the task before the command runs.
         let roots = sequence_deferred_roots();
-        let schema = self.owner_schema(origin);
-        let declared = DeclaredTypes::for_schema(schema.as_ref())
+        let schema = self.owner_schema();
+        let declared = DeclaredTypes::for_schema(schema.as_deref())
             .with_host_globals(&SEQUENCE_HOST_GLOBALS)
             .with_global_catalog(claudine_globals());
         let types = site_types(&declared, scope.guard);
@@ -3851,31 +3905,97 @@ impl<'a> Loader<'a> {
         )
     }
 
-    /// The effective schema of the document that authored a task, whose
-    /// authored projection and recursive definitions type its placeholders. Only the sequence source declares one; a
-    /// `kind: task`/`kind: group` data file has none, so its placeholders fall
-    /// back to `string`. Rows a root `sequence:` reference reads from another
-    /// document are that document's, not the source's, so the source's
-    /// schema types none of them, as for a nested reference.
-    fn owner_schema(&mut self, origin: &Path) -> Option<darkmatter::markdown::schemas::EffectiveSchema> {
-        let origin = canonical(origin);
-        if origin != self.source_path || self.owner != self.source_path {
-            return None;
+    /// The effective schema that types the shell placeholders the walk is
+    /// reading: the authored `$schema` of [`Self::shell_schema_owner`], with
+    /// its recursive definitions. `None` types every placeholder `string`:
+    /// outside a sequence document (a `kind: task`/`kind: group` file), and
+    /// for a document that declares no schema or whose schema does not load.
+    ///
+    /// The launch walk, a dry run, and every reread type a site through
+    /// here, whichever file the walk started from, so an unchanged command
+    /// records one shape on every pass.
+    ///
+    /// Each use logs the document and the schema files its declaration read,
+    /// so a group being loaded takes them as sources
+    /// ([`PreflightGroup::sources`]) even when an earlier site prepared the
+    /// declaration.
+    fn owner_schema(&mut self) -> Option<Arc<darkmatter::markdown::schemas::EffectiveSchema>> {
+        let owner = self.shell_schema_owner.clone()?;
+        if !self.owner_schemas.contains_key(&owner) {
+            let prepared = self.prepare_owner_schema(&owner);
+            self.owner_schemas.insert(owner.clone(), prepared);
         }
-        if self.source_schema.is_none() {
-            // A schema that does not load is reported by the step's own
-            // composition; here it only means no declared types.
-            let loaded = crate::composition::schema::load_authored_schema(
-                self.source,
-                None,
-                &self.file_resolution_context,
-                &darkmatter::markdown::compose::CallerInputRecords::default(),
+        let prepared = &self.owner_schemas[&owner];
+        self.capture_log.extend(prepared.sources.iter().cloned());
+        prepared.schema.clone()
+    }
+
+    /// Read `owner`'s authored `$schema` and capture the bytes of every
+    /// schema file it read, transitive imports included, as the graph's
+    /// record of them ([`PreflightGraph::sources_unchanged`]).
+    fn prepare_owner_schema(&mut self, owner: &Path) -> OwnerSchema {
+        let resolution = self.source_context_for(owner).map_or_else(
+            || self.file_resolution_context.for_source(owner), |context| context.file_resolution_context().clone(),
+        );
+        // A schema that does not load is reported by the document's own
+        // admission; here it only means no declared types.
+        let (loaded, read) = simplified_schema::resolve::buffers::recording(|| {
+            let source = self.owner_schema_source(owner)?;
+            crate::composition::schema::load_authored_schema_types(
+                &source, None, &resolution, &darkmatter::markdown::compose::CallerInputRecords::default(),
             )
-            .ok()
-            .flatten();
-            self.source_schema = Some(loaded);
+        });
+        let schema = loaded.ok().flatten().map(Arc::new);
+        let mut sources = vec![owner.to_path_buf()];
+        for (path, text) in read {
+            self.graph.authored_sources.entry(path.clone()).or_insert_with(|| Some(text.as_bytes().to_vec()));
+            if !sources.contains(&path) { sources.push(path); }
         }
-        self.source_schema.clone().flatten()
+        for path in schema.iter().flat_map(|schema| schema.dependencies()) {
+            if sources.contains(path) { continue }
+            // A dry run shares one observation of each file. A live walk
+            // that holds no bytes for a dependency records it as unread, so
+            // a group typed by it is prepared again at its start.
+            let observed = self.checking()
+                .then(|| crate::composition::read_local_source(path).ok().map(|read| read.bytes.to_vec()))
+                .flatten();
+            self.graph.authored_sources.entry(path.clone()).or_insert(observed);
+            sources.push(path.clone());
+        }
+        OwnerSchema { schema, sources }
+    }
+
+    /// `owner` as the document its `$schema` is read from: the walk's own
+    /// source, the parse the walk captured when it entered `owner`, or, for
+    /// an owner a reread restored without entering it, the current file.
+    ///
+    /// A data document has no Markdown source of its own, so the view names
+    /// `owner` as its file: a relative `$schema` reference and a local named
+    /// type then resolve beside the declaring document.
+    fn owner_schema_source(&self, owner: &Path) -> Result<std::borrow::Cow<'a, ResolvedCompositionSource>, CompositionError> {
+        use darkmatter::markdown::compose::ComposeSource;
+        use std::borrow::Cow;
+        let filed = |mut source: ResolvedCompositionSource| {
+            if !matches!(source.markdown.source(), Some(ComposeSource::File(_))) {
+                source.markdown = source.markdown.with_source(ComposeSource::File(owner.to_path_buf()));
+            }
+            Cow::Owned(source)
+        };
+        if owner == self.source_path {
+            return Ok(match self.source.markdown.source() {
+                Some(ComposeSource::File(_)) => Cow::Borrowed(self.source),
+                _ => filed(self.source.clone()),
+            });
+        }
+        if let Some(document) = self.walked_document(owner) {
+            if let Some(source) = document.markdown_source(owner) {
+                return Ok(filed(source));
+            }
+            if let Some(root) = document.value.as_object() {
+                return source_resolution::whole_document_source(owner, root, &document.orders).map(filed);
+            }
+        }
+        self.graph.nested_sources.load(owner).map(|nested| filed(nested.source.clone()))
     }
 
     /// Record a prompt task's reference to its document, with the position
@@ -3914,8 +4034,8 @@ impl<'a> Loader<'a> {
         placement: Placement,
         guard: Option<&TaskGuard>,
     ) -> PreparedWith {
-        let schema = guard.and_then(|_| self.owner_schema(origin));
-        let declared = DeclaredTypes::for_schema(schema.as_ref())
+        let schema = guard.and_then(|_| self.owner_schema());
+        let declared = DeclaredTypes::for_schema(schema.as_deref())
             .with_host_globals(&SEQUENCE_HOST_GLOBALS)
             .with_global_catalog(claudine_globals());
         let types = site_types(&declared, guard);
@@ -4241,6 +4361,7 @@ impl<'a> Loader<'a> {
 
     fn restore_task_owner(&mut self, task: &PreflightTask) {
         self.owner.clone_from(&task.caller_owner);
+        self.shell_schema_owner.clone_from(&task.shell_schema_owner);
         self.owner_isolation = Some(Arc::clone(&task.caller_isolation));
         self.caller_layers.clone_from(&task.caller_layers);
     }
@@ -4425,13 +4546,21 @@ impl<'a> Loader<'a> {
     /// The parse of `owner`, a document the walk has entered: its parse is
     /// known, so reading it here is no new reference of the walk.
     fn entered_document(&self, owner: &Path) -> Result<Arc<ReferencedDocument>, CompositionError> {
-        match self.documents.iter().find(|(path, _)| canonical(path) == owner) {
-            Some((_, document)) => Ok(Arc::clone(document)),
+        match self.walked_document(owner) {
+            Some(document) => Ok(document),
             None => {
                 let read = self.graph.authored_sources.get(owner).and_then(Option::as_deref);
                 self.graph.nested_sources.document(owner, read)
             }
         }
+    }
+
+    /// The parse this walk holds for the canonical path `owner`, if it has
+    /// loaded that document.
+    fn walked_document(&self, owner: &Path) -> Option<Arc<ReferencedDocument>> {
+        self.documents.get(owner)
+            .or_else(|| self.documents.iter().find(|(path, _)| canonical(path) == owner).map(|(_, document)| document))
+            .cloned()
     }
 
     /// The early-binding view of `owner`'s rows and events

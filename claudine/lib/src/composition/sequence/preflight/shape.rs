@@ -79,6 +79,13 @@ pub struct PreflightTask {
     pub origin_path: PathBuf,
     /// The sequence document whose live state supplies the call.
     pub caller_owner: PathBuf,
+    /// The canonical path of the sequence document whose `$schema` types
+    /// this task's shell placeholders, so a reread that starts from another
+    /// file records the shape the launch walk approved. `None` for a task
+    /// that belongs to no sequence document (a `kind: task` file, a group
+    /// file, a catalog entry), whose placeholders are untyped.
+    #[doc(hidden)]
+    pub shell_schema_owner: Option<PathBuf>,
     /// Authored position of this task, including the data address for a selected row.
     ///
     /// `setup:`/`teardown:` are parsed at execution time from the raw values
@@ -517,9 +524,12 @@ pub struct PreflightGroup {
     /// of the other task actions.
     pub loop_config: Option<Box<PreflightLoop>>,
     /// The files the group's preparation reads, as the invocation's audit
-    /// walk referenced them: its authoring document and every file its own
-    /// subtree references, first reference first. A group start re-prepares
-    /// the group only when one of them changed; empty means always.
+    /// walk referenced them: its authoring document, every file its own
+    /// subtree references, and, where a shell placeholder in it is typed by
+    /// a sequence document's `$schema`, that document and every schema file
+    /// the declaration read. First reference first. A group start
+    /// re-prepares the group only when one of them changed; empty means
+    /// always.
     pub sources: Vec<PathBuf>,
 }
 

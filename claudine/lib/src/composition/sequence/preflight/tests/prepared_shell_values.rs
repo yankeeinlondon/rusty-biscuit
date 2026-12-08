@@ -277,3 +277,393 @@ fn a_derived_value_reading_a_shell_substitution_is_not_bound_on_every_route() {
         .collect();
     assert!(failures.is_empty(), "{} case(s) bound `greeting` at launch:\n{}", failures.len(), failures.join("\n"));
 }
+
+/// A shell placeholder is typed by the sequence document that owns its
+/// command, however the walk reached that document: the launch walk from the
+/// invoked file, the reread of the task that references the owner, and the
+/// reread of an inline container inside the owner must record one shape, or
+/// the reread refuses a command nothing changed. See
+/// `claudine/docs/topics/pre-flight-checks.md` (*Sequence Execution*).
+mod shell_schema_owner {
+    use darkmatter::markdown::compose::shell_expansion::template::{ModeRequirement, ShellCandidate, ShellPreApprovals};
+
+    use super::*;
+    use crate::composition::error::ShellApprovalFailure;
+    use crate::composition::preflight::resolve_graph_shell_approvals;
+    use crate::harness::shell::ShellApprovalOptions;
+    use crate::harness::shell::test_support::{user_permissions, write_shell_rules};
+    use crate::invocation_context::InvocationContext;
+
+    pub(super) const INNER: &str = "echo inner {{ input }}";
+
+    /// Where the owner (`sub/nested.yaml`, or the file it hands the task to)
+    /// authors the later command.
+    #[derive(Clone, Copy, Debug)]
+    pub(super) enum Site {
+        /// In an inline `sequence:` list.
+        InlineList,
+        /// In the `success` event of an inline container with no tasks.
+        SuccessEvent,
+        /// As a leg of an inline `group:`.
+        GroupLeg,
+        /// In a whole sequence file that declares the owner's schema itself.
+        Extracted,
+        /// In rows selected as data from a file whose own `$schema` says
+        /// `string`; the enclosing owner still types them.
+        SelectedRows,
+        /// In a `kind: task` file, which belongs to no sequence document.
+        TaskFile,
+        /// As a leg of a `kind: group` file, which belongs to none either.
+        GroupFile,
+        /// In the `success` event of a whole Markdown sequence document that
+        /// declares the owner's schema in its frontmatter. Its rows are data
+        /// for its body, so an event is where it authors a command.
+        ExtractedMarkdown,
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Layout {
+        pub site: Site,
+        /// The owner names `./files.schema.yaml` instead of an inline mapping.
+        pub schema_file: bool,
+        /// The root's first task is guarded off instead of running.
+        pub skipped_first: bool,
+        /// The shell leaf carries `when: input`.
+        pub guarded: bool,
+    }
+
+    impl Layout {
+        pub(super) const fn at(site: Site) -> Self {
+            Self { site, schema_file: false, skipped_first: false, guarded: false }
+        }
+
+        fn owner_schema(self) -> &'static str {
+            if self.schema_file { "$schema: ./files.schema.yaml\n" } else { "$schema:\n  input: file(required)\n" }
+        }
+
+        fn write(self, dir: &Path, input: &Path) -> PathBuf {
+            let schema = self.owner_schema();
+            let guard = if self.guarded { "        when: input\n" } else { "" };
+            let tasks = match self.site {
+                Site::InlineList => format!("  - name: inline\n    sequence:\n      - name: inner\n        shell: \"{INNER}\"\n{guard}"),
+                Site::SuccessEvent => format!("  - name: inline\n    sequence: []\n    success:\n      - shell: \"{INNER}\"\n"),
+                Site::GroupLeg => format!("  - name: inline\n    group:\n      name: G\n      tasks:\n        - name: inner\n          shell: \"{INNER}\"\n"),
+                Site::Extracted => {
+                    write(dir, "sub/inline.yaml", &format!("kind: sequence\n{schema}sequence:\n  - name: inner\n    shell: \"{INNER}\"\n"));
+                    "  - name: inline\n    sequence: ./inline.yaml\n".to_string()
+                }
+                Site::SelectedRows => {
+                    write(dir, "sub/rows.yaml", &format!("$schema: {{input: 'string(required)'}}\nrows:\n  - name: inner\n    shell: \"{INNER}\"\n"));
+                    "  - name: inline\n    sequence: './rows.yaml -> rows'\n".to_string()
+                }
+                Site::GroupFile => {
+                    write(dir, "sub/legs.group.yaml", &format!("kind: group\nname: G\ntasks:\n  - name: inner\n    shell: \"{INNER}\"\n"));
+                    "  - name: inline\n    group: ./legs.group.yaml\n".to_string()
+                }
+                Site::ExtractedMarkdown => {
+                    write(dir, "sub/inline.md", &format!("---\nkind: sequence\n{schema}sequence:\n  - name: row\nsuccess:\n  - shell: \"{INNER}\"\n---\n\nSummarize the run.\n"));
+                    "  - name: inline\n    sequence: ./inline.md\n".to_string()
+                }
+                Site::TaskFile => {
+                    write(dir, "sub/inner.task.yaml", &format!("kind: task\nshell: \"{INNER}\"\n"));
+                    "  - name: inline\n    task: ./inner.task.yaml\n".to_string()
+                }
+            };
+            if self.schema_file {
+                write(dir, "sub/files.schema.yaml", "kind: schema\n$schema:\n  input: file(required)\n");
+                // A reference resolved beside the invoked file would read this one.
+                write(dir, "files.schema.yaml", "kind: schema\n$schema:\n  input: string(required)\n");
+            }
+            write(dir, "sub/nested.yaml", &format!("kind: sequence\n{schema}sequence:\n{tasks}"));
+            let first_guard = if self.skipped_first { "    when: \"false\"\n" } else { "" };
+            let input = input.display().to_string().replace('\'', "''");
+            write(dir, "root.yaml", &format!(
+                "kind: sequence\n$schema:\n  input: string(required)\ninput: '{input}'\nsequence:\n  - name: first\n    shell: \"echo first\"\n{first_guard}  - name: nested\n    sequence: ./sub/nested.yaml\n"
+            ))
+        }
+    }
+
+    /// One launch of a layout: its live graph and what a container start
+    /// needs to reread a nested source.
+    pub(super) struct Launch {
+        _dir: TempDir,
+        pub input: PathBuf,
+        pub graph: PreflightGraph,
+        invocation: InvocationContext,
+        context: ComposeContext,
+    }
+
+    /// The authored command's candidate at each point approval reads it.
+    pub(super) struct Stages {
+        pub initial: ShellCandidate,
+        /// The reread when the root's `nested` task starts.
+        pub outer: ShellCandidate,
+        /// The reread when the owner's `inline` container starts; `None`
+        /// where `inline` is not a container.
+        pub inner: Option<ShellCandidate>,
+    }
+
+    impl Stages {
+        pub(super) fn all(&self) -> Vec<(&'static str, &ShellCandidate)> {
+            let mut all = vec![("the launch walk", &self.initial), ("the reread of `nested`", &self.outer)];
+            if let Some(inner) = &self.inner {
+                all.push(("the reread of `inline`", inner));
+            }
+            all
+        }
+    }
+
+    pub(super) fn hole(candidate: &ShellCandidate) -> String {
+        let template = candidate.template.as_ref().expect("the command is a valid template");
+        template.placeholders().next().expect("the command has a placeholder").typing.approval.text().to_string()
+    }
+
+    fn authored(graph: &PreflightGraph, stage: &str) -> ShellCandidate {
+        let found: Vec<&ShellCandidate> =
+            graph.template_candidates.iter().filter(|candidate| candidate.authored_command == INNER).collect();
+        let [candidate] = found.as_slice() else {
+            panic!("{stage} must find `{INNER}` once, found {}: {:?}", found.len(), graph.template_candidates);
+        };
+        (*candidate).clone()
+    }
+
+    impl Launch {
+        pub(super) fn of(layout: Layout) -> Self {
+            let dir = TempDir::new().unwrap();
+            let input = write(dir.path(), "input.md", "# input\n");
+            let root = layout.write(dir.path(), &input);
+            let graph = graph(&root, dir.path(), Build::AfterDiscovery)
+                .unwrap_or_else(|error| panic!("{layout:?} must build its launch graph: {error}"));
+            let invocation = InvocationContext::capture_at(&crate::test_support::snapshot(), dir.path()).unwrap();
+            let context = ComposeContext::capture_for_content(dir.path(), "");
+            Self { _dir: dir, input, graph, invocation, context }
+        }
+
+        /// The caller view a container start folds into its child: the
+        /// root's values, with the supplied absolute input.
+        fn state(&self) -> EffectiveState {
+            let values = json!({ "input": self.input.display().to_string() });
+            let Value::Object(values) = values else { unreachable!() };
+            reapproval::early_binding_state(&SharedFrontmatter::from(values), self.context.clone()).unwrap()
+        }
+
+        fn resolution(&self, task: &PreflightTask) -> biscuit_file::FileResolutionContext {
+            self.invocation.derive_source(&task.origin_path).unwrap().file_resolution_context().clone()
+        }
+
+        /// Reread `task`'s container as its start does, at its recorded
+        /// position.
+        fn reread(&self, task: &PreflightTask, stage: &str) -> (Option<PreflightSequence>, PreflightGraph) {
+            let (state, resolution) = (self.state(), self.resolution(task));
+            let result = match &task.action {
+                PreflightAction::Sequence(frozen) => prepare_nested_sequence(
+                    task, frozen, &state, Map::new(), self.context.clone(), &resolution, false,
+                    self.graph.nested_sources(), Some(&self.invocation),
+                ).map(|(fresh, graph)| (Some(fresh), graph)),
+                PreflightAction::Group(frozen) => prepare_nested_group(
+                    task, frozen, &state, self.context.clone(), &resolution, self.graph.nested_sources(), Some(&self.invocation),
+                ).map(|(_, graph)| (None, graph)),
+                other => panic!("{stage} needs a container, got {other:?}"),
+            };
+            result.unwrap_or_else(|error| panic!("{stage} must prepare: {error}"))
+        }
+
+        pub(super) fn stages(&self) -> Stages {
+            let initial = authored(&self.graph, "the launch walk");
+            let nested = self.graph.steps[1].task.as_ref().expect("the root's second step is a task");
+            let (outer, reread) = self.reread(nested, "the reread of `nested`");
+            let outer = outer.expect("`nested` is a sequence");
+            let inline = outer.steps[0].task.as_ref().expect("the owner's first step is a task");
+            let inner = matches!(inline.action, PreflightAction::Sequence(_) | PreflightAction::Group(_))
+                .then(|| authored(&self.reread(inline, "the reread of `inline`").1, "the reread of `inline`"));
+            Stages { initial, outer: authored(&reread, "the reread of `nested`"), inner }
+        }
+
+        /// An approval of everything the launch walk found: each resolved
+        /// command, and each template as the shape that walk typed.
+        pub(super) fn approved_at_launch(&self) -> ShellPreApprovals {
+            let mut approved = ShellPreApprovals::new();
+            for command in &self.graph.shell_commands {
+                approved.insert_exact(command.command.clone());
+            }
+            for candidate in &self.graph.template_candidates {
+                if let Some(shape) = candidate.shape() {
+                    approved.insert_template(shape);
+                }
+            }
+            approved
+        }
+
+        /// Approve the launch graph against saved `rules`, with no handler.
+        pub(super) fn approve(&self, rules: &str) -> Result<ShellPreApprovals, CompositionError> {
+            let policy = TempDir::new().unwrap();
+            write_shell_rules(policy.path(), rules);
+            let options = ShellApprovalOptions { permissions: user_permissions(policy.path(), &[]), ..Default::default() };
+            resolve_graph_shell_approvals(&self.graph, &options, &|reference| {
+                panic!("the layout has no prompt task, but one referenced {}", reference.path.display())
+            })
+            .map(|result| result.approved_commands)
+        }
+    }
+
+    /// Every stage types `input` as `expected`, records one shape, and is
+    /// covered by what the launch approved.
+    pub(super) fn assert_typed(layout: Layout, expected: &str) -> (Launch, Stages) {
+        let launch = Launch::of(layout);
+        let stages = launch.stages();
+        for (stage, candidate) in stages.all() {
+            assert_eq!(candidate.requirement, ModeRequirement::TemplateRequired, "{layout:?}: {stage} must require a template");
+            assert_eq!(
+                hole(candidate), expected,
+                "{layout:?}: {stage} must type `input` as `{expected}` in `{INNER}`"
+            );
+        }
+        let shape = stages.initial.shape().expect("a placeholder command has a shape");
+        let approved = launch.approved_at_launch();
+        for (stage, candidate) in stages.all() {
+            assert_eq!(candidate.shape().as_ref(), Some(&shape), "{layout:?}: {stage} must record the launch walk's shape");
+            assert!(candidate.authorized_by(&approved), "{layout:?}: {stage} must be covered by the launch approval {approved:?}");
+        }
+        (launch, stages)
+    }
+
+    pub(super) fn unavailable_command(error: CompositionError) -> String {
+        match error {
+            CompositionError::ShellApprovalUnavailable { command, failure: ShellApprovalFailure::NoHandler, .. } => command,
+            other => panic!("expected a no-handler approval failure, got {other:?}"),
+        }
+    }
+}
+
+use shell_schema_owner::{INNER, Launch, Layout, Site, assert_typed, unavailable_command};
+
+#[test]
+fn shell_schema_owner_initial_and_reread_agree() {
+    assert_typed(Layout::at(Site::InlineList), "file");
+}
+
+/// The owner's `$schema` reference resolves beside the owner, and the leaf's
+/// own guard reads the same declaration.
+#[test]
+fn shell_schema_owner_schema_file_resolves_beside_the_owner() {
+    assert_typed(Layout { schema_file: true, guarded: true, ..Layout::at(Site::InlineList) }, "file");
+}
+
+/// A task's position is static: a predecessor that will not run changes
+/// neither the template requirement nor the type.
+#[test]
+fn shell_schema_owner_skipped_predecessor_keeps_the_declared_type() {
+    assert_typed(Layout { skipped_first: true, ..Layout::at(Site::InlineList) }, "file");
+}
+
+#[test]
+fn shell_schema_owner_types_an_empty_containers_success_shell() {
+    assert_typed(Layout::at(Site::SuccessEvent), "file");
+}
+
+/// The group's own reread, which its start skips while its sources are
+/// unchanged, must agree with the launch walk when it does run.
+#[test]
+fn shell_schema_owner_types_an_inline_group_leg() {
+    assert_typed(Layout::at(Site::GroupLeg), "file");
+}
+
+/// Moving an inline list into a whole sequence file with the same governing
+/// schema changes nothing about its approval.
+#[test]
+fn shell_schema_owner_inline_and_extracted_lists_agree() {
+    let (extracted_launch, extracted) = assert_typed(Layout::at(Site::Extracted), "file");
+    let (inline_launch, inline) = assert_typed(Layout::at(Site::InlineList), "file");
+
+    assert_eq!(extracted.initial.shape(), inline.initial.shape());
+    for (stage, candidate) in extracted.all() {
+        assert!(candidate.authorized_by(&inline_launch.approved_at_launch()), "extracted, {stage}: covered by the inline list's approval");
+    }
+    for (stage, candidate) in inline.all() {
+        assert!(candidate.authorized_by(&extracted_launch.approved_at_launch()), "inline, {stage}: covered by the extracted list's approval");
+    }
+}
+
+/// Rows selected as data are typed by the sequence document that selects
+/// them; the `$schema` beside the rows belongs to list admission.
+#[test]
+fn shell_schema_owner_selected_rows_take_the_owners_type() {
+    assert_typed(Layout::at(Site::SelectedRows), "file");
+}
+
+/// A `kind: task` file enters no sequence document, so the referencing
+/// owner's declaration does not type its command.
+#[test]
+fn shell_schema_owner_standalone_task_file_falls_back_to_string() {
+    let (_, stages) = assert_typed(Layout::at(Site::TaskFile), "string");
+    assert!(stages.inner.is_none(), "a task file's shell leaf is not a container");
+}
+
+/// A group file is reusable outside any sequence document, as a task file
+/// is: its legs are untyped on the launch walk and on both rereads.
+#[test]
+fn shell_schema_owner_group_file_falls_back_to_string() {
+    let (_, stages) = assert_typed(Layout::at(Site::GroupFile), "string");
+    assert!(stages.inner.is_some(), "the group's own reread is one of the stages");
+}
+
+/// A Markdown sequence document types its own commands as a data document
+/// does.
+#[test]
+fn shell_schema_owner_markdown_document_types_its_event_shell() {
+    let (_, stages) = assert_typed(Layout::at(Site::ExtractedMarkdown), "file");
+    assert!(stages.inner.is_some(), "the document's own reread is one of the stages");
+}
+
+/// A root `sequence:` reference enters the referenced document, whose own
+/// declaration types its rows; the invoking document's does not.
+#[test]
+fn shell_schema_owner_root_reference_types_rows_by_the_referenced_document() {
+    let dir = TempDir::new().unwrap();
+    let input = write(dir.path(), "input.md", "# input\n").display().to_string().replace('\'', "''");
+    write(dir.path(), "sub/nested.yaml", &format!(
+        "kind: sequence\n$schema:\n  input: file(required)\ninput: '{input}'\nsequence:\n  - name: first\n    shell: \"echo first\"\n  - name: inner\n    shell: \"{INNER}\"\n"
+    ));
+    let root = write(dir.path(), "root.yaml", &format!(
+        "kind: sequence\n$schema:\n  input: string(required)\ninput: '{input}'\nsequence: ./sub/nested.yaml\n"
+    ));
+
+    let graph = graph(&root, dir.path(), Build::AfterDiscovery).unwrap();
+
+    let typed = |command: &str| {
+        let found: Vec<_> = graph.template_candidates.iter().filter(|candidate| candidate.authored_command == command).collect();
+        let [candidate] = found.as_slice() else { panic!("`{command}` once in {:?}", graph.template_candidates) };
+        shell_schema_owner::hole(candidate)
+    };
+    assert_eq!(typed(INNER), "file", "the referenced document types its own rows");
+}
+
+/// A saved broad rule covers the typed command, and the run records the
+/// declared shape, which is what each reread is then checked against.
+#[test]
+fn shell_schema_owner_broad_string_rule_records_the_file_shape() {
+    let launch = Launch::of(Layout::at(Site::InlineList));
+
+    let approved = launch.approve("exact echo first\ntemplate echo inner {{ string }}\n")
+        .expect("the broad rule covers the later template");
+
+    let recorded: Vec<String> = approved.templates().map(|shape| shape.canonical_text()).collect();
+    assert_eq!(recorded, ["echo inner {{ file }}"], "the approval must record the declared shape of `{INNER}`");
+    for (stage, candidate) in launch.stages().all() {
+        assert!(candidate.authorized_by(&approved), "{stage} must be covered by the recorded approval {approved:?}");
+    }
+}
+
+/// A later task is never approved as resolved bytes: exact rules for the
+/// first command and the inner command's current text leave the template
+/// unapproved at the gate that precedes every task.
+#[test]
+fn shell_schema_owner_exact_rules_never_cover_the_later_template() {
+    let launch = Launch::of(Layout::at(Site::InlineList));
+
+    let error = launch.approve(&format!("exact echo first\nexact echo inner {}\n", launch.input.display()))
+        .expect_err("an exact rule must not cover a later template");
+
+    assert_eq!(unavailable_command(error), INNER);
+    assert!(launch.graph.approved_shell_commands().is_none_or(|approved| approved.is_empty()), "nothing is approved for the run");
+}

@@ -223,10 +223,10 @@ Iteration {{ n }}
     assert_eq!(run.broken_summaries(), ["ℹ loop broken: second (code 9)"]);
 }
 
-/// A break from `finalize`, or from the loop gate, never runs cleanup again
-/// and ends the loop before its condition.
+/// A break from `finalize` never runs cleanup again and ends the loop before
+/// its condition.
 #[test]
-fn breaks_from_finalize_and_the_gate_clean_up_exactly_once() {
+fn a_break_from_finalize_cleans_up_exactly_once() {
     let from_finalize = r#"kind: sequence
 loop:
   until: "false"
@@ -242,7 +242,11 @@ sequence:
     let run_finalize = run("sequence", &[("seq.yaml", from_finalize)], "seq.yaml");
     assert_eq!(run_finalize.code(), Some(0), "stderr:\n{}", run_finalize.stderr);
     assert_trace(&run_finalize, &["a 1", "finalize 1"]);
+}
 
+/// As a break from `finalize`, for one from the loop gate.
+#[test]
+fn a_break_from_the_gate_cleans_up_exactly_once() {
     let from_gate = r#"kind: sequence
 loop:
   until: "false"

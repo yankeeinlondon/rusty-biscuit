@@ -3,9 +3,37 @@ kind: plan
 total-phases: 3
 created: 2026-12-06
 status: planned
-phase: 1
+phase: 3
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+    - claudine/lib/src/composition/sequence/preflight/check.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/task/tests/group_freshness.rs
+    - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+    - claudine/cli/tests/l1/sequence_shell_templates.rs
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+source_files_during_phase_2:
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/shape.rs
+    - claudine/lib/src/composition/sequence/preflight/runtime_fixture.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+    - claudine/cli/tests/l1/guarded_shell_values.rs
+    - claudine/cli/tests/l1/loop_break.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/os/build-hosts.md
+packages:
+    - claudine
+    - claudine-cli
 ---
 
 # Fix sequence shell template schema lookup
@@ -160,7 +188,7 @@ results, and the results of `just test` and `just lint` in `claudine/`.
 The four tasks own distinct test files. Prepare them concurrently and run the
 baseline slices after they converge. All sessions are non-interactive.
 
-- [ ] **Graph shape regressions**
+- [x] **Graph shape regressions**
   - Extend `preflight/tests/prepared_shell_values.rs` and reuse its `write`,
     `load`, and `graph` helpers. Use a root with `input: string(required)` and
     a real input file supplied as an absolute fixture value. Put the later
@@ -195,7 +223,7 @@ baseline slices after they converge. All sessions are non-interactive.
     Name the primary comparison `shell_schema_owner_initial_and_reread_agree`
     and use the same `shell_schema_owner_` prefix for the other tests.
 
-- [ ] **Dry-run shape regression**
+- [x] **Dry-run shape regression**
   - Extend `preflight/tests/check_tree.rs` using its `check` helper and the
     same two-file shape and authored absolute input. Expose the walked
     candidates only under `#[cfg(test)]` as `pub(super) template_candidates`
@@ -205,7 +233,7 @@ baseline slices after they converge. All sessions are non-interactive.
     at the authored site. Name the test
     `shell_schema_owner_dry_run_uses_the_document_declaration`.
 
-- [ ] **Native recorder regressions**
+- [x] **Native recorder regressions**
   - Extend `claudine/cli/tests/l1/sequence_shell_templates.rs` using its
     existing `Sequence` fixture, which wraps `CliProcessFixture`, installs the
     native `argv-recorder`, and reads ordered argument records. Use the spec’s
@@ -226,7 +254,7 @@ baseline slices after they converge. All sessions are non-interactive.
     Name these tests `shell_schema_owner_yolo`, `shell_schema_owner_saved_file`,
     and `shell_schema_owner_passive_cli`.
 
-- [ ] **Closed approval regressions**
+- [x] **Closed approval regressions**
   - Add the runtime refusal cases to `task/tests/referenced_owner_schema.rs`.
     Use `Fixture::build` to freeze the graph, then `execute_step(0, …)` with
     a test `TaskShellRunner` that rewrites the file synchronously before
@@ -252,7 +280,7 @@ baseline slices after they converge. All sessions are non-interactive.
 
 ### Baseline checkpoint
 
-- [ ] **Capture failing baseline**
+- [x] **Capture failing baseline**
   - From `claudine/`, run `just test-slice` once per baseline row below,
     passing `'test(/::<name>$/)'` with the row’s test name substituted. Run
     the slices sequentially before the production correction so the recipe’s
@@ -272,7 +300,7 @@ baseline slices after they converge. All sessions are non-interactive.
 
 ## Phase 2 — Correct owner lookup and freshness
 
-- [ ] **Thread schema ownership**
+- [x] **Thread schema ownership**
   - Implement Rules 1–5 in `preflight/mod.rs`, `preflight/shape.rs`,
     `task/sequence.rs`, and the CLI task stub. Keep each ownership swap paired
     with restoration before returning a result. For a test-only legacy
@@ -284,7 +312,7 @@ baseline slices after they converge. All sessions are non-interactive.
     describe the old scan-root restriction. Retain the candidate and command
     source locations.
 
-- [ ] **Track schema freshness**
+- [x] **Track schema freshness**
   - Implement Rule 6 in `preflight/mod.rs` using the existing captured-source
     and group-scoped lists. Document `PreflightGraph::sources_unchanged` and
     `PreflightGroup::sources` to include schema dependencies. Keep checks at

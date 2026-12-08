@@ -703,6 +703,7 @@ impl TaskExecution<'_> {
                 let mut sequence = approved.clone();
                 sequence.isolated_call_keys = caller_isolation.union(&sequence.own_isolation).cloned().collect();
                 task.origin_path = sequence.origin_path.clone();
+                task.shell_schema_owner = Some(path.clone());
                 task.origin_dir = sequence.origin_path.parent().unwrap_or(std::path::Path::new(".")).to_path_buf();
                 task.authored = Default::default();
                 task.action = PreflightAction::Sequence(Box::new(sequence));

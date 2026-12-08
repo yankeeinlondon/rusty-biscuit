@@ -1523,3 +1523,51 @@ fn successful_root_reference_records_the_observed_rows() {
     assert_eq!(check.tasks.len(), 1);
     assert_eq!(check.tasks[0].site.authored(), (file.as_path(), "sequence[0]"));
 }
+
+/// A dry run types a placeholder from the `$schema` of the document that
+/// authored its command, also when that document is a referenced sequence
+/// file and the command sits in an inline list there.
+#[test]
+fn shell_schema_owner_dry_run_uses_the_document_declaration() {
+    const INNER: &str = "echo inner {{ input }}";
+
+    let dir = TempDir::new().unwrap();
+    let path = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+    fs::create_dir(path.join("sub")).unwrap();
+    write(&path, "input.md", "input\n");
+    let input = path.join("input.md");
+    write(&path, "root.yaml", &format!(
+        "kind: sequence\n$schema:\n  input: string(required)\ninput: '{}'\nsequence:\n  - name: first\n    shell: \"echo first\"\n  - name: nested\n    sequence: ./sub/nested.yaml\n",
+        input.display(),
+    ));
+    write(&path, "sub/nested.yaml", &format!(
+        "kind: sequence\n$schema:\n  input: file(required)\nsequence:\n  - name: inline\n    sequence:\n      - name: inner\n        shell: \"{INNER}\"\n",
+    ));
+
+    let check = check(&path, "root.yaml");
+    assert!(check.root_failures.is_empty(), "{:#?}", messages(&check));
+    assert_rows(&check, &[
+        "tasks[0] first sequence[0] root.yaml",
+        "tasks[1] nested sequence[1] root.yaml",
+        "tasks[1].sequence[0] inline sequence[0] nested.yaml",
+        "tasks[1].sequence[0].sequence[0] inner sequence[0].sequence[0] nested.yaml",
+    ]);
+
+    let nested = path.join("sub").join("nested.yaml");
+    let candidate = check.template_candidates.iter()
+        .find(|candidate| candidate.authored() == Some(INNER))
+        .unwrap_or_else(|| panic!("no candidate for `{INNER}`: {:#?}", check.template_candidates));
+    assert_eq!(biscuit_file::canonicalize_simplified(&candidate.site.source_file).unwrap(), nested);
+    assert!(
+        matches!(&candidate.site.origin, darkmatter::markdown::compose::shell_expansion::ShellCommandOrigin::Frontmatter { key, .. }
+            if key == "sequence[0].sequence[0].shell"),
+        "{:?}", candidate.site,
+    );
+    let template = candidate.template.as_ref().expect("the command parses as a template");
+    let [hole] = template.placeholders().collect::<Vec<_>>()[..] else { panic!("one hole: {template:#?}") };
+    assert_eq!(hole.expression, "input");
+    assert_eq!(
+        hole.typing.approval.text(), "file",
+        "`{INNER}` in {} is typed by that file's `$schema` (`input: file(required)`)", nested.display(),
+    );
+}

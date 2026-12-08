@@ -1144,3 +1144,105 @@ sequence:
     assert!(approved.success, "{}", approved.stderr);
     assert_eq!(sequence.runs(), vec![argv(&["-m", ""]), argv(&["second", ""])]);
 }
+
+const SCHEMA_OWNER_INPUT: &str = "input with space.md";
+
+/// A referenced sequence file whose inline list holds a template reading a
+/// property that file declares as `file`, reached as a later task. The root
+/// declares the same property, so the value is admitted at both documents.
+fn schema_owner_fixture(name: &str) -> Sequence {
+    let fixture = CliProcessFixture::named(name);
+    fixture.install_argv_recorder("argv-recorder");
+    let schema = "kind: sequence\n$schema:\n    input: file(required) -> any existing file\nsequence:\n";
+    std::fs::write(
+        fixture.cwd().join("root.yaml"),
+        format!("{schema}    - name: first\n      shell: \"argv-recorder first\"\n    - name: nested\n      sequence: ./nested.yaml\n"),
+    )
+    .unwrap();
+    std::fs::write(
+        fixture.cwd().join("nested.yaml"),
+        format!("{schema}    - name: inline\n      sequence:\n          - name: inner\n            shell: \"argv-recorder inner {{{{ input }}}}\"\n"),
+    )
+    .unwrap();
+    std::fs::write(fixture.cwd().join(SCHEMA_OWNER_INPUT), "input\n").unwrap();
+    let records = fixture.cwd().join("argv.bin");
+    Sequence { document_name: "root.yaml", fixture, records }
+}
+
+/// Exit code, stdout, and stderr of one run; the setter is a single argument
+/// whose value contains a space.
+fn schema_owner_run(sequence: &Sequence, options: &[&str]) -> (Option<i32>, String, String) {
+    let output = sequence
+        .fixture
+        .command()
+        .env(ARGV_RECORDER_FILE, &sequence.records)
+        .args(["sequence", sequence.document_name])
+        .arg(format!("input={SCHEMA_OWNER_INPUT}"))
+        .args(options)
+        .output()
+        .expect("claudine runs");
+    assert!(!sequence.fixture.audio_spool().exists(), "shell acceptance must publish no audio");
+    (
+        output.status.code(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        strip_ansi(&String::from_utf8_lossy(&output.stderr)),
+    )
+}
+
+fn assert_schema_owner_ran(sequence: &Sequence, (code, stdout, stderr): (Option<i32>, String, String)) {
+    let runs = sequence.runs();
+    assert_eq!(code, Some(0), "recorded: {runs:?}\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    assert_eq!(runs.len(), 2, "{runs:?}\nstderr:\n{stderr}");
+    assert_eq!(runs[0], argv(&["first"]));
+    // Two elements: the path, spaces included, arrived as one argument.
+    assert_eq!(runs[1].len(), 2, "{runs:?}");
+    assert_eq!(runs[1][0], "inner");
+    let path = std::path::Path::new(&runs[1][1]);
+    assert!(path.is_absolute(), "{runs:?}");
+    assert_eq!(
+        biscuit_file::canonicalize_simplified(path).expect("the recorded path exists"),
+        biscuit_file::canonicalize_simplified(&sequence.fixture.cwd().join(SCHEMA_OWNER_INPUT)).unwrap(),
+    );
+}
+
+/// The inline container's reread types the placeholder from the same
+/// declaration as the upfront approval, so the unchanged command runs.
+#[test]
+fn shell_schema_owner_yolo() {
+    let sequence = schema_owner_fixture("shell-schema-owner-yolo");
+    let outcome = schema_owner_run(&sequence, &["--yolo"]);
+    assert_schema_owner_ran(&sequence, outcome);
+}
+
+/// A saved rule typed `file` covers the command, because pre-flight reads the
+/// declaration of the sequence document that owns the inline list.
+#[test]
+fn shell_schema_owner_saved_file() {
+    let sequence = schema_owner_fixture("shell-schema-owner-saved-file");
+    sequence.whitelist("exact argv-recorder first\ntemplate argv-recorder inner {{ file }}\n");
+    let outcome = schema_owner_run(&sequence, &[]);
+    assert_schema_owner_ran(&sequence, outcome);
+}
+
+/// A dry run reports both commands as never run and runs neither.
+#[test]
+fn shell_schema_owner_passive_cli() {
+    let sequence = schema_owner_fixture("shell-schema-owner-passive-cli");
+    let (code, stdout, stderr) = schema_owner_run(&sequence, &["--yolo", "--dry-run", "--json"]);
+    assert_eq!(code, Some(0), "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+    assert_eq!(report["outcome"], "success", "{report:#}");
+    assert_eq!(report["summary"]["errors"], 0, "{report:#}");
+    assert_eq!(report["summary"]["warnings"], 0, "{report:#}");
+    let unchecked = report["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| {
+            row["code"] == "dm.check.not_checked"
+                && row["message"].as_str().is_some_and(|message| message.contains("command"))
+        })
+        .count();
+    assert_eq!(unchecked, 2, "{report:#}");
+    assert!(sequence.runs().is_empty(), "a dry run executes no command");
+}

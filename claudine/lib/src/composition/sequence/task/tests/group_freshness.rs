@@ -139,3 +139,72 @@ fn a_group_start_rereads_only_its_own_files_at_10_and_100() {
         assert_eq!(work.get(Work::FreshnessSourceReads), 2 * count as u64, "{count} group starts read 2 files each");
     }
 }
+
+/// A group's shell template is typed by its document's `$schema`, so the
+/// schema file that declaration reads is one of the group's sources: an edit
+/// to it alone re-prepares the group, and the retyped hole is a shape the
+/// run never approved.
+#[test]
+fn shell_schema_owner_group_schema_edit_is_refused() {
+    const SCHEMA: &str = "input.schema.yaml";
+    let schema = |declared: &str| json!({ "kind": "schema", "$schema": { "input": declared } });
+    let dir = TempDir::new().unwrap();
+    let input = biscuit_file::canonicalize_simplified(dir.path()).unwrap().join("input.md");
+    fs::write(&input, "input\n").unwrap();
+    write_yaml(dir.path(), SCHEMA, &schema("file(required)"));
+    let source = write_sequence_fixture(dir.path(), "root.yaml", &[
+        ("$schema", json!(format!("./{SCHEMA}"))),
+        ("input", json!(input.display().to_string())),
+        // Reads the declaration before the walk reaches the group, so the
+        // group is typed from an already-loaded schema.
+        ("success", json!([{ "shell": "echo done {{ input }}" }])),
+        ("sequence", json!([
+            { "name": "rewrite", "shell": "run-0" },
+            { "name": "legs", "group": {
+                "name": "legs",
+                "start": [{ "info": "group-start" }],
+                "tasks": [{ "name": "leg", "shell": "echo leg {{ input }}" }],
+            } },
+        ])),
+    ]);
+    let fixture = Fixture::build(dir, &source).unwrap();
+    let PreflightAction::Group(group) = &fixture.task_at(1).action else { panic!("step 2 is a group") };
+    let names: Vec<String> = group.sources.iter()
+        .map(|path| path.file_name().unwrap().to_string_lossy().into_owned()).collect();
+    assert!(
+        names.contains(&SCHEMA.to_string()),
+        "the group's sources omit the schema file its template is typed by: {names:?}",
+    );
+    let authored = fs::read_to_string(&source).unwrap();
+
+    let runtime = Arc::new(RuntimeState::new_sequence());
+    let rewriter = RewritingShell {
+        trigger: "run-0",
+        path: fixture._dir.path().join(SCHEMA),
+        replacement: serde_json::to_string_pretty(&schema("string(required)")).unwrap(),
+    };
+    let first_recorder = Recorder::default();
+    let unused = FakeTaskShell::default();
+    let mut wiring = Wiring { runtime: Some(&runtime), ..Wiring::new(&first_recorder, &unused) };
+    wiring.shell = &rewriter;
+    let first = fixture.execute_step(0, &wiring);
+    assert!(first.succeeded(), "{}", failure_message(&first));
+    assert_eq!(fs::read_to_string(&source).unwrap(), authored, "the group's own document is as approved");
+    assert!(fs::read_to_string(&rewriter.path).unwrap().contains("string(required)"));
+    assert!(!fixture.graph.sources_unchanged(&group.sources), "the edited schema file is a changed source");
+    let before = runtime.outputs_value();
+
+    let recorder = Recorder::default();
+    let shell = FakeTaskShell::default();
+    let outcome = fixture.execute_step(1, &Wiring { runtime: Some(&runtime), ..Wiring::new(&recorder, &shell) });
+
+    assert_eq!(outcome.status, TaskStatus::Failed, "commands: {:?}, events: {:?}", shell.commands(), recorder.events());
+    let error = outcome.error.as_ref().expect("a failed task reports its error").info.to_value();
+    assert_eq!(error["code"], json!("shell/failed"), "{error:#}");
+    assert_eq!(error["detail"]["reason"], json!("approval_closed"), "{error:#}");
+    assert_eq!(error["detail"]["command"], json!("echo leg {{ input }}"), "{error:#}");
+    assert!(!recorder.events().contains(&"info:group-start".to_string()), "{:?}", recorder.events());
+    assert!(shell.commands().is_empty(), "{:?}", shell.commands());
+    assert!(!outcome.output_committed);
+    assert_eq!(runtime.outputs_value(), before, "the refused group published nothing");
+}

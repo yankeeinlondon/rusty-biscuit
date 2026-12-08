@@ -99,6 +99,7 @@ impl Fixture {
             origin_dir: self.task_dir.clone(),
             origin_path: self.origin_path(),
             caller_owner: self.origin_path(),
+            shell_schema_owner: None,
             authored: Default::default(),
             diagnostic: claudine::composition::sequence::preflight::TaskDiagnosticProvenance {
                 source_path: self.origin_path(),

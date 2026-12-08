@@ -233,7 +233,11 @@ fn a_false_task_guard_does_not_fail_the_late_value_barrier() {
 
     assert!(outcome.success, "{}", outcome.stderr);
     assert_eq!(guarded.runs(), vec![argv(&["first"]), argv(&["plain"])]);
+}
 
+/// The control for the guarded member above.
+#[test]
+fn an_unguarded_member_fails_the_late_value_barrier() {
     let unguarded = Run::new("unguarded-group-barrier", &GROUP.replace("                GUARD\n", ""), GROUP_RULES);
 
     let outcome = unguarded.run("sequence", &[]);

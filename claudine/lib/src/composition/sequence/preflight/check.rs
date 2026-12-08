@@ -383,6 +383,10 @@ pub struct SequenceCheck {
     /// read it: every task composing that prompt is checked against this
     /// one read, never a reread of the file.
     pub prompts: std::collections::HashMap<PathBuf, ResolvedCompositionSource>,
+    /// The walked graph's template candidates, in discovery order: how the
+    /// passive walk typed each site's placeholders.
+    #[cfg(test)]
+    pub(super) template_candidates: Vec<darkmatter::markdown::compose::shell_expansion::template::ShellCandidate>,
 }
 
 impl SequenceCheck {
@@ -1393,6 +1397,10 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         .iter()
         .map(|document| (document.path.clone(), prompt_source(document)))
         .collect();
+    #[cfg(test)]
+    {
+        check.template_candidates = std::mem::take(&mut loader.graph.template_candidates);
+    }
     check
 }
 
@@ -1527,6 +1535,8 @@ fn finish(
         list, root_failures: state.root_failures, tasks: state.tasks, inventory, files: state.files,
         documents: state.documents,
         owner_failures: Vec::new(), runtime_written: Vec::new(), prompts: std::collections::HashMap::new(),
+        #[cfg(test)]
+        template_candidates: Vec::new(),
     };
     check.owner_failures = owner_failures(&mut check);
     check

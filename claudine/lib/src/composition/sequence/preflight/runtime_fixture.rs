@@ -104,7 +104,10 @@ impl RuntimeFixture {
             property: task.diagnostic.task_property.clone(), state: &state,
             placement: Placement { position: task.position, in_group }, guard: None,
         };
-        loader.collect_lifecycle_shell(task, &scope)?;
+        let active = std::mem::replace(&mut loader.shell_schema_owner, task.shell_schema_owner.clone());
+        let collected = loader.collect_lifecycle_shell(task, &scope);
+        loader.shell_schema_owner = active;
+        collected?;
         if let PreflightAction::Group(group) = &mut task.action {
             let group_root = &self.originals[&canonical(&group.origin_path)];
             let authored = task.authored.child("group");
