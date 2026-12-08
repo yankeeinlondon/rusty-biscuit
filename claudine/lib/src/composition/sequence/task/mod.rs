@@ -1635,13 +1635,22 @@ impl TaskExecution<'_> {
             other => other.to_string(),
         };
         parse_timeout(&rendered, &self.task.origin_path).map_err(|source| {
-            CompositionError::SequenceTaskTimeoutInvalid {
+            let error = CompositionError::SequenceTaskTimeoutInvalid {
                 context: Box::new(super::super::error::TaskTimeoutContext {
                     task: self.label(),
                     raw: rendered,
                 }),
                 source,
                 site: Box::new(self.task.error_site()),
+            };
+            // Only a value the file wrote as it was refused has a site there.
+            if resolved != *raw {
+                return error;
+            }
+            let (file, property) = self.task.field_location("timeout");
+            match self.graph.captured_text(&file) {
+                Some(text) => error.locate_task_timeout(text, &property),
+                None => error,
             }
         })
     }

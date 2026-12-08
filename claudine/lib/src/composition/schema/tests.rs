@@ -3025,3 +3025,155 @@ fn a_null_required_value_is_promoted_by_typed_evidence_never_by_wording() {
     worded.code = simplified_schema::ValidationProblemCode::TypeMismatch;
     assert!(!promoted(worded), "the validator's sentence alone promotes nothing");
 }
+
+const CLOSED_SETTINGS: &str = "  settings:\n    $constraints: {closed: true}\n    keep: string\n";
+const REMOVED_LEGACY: &str = "  settings:\n    legacy: 'removed(use keep instead)'\n";
+
+/// What a drop keeps: the discarded property, where it came from and when,
+/// and the validator's operands for the member that failed inside it.
+type DropFacts = (String, DroppedOptionalSource, DroppedOptionalStage, simplified_schema::ValidationProblemCode, Option<String>, Vec<String>, Option<String>, Option<String>);
+
+fn drop_facts(drops: &[DroppedOptional]) -> Vec<DropFacts> {
+    drops.iter().map(|drop| (
+        drop.property.clone(), drop.source, drop.stage, drop.code, drop.pointer.clone(),
+        drop.offending_properties.clone(), drop.suggestion.clone(), drop.replacement.clone(),
+    )).collect()
+}
+
+fn unknown_child(source: DroppedOptionalSource, stage: DroppedOptionalStage) -> Vec<DropFacts> {
+    vec![("settings".into(), source, stage, simplified_schema::ValidationProblemCode::UnknownKey,
+        Some("/settings/keeep".into()), vec!["keeep".into()], Some("keep".into()), None)]
+}
+
+fn removed_child(source: DroppedOptionalSource, stage: DroppedOptionalStage) -> Vec<DropFacts> {
+    vec![("settings".into(), source, stage, simplified_schema::ValidationProblemCode::RemovedKey,
+        Some("/settings/legacy".into()), vec!["legacy".into()], None, Some("use keep instead".into()))]
+}
+
+fn schema_document(schema: &str, values: &str) -> String {
+    format!("---\n$schema:\n{schema}{values}---\nbody\n")
+}
+
+/// A drop's `property` stays the discarded top-level value while the key
+/// that failed inside it, its suggestion, and the schema's replacement
+/// survive, wherever the document's own value is dropped.
+#[test]
+fn an_authored_drop_keeps_the_nested_key_that_failed() {
+    use DroppedOptionalSource::Frontmatter;
+    for (schema, values, expected) in [
+        (CLOSED_SETTINGS, "settings:\n  keeep: x\n", unknown_child as fn(_, _) -> Vec<DropFacts>),
+        (REMOVED_LEGACY, "settings:\n  legacy: x\n", removed_child),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, values));
+        let pre = pre_validate_schema(&source, None, None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap();
+        assert_eq!(drop_facts(&pre.dropped_optionals), expected(Frontmatter, DroppedOptionalStage::PreValidation));
+        let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+        assert_eq!(drop_facts(&prepared.dropped_optionals), expected(Frontmatter, DroppedOptionalStage::Composition));
+        assert!(!prepared.effective_frontmatter.as_object().unwrap().contains_key("settings"));
+    }
+}
+
+/// A value only composition can judge is dropped there with the same facts.
+#[test]
+fn a_composed_drop_keeps_the_nested_key_that_failed() {
+    for (schema, values, expected) in [
+        (CLOSED_SETTINGS, "settings:\n  keeep: \"{{ upper('x') }}\"\n", unknown_child as fn(_, _) -> Vec<DropFacts>),
+        (REMOVED_LEGACY, "settings:\n  legacy: \"{{ upper('x') }}\"\n", removed_child),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, values));
+        let prepared = prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap();
+        assert_eq!(drop_facts(&prepared.dropped_optionals), expected(DroppedOptionalSource::Frontmatter, DroppedOptionalStage::Composition));
+    }
+}
+
+/// A caller's value is dropped as the caller's, before and during composition.
+#[test]
+fn an_override_drop_keeps_the_nested_key_that_failed() {
+    use DroppedOptionalSource::Override;
+    for (schema, value, expected) in [
+        (CLOSED_SETTINGS, serde_json::json!({"settings": {"keeep": "x"}}), unknown_child as fn(_, _) -> Vec<DropFacts>),
+        (REMOVED_LEGACY, serde_json::json!({"settings": {"legacy": "x"}}), removed_child),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, ""));
+        let pre = pre_validate_schema(&source, Some(&value), None, &crate::test_support::context(), &crate::composition::TriggerFindings::default()).unwrap();
+        assert_eq!(drop_facts(&pre.dropped_optionals), expected(Override, DroppedOptionalStage::PreValidation));
+        let options = PrepareOptions { set_overrides: Some(value), ..PrepareOptions::new(crate::test_support::context()) };
+        let prepared = prepare_direct_with_schema(&source, options).unwrap();
+        assert_eq!(drop_facts(&prepared.dropped_optionals), expected(Override, DroppedOptionalStage::Composition));
+    }
+}
+
+/// Every drop site builds its record through `dropped_optional`. The final
+/// post-shell site is driven here directly: a shell command produces a
+/// value, never a key, so no document reaches it with a key problem.
+#[test]
+fn the_shared_drop_record_keeps_a_key_problems_operands_at_the_last_stage() {
+    use simplified_schema::{ValidationEvidence, ValidationProblemCode};
+    // Shaped as the validator shapes it: the path is the object that owns the key.
+    let key_problem = |path: &[&str], code, key: &str| {
+        let mut problem = simplified_schema::yaml_documents::locating_problem(&path.iter().map(|segment| segment.to_string()).collect::<Vec<_>>());
+        problem.code = code;
+        problem.offending_property = Some(key.to_string());
+        problem.offending_properties = vec![key.to_string()];
+        problem
+    };
+    let record = |problem: &ValidationProblem| drop_facts(&[dropped_optional(
+        "settings".into(), DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion, problem,
+    )]);
+
+    let mut unknown = key_problem(&["settings"], ValidationProblemCode::UnknownKey, "keeep");
+    unknown.evidence = Some(ValidationEvidence::NearMissKey { candidate: "keep".into() });
+    unknown.hint = Some("did you mean `keep`?".into());
+    assert_eq!(record(&unknown), unknown_child(DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion),
+        "the validator's advice sentence is not a replacement");
+
+    let mut removed = key_problem(&["settings"], ValidationProblemCode::RemovedKey, "legacy");
+    removed.hint = Some("use keep instead".into());
+    assert_eq!(record(&removed), removed_child(DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion));
+
+    let mut missing = simplified_schema::yaml_documents::locating_problem(&["settings".to_string()]);
+    missing.code = ValidationProblemCode::MissingRequired;
+    missing.property = Some("keep".into());
+    let mut refused = simplified_schema::yaml_documents::locating_problem(&["config".to_string(), "size".to_string()]);
+    refused.code = ValidationProblemCode::TypeMismatch;
+    let mut whole = simplified_schema::yaml_documents::locating_problem(&["count".to_string()]);
+    whole.code = ValidationProblemCode::TypeMismatch;
+    for (problem, pointer) in [
+        (&key_problem(&["settings", "inner"], ValidationProblemCode::UnknownKey, "keeep"), Some("/settings/inner/keeep")),
+        (&key_problem(&["settings"], ValidationProblemCode::UnknownKey, "a/b~c"), Some("/settings/a~1b~0c")),
+        (&missing, Some("/settings/keep")),
+        (&refused, Some("/config/size")),
+        (&whole, None),
+    ] {
+        assert_eq!(drop_pointer(problem).as_deref(), pointer, "{problem:?}");
+    }
+}
+
+/// The pointer of a key problem is the key, at any depth; a required key an
+/// optional object lacks is named the same way; a valid object is kept.
+#[test]
+fn a_drop_points_at_the_key_a_key_problem_names() {
+    let pointers = |schema: &str, values: &str| -> Vec<(String, simplified_schema::ValidationProblemCode, Option<String>)> {
+        let dir = TempDir::new().unwrap();
+        let source = make_source(&dir, &schema_document(schema, values));
+        prepare_direct_with_schema(&source, PrepareOptions::new(crate::test_support::context())).unwrap()
+            .dropped_optionals.into_iter().map(|drop| (drop.property, drop.code, drop.pointer)).collect()
+    };
+    use simplified_schema::ValidationProblemCode::{InvalidFileReference, MissingRequired, UnknownKey};
+    assert_eq!(
+        pointers("  settings:\n    inner:\n      $constraints: {closed: true}\n      keep: string\n", "settings:\n  inner:\n    keeep: x\n"),
+        [("settings".to_string(), UnknownKey, Some("/settings/inner/keeep".to_string()))],
+    );
+    assert_eq!(
+        pointers("  settings: '{ keep: string(required) }'\n", "settings: {}\n"),
+        [("settings".to_string(), MissingRequired, Some("/settings/keep".to_string()))],
+    );
+    assert_eq!(
+        pointers("  settings:\n    source: file\n", "settings:\n  source: 'https://x y'\n"),
+        [("settings".to_string(), InvalidFileReference, Some("/settings/source".to_string()))],
+    );
+    assert_eq!(pointers(CLOSED_SETTINGS, "settings:\n  keep: x\n"), []);
+}

@@ -418,6 +418,9 @@ fn run_in_wezterm_pane(harness: &mut WezTermHarness, staged: &Staged) -> Capture
                 ("HOME", home.as_str()),
                 ("PATH", path.as_str()),
                 ("COLUMNS", "100"),
+                // Depth only: OSC 8 detection never reads `COLORTERM`, so the
+                // link still rests on the pane's own WezTerm identity.
+                ("COLORTERM", "truecolor"),
             ],
         )
         .expect("send claudine command");
@@ -442,9 +445,15 @@ const TTY_NO_COLOR: [(&str, &str); 2] = [("NO_COLOR", "1"), ("COLUMNS", "100")];
 /// `cli/src/log.rs::compute_terminal` into its forced-styling arm and never
 /// reaches that probe; only this const exercises the third arm, which is what
 /// an unforced `claudine` process actually runs in a real pane.
-const TTY_AUTO: [(&str, &str); 1] = [("COLUMNS", "100")];
+///
+/// `COLORTERM=truecolor` is the capability that probe reads. The pane's own
+/// value is whatever the terminal server was started with, so the fixture
+/// states it instead of inheriting it.
+const TTY_AUTO: [(&str, &str); 2] = [("COLUMNS", "100"), ("COLORTERM", "truecolor")];
 
 const COLOR_OVERRIDES_ABSENT_MARKER: &str = "claudine_color_overrides_absent";
+
+const LINK_IDENTITY_ABSENT_MARKER: &str = "claudine_link_identity_absent";
 
 /// Remove the color overrides installed by the terminal harness, then verify
 /// the interactive shell will not export any of them to Claudine.
@@ -462,24 +471,56 @@ fn unset_and_prove_color_overrides_absent<H: TerminalHarness>(harness: &mut H) {
     harness
         .send_text(probe.as_bytes())
         .expect("probe color overrides");
+    await_probe_marker(
+        harness,
+        COLOR_OVERRIDES_ABSENT_MARKER,
+        "NO_COLOR, FORCE_COLOR, or CLICOLOR_FORCE remained set in the \
+         automatic-TTY pane.",
+    );
+}
 
+/// Remove every terminal identifier OSC 8 detection accepts, then verify the
+/// pane's `TERM` names no link-capable terminal either.
+///
+/// The variables are unset in the pane because the detector takes a set but
+/// empty `VTE_VERSION` or `WT_SESSION` as support, which a per-command
+/// assignment cannot undo. `TERM` is tmux's own choice for the pane and stays
+/// as it is; the probe only reports it.
+fn unset_and_prove_link_identity_absent(harness: &mut TmuxHarness) {
+    harness
+        .send_text(b"unset TERM_PROGRAM VTE_VERSION WT_SESSION\n")
+        .expect("unset link identity");
+    let _ = biscuit_test_harness::wait_for_prompt(harness);
+
+    let probe = format!(
+        "if [ -z \"${{TERM_PROGRAM+x}}\" ] && [ -z \"${{VTE_VERSION+x}}\" ] && \
+         [ -z \"${{WT_SESSION+x}}\" ]; then case \"$TERM\" in \
+         *kitty*|*wezterm*|*alacritty*) ;; *) echo \
+         {LINK_IDENTITY_ABSENT_MARKER};; esac; fi\n"
+    );
+    harness
+        .send_text(probe.as_bytes())
+        .expect("probe link identity");
+    await_probe_marker(
+        harness,
+        LINK_IDENTITY_ABSENT_MARKER,
+        "TERM_PROGRAM, VTE_VERSION, or WT_SESSION remained set, or TERM names \
+         a link-capable terminal, in the automatic-TTY tmux pane.",
+    );
+}
+
+/// Wait for a pane probe to print `marker` on a line of its own, panicking
+/// with `unmet` when it never does.
+fn await_probe_marker<H: TerminalHarness>(harness: &mut H, marker: &str, unmet: &str) {
     let stop = Instant::now() + Duration::from_secs(5);
     loop {
-        let frame = harness.capture().expect("capture color override probe");
-        if frame
-            .plain
-            .lines()
-            .any(|line| line.trim() == COLOR_OVERRIDES_ABSENT_MARKER)
-        {
+        let frame = harness.capture().expect("capture pane probe");
+        if frame.plain.lines().any(|line| line.trim() == marker) {
             let _ = biscuit_test_harness::wait_for_prompt(harness);
             return;
         }
         if Instant::now() >= stop {
-            panic!(
-                "NO_COLOR, FORCE_COLOR, or CLICOLOR_FORCE remained set in the \
-                 automatic-TTY pane.\nplain:\n{}",
-                frame.plain
-            );
+            panic!("{unmet}\nplain:\n{}", frame.plain);
         }
         harness.settle();
     }
@@ -622,6 +663,7 @@ fn level2_initialize_proxy_block_auto_detects_tty_color_in_tmux() {
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     unset_and_prove_color_overrides_absent(&mut harness);
+    unset_and_prove_link_identity_absent(&mut harness);
     let staged = stage("claudine-l2-init-proxy-auto", INITIALIZE_PROXY_DOC, 0);
     let capture = run_in_pane(&mut harness, &staged, &TTY_AUTO, &[]);
 

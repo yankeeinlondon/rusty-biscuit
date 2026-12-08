@@ -411,8 +411,9 @@ fn merge_overrides(
 /// control fails the launch instead); without a CLI-level warning
 /// users never learn that their supplied value was removed. This
 /// surfaces each drop as the `composition.optional_dropped` entry a dry run
-/// reports for it (always on, even under `--silent`), located at the value
-/// the document wrote, read from the text the run already loaded.
+/// reports for it (always on, even under `--silent`), located at the
+/// property the document wrote, every line of it marked, read from the text
+/// the run already loaded.
 ///
 /// `authored` is the document as the run loaded it, when its text is still
 /// the text the value was judged in; without it, a drop names the file

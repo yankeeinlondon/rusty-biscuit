@@ -14,8 +14,9 @@ task both (sequence[0])
   ┃   sequence:
   ┃ ▶   - name: both
   ┃       ^
-  ┃       shell: "echo hi"
-  ┃       prompt: ./ask.md
+  ┃ ▶     shell: "echo hi"
+  ┃ ▶     prompt: ./ask.md
+  ┃ ▶     with: { agent: claude }
 
   ℹ not checked: task (more than one executable)
 

@@ -16,6 +16,10 @@ task t (sequence[0])
   ┃ The value comes from the document's frontmatter.
   ┃
   ┃ t.yaml:3:1
+  ┃   kind: task
+  ┃   prompt: ./x.md
+  ┃ ▶ whem: "true"
+  ┃   ^
 
   ℹ not checked: provider, inputs (the task could not be read)
 

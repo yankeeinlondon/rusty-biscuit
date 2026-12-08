@@ -2539,6 +2539,7 @@ fn every_batch_3_variant_projects_a_catalog_shaped_detail() {
                 kind: crate::composition::CompletionProblemKind::Missing,
                 code: simplified_schema::ValidationProblemCode::MissingRequired,
                 evidence: None,
+                replacement: None,
             }],
             status: crate::composition::SchemaStatusReport {
                 source_path: PathBuf::from("/repo/run.md"),
@@ -2724,6 +2725,7 @@ fn every_location_wrapper_speaks_with_its_cause() {
         source_path: PathBuf::from("seq.md"),
         raw: "soon".to_string(),
         detail: "`soon` is not a duration".to_string(),
+        site: None,
     };
     let model = CompositionError::ModelRequired { provider: "OpenCode".to_string(), env_vars: Vec::new(), provider_origin: None };
     let invalid_key = || CompositionError::LifecycleSetInvalidKey {
@@ -4387,5 +4389,81 @@ fn an_unknown_current_member_has_its_own_code_at_every_site() {
             _ => event(other()),
         };
         assert_eq!(control_err.code(), control, "{site} control");
+    }
+}
+
+mod refused_command_sites {
+    use super::*;
+
+    const DOCUMENT: &str = "---\nagent: goose\nfirst: 1\nvalue: \"$(echo hi)\"\nother: neighbor\n---\nBody.\n";
+
+    fn declined(property: Option<&str>) -> CompositionError {
+        CompositionError::ShellCommandDenied {
+            command: "echo hi".to_string(),
+            source_file: PathBuf::from("review.md"),
+            line: 4,
+            property: property.map(str::to_string),
+            authored: None,
+        }
+    }
+
+    /// The line of the site selection reports for `error`, when it holds one.
+    fn selected_site(error: &CompositionError) -> Option<usize> {
+        let occurrence = crate::diagnostics::user_events::selected(error).expect("a classified refusal");
+        assert_eq!(occurrence.facts().classification.as_str(), "shell/not-approved/rejected");
+        occurrence.evidence().captured.as_ref().map(|site| site.line())
+    }
+
+    #[test]
+    fn a_declined_frontmatter_command_is_located_at_the_property_the_document_wrote() {
+        let located = declined(Some("value")).locate_refused_command(&source_from(DOCUMENT), &Default::default());
+        assert_eq!(selected_site(&located), Some(4));
+        assert!(matches!(located.presented(), CompositionError::ShellCommandDenied { .. }));
+    }
+
+    #[test]
+    fn a_declined_command_the_document_did_not_write_has_no_site() {
+        let source = source_from(DOCUMENT);
+        let supplied = ["value".to_string()].into();
+        assert_eq!(selected_site(&declined(Some("value")).locate_refused_command(&source, &supplied)), None, "a supplied key");
+        assert_eq!(selected_site(&declined(None).locate_refused_command(&source, &Default::default())), None, "no property identity");
+        assert_eq!(selected_site(&declined(Some("absent")).locate_refused_command(&source, &Default::default())), None, "a key the text lacks");
+        let elsewhere = ResolvedCompositionSource { resolved_path: PathBuf::from("other.md"), ..source_from(DOCUMENT) };
+        assert_eq!(selected_site(&declined(Some("value")).locate_refused_command(&elsewhere, &Default::default())), None, "another file");
+    }
+}
+
+mod task_timeout_sites {
+    use super::*;
+
+    fn refused(raw: &str, file: &str) -> CompositionError {
+        CompositionError::SequenceTaskTimeoutInvalid {
+            context: Box::new(TaskTimeoutContext { task: "one".to_string(), raw: raw.to_string() }),
+            source: crate::harness::parse_timeout(raw, std::path::Path::new(file)).unwrap_err(),
+            site: Box::new(SequenceSite::at(std::path::Path::new(file), "sequence[0]").in_task("one".to_string())),
+        }
+    }
+
+    fn position(error: &CompositionError) -> Option<(usize, usize)> {
+        let site = error.sequence_site().expect("a sequence site");
+        assert_eq!(site.property.as_deref(), Some("sequence[0]"), "the task's own property is kept");
+        assert_eq!(site.position.is_some(), site.captured.is_some());
+        site.position
+    }
+
+    #[test]
+    fn a_refused_task_duration_is_located_at_the_value_its_file_wrote() {
+        let yaml = "sequence:\n  - name: one\n    shell: echo hi\n    timeout: \"nope\"\n";
+        assert_eq!(position(&refused("nope", "seq.yaml").locate_task_timeout(yaml, "sequence[0].timeout")), Some((4, 14)));
+        let markdown = "---\nsequence:\n  - name: one\n    shell: echo hi\n    timeout: nope\n---\nBody.\n";
+        assert_eq!(position(&refused("nope", "seq.md").locate_task_timeout(markdown, "sequence[0].timeout")), Some((5, 14)));
+    }
+
+    #[test]
+    fn a_task_duration_its_file_did_not_write_has_no_site() {
+        let templated = "sequence:\n  - name: one\n    shell: echo hi\n    timeout: \"{{ budget }}\"\n";
+        assert_eq!(position(&refused("nope", "seq.yaml").locate_task_timeout(templated, "sequence[0].timeout")), None, "an expression");
+        let absent = "sequence:\n  - name: one\n    shell: echo hi\n";
+        assert_eq!(position(&refused("nope", "seq.yaml").locate_task_timeout(absent, "sequence[0].timeout")), None, "no such key");
     }
 }

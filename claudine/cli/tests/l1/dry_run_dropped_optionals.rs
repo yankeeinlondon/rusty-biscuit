@@ -226,3 +226,216 @@ dropped_optionals! {
     a_referenced_documents_body_step_refuses_its_invalid_optional: referenced_body(), SEQUENCE,
         Dry::Refused("parameters/invalid-value", &[]), real: 1, launched: 0;
 }
+
+/// What a member of an optional object that fails its schema reports: the
+/// member, the schema's advice about it, and the value the run discarded.
+struct NestedKey {
+    code: &'static str,
+    title: &'static str,
+    pointer: &'static str,
+    /// The typed advice: the fact's name and value.
+    advice: (&'static str, Value),
+    sentences: &'static [&'static str],
+    /// The sentence that wrongly blames the whole value.
+    accusation: &'static str,
+}
+
+fn unknown_key() -> NestedKey {
+    NestedKey {
+        code: "parameters/unknown",
+        title: "Unknown Parameter: /settings/keeep",
+        pointer: "/settings/keeep",
+        advice: ("suggestions", serde_json::json!(["keep"])),
+        sentences: &["`/settings/keeep` is not a key the schema declares inside `settings`.", "- `keep`"],
+        accusation: "`settings` is not a key its schema declares",
+    }
+}
+
+fn removed_key() -> NestedKey {
+    NestedKey {
+        code: "parameters/removed",
+        title: "Removed Parameter: /settings/legacy",
+        pointer: "/settings/legacy",
+        advice: ("replacement", Value::from("use keep instead")),
+        sentences: &["`/settings/legacy` has been removed from this schema.", "The schema says to use instead: use keep instead"],
+        accusation: "`settings` has been removed",
+    }
+}
+
+const DISCARDED: &str = "The run discarded the optional `settings` value that holds it and goes on without it.";
+const CLOSED: &str = "$schema:\n  settings:\n    $constraints: {closed: true}\n    keep: string\n";
+const REMOVED: &str = "$schema:\n  settings:\n    legacy: \"removed(use keep instead)\"\n";
+
+fn settings_document(schema: &str, settings: &str) -> Vec<(&'static str, String)> {
+    single("doc.md", &format!("---\nagent: goose\n{schema}{settings}---\n\nRead.\n"))
+}
+
+/// The text of a terminal block without its gutter or line wrapping.
+fn unwrapped(block: &str) -> String {
+    block.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// One `#[test]` per row: the dry run's one dropped-value row, then the real
+/// run of the same files. `real` is its exit code and launch count: a run
+/// that goes on prints the same warning; one that refuses names the same key.
+macro_rules! nested_key_drops {
+    ($($name:ident: $files:expr, $extra:expr, $expected:expr, stage: $stage:literal, via: $via:literal, authored: $authored:literal, real: $real:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let fixture = staged(concat!("nested-key-", stringify!($name)), &$files);
+            let expected: NestedKey = $expected;
+            let mut command = vec!["compose", "doc.md"];
+            command.extend_from_slice(&$extra);
+            let output = run(&fixture, &command, &["--dry-run", "--json"]);
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+            assert_eq!(launches(&fixture), 0, "a dry run launched a provider");
+            let all = rows(&envelope);
+            assert_eq!(output.status.code(), Some(1), "{all:#?}");
+            assert!(all.iter().all(|row| row["severity"] != "error"), "{all:#?}");
+            let dropped: Vec<_> = all.iter().filter(|row| row["detail"]["consequence"] == "dropped").collect();
+            let [row] = dropped.as_slice() else { panic!("one dropped-value row: {all:#?}") };
+            let detail = &row["detail"];
+            assert_eq!((&row["code"], &row["severity"], &detail["property"]), (&expected.code.into(), &"warn".into(), &"settings".into()), "{row:#}");
+            assert_eq!((&detail["pointer"], &detail["stage"], &detail["via"]), (&expected.pointer.into(), &$stage.into(), &$via.into()), "{row:#}");
+            assert_eq!(detail[expected.advice.0], expected.advice.1, "{row:#}");
+            assert_eq!(row["title"], expected.title, "{row:#}");
+            // A caller's value has no authored site to report.
+            assert_eq!(row["location"]["line"].is_number(), $authored, "{row:#}");
+            let message = row["message"].as_str().unwrap().replace('\\', "");
+            let warned = |text: &str| {
+                for sentence in expected.sentences.iter().chain([&DISCARDED]) {
+                    assert!(text.contains(&unwrapped(sentence)), "`{sentence}` in {text}");
+                }
+                assert!(!text.contains(expected.accusation), "{text}");
+            };
+            warned(&unwrapped(&message));
+            let real = run(&fixture, &command, &[]);
+            let stderr = unwrapped(&strip_ansi(&String::from_utf8_lossy(&real.stderr)));
+            assert_eq!((real.status.code(), launches(&fixture)), $real, "{stderr}");
+            assert!(stderr.contains(expected.title) && !stderr.contains(expected.accusation), "{stderr}");
+            if $real == (Some(0), 1) {
+                warned(&stderr);
+            }
+        }
+    )*};
+}
+
+nested_key_drops! {
+    an_authored_unknown_nested_key: settings_document(CLOSED, "settings:\n  keeep: x\n"), [], unknown_key(),
+        stage: "pre_validation", via: "frontmatter", authored: true, real: (Some(0), 1);
+    an_authored_removed_nested_key: settings_document(REMOVED, "settings:\n  legacy: x\n"), [], removed_key(),
+        stage: "pre_validation", via: "frontmatter", authored: true, real: (Some(0), 1);
+    // A real run's pre-validation refuses a key problem beside a template,
+    // since rendering a value never removes a key; the dry run reports the
+    // drop its composition makes.
+    a_composed_unknown_nested_key: settings_document(CLOSED, "settings:\n  keeep: \"{{ upper('x') }}\"\n"), [], unknown_key(),
+        stage: "composition", via: "frontmatter", authored: true, real: (Some(1), 0);
+    a_composed_removed_nested_key: settings_document(REMOVED, "settings:\n  legacy: \"{{ upper('x') }}\"\n"), [], removed_key(),
+        stage: "composition", via: "frontmatter", authored: true, real: (Some(1), 0);
+    a_callers_unknown_nested_key: settings_document(CLOSED, ""), ["--set", r#"{"settings": {"keeep": "x"}}"#], unknown_key(),
+        stage: "composition", via: "caller", authored: false, real: (Some(0), 1);
+    a_callers_removed_nested_key: settings_document(REMOVED, ""), ["--set", r#"{"settings": {"legacy": "x"}}"#], removed_key(),
+        stage: "composition", via: "caller", authored: false, real: (Some(0), 1);
+}
+
+/// The control: the declared key is accepted, nothing is dropped, and the
+/// run launches.
+#[test]
+fn a_declared_nested_key_is_kept() {
+    let fixture = staged("nested-key-control", &settings_document(CLOSED, "settings:\n  keep: x\n"));
+    let output = run(&fixture, &["compose", "doc.md"], &["--dry-run", "--json"]);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+    assert_eq!(output.status.code(), Some(0), "{stdout}");
+    assert!(rows(&envelope).iter().all(|row| row["detail"]["consequence"] != "dropped"), "{stdout}");
+    let real = run(&fixture, &["compose", "doc.md"], &[]);
+    assert_eq!((real.status.code(), launches(&fixture)), (Some(0), 1), "{}", String::from_utf8_lossy(&real.stderr));
+}
+
+/// The excerpt rows placed under the location link `link`, without the
+/// caret row.
+fn placed(stderr: &str, link: &str) -> Vec<String> {
+    let rows: Vec<String> = stderr
+        .lines()
+        .map(|line| match line.trim_start().strip_prefix('┃') {
+            Some(row) => row.strip_prefix(' ').unwrap_or(row).trim_end().to_string(),
+            None => String::new(),
+        })
+        .collect();
+    let at = rows.iter().position(|row| row == link).unwrap_or_else(|| panic!("no `{link}` link:\n{stderr}"));
+    rows[at + 1..].iter().take_while(|row| !row.is_empty()).filter(|row| row.trim() != "^").cloned().collect()
+}
+
+/// A root sequence whose own optional `settings` holds an undeclared key.
+fn root_settings() -> Vec<(&'static str, String)> {
+    vec![
+        ("seq.yaml", format!("kind: sequence\nagent: goose\n{CLOSED}settings:\n  keeep: x\nsequence:\n  - name: reader\n    prompt: ok.md\n")),
+        ("ok.md", "---\nagent: goose\n---\n\nRead.\n".to_string()),
+    ]
+}
+
+const LIMITS: &str = "$schema:\n  limits:\n    max: number\n";
+
+/// One `#[test]` per row: the real run and the dry run of the same files
+/// each show the discarded property as the document wrote it, every line of
+/// it marked, between the lines beside it.
+macro_rules! dropped_container_sites {
+    ($($name:ident: $files:expr, $command:expr, $link:literal, $rows:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let fixture = staged(concat!("dropped-site-", stringify!($name)), &$files);
+            let command: &[&str] = &$command;
+            let real = run(&fixture, command, &[]);
+            let stderr = strip_ansi(&String::from_utf8_lossy(&real.stderr));
+            assert_eq!((real.status.code(), launches(&fixture)), (Some(0), 1), "{stderr}");
+            assert_eq!(placed(&stderr, $link), $rows, "the real run: {stderr}");
+            let dry = run(&fixture, command, &["--dry-run"]);
+            let stderr = strip_ansi(&String::from_utf8_lossy(&dry.stderr));
+            assert_eq!(dry.status.code(), Some(1), "{stderr}");
+            assert_eq!(placed(&stderr, $link), $rows, "the dry run: {stderr}");
+        }
+    )*};
+}
+
+dropped_container_sites! {
+    a_dropped_mapping_shows_its_whole_property: settings_document(CLOSED, "settings:\n  keeep: x\nother: neighbor\n"), ["compose", "doc.md"],
+        "doc.md:7:1", ["      $constraints: {closed: true}", "      keep: string", "▶ settings:", "▶   keeep: x", "  other: neighbor", "  ---"];
+    a_dropped_mapping_holding_a_removed_key_shows_its_whole_property: settings_document(REMOVED, "settings:\n  legacy: x\nother: neighbor\n"),
+        ["compose", "doc.md"],
+        "doc.md:6:1", ["    settings:", "      legacy: \"removed(use keep instead)\"", "▶ settings:", "▶   legacy: x", "  other: neighbor", "  ---"];
+    a_mapping_dropped_at_composition_shows_its_whole_property: settings_document(LIMITS, "limits:\n  max: \"{{ 'many' }}\"\nother: neighbor\n"),
+        ["compose", "doc.md"],
+        "doc.md:6:1", ["    limits:", "      max: number", "▶ limits:", "▶   max: \"{{ 'many' }}\"", "  other: neighbor", "  ---"];
+    a_sequence_roots_dropped_mapping_shows_its_whole_property: root_settings(), SEQUENCE,
+        "seq.yaml:7:1", ["      $constraints: {closed: true}", "      keep: string", "▶ settings:", "▶   keeep: x", "  sequence:", "    - name: reader"];
+}
+
+/// A caller's value was never written in the document, so neither run
+/// borrows the document's lines for it.
+#[test]
+fn a_callers_dropped_mapping_shows_no_authored_lines() {
+    let fixture = staged("dropped-site-caller", &settings_document(CLOSED, "other: neighbor\n"));
+    let command = ["compose", "doc.md", "--set", r#"{"settings": {"keeep": "x"}}"#];
+    for extra in [&[][..], &["--dry-run"]] {
+        let output = run(&fixture, &command, extra);
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        assert!(stderr.contains("(parameters/unknown)"), "{stderr}");
+        assert!(stderr.lines().any(|line| line.trim_start().strip_prefix('┃').is_some_and(|row| row.trim() == "doc.md")), "{stderr}");
+        assert!(!stderr.contains('▶') && !stderr.contains("doc.md:"), "{stderr}");
+    }
+}
+
+/// An `initialize` handler may rewrite the document before it is read
+/// again, so a value dropped from that reading names the file alone.
+#[test]
+fn a_mapping_dropped_after_initialize_shows_no_authored_lines() {
+    let settings = "settings:\n  keeep: x\ninitialize:\n  - append_line: [\"./init.log\", \"started\"]\n";
+    let fixture = staged("dropped-site-initialized", &settings_document(CLOSED, settings));
+    let real = run(&fixture, &["compose", "doc.md"], &[]);
+    let stderr = strip_ansi(&String::from_utf8_lossy(&real.stderr));
+    assert_eq!((real.status.code(), launches(&fixture)), (Some(0), 1), "{stderr}");
+    assert!(stderr.contains("(parameters/unknown)") && stderr.contains("Unknown Parameter: /settings/keeep"), "{stderr}");
+    assert!(stderr.lines().any(|line| line.trim_start().strip_prefix('┃').is_some_and(|row| row.trim() == "doc.md")), "{stderr}");
+    assert!(!stderr.contains('▶') && !stderr.contains("doc.md:"), "{stderr}");
+}

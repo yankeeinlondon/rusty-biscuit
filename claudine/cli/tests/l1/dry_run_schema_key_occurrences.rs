@@ -1656,3 +1656,100 @@ fn selected_numeric_supplier_keys_preserve_the_authored_path_per_occurrence() {
     assert_eq!(code, Some(0), "{report:#}");
     assert!(findings(&report).is_empty(), "{report:#}");
 }
+
+/// The excerpt rows the terminal report places under the location link
+/// `link`, without the caret row.
+fn placed(stderr: &str, link: &str) -> Vec<String> {
+    let rows: Vec<String> = stderr
+        .lines()
+        .map(|line| match line.trim_start().strip_prefix('┃') {
+            Some(row) => row.strip_prefix(' ').unwrap_or(row).trim_end().to_string(),
+            None => String::new(),
+        })
+        .collect();
+    let at = rows.iter().position(|row| row == link).unwrap_or_else(|| panic!("no `{link}` link:\n{stderr}"));
+    rows[at + 1..].iter().take_while(|row| !row.is_empty()).filter(|row| row.trim() != "^").cloned().collect()
+}
+
+/// The terminal report of `claudine <args>`, which runs no provider.
+fn report_text(fixture: &CliProcessFixture, args: &[&str]) -> String {
+    let output = fixture.command().args(args).output().unwrap();
+    crate::common::strip_ansi(&String::from_utf8_lossy(&output.stderr))
+}
+
+/// One `#[test]` per row: a key finding's terminal entry shows the key as
+/// its own file wrote it, between that file's lines, whichever suggestion
+/// the key earned. `$source` is the file holding the key, spelled `wth`.
+macro_rules! key_site_case {
+    ($($name:ident: $key:literal => $suggestion:literal, $root:expr, $file:literal, $source:expr, $link:literal, $rows:expr;)*) => {$(
+        #[test]
+        fn $name() {
+            let root: Option<String> = $root;
+            let source = $source.replace("wth", $key);
+            let mut files = vec![($file, source.as_str()), ("x.md", "x\n")];
+            if let Some(root) = &root {
+                files.push(("seq.yaml", root.as_str()));
+            }
+            let fixture = fixture(stringify!($name), &files);
+            let stderr = report_text(&fixture, &["sequence", "seq.yaml", "--dry-run"]);
+            let expected: Vec<String> = $rows.iter().map(|row: &&str| row.replace("wth", $key)).collect();
+            assert_eq!(placed(&stderr, $link), expected, "{stderr}");
+            assert!(stderr.contains(concat!("- `", $suggestion, "`")), "the suggestion is kept: {stderr}");
+        }
+    )*};
+}
+
+const INLINE_STEP: &str = "kind: sequence\nagent: goose\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n  - name: after\n    prompt: ./x.md\n";
+const INLINE_ROWS: [&str; 5] = ["    - name: s", "      prompt: ./x.md", "▶     wth: {}", "    - name: after", "      prompt: ./x.md"];
+const REFERENCED_STEP: &str = "kind: sequence\nsequence:\n  - name: s\n    prompt: ./x.md\n    wth: {}\n";
+const REFERENCED_ROWS: [&str; 3] = ["    - name: s", "      prompt: ./x.md", "▶     wth: {}"];
+
+key_site_case! {
+    an_inline_near_miss_key_shows_its_line_between_its_neighbors: "wth" => "with", None, "seq.yaml", INLINE_STEP, "seq.yaml:6:5", INLINE_ROWS;
+    an_inline_key_near_another_declared_key_shows_the_same_site: "whem" => "when", None, "seq.yaml", INLINE_STEP, "seq.yaml:6:5", INLINE_ROWS;
+    a_referenced_near_miss_key_shows_the_lines_of_its_own_file: "wth" => "with", Some(root_reference("./steps.yaml")), "steps.yaml",
+        REFERENCED_STEP, "steps.yaml:5:5", REFERENCED_ROWS;
+    a_referenced_key_near_another_declared_key_shows_the_same_site: "whem" => "when", Some(root_reference("./steps.yaml")), "steps.yaml",
+        REFERENCED_STEP, "steps.yaml:5:5", REFERENCED_ROWS;
+    a_yaml_rows_near_miss_key_shows_the_lines_of_the_row_file: "wth" => "with", Some(root_reference("./steps.yaml")), "steps.yaml",
+        "- name: s\n  prompt: ./x.md\n  wth: {}\n", "steps.yaml:3:3", ["  - name: s", "    prompt: ./x.md", "▶   wth: {}"];
+    a_json_rows_near_miss_key_shows_the_lines_of_the_row_file: "wth" => "with", Some(root_reference("./steps.json")), "steps.json",
+        "[{\"name\": \"s\", \"prompt\": \"./x.md\",\n  \"wth\": {}}]\n", "steps.json:2:3",
+        ["  [{\"name\": \"s\", \"prompt\": \"./x.md\",", "▶   \"wth\": {}}]"];
+    a_json5_rows_near_miss_key_shows_the_lines_of_the_row_file: "wth" => "with", Some(root_reference("./steps.json5")), "steps.json5",
+        "[{name: 's', prompt: './x.md',\n  wth: {},}]\n", "steps.json5:2:3", ["  [{name: 's', prompt: './x.md',", "▶   wth: {},}]"];
+    a_jsonl_rows_near_miss_key_shows_the_line_of_the_row_file: "wth" => "with", Some(root_reference("./steps.jsonl")), "steps.jsonl",
+        "{\"name\": \"first\", \"prompt\": \"./x.md\"}\n{\"wth\": {}, \"name\": \"s\", \"prompt\": \"./x.md\"}\n", "steps.jsonl:2:2",
+        ["  {\"name\": \"first\", \"prompt\": \"./x.md\"}", "▶ {\"wth\": {}, \"name\": \"s\", \"prompt\": \"./x.md\"}"];
+}
+
+const ADVICE: &str = "---\n$schema:\n  prompt: string\n  \"<string>\": unknown\n  $advise-unknown-keys: [agent]\npromt: x\nagent: goose\ncolour: blue\n---\nBody\n";
+const ADVICE_ROWS: [&str; 5] = ["    \"<string>\": unknown", "    $advise-unknown-keys: [agent]", "▶ promt: x", "  agent: goose", "  colour: blue"];
+
+/// A document's own passive advice keeps the site Darkmatter captured.
+#[test]
+fn a_dry_run_root_advice_shows_its_key_between_its_neighbors() {
+    let fixture = fixture("key-advice-dry", &[("advice.md", ADVICE)]);
+    let stderr = report_text(&fixture, &["compose", "--goose", "--dry-run", "advice.md"]);
+    assert!(stderr.contains("(parameters/unknown)") && stderr.contains("- `prompt`"), "{stderr}");
+    assert_eq!(placed(&stderr, "advice.md:6:1"), ADVICE_ROWS, "{stderr}");
+    let output = fixture.command().args(["compose", "--goose", "--dry-run", "--json", "advice.md"]).output().unwrap();
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stdout)));
+    let advice: Vec<_> = envelope["diagnostics"].as_array().unwrap().iter().filter(|row| row["code"] == "parameters/unknown").collect();
+    let [row] = advice.as_slice() else { panic!("one advice row: {envelope:#}") };
+    assert!(!row["message"].as_str().unwrap().contains("promt: x"), "the message carries no source: {row:#}");
+}
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_live_root_advice_shows_its_key_between_its_neighbors() {
+    let fixture = CliProcessFixture::named("key-advice-live");
+    fixture.install_fake_provider("goose");
+    fs::write(fixture.cwd().join("advice.md"), ADVICE.replace("  \"<string>\": unknown\n", "")).unwrap();
+    let marker = fixture.cwd().join("provider-launched.txt");
+    let output = fixture.command().env("PROVIDER_MARKER", &marker).args(["compose", "--goose", "advice.md"]).output().unwrap();
+    let stderr = crate::common::strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success() && marker.exists(), "the advice stops nothing: {stderr}");
+    assert!(stderr.contains("(parameters/unknown)") && stderr.contains("- `prompt`"), "{stderr}");
+    assert_eq!(placed(&stderr, "advice.md:5:1"), ["    prompt: string", "    $advise-unknown-keys: [agent]", "▶ promt: x", "  agent: goose", "  colour: blue"], "{stderr}");
+}

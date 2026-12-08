@@ -354,7 +354,7 @@ fn dropped_optional_preserves_typed_verdict_and_warning() {
         (ValidationProblemCode::ConstraintViolation, None, "parameters/invalid-value"),
         (ValidationProblemCode::InvalidFileReference, Some(simplified_schema::FileReferenceDiagnostic::NoMatch { raw: "missing.md".into(), resolved_from: Some(directory.path().into()) }), "parameters/missing-file"),
     ] {
-        let dropped = DroppedOptional { property: "count".into(), source: DroppedOptionalSource::Override, stage: DroppedOptionalStage::PreValidation, reason: "validator verdict".into(), pointer: None, code, keyword: None, file_reference: reference };
+        let dropped = DroppedOptional { property: "count".into(), source: DroppedOptionalSource::Override, stage: DroppedOptionalStage::PreValidation, reason: "validator verdict".into(), pointer: None, offending_properties: Vec::new(), suggestion: None, replacement: None, code, keyword: None, file_reference: reference };
         let record = dropped_optional_diagnostic(&file, &dropped, None);
         assert_eq!(record.severity, Severity::Warning);
         assert_eq!(record.code, "composition.optional_dropped");
@@ -986,6 +986,7 @@ mod report_diagnostics_proofs {
 
     /// Wave 6: the inline-compose mismatch keeps the validator's own sentence
     /// as a named quotation, and the template, not the producer, words the drop.
+    /// Every code sends where the refusal lies inside the discarded value.
     #[test]
     fn a_dropped_optional_sends_the_problem_token_and_quotes_only_the_validator() {
         for (code, expected, reason, quoted) in [
@@ -995,14 +996,15 @@ mod report_diagnostics_proofs {
         ] {
             let dropped = DroppedOptional {
                 property: "count".into(), source: DroppedOptionalSource::Override, stage: DroppedOptionalStage::PreValidation,
-                reason: "expected number, found string".into(), pointer: Some("/count/0".into()), code, keyword: None, file_reference: None,
+                reason: "expected number, found string".into(), pointer: Some("/count/0".into()), offending_properties: Vec::new(), suggestion: None, replacement: None, code, keyword: None, file_reference: None,
             };
             let record = dropped_optional_diagnostic(std::path::Path::new("prompt.md"), &dropped, None);
             let detail = proven(&record, expected, reason);
             assert_eq!(detail["consequence"], "dropped");
             assert_eq!(detail.get("validator_message").is_some(), quoted, "{expected}: {detail:#}");
             // The path inside the value is its own fact, never a prefix of the quotation.
-            assert_eq!(detail.get("pointer").and_then(|pointer| pointer.as_str()), quoted.then_some("/count/0"), "{expected}: {detail:#}");
+            assert_eq!(detail["pointer"], "/count/0", "{expected}: {detail:#}");
+            assert_eq!(detail["property"], "count", "{expected}: {detail:#}");
             if quoted {
                 assert_eq!(detail["validator_message"], "expected number, found string");
                 let message = record.user_event().unwrap().message().replace('\\', "");

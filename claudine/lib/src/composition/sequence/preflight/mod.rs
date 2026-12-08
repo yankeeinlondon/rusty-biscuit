@@ -456,6 +456,12 @@ impl PreflightGraph {
             .or_insert_with(|| crate::composition::read_local_source(path).ok().map(|read| read.bytes.to_vec()));
     }
 
+    /// The text of `path` as this graph's walk captured it; `None` for a
+    /// file the walk did not capture or could not read as text.
+    pub(crate) fn captured_text(&self, path: &Path) -> Option<&str> {
+        std::str::from_utf8(self.authored_sources.get(path)?.as_deref()?).ok()
+    }
+
     /// Whether every file in `paths` still holds the bytes this graph's walk
     /// captured: a container whose own sources ([`PreflightGroup::sources`])
     /// are unchanged retains its audited node, and live variables still
@@ -629,6 +635,39 @@ impl PreflightGraph {
     }
 
     /// The prompt document at `path`, if the graph reached one.
+    /// [`CompositionError::locate_refused_command`] for a command the graph
+    /// audit refused in a prompt document this graph loaded, from the text
+    /// that document was loaded from. `supplied` names the caller's keys;
+    /// the `with` and call inputs of every task that references the document
+    /// are added to them.
+    #[must_use]
+    pub fn locate_refused_prompt_command(&self, error: CompositionError, supplied: &std::collections::BTreeSet<String>) -> CompositionError {
+        let (CompositionError::ShellApprovalUnavailable { source_file, .. } | CompositionError::ShellCommandDenied { source_file, .. }) = error.presented() else {
+            return error;
+        };
+        let Some(document) = self.prompt_document(source_file) else {
+            return error;
+        };
+        let Some(text) = document.markdown.loaded_text() else {
+            return error;
+        };
+        let mut supplied = supplied.clone();
+        for reference in self.prompt_references.iter().filter(|reference| reference.path == document.path) {
+            supplied.extend(reference.with.keys().cloned());
+            supplied.extend(reference.deferred_with.iter().cloned());
+            if let Some(call) = &reference.call {
+                supplied.extend(call.overrides.values().keys().cloned());
+            }
+        }
+        let source = crate::composition::ResolvedCompositionSource {
+            original_ref: document.path.display().to_string(),
+            resolved_path: document.path.clone(),
+            original_text: text.to_string(),
+            markdown: document.markdown.clone(),
+        };
+        error.locate_refused_command(&source, &supplied)
+    }
+
     pub fn prompt_document(&self, path: &Path) -> Option<&PromptDocument> {
         self.prompt_index.get(path).map(|&index| &self.prompt_documents[index])
     }

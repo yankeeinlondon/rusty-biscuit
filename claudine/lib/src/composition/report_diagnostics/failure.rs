@@ -184,7 +184,8 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
             let (site, focus) = match composition.presented() {
                 CompositionError::SchemaValidation { violations, .. } if !violations.is_empty() => {
                     let problem = violations.get(index).filter(|problem| authored(problem));
-                    (problem.and_then(|problem| excerpt.property_site(&problem.path)), problem.and_then(|problem| excerpt.property_line(&problem.path)))
+                    let pointer = problem.map(crate::composition::error::offending_pointer);
+                    (pointer.as_deref().and_then(|pointer| excerpt.property_site(pointer)), pointer.as_deref().and_then(|pointer| excerpt.property_line(pointer)))
                 }
                 CompositionError::MissingProperties { .. } if per_input => {
                     (excerpt.property_site(&missing_names[index]), excerpt.property_line(&missing_names[index]))
@@ -309,7 +310,7 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
                     if problem.line.is_none() && problem.default.is_none()
                         && problem.caller_file.is_none() && problem.supplier.is_none()
                     {
-                        problem.line = authored.and_then(|excerpt| excerpt.property_line(&problem.path))
+                        problem.line = authored.and_then(|excerpt| excerpt.property_line(&crate::composition::error::offending_pointer(&problem)))
                             .and_then(|line| u32::try_from(line).ok());
                     }
                     let problem = &problem;
@@ -493,6 +494,7 @@ pub fn is_document_failure(error: &CompositionError) -> bool {
         | E::SequenceInvalid { .. }
         | E::SequenceSourceShape { .. }
         | E::SequenceEmpty { .. }
+        | E::SequenceInteractiveRejected { .. }
         | E::SequenceReferenceResolution { .. }
         | E::SequenceSourceRead { .. }
         | E::SequenceSourceParse { .. }
@@ -608,7 +610,7 @@ pub fn typed_failure_diagnostic(error: &(dyn StdError + 'static), context: &Repo
             }
             _ => {}
         }
-        let site = composition?.sequence_site()?;
+        let site = carried_site(composition?)?;
         let file = site.file.clone()?;
         Some(match site.position {
             Some((line, column)) => DiagnosticSource::at(Some(file), line, column),
@@ -616,7 +618,10 @@ pub fn typed_failure_diagnostic(error: &(dyn StdError + 'static), context: &Repo
         })
     });
     if let Some(source) = source {
-        record = record.with_source(source).with_excerpt(context.excerpt.clone());
+        // The line a parser proved in text only it held; it shows only at
+        // the position it was cut for.
+        let carried = || carried_site(composition?)?.captured.as_deref().cloned();
+        record = record.with_source(source).with_excerpt(context.excerpt.clone().or_else(carried));
     }
     let related = context.related.clone().or_else(|| {
         let related = composition?.sequence_related_site()?;
@@ -637,6 +642,15 @@ pub fn typed_failure_diagnostic(error: &(dyn StdError + 'static), context: &Repo
     }
     if let Some(composition) = composition { composition.attach_user_event(&mut record); }
     record
+}
+
+/// The site `error` carries from the layer that raised it: a `Sequence…`
+/// error's, or the position a retired read was found at.
+fn carried_site(error: &CompositionError) -> Option<&crate::composition::SequenceSite> {
+    error.sequence_site().or_else(|| match error.presented() {
+        CompositionError::RemovedGrammar { site: Some(site), .. } if site.position.is_some() => Some(site),
+        _ => None,
+    })
 }
 
 /// The record of a `prompt` property the composition refused, at `source`:

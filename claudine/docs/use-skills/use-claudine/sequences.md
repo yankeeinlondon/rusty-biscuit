@@ -343,7 +343,7 @@ If an admitted `prompt:` task also registers that document for inline
 composition, the shared document's body steps use inline composition too.
 An optional `$schema` value that fails its schema is graded as the run
 treats it: the sequence's own values and a root body step drop it with a
-warning (`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable`), while a `prompt:` task's document
+warning (`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable`), while a `prompt:` task's document
 refuses it (the schema's error).
 The JSON `models` array reports each predicted task name, provider,
 model and selection source. A refused command line (`--json` without

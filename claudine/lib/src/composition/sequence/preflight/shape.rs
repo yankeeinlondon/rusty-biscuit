@@ -183,6 +183,15 @@ impl PreflightTask {
             .in_task(self.name.clone().unwrap_or_else(|| self.label.clone()))
     }
 
+    /// The file that authored this task's `field`, and the field's property
+    /// path as that file spells it.
+    pub(crate) fn field_location(&self, field: &str) -> (PathBuf, String) {
+        self.authored.child(field).selected_location().map_or_else(
+            || (self.diagnostic.source_path.clone(), super::source_resolution::pointer_property(self.authored.child(field).pointer())),
+            |(path, property)| (path.to_path_buf(), property),
+        )
+    }
+
     pub(super) fn executable_error_site(&self, field: &str) -> crate::composition::SequenceSite {
         self.authored.child(field).selected_location().map_or_else(
             || self.error_site(),

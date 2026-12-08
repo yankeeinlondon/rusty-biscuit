@@ -56,7 +56,8 @@ pub(super) fn facts(error: &CompositionError, code: &str, record: &mut Record) -
 }
 
 /// One completion problem's typed facts: its kind, the validator's category
-/// token, and the operands of the broken rule. Where no typed operand states
+/// token, and the operands of the broken rule (for a key problem, the declared
+/// key it most likely meant or the schema author's replacement). Where no typed operand states
 /// the rule it sends what the validator said: a SimplifiedSchema keyword's
 /// refusal as `keyword`, else the validator's own wording, quoted.
 fn problem_facts(problem: &CompletionProblem) -> Value {
@@ -66,12 +67,16 @@ fn problem_facts(problem: &CompletionProblem) -> Value {
         Some(ValidationEvidence::MinimumItems(limit)) => facts["minimum_items"] = (*limit).into(),
         Some(ValidationEvidence::MinimumNumber(limit)) => facts["minimum"] = limit.clone(),
         Some(ValidationEvidence::Pattern(pattern)) => facts["pattern"] = pattern.clone().into(),
+        Some(ValidationEvidence::NearMissKey { candidate }) => facts["suggestions"] = json!([candidate]),
         _ if problem.kind == CompletionProblemKind::Invalid && !problem.message.is_empty()
             && matches!(problem.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation) => {
             let (field, value) = darkmatter::user_events::document_schema::ValidatorRefusal::from_evidence(problem.evidence.as_ref(), &problem.message).fact();
             facts[field] = value;
         }
         _ => {}
+    }
+    if let Some(replacement) = &problem.replacement {
+        facts["replacement"] = replacement.clone().into();
     }
     facts
 }

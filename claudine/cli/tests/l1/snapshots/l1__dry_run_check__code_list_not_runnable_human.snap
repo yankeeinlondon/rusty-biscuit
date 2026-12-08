@@ -12,6 +12,9 @@ rows.yaml
   ┃ has a prompt source.
   ┃
   ┃ rows.yaml:1:1
+  ┃ ▶ kind: list
+  ┃   ^
+  ┃   list: [draft]
 
   ℹ not checked: tasks (the file has no `sequence`)
 

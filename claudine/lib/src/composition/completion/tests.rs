@@ -819,3 +819,28 @@ fn carried_body_change_evidence_reaches_the_inline_closure() {
     );
     assert!(recovered.artifact.is_some(), "the recovery is written once");
 }
+
+/// The validator reports a key problem at the object that owns the key. The
+/// completion problem names the key itself, with the declared key it most
+/// likely meant or the schema author's replacement.
+#[test]
+fn a_nested_key_problem_names_the_key_and_keeps_its_advice() {
+    let facts = |schema: &str, instance: serde_json::Value| -> Vec<(String, ValidationProblemCode, Option<ValidationEvidence>, Option<String>)> {
+        let schema = launch_schema(&format!("---\n$schema:\n  settings:\n{schema}---\nBody\n"));
+        evaluate_completion(Some(&schema), &instance, BodyEvidence::Changed, &doc_path())
+            .problems.into_iter().map(|problem| (problem.property, problem.code, problem.evidence, problem.replacement)).collect()
+    };
+    let closed = "    $constraints: {closed: true}\n    keep: string\n";
+    assert_eq!(facts(closed, serde_json::json!({"settings": {"keeep": "x"}})), [(
+        "settings.keeep".to_string(), ValidationProblemCode::UnknownKey,
+        Some(ValidationEvidence::NearMissKey { candidate: "keep".into() }), None,
+    )]);
+    assert_eq!(
+        facts(closed, serde_json::json!({"settings": {"first": 1, "second": 2}})).into_iter().map(|fact| fact.0).collect::<Vec<_>>(),
+        ["settings.first", "settings.second"],
+    );
+    assert_eq!(facts("    legacy: 'removed(use keep instead)'\n", serde_json::json!({"settings": {"legacy": "x"}})), [(
+        "settings.legacy".to_string(), ValidationProblemCode::RemovedKey, None, Some("use keep instead".to_string()),
+    )]);
+    assert!(facts(closed, serde_json::json!({"settings": {"keep": "x"}})).is_empty());
+}

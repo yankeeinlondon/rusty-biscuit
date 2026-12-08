@@ -78,12 +78,18 @@ pub fn dropped_optional_diagnostic(
     } else if matches!(drop.code, ValidationProblemCode::TypeMismatch | ValidationProblemCode::ConstraintViolation) && !drop.reason.is_empty() {
         detail["validator_message"] = drop.reason.clone().into();
     }
-    // Only the type and value templates place a refusal inside the value;
-    // an unknown or removed key is named by `property` alone.
-    if let Some(pointer) = &drop.pointer
-        && matches!(code, "parameters/invalid-type" | "parameters/invalid-value")
-    {
+    // `property` is the discarded value; what failed inside it is these.
+    if let Some(pointer) = &drop.pointer {
         detail["pointer"] = pointer.clone().into();
+    }
+    if drop.code == ValidationProblemCode::UnknownKey && !drop.offending_properties.is_empty() {
+        detail["offending_properties"] = drop.offending_properties.clone().into();
+    }
+    if let Some(candidate) = &drop.suggestion {
+        detail["suggestions"] = serde_json::json!([candidate]);
+    }
+    if let Some(replacement) = &drop.replacement {
+        detail["replacement"] = replacement.clone().into();
     }
     if let Some(reference) = &drop.file_reference {
         let raw = match reference {
@@ -97,9 +103,10 @@ pub fn dropped_optional_diagnostic(
     record
 }
 
-/// Where `document`'s own frontmatter (a YAML document's root) wrote the
-/// value of top-level `property`, with its authored line, read from the text
-/// the run already loaded; `None` when the value is not written there.
+/// Where `document`'s own frontmatter (a YAML document's root) wrote
+/// top-level `property`, with its authored site ([`authored_value_sites`]),
+/// read from the text the run already loaded; `None` when the property is
+/// not written there.
 #[must_use]
 pub fn authored_value_site(
     document: &ResolvedCompositionSource,
@@ -108,14 +115,19 @@ pub fn authored_value_site(
     authored_value_sites(document, [property]).remove(property)
 }
 
-/// The authored value sites of one document, sharing its lexical and line
-/// indexes across every requested property. Properties not written in the
-/// source are absent from the result.
+/// The authored site of each requested top-level property of one document,
+/// cut from one shared copy of its text. The site is the whole property,
+/// its key through the end of its value, so a mapping, a list, and a block
+/// scalar mark every line they span. The location is where the value starts
+/// when that is on the key's line, and the key otherwise. Properties not
+/// written in the source are absent from the result.
 #[must_use]
 pub fn authored_value_sites<'a>(
     document: &ResolvedCompositionSource,
     properties: impl IntoIterator<Item = &'a str>,
 ) -> std::collections::BTreeMap<String, (DiagnosticSource, Option<DiagnosticExcerpt>)> {
+    use darkmatter::user_events::source::CapturedSite;
+
     let text = document.original_text.as_str();
     let plain_yaml = is_yaml_source(&document.resolved_path);
     let span = if plain_yaml {
@@ -126,19 +138,27 @@ pub fn authored_value_sites<'a>(
     };
     let index = YamlLocations::new(&text[span.clone()]);
     let positions = SourcePositions::new(text);
-    // One shared copy of the document for every site this call captures.
     let retained = std::cell::LazyCell::new(|| std::sync::Arc::<str>::from(text));
     properties.into_iter().filter_map(|property| {
-        let offset = span.start + index.value_offset(&[YamlPathSegment::Key(property.to_string())])?;
-        let (line, column) = positions.position(offset)?;
         let file = Some(document.resolved_path.clone());
-        let excerpt = DiagnosticExcerpt::at_offset(file.clone(), text, offset, line, column).map(|excerpt| {
-            if plain_yaml {
-                let site = darkmatter::user_events::source::CapturedSite::data_text(file.clone(), std::sync::Arc::clone(&retained), offset..offset);
-                excerpt.with_site(site)
-            } else {
-                excerpt.retaining(&retained, offset..offset)
-            }
+        let path = simplified_schema::PropertyPath::from_segments([property.to_string()]).ok()?;
+        let site = if plain_yaml {
+            CapturedSite::data_property(file.clone(), std::sync::Arc::clone(&retained), &path)
+        } else {
+            CapturedSite::frontmatter_property(file.clone(), std::sync::Arc::clone(&retained), &path)
+        };
+        let value = index.value_offset(&[YamlPathSegment::Key(property.to_string())])
+            .and_then(|offset| Some((span.start + offset, positions.position(span.start + offset)?)));
+        let (offset, (line, column)) = match (&site, value) {
+            (Some(site), Some(value)) if value.1.0 == site.line() => value,
+            (Some(site), _) => (site.marked().start, positions.position(site.marked().start)?),
+            (None, value) => value?,
+        };
+        let excerpt = DiagnosticExcerpt::at_offset(file.clone(), text, offset, line, column).map(|excerpt| match site {
+            Some(site) => excerpt.with_site(Some(site.with_caret(offset))),
+            // A property the position map cannot resolve keeps its line.
+            None if plain_yaml => excerpt.with_site(CapturedSite::data_text(file.clone(), std::sync::Arc::clone(&retained), offset..offset)),
+            None => excerpt.retaining(&retained, offset..offset),
         });
         Some((property.to_string(), (DiagnosticSource::at(file, line, column), excerpt)))
     }).collect()

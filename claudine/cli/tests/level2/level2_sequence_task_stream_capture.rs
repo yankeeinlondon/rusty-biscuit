@@ -1368,7 +1368,20 @@ fn level2_zero_step_sequence_renders_a_styled_notice_in_tmux() {
 
     let mut harness = TmuxHarness::shared_or_spawn().expect("tmux harness");
     let staged = stage("claudine-l2-taskstream-zerostep", ZERO_STEP_DOC);
-    let capture = run_in_pane(&mut harness, &staged, COLS, 50, &[]);
+    // The capability is stated, and forcing switched off, so the styling is
+    // what detection gives a terminal of that capability on a cold pane and a
+    // warm one alike.
+    let capture = run_in_pane(
+        &mut harness,
+        &staged,
+        COLS,
+        50,
+        &[
+            ("TERM", "xterm-256color"),
+            ("COLORTERM", "truecolor"),
+            ("FORCE_COLOR", "0"),
+        ],
+    );
 
     assert_eq!(
         capture.exit_code, 0,

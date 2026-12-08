@@ -10,6 +10,11 @@ review.md
   ┃ prologue, an epilogue, or an inline prompt to run for each row.
   ┃
   ┃ review.md:3:1
+  ┃   ---
+  ┃   agent: claude
+  ┃ ▶ sequence: []
+  ┃   ^
+  ┃   ---
 
   ℹ not checked: tasks (`sequence` could not be read)
 

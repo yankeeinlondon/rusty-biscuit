@@ -48,7 +48,7 @@ pub use site::{SequenceSite, SequenceStateFinding, SettingOrigin};
 mod render;
 pub use render::LaunchTask;
 pub(crate) use render::unknown_current_member_in;
-pub(crate) use render::pointer_to_dotted;
+pub(crate) use render::{offending_pointer, pointer_to_dotted};
 #[cfg(test)]
 use render::render_agent_resolution_failed_body;
 
@@ -4178,7 +4178,8 @@ impl DroppedOptionalStage {
 /// out of the prompt context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DroppedOptional {
-    /// Property name as declared in the schema.
+    /// The top-level property the run discarded. A failure inside its value
+    /// is named by `pointer`, never here: this is the drop's identity.
     pub property: String,
     /// Source of the invalid value: file frontmatter, setter override,
     /// or composed effective frontmatter.
@@ -4187,9 +4188,18 @@ pub struct DroppedOptional {
     pub stage: DroppedOptionalStage,
     /// The validator's own words for the refusal, with nothing added.
     pub reason: String,
-    /// Where the refused part lies when it is inside the property's value
-    /// (`/config/size`); `None` when the value itself is refused.
+    /// Where the refused part lies when it is inside the property's value:
+    /// the refused member (`/config/size`), or the undeclared, removed, or
+    /// missing key itself (`/settings/keeep`). `None` when the value itself
+    /// is refused.
     pub pointer: Option<String>,
+    /// Every key of the value the schema does not declare or has removed,
+    /// in the validator's order; `pointer` names the first.
+    pub offending_properties: Vec<String>,
+    /// The declared key an undeclared one most likely meant.
+    pub suggestion: Option<String>,
+    /// The schema author's `removed(…)` text for a removed key.
+    pub replacement: Option<String>,
     /// Validator verdict retained independently of the rendered reason.
     pub code: simplified_schema::ValidationProblemCode,
     /// The SimplifiedSchema keyword that refused the value, when one did;
@@ -5009,6 +5019,190 @@ impl CompositionError {
         }
     }
 
+    /// Retain the authored token of a sequence refusal that stops the real
+    /// run before any report locates it, from the text `source` already
+    /// holds, so the run shows what the dry run shows: the line at the
+    /// position its raising layer proved, else the value of the property
+    /// the refusal names, or that key when the key itself is refused.
+    ///
+    /// Unchanged for any other failure, for a site in another file, for an
+    /// unpositioned property under a `supplied` top-level key, and for a
+    /// position or property the text does not hold.
+    #[must_use]
+    pub fn locate_sequence_refusal(
+        mut self,
+        source: &ResolvedCompositionSource,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
+        use darkmatter::user_events::source::{CapturedSite, authored_path};
+
+        if self.frontmatter_excerpt().is_some() {
+            return self;
+        }
+        let presented = self.presented();
+        let (file, property, position) = match presented {
+            Self::WhenMisplaced { source_path, property, .. }
+            | Self::SequenceDeclarationMisplaced { source_path, property, .. }
+            | Self::LifecycleStackInvalidShape { source_path, property, .. }
+            | Self::TaskWhenInvalid { source_path, property, .. }
+            | Self::SequenceDeclarationShape { source_path, property, .. }
+            | Self::SequenceDeclarationLoad { source_path, property, .. } => (source_path, Some(property.as_str()), None),
+            _ => match self.sequence_site() {
+                Some(SequenceSite { file: Some(file), property, position, captured: None, .. }) => (file, property.as_deref(), *position),
+                _ => return self,
+            },
+        };
+        if file != &source.resolved_path {
+            return self;
+        }
+        let text = source.original_text.as_str();
+        if let Some((line, column)) = position {
+            let named = Some(file.clone());
+            let captured = text_offset(text, line, column).and_then(|offset| {
+                let shared = std::sync::Arc::from(text);
+                let site = if super::sequence::data::is_markdown(file) {
+                    CapturedSite::authored_text(named.clone(), shared, offset..offset)
+                } else {
+                    CapturedSite::data_text(named.clone(), shared, offset..offset)
+                };
+                Some(darkmatter::findings::DiagnosticExcerpt::at_offset(named, text, offset, line, column)?.with_site(site))
+            });
+            if let Some(site) = self.sequence_site_mut() {
+                site.captured = captured.map(Box::new);
+            }
+            return self;
+        }
+        let Some(property) = property.filter(|property| !supplied.contains(top_level_key(property))) else {
+            return self;
+        };
+        // A reserved key is refused by name, and may hold a dot the
+        // property path would split.
+        let reserved = match presented {
+            Self::SequenceTaskWithReserved { key, .. } | Self::SequenceDefaultValuesInvalid { key: Some(key), .. } => {
+                property.strip_suffix(key.as_str()).and_then(|owner| owner.strip_suffix('.')).map(|owner| (owner, key))
+            }
+            _ => None,
+        };
+        let at_key = reserved.is_some()
+            || matches!(presented, Self::WhenMisplaced { .. } | Self::SequenceDeclarationMisplaced { .. } | Self::SequenceInteractiveRejected { .. });
+        let path = match reserved {
+            Some((owner, key)) => authored_path(owner).and_then(|owner| {
+                simplified_schema::PropertyPath::from_segments(owner.segments().iter().cloned().chain([key.clone()])).ok()
+            }),
+            None => authored_path(property),
+        };
+        let excerpt = path.and_then(|path| FrontmatterExcerpt::capture_token_at(text, file, &path, at_key, stderr_is_tty));
+        match excerpt {
+            Some(excerpt) => Self::WithFrontmatter { inner: Box::new(self), excerpt },
+            None => self,
+        }
+    }
+
+    /// Retain where `text`, the site file's own text, writes the refused
+    /// task duration at `property`, so the run shows the value and a
+    /// handler reads its position.
+    ///
+    /// Unchanged for any other failure, for a site already placed, and
+    /// unless `text` writes the refused string as that property's value: a
+    /// duration an expression or a template supplied has no site in the
+    /// file.
+    #[must_use]
+    pub(crate) fn locate_task_timeout(mut self, text: &str, property: &str) -> Self {
+        let Self::SequenceTaskTimeoutInvalid { context, site, .. } = &mut self else {
+            return self;
+        };
+        let (Some(file), None, None) = (site.file.clone(), site.position, &site.captured) else {
+            return self;
+        };
+        let token = FrontmatterExcerpt::capture_token(text, &file, property, false, false);
+        if let Some(written) = token.as_ref().and_then(FrontmatterExcerpt::captured)
+            && let Some(caret) = written.caret()
+            && let Some(value) = written.source().get(caret..)
+            && value.strip_prefix(['"', '\'']).unwrap_or(value).starts_with(context.raw.as_str())
+            && let Some((line, column)) = biscuit_file::source_position(written.source(), caret)
+        {
+            site.position = Some((line, column));
+            site.captured = darkmatter::findings::DiagnosticExcerpt::at_offset(Some(file), written.source(), caret, line, column)
+                .map(|excerpt| Box::new(excerpt.with_site(Some(written.as_ref().clone()))));
+        }
+        self
+    }
+
+    /// Retain the authored site of a retired read from the text `source`
+    /// already holds: the line at the position its producer counted in that
+    /// file, else the value of the property it names, whose position this
+    /// proves.
+    ///
+    /// Unchanged for any other failure, for a read in another file, for a
+    /// property under a `supplied` top-level key, and for a position or
+    /// property the text does not hold.
+    #[must_use]
+    pub fn locate_removed_read(mut self, source: &ResolvedCompositionSource, supplied: &std::collections::BTreeSet<String>) -> Self {
+        use darkmatter::findings::DiagnosticExcerpt;
+
+        let Self::RemovedGrammar { site: Some(site), .. } = &mut self else {
+            return self;
+        };
+        if site.file.as_deref() != Some(source.resolved_path.as_path()) || site.captured.is_some() || !holds_loaded_text(source) {
+            return self;
+        }
+        let text = source.original_text.as_str();
+        match (site.position, &site.property) {
+            (Some((line, column)), _) => {
+                // The producer counted the line in the parsed body; the
+                // text proves it only while it still holds that line.
+                let read = line.checked_sub(1 + source.markdown.frontmatter_line_count()).and_then(|index| source.markdown.content().lines().nth(index));
+                let offset = text_offset(text, line, column).filter(|_| read.is_some() && read == text.lines().nth(line - 1));
+                site.captured = offset
+                    .and_then(|offset| DiagnosticExcerpt::anchored(site.file.clone(), &std::sync::Arc::from(text), offset..offset, line, column))
+                    .map(Box::new);
+            }
+            (None, Some(property)) if !supplied.contains(top_level_key(property)) => {
+                let token = FrontmatterExcerpt::capture_token(text, &source.resolved_path, property, false, false);
+                if let Some(written) = token.as_ref().and_then(FrontmatterExcerpt::captured)
+                    && let Some(caret) = written.caret()
+                    && let Some((line, column)) = biscuit_file::source_position(written.source(), caret)
+                {
+                    site.position = Some((line, column));
+                    site.captured = DiagnosticExcerpt::at_offset(site.file.clone(), written.source(), caret, line, column)
+                        .map(|excerpt| Box::new(excerpt.with_site(Some(written.as_ref().clone()))));
+                }
+            }
+            _ => {}
+        }
+        self
+    }
+
+    /// Attach the authored property of a frontmatter command the built-in
+    /// list refused, that nothing could approve, or that the user declined,
+    /// from the text `source` already holds, so the real run shows the
+    /// property the dry run shows.
+    ///
+    /// Unchanged for any other failure, for a command whose opener discovery
+    /// placed, for a command in another file, for a property under a
+    /// `supplied` top-level key, and for a property the text does not write.
+    #[must_use]
+    pub fn locate_refused_command(self, source: &ResolvedCompositionSource, supplied: &std::collections::BTreeSet<String>) -> Self {
+        if self.frontmatter_excerpt().is_some() {
+            return self;
+        }
+        let (Self::ShellApprovalUnavailable { source_file, property: Some(property), authored: None, .. }
+        | Self::ShellCommandDenied { source_file, property: Some(property), authored: None, .. }) = self.presented()
+        else {
+            return self;
+        };
+        if source_file != &source.resolved_path || supplied.contains(top_level_key(property)) || !holds_loaded_text(source) {
+            return self;
+        }
+        // The refusal's entry places the site itself; the TTY-gated
+        // appendix is never drawn for it.
+        match FrontmatterExcerpt::capture(&source.original_text, property, false) {
+            Some(excerpt) => Self::WithFrontmatter { inner: Box::new(self), excerpt: excerpt.in_document(&source.resolved_path) },
+            None => self,
+        }
+    }
+
     /// Attach a captured frontmatter excerpt from raw source text.
     ///
     /// This is used for source-load failures where parsing failed before a
@@ -5240,9 +5434,12 @@ impl CompositionError {
                     .chain(pointer_paths.iter().map(|pointer| pointer_to_dotted(pointer)))
                     .collect(),
             )),
-            CompositionError::SchemaValidation { problems, .. } => {
+            CompositionError::SchemaValidation { problems, violations, .. } => {
+                // `problems` holds each violation's path, which for an
+                // undeclared or removed key names the object that owns it.
+                let pointers = if violations.is_empty() { problems.clone() } else { violations.iter().map(offending_pointer).collect() };
                 Some(FrontmatterHighlight::SchemaProperties(
-                    problems.iter().map(|pointer| pointer_to_dotted(pointer)).collect(),
+                    pointers.iter().map(|pointer| pointer_to_dotted(pointer)).collect(),
                 ))
             }
             CompositionError::UnresolvedFileReference { property, .. } => {
@@ -5278,6 +5475,22 @@ impl CompositionError {
 pub use darkmatter::lifecycle::LifecycleEvaluationReason;
 
 /// The top-level frontmatter key a dotted property path (`a.b[0]`) is under.
+/// Whether `source`'s text is the text its document was loaded from, and
+/// not a serialization of a document a stage has since rebuilt: only the
+/// loaded text proves where a property was written.
+fn holds_loaded_text(source: &ResolvedCompositionSource) -> bool {
+    source.markdown.loaded_text().is_none_or(|loaded| loaded == source.original_text)
+}
+
+/// The byte of `text` at one-based `line` and character `column`; `None`
+/// when the text has no such position.
+fn text_offset(text: &str, line: usize, column: usize) -> Option<usize> {
+    let start: usize = text.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum();
+    let written = text.get(start..)?.lines().next()?;
+    let caret = written.char_indices().map(|(byte, _)| byte).chain([written.len()]).nth(column.checked_sub(1)?)?;
+    Some(start + caret)
+}
+
 fn top_level_key(property: &str) -> &str {
     property.split(['.', '[']).next().unwrap_or(property)
 }

@@ -180,7 +180,9 @@ impl FrontmatterExcerpt {
     /// Capture schema positions whose decoded pointer cannot be represented
     /// by the display path. Keep the declaration highlights for ordinary keys.
     /// Such a pointer's site is resolved by its exact segments, so a key
-    /// holding a dot or bracket is one key.
+    /// holding a dot or bracket is one key. An undeclared or removed key is
+    /// located and keyed by its own pointer (`offending_pointer`), never by
+    /// the object that owns it.
     pub(crate) fn capture_validation_properties(
         source_text: &str,
         properties: &[String],
@@ -188,14 +190,14 @@ impl FrontmatterExcerpt {
         supplied: &std::collections::BTreeSet<String>,
         stderr_is_tty: bool,
     ) -> Option<Self> {
-        use super::error::pointer_to_dotted;
+        use super::error::{offending_pointer, pointer_to_dotted};
 
         let exact_names: std::collections::BTreeSet<_> = problems.iter().filter(|problem| {
-            problem.instance_path.segments().iter().any(|segment| {
+            problem.instance_path.segments().iter().chain(&problem.offending_property).any(|segment| {
                 segment.is_empty() || segment.contains(['.', '[', ']'])
                     || segment.bytes().all(|byte| byte.is_ascii_digit())
             })
-        }).map(|problem| pointer_to_dotted(&problem.path)).collect();
+        }).map(|problem| pointer_to_dotted(&offending_pointer(problem))).collect();
         if exact_names.is_empty() {
             return Self::capture_schema_properties(source_text, properties, stderr_is_tty);
         }
@@ -208,7 +210,8 @@ impl FrontmatterExcerpt {
         let mut pointer_sites = std::collections::BTreeMap::new();
         let pointer_lines: std::collections::BTreeMap<_, _> = problems.iter().filter_map(|problem| {
             let segments = problem.instance_path.segments();
-            if !exact_names.contains(&pointer_to_dotted(&problem.path))
+            let pointer = offending_pointer(problem);
+            if !exact_names.contains(&pointer_to_dotted(&pointer))
                 || segments.first().is_some_and(|key| supplied.contains(key))
                 || problem.default.is_some() || problem.caller_file.is_some()
             {
@@ -218,9 +221,9 @@ impl FrontmatterExcerpt {
             let (line, _) = biscuit_file::source_position(&block, yaml.yaml_span.start + offset)?;
             let exact = segments.iter().cloned().chain(problem.offending_property.clone());
             if let Some(site) = PropertyPath::from_segments(exact).ok().and_then(|path| site_of(&source, &path, line)) {
-                pointer_sites.insert(problem.path.clone(), site);
+                pointer_sites.insert(pointer.clone(), site);
             }
-            Some((problem.path.clone(), line))
+            Some((pointer, line))
         }).collect();
         let mut lines: Vec<_> = legacy.iter().flat_map(|excerpt| &excerpt.regions)
             .flat_map(|region| region.highlighted.iter().copied()).collect();
@@ -315,14 +318,25 @@ impl FrontmatterExcerpt {
         at_key: bool,
         stderr_is_tty: bool,
     ) -> Option<Self> {
+        Self::capture_token_at(source_text, document, &authored_path(property)?, at_key, stderr_is_tty)
+    }
+
+    /// [`Self::capture_token`] for a property named by its exact segments,
+    /// so a key holding a dot is one key.
+    pub(crate) fn capture_token_at(
+        source_text: &str,
+        document: &std::path::Path,
+        path: &PropertyPath,
+        at_key: bool,
+        stderr_is_tty: bool,
+    ) -> Option<Self> {
         let source: Arc<str> = Arc::from(source_text);
-        let path = authored_path(property)?;
         let file = Some(document.to_path_buf());
         let markdown = super::sequence::data::is_markdown(document);
         let written = if markdown {
-            CapturedSite::frontmatter_property(None, Arc::clone(&source), &path)?
+            CapturedSite::frontmatter_property(None, Arc::clone(&source), path)?
         } else {
-            CapturedSite::data_property(None, Arc::clone(&source), &path)?
+            CapturedSite::data_property(None, Arc::clone(&source), path)?
         };
         let marked = written.marked();
         let value = written.value_text().and_then(|text| {
@@ -389,8 +403,9 @@ impl FrontmatterExcerpt {
         self.retained.captured.as_ref()
     }
 
-    /// The authored site of the property a schema problem's `pointer` names,
-    /// resolved like [`Self::property_line`].
+    /// The authored site of the property a schema problem's `pointer` names
+    /// (for an undeclared or removed key, the key's own pointer, not its
+    /// owner's), resolved like [`Self::property_line`].
     pub(crate) fn property_site(&self, pointer: &str) -> Option<&Arc<CapturedSite>> {
         self.retained.sites.get(pointer).or_else(|| self.retained.sites.get(&super::error::pointer_to_dotted(pointer)))
     }

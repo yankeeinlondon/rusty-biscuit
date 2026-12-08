@@ -130,7 +130,11 @@ Claudine's trigger schemas type these keys automatically, even with no
 - An invalid lifecycle stack, `loop`, `agent`, `model`, or timeout **blocks
   the launch**: `blocked` and `finalize` run, and no agent starts.
 - A schema problem with an optional key that your own `$schema` declares
-  is dropped with a warning.
+  is dropped with a warning. The whole top-level property is dropped
+  (`detail.property`); when one member of an object failed, the warning
+  names that member and `detail.pointer` holds its JSON Pointer
+  (`/settings/keeep`), with `detail.suggestions` or `detail.replacement`
+  when the schema offers one.
 - Redeclaring a Claudine key in your `$schema` takes it over.
 - An inline composition (`prompt`, `sections`, or `kind: inline-compose`,
   and no `sequence`) must set exactly one of `prompt` and `sections`. Both,

@@ -6,7 +6,7 @@ use darkmatter::user_events::document_schema::ValidationProblemSite;
 use darkmatter::user_events::{EventDisposition, EventOrigin};
 use serde_json::json;
 
-use super::{CompositionError, MarkdownLoadCause, ShellApprovalFailure};
+use super::{CompositionError, MarkdownLoadCause, ShellApprovalFailure, offending_pointer};
 use crate::composition::report_diagnostics::{ReportContext, failure_diagnostics};
 use crate::diagnostics::Diagnostic;
 
@@ -97,7 +97,7 @@ impl CompositionError {
                     } else {
                         let mut source = DiagnosticSource::file_only(Some(source_path.clone()));
                         if problem.default.is_none() && problem.caller_file.is_none() {
-                            source.line = excerpt.and_then(|excerpt| excerpt.property_line(&problem.path));
+                            source.line = excerpt.and_then(|excerpt| excerpt.property_line(&offending_pointer(problem)));
                         }
                         Some(source)
                     };

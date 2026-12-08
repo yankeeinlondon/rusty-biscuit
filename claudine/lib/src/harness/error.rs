@@ -227,6 +227,12 @@ pub enum HarnessError {
         source_path: PathBuf,
         raw: String,
         detail: String,
+        /// Where `source_path` wrote the refused value, from a caller that
+        /// held the document's text ([`locate_timeout_refusal`]). `None`
+        /// for a value the document did not write.
+        ///
+        /// [`locate_timeout_refusal`]: crate::harness::locate_timeout_refusal
+        site: Option<std::sync::Arc<darkmatter::user_events::source::CapturedSite>>,
     },
 
     /// A shell command failed during execution.

@@ -403,7 +403,7 @@ refuses:
 
 | Value | Example | Error code |
 | --- | --- | --- |
-| not text, or empty | `timeout: 5`, `timeout: ""`, `timeout: "{{ 1 + 1 }}"` | `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` |
+| not text, or empty | `timeout: 5`, `timeout: ""`, `timeout: "{{ 1 + 1 }}"` | `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` |
 | not a duration, `null`, or zero | `timeout: banana`, `timeout:`, `timeout: 0s` | the typed cause classification |
 | a step timeout above the timeout | `timeout: 5m` with `step_timeout: 6m` | the typed cause classification |
 | a warning not below its timeout | `timeout: 5m` with `timeout_warn: 5m` | the typed cause classification |
@@ -1046,7 +1046,7 @@ interpolation, `with:` values, and setters), in two steps:
 
 | Value | Example | Error code |
 | --- | --- | --- |
-| a shape the schema refuses | `exit_expressions: 5`, `exit_expressions: [{ pattern: done }, 5]`, `guard_settings: { volume: { max_lines: -1 } }` | `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` |
+| a shape the schema refuses | `exit_expressions: 5`, `exit_expressions: [{ pattern: done }, 5]`, `guard_settings: { volume: { max_lines: -1 } }` | `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` |
 | a rule the guards cannot use | `patterns: []`, `scope: bogus`, `pattern: "("` with `kind: regex` | `config/invalid-value` |
 
 `--dry-run` reports both, located at the field (the rule, for a schema

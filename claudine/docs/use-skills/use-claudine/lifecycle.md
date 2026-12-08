@@ -232,7 +232,9 @@ failure:
 The completion schema reports `output/invalid-value` with
 `detail.reason: completion_schema` and one `detail.problems[]` item per
 property (`property`, `kind` of `missing` or `invalid`, and a `reason`
-token). `claudine errors` lists active codes and their
+token). An undeclared or removed key is named by its dotted path
+(`settings.keeep`), with `suggestions` or `replacement` when the schema
+offers one. `claudine errors` lists active codes and their
 detail declarations.
 
 `err.detail` holds typed facts, never sentences. Where a code has

@@ -1033,6 +1033,7 @@ mod corpus {
                     source_path: PathBuf::from("run.md"),
                     raw: "5x".to_string(),
                     detail: "unknown unit".to_string(),
+                    site: None,
                 }),
             ),
             (
@@ -1326,6 +1327,7 @@ mod corpus {
                         kind: claudine::composition::CompletionProblemKind::Missing,
                         code: simplified_schema::ValidationProblemCode::MissingRequired,
                         evidence: None,
+                        replacement: None,
                     }],
                     status: claudine::composition::SchemaStatusReport {
                         source_path: PathBuf::from("run.md"),

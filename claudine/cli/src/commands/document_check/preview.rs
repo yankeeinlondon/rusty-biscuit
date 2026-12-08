@@ -878,11 +878,16 @@ impl Check {
     }
 }
 
-/// The warning row of `drop` in `document`, at the value the document wrote,
-/// or naming the document alone for a caller's or a composed value.
+/// The warning row of `drop` in `document`, at the property the document
+/// wrote (where its value starts on the key's line, else its key, as the
+/// real run locates it), or naming the document alone for a caller's or a
+/// composed value.
 pub(super) fn dropped_row(check: &Check, document: &Path, drop: &composition::DroppedOptional) -> Diagnostic {
-    let authored = (drop.source == composition::DroppedOptionalSource::Frontmatter)
-        .then(|| (check.locate_in(document, "", Some(&drop.property), true), None));
+    let authored = (drop.source == composition::DroppedOptionalSource::Frontmatter).then(|| {
+        let key = check.locate_in(document, "", Some(&drop.property), false);
+        let value = check.locate_in(document, "", Some(&drop.property), true);
+        (if key.line.is_none() || value.line == key.line { value } else { key }, None)
+    });
     claudine::composition::report_diagnostics::dropped_optional_diagnostic(document, drop, authored)
 }
 

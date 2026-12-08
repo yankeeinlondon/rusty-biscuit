@@ -81,7 +81,7 @@ fn a_rejected_agent_frontmatter_edit_sends_each_typed_fault() {
 #[test]
 fn a_completion_schema_failure_lists_typed_problems_in_order() {
     let problem = |property: &str, kind, code, evidence, message: &str| CompletionProblem {
-        property: property.into(), message: message.into(), kind, code, evidence,
+        property: property.into(), message: message.into(), kind, code, evidence, replacement: None,
     };
     let error = CompositionError::CompletionSchemaFailed {
         source_path: document(),
@@ -106,6 +106,34 @@ fn a_completion_schema_failure_lists_typed_problems_in_order() {
         .map(|line| message.find(line).unwrap_or_else(|| panic!("{line}: {message}")));
     assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{message}");
     assert!(!message.contains("required property"), "{message}");
+}
+
+/// A key problem names the key, not the object that holds it, and carries the
+/// declared key it most likely meant or the schema author's replacement.
+#[test]
+fn a_completion_key_problem_names_the_key_with_its_advice() {
+    let problem = |property: &str, code, evidence, replacement: Option<&str>| CompletionProblem {
+        property: property.into(), message: "native words".into(), kind: CompletionProblemKind::Invalid, code, evidence,
+        replacement: replacement.map(str::to_string),
+    };
+    let error = CompositionError::CompletionSchemaFailed {
+        source_path: document(),
+        problems: vec![
+            problem("settings.keeep", ValidationProblemCode::UnknownKey, Some(ValidationEvidence::NearMissKey { candidate: "keep".into() }), None),
+            problem("settings.legacy", ValidationProblemCode::RemovedKey, None, Some("use keep instead")),
+        ],
+        status: crate::composition::SchemaStatusReport {
+            source_path: document(), required: Vec::new(), optional: Vec::new(), has_invalid_optional: false, raw_json_schema: true,
+        },
+    };
+    let (occurrence, message) = proven(&error, "output/invalid-value", "completion_schema");
+    assert_eq!(occurrence.facts().detail()["problems"], serde_json::json!([
+        {"property": "settings.keeep", "kind": "invalid", "reason": "unknown_key", "suggestions": ["keep"]},
+        {"property": "settings.legacy", "kind": "invalid", "reason": "removed_key", "replacement": "use keep instead"},
+    ]));
+    assert!(message.contains("`settings.keeep` is not declared by the schema; did you mean keep?"), "{message}");
+    assert!(message.contains("`settings.legacy` has been removed from the schema; the schema says to use instead: use keep instead"), "{message}");
+    assert!(!message.contains("`settings` ") && !message.contains("native words"), "{message}");
 }
 
 #[test]

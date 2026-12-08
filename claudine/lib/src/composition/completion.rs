@@ -70,6 +70,8 @@ pub struct CompletionProblem {
     pub code: ValidationProblemCode,
     /// The validator's operands for the broken rule, when it established them.
     pub evidence: Option<ValidationEvidence>,
+    /// The schema author's `removed(…)` text, for a removed key.
+    pub replacement: Option<String>,
 }
 
 /// Coarse classification of a [`CompletionProblem`].
@@ -364,17 +366,23 @@ fn declaration_ordered_problems(
 ) -> Vec<CompletionProblem> {
     let mut collected: Vec<CompletionProblem> = problems
         .iter()
-        .map(|problem| CompletionProblem {
-            property: problem_property(problem),
-            message: problem.message.clone(),
-            kind: match problem.kind {
-                ValidationProblemKind::Missing => CompletionProblemKind::Missing,
-                ValidationProblemKind::Type | ValidationProblemKind::Invalid => {
-                    CompletionProblemKind::Invalid
-                }
-            },
-            code: problem.code,
-            evidence: problem.evidence.clone(),
+        .flat_map(|problem| {
+            // One problem can hold several undeclared keys; each is its own row.
+            let keys: Vec<Option<&str>> = match problem.offending_properties.as_slice() {
+                [] => vec![problem.property.as_deref()],
+                keys => keys.iter().map(|key| Some(key.as_str())).collect(),
+            };
+            keys.into_iter().map(move |key| CompletionProblem {
+                property: problem_property(&problem.path, key),
+                message: problem.message.clone(),
+                kind: match problem.kind {
+                    ValidationProblemKind::Missing => CompletionProblemKind::Missing,
+                    ValidationProblemKind::Type | ValidationProblemKind::Invalid => CompletionProblemKind::Invalid,
+                },
+                code: problem.code,
+                evidence: problem.evidence.clone(),
+                replacement: (problem.code == ValidationProblemCode::RemovedKey).then(|| problem.hint.clone()).flatten(),
+            })
         })
         .collect();
     collected.dedup_by(|a, b| a.property == b.property && a.message == b.message);
@@ -413,15 +421,16 @@ fn declaration_order(status: Option<&SchemaStatusReport>) -> Option<Vec<String>>
 
 /// The dotted property path a problem names.
 ///
-/// A missing property's pointer addresses its *parent*, so the property name
-/// is appended; every other pointer already addresses the failing value.
-fn problem_property(problem: &ValidationProblem) -> String {
-    let base = dotted_pointer(&problem.path);
-    match (&problem.property, problem.kind) {
-        (Some(name), ValidationProblemKind::Missing) if base.is_empty() => name.clone(),
-        (Some(name), ValidationProblemKind::Missing) => format!("{base}.{name}"),
-        _ if base.is_empty() => "<root>".to_string(),
-        _ => base,
+/// A missing, undeclared, or removed key is reported at the object that owns
+/// it (`pointer`), so `key` is appended; every other pointer already
+/// addresses the failing value.
+fn problem_property(pointer: &str, key: Option<&str>) -> String {
+    let base = dotted_pointer(pointer);
+    match key {
+        Some(name) if base.is_empty() => name.to_string(),
+        Some(name) => format!("{base}.{name}"),
+        None if base.is_empty() => "<root>".to_string(),
+        None => base,
     }
 }
 

@@ -234,7 +234,7 @@ fn a_dropped_value_is_located_only_when_the_document_wrote_it() {
         stage: DroppedOptionalStage::PreValidation,
         reason: "\"abc\" is not of type \"number\"".into(),
         code: simplified_schema::ValidationProblemCode::TypeMismatch,
-        pointer: None, keyword: None, file_reference: None,
+        pointer: None, offending_properties: Vec::new(), suggestion: None, replacement: None, keyword: None, file_reference: None,
     };
     let authored = DiagnosticSource::at(Some(path.clone()), 5, 8);
     let excerpt = DiagnosticExcerpt::of_line(Some(path.clone()), "count: abc", 5, Some(8), Some(7));
@@ -266,7 +266,7 @@ fn a_dropped_unreadable_file_reference_sends_typed_facts_its_template_words() {
         stage: DroppedOptionalStage::PreValidation,
         reason: "could not read ./notes.md".into(),
         code: simplified_schema::ValidationProblemCode::InvalidFileReference,
-        pointer: None, keyword: None, file_reference: Some(simplified_schema::FileReferenceDiagnostic::ResolutionFailed {
+        pointer: None, offending_properties: Vec::new(), suggestion: None, replacement: None, keyword: None, file_reference: Some(simplified_schema::FileReferenceDiagnostic::ResolutionFailed {
             raw: "./notes.md".into(), failure: biscuit_file::ResolutionFailure::Io,
         }),
     };
@@ -282,6 +282,126 @@ fn a_dropped_unreadable_file_reference_sends_typed_facts_its_template_words() {
     assert!(message.contains("The property is optional, so it was left unset and the run continued."), "{message}");
     assert!(!message.contains("dropped optional schema property"), "{message}");
     assert!(message.contains("It was discarded when the launch checked the document against its schema."), "{message}");
+}
+
+/// A drop caused by a member of the value: `property` is the value the run
+/// discarded, and the member that failed travels beside it with the
+/// validator's operands, so the message accuses the member, never the value.
+#[test]
+fn a_dropped_value_names_the_member_that_failed_and_the_value_discarded() {
+    use darkmatter::user_events::producer_contracts::check_occurrence;
+    use simplified_schema::{FileReferenceDiagnostic, ValidationProblemCode};
+    let drop = |code, pointer: &str| DroppedOptional {
+        property: "settings".into(),
+        source: DroppedOptionalSource::Override,
+        stage: DroppedOptionalStage::Composition,
+        reason: "native words".into(),
+        code,
+        pointer: Some(pointer.into()), offending_properties: Vec::new(), suggestion: None, replacement: None,
+        keyword: None, file_reference: None,
+    };
+    let reference = |code, reference| DroppedOptional { file_reference: Some(reference), ..drop(code, "/settings/source") };
+    let file = ValidationProblemCode::InvalidFileReference;
+    /// A drop, its code and title, the facts and sentences it must carry,
+    /// and the sentence that wrongly blames the whole value.
+    type Case = (DroppedOptional, &'static str, &'static str, serde_json::Value, &'static [&'static str], &'static str);
+    let cases: [Case; 6] = [
+        (
+            DroppedOptional { offending_properties: vec!["keeep".into()], suggestion: Some("keep".into()), ..drop(ValidationProblemCode::UnknownKey, "/settings/keeep") },
+            "parameters/unknown", "Unknown Parameter: /settings/keeep",
+            serde_json::json!({"reason": "unknown_key", "pointer": "/settings/keeep", "offending_properties": ["keeep"], "suggestions": ["keep"]}),
+            &["`/settings/keeep` is not a key the schema declares inside `settings`.", "Did you mean:\n\n- `keep`",
+                "The run discarded the optional `settings` value that holds it and goes on without it."],
+            "`settings` is not a key its schema declares",
+        ),
+        (
+            DroppedOptional { offending_properties: vec!["legacy".into()], replacement: Some("use keep instead".into()), ..drop(ValidationProblemCode::RemovedKey, "/settings/legacy") },
+            "parameters/removed", "Removed Parameter: /settings/legacy",
+            serde_json::json!({"reason": "removed_key", "pointer": "/settings/legacy", "replacement": "use keep instead"}),
+            &["`/settings/legacy` has been removed from this schema.", "The schema says to use instead: use keep instead",
+                "The run discarded the optional `settings` value that holds it and goes on without it."],
+            "`settings` has been removed",
+        ),
+        (
+            drop(ValidationProblemCode::MissingRequired, "/settings/keep"),
+            "parameters/missing", "Missing Parameter: /settings/keep",
+            serde_json::json!({"reason": "missing_required", "pointer": "/settings/keep"}),
+            &["The schema requires `/settings/keep`, but no value was given for it.",
+                "The run discarded the optional `settings` value that lacks it and goes on without it."],
+            "The schema requires `settings`",
+        ),
+        (
+            reference(file, FileReferenceDiagnostic::InvalidSyntax { raw: "https://x y".into() }),
+            "parameters/malformed-path", "Malformed Path for Parameter: /settings/source",
+            serde_json::json!({"reason": "invalid_file_reference", "pointer": "/settings/source", "reference": "https://x y"}),
+            &["`/settings/source` names `https://x y`, which cannot be used as a file",
+                "The run discarded the optional `settings` value that holds it and goes on without it."],
+            "`settings` names",
+        ),
+        (
+            reference(file, FileReferenceDiagnostic::NoMatch { raw: "./nope.md".into(), resolved_from: None }),
+            "parameters/missing-file", "Missing File for Parameter: /settings/source",
+            serde_json::json!({"reason": "invalid_file_reference", "pointer": "/settings/source", "reference": "./nope.md", "failure": "no-match"}),
+            &["`/settings/source` names `./nope.md`, and no file exists there",
+                "The run discarded the optional `settings` value that holds it and goes on without it."],
+            "`settings` names",
+        ),
+        (
+            reference(file, FileReferenceDiagnostic::ResolutionFailed { raw: "./notes.md".into(), failure: biscuit_file::ResolutionFailure::Io }),
+            "system/file/not-readable", "File Could Not Be Read: ./notes.md",
+            serde_json::json!({"reason": "invalid_file_reference", "pointer": "/settings/source", "reference": "./notes.md"}),
+            &["`/settings/source` names `./notes.md`, which could not be read.",
+                "`settings`, the property that holds it, is optional, so it was left unset and the run continued."],
+            "`settings` names",
+        ),
+    ];
+    for (drop, code, title, facts, sentences, accusation) in cases {
+        let record = dropped_optional_diagnostic(&document(), &drop, None);
+        let occurrence = record.event.occurrence().expect("classified");
+        assert_eq!(occurrence.facts().classification.as_str(), code);
+        let contract = if code.starts_with("system/") { "claudine.report_diagnostics.runtime" } else { "claudine.report_diagnostics" };
+        check_occurrence(contract, occurrence).unwrap_or_else(|mismatch| panic!("{code}: {mismatch}"));
+        let detail = occurrence.facts().detail();
+        assert_eq!((&detail["property"], &detail["consequence"], &detail["stage"], &detail["via"]),
+            (&"settings".into(), &"dropped".into(), &"composition".into(), &"caller".into()), "{code}: {detail:#}");
+        for (name, expected) in facts.as_object().unwrap() {
+            assert_eq!(&detail[name], expected, "{code}: `{name}` in {detail:#}");
+        }
+        let event = occurrence.finished();
+        assert_eq!(event.title(), title);
+        let message = event.message().replace('\\', "");
+        for sentence in sentences {
+            assert!(message.contains(sentence), "{code}: `{sentence}` in {message}");
+        }
+        assert!(!message.contains(accusation) && !message.contains("native words"), "{code}: {message}");
+        assert!(message.contains("It was discarded while the document was composed.") && message.contains(" the caller."), "{code}: {message}");
+    }
+}
+
+/// An unknown key's operands are sent for that code alone, and a removed
+/// key's replacement only when the schema author wrote one.
+#[test]
+fn a_dropped_value_sends_only_the_operands_its_problem_has() {
+    let drop = DroppedOptional {
+        property: "config".into(),
+        source: DroppedOptionalSource::Frontmatter,
+        stage: DroppedOptionalStage::PreValidation,
+        reason: "\"big\" is not of type \"number\"".into(),
+        code: simplified_schema::ValidationProblemCode::TypeMismatch,
+        pointer: Some("/config/size".into()), offending_properties: Vec::new(), suggestion: None, replacement: None,
+        keyword: None, file_reference: None,
+    };
+    let record = dropped_optional_diagnostic(&document(), &drop, None);
+    let event = record.user_event().unwrap();
+    let detail = event.facts().detail();
+    assert_eq!((&detail["property"], &detail["pointer"], &detail["validator_message"]),
+        (&"config".into(), &"/config/size".into(), &"\"big\" is not of type \"number\"".into()));
+    for absent in ["offending_properties", "suggestions", "replacement"] {
+        assert!(detail.get(absent).is_none(), "{absent}: {detail:#}");
+    }
+    let message = event.message().replace('\\', "");
+    assert!(message.contains("The refused part of the value is at `/config/size`."), "{message}");
+    assert!(message.contains("The run discarded this optional value and goes on without it."), "{message}");
 }
 
 #[test]
@@ -380,6 +500,40 @@ fn a_drop_locates_native_and_quoted_authored_values_without_opening_a_file() {
         assert_eq!(location, DiagnosticSource::at(Some(path), line, column));
         assert_eq!(excerpt.as_ref().map(DiagnosticExcerpt::text), Some(text));
         assert!(authored_value_site(&document, "missing").is_none());
+    }
+}
+
+/// A dropped container has no value token on its key's line, and a block
+/// scalar's value is the lines under it: each is the whole property.
+#[test]
+fn a_drop_captures_the_whole_authored_property_of_every_value_shape() {
+    use darkmatter::user_events::source::excerpt;
+    let yaml = "scalar: abc\nmapping:\n  keeep: x\nlist:\n  - a\n  - b\nmultiline: |\n  one\n  two\nlast: 1\n";
+    for (name, source, first) in [("doc.md", format!("---\n{yaml}---\nBody.\n"), 2), ("doc.yaml", yaml.to_string(), 1)] {
+        let path = PathBuf::from("/unopened").join(name);
+        let document = crate::composition::ResolvedCompositionSource {
+            original_ref: name.into(), resolved_path: path.clone(),
+            original_text: source.clone(), markdown: source.into(),
+        };
+        let sites = authored_value_sites(&document, ["scalar", "mapping", "list", "multiline", "absent"]);
+        assert!(!sites.contains_key("absent"), "{name}");
+        let mut shared = Vec::new();
+        for (property, line, column, marked) in [
+            ("scalar", first, 9, &["scalar: abc"][..]),
+            ("mapping", first + 1, 1, &["mapping:", "  keeep: x"]),
+            ("list", first + 3, 1, &["list:", "  - a", "  - b"]),
+            ("multiline", first + 6, 12, &["multiline: |", "  one", "  two"]),
+        ] {
+            let (location, line_excerpt) = sites.get(property).unwrap_or_else(|| panic!("{name}: `{property}` has a site"));
+            assert_eq!(location, &DiagnosticSource::at(Some(path.clone()), line, column), "{name}: {property}");
+            let site = line_excerpt.as_ref().and_then(DiagnosticExcerpt::site).unwrap_or_else(|| panic!("{name}: `{property}` keeps its site"));
+            let shown = excerpt(site, 0);
+            assert_eq!(shown.lines.iter().map(|line| (line.text.as_str(), line.marked)).collect::<Vec<_>>(),
+                marked.iter().map(|text| (*text, true)).collect::<Vec<_>>(), "{name}: {property}");
+            assert_eq!(shown.link_line, line, "{name}: {property}");
+            shared.push(std::sync::Arc::clone(site.source()));
+        }
+        assert!(shared.windows(2).all(|pair| std::sync::Arc::ptr_eq(&pair[0], &pair[1])), "{name}: one retained copy");
     }
 }
 
@@ -531,7 +685,7 @@ fn completion_entries_keep_authored_types_and_each_untabled_problem() {
     let error = CompositionError::CompletionSchemaFailed {
         source_path: source_path.clone(),
         problems: vec![CompletionProblem { property: "model".into(), message: "must be a string".into(), kind: CompletionProblemKind::Invalid,
-            code: simplified_schema::ValidationProblemCode::TypeMismatch, evidence: None }],
+            code: simplified_schema::ValidationProblemCode::TypeMismatch, evidence: None, replacement: None }],
         status: SchemaStatusReport {
             source_path, required: Vec::new(),
             optional: vec![PropertyStatus { name: "notes".into(), type_label: "string".into(), description: Some("the review notes".into()), state: PropertyState::Valid }],

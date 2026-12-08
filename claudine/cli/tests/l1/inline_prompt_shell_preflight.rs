@@ -63,6 +63,24 @@ fn unwrapped(stderr: &str) -> String {
     stderr.chars().filter(|c| *c != '┃' && !c.is_whitespace()).collect()
 }
 
+/// The refusal links `file` only at its authored `prompt` key, with that
+/// property marked: a line of the generated document the run composes would
+/// name text this file does not hold.
+fn assert_links_only_the_prompt_key(stderr: &str, file: &Path, route: &str) {
+    let name = format!("{}:", file.file_name().unwrap().to_str().unwrap());
+    let text = fs::read_to_string(file).unwrap();
+    let key_line = 1 + text.lines().position(|line| line.starts_with("prompt:")).expect("the document writes `prompt`");
+    let linked: Vec<usize> = stderr
+        .match_indices(&name)
+        .filter_map(|(at, _)| {
+            let digits: String = stderr[at + name.len()..].chars().take_while(char::is_ascii_digit).collect();
+            digits.parse().ok()
+        })
+        .collect();
+    assert_eq!(linked, [key_line], "{route}: only the `prompt` key is linked:\n{stderr}");
+    assert!(stderr.contains("▶ prompt:"), "{route}: the `prompt` property is marked:\n{stderr}");
+}
+
 /// The refusal names the real file and its `prompt` property, never a line of
 /// the generated document the run composes (which would be past the end of
 /// this file), on the direct, initialized, and loop routes alike.
@@ -90,7 +108,7 @@ fn inline_prompt_unpermitted_command_without_a_terminal_is_refused_as_needing_ap
             "{route}: the ordinary approval refusal names the prompt's command:\n{stderr}"
         );
         assert!(unwrapped.contains("Thecommandisthevalueof`prompt`."), "{route}: names the prompt:\n{stderr}");
-        assert!(!unwrapped.contains("doc.md:"), "{route}: no generated line:\n{stderr}");
+        assert_links_only_the_prompt_key(&stderr, &document, route);
         assert!(!stderr.contains("body-only-command"), "{route}: the body is not audited:\n{stderr}");
         assert!(!stderr.contains("pre-flight scanner"), "{route}: {stderr}");
         assert!(!argv.exists(), "{route}: the agent must not launch");
@@ -339,7 +357,7 @@ fn inline_retry_prompt_refusal_names_the_prompt_property() {
     let unwrapped = unwrapped(&stderr);
     assert!(unwrapped.contains("`echoattempt-second`needsapproval"), "the retried command is refused:\n{stderr}");
     assert!(unwrapped.contains("Thecommandisthevalueof`prompt`."), "names the prompt:\n{stderr}");
-    assert!(!unwrapped.contains("doc.md:"), "no generated line:\n{stderr}");
+    assert_links_only_the_prompt_key(&stderr, &document, "retry");
 }
 
 /// A proxy target's refused `prompt` command names the target's `prompt`.
@@ -370,5 +388,5 @@ fn inline_proxy_target_prompt_refusal_names_the_prompt_property() {
     let unwrapped = unwrapped(&stderr);
     assert!(unwrapped.contains("`echoproxy-target-unpermitted`needsapproval"), "the target's command is refused:\n{stderr}");
     assert!(unwrapped.contains("Thecommandisthevalueof`prompt`.target.md"), "names the target's prompt:\n{stderr}");
-    assert!(!unwrapped.contains("target.md:"), "no generated line:\n{stderr}");
+    assert_links_only_the_prompt_key(&stderr, &target, "proxy target");
 }

@@ -1276,7 +1276,7 @@ fn run_staged_boot(route: BootRoute, initial: &str, stabilized: &str, approve_sh
         Ok(Some(_)) => run.boot_error = Some("the boot ended the run".to_string()),
         Ok(None) => {
             run.prompt = Some(document.materialized.prompt.clone());
-            match prepare_harness_plan_phase(&mut prompt, &mut lifecycle, &control, &document.materialized) {
+            match prepare_harness_plan_phase(&mut prompt, &mut lifecycle, &control, &document) {
                 Err(error) => run.plan_error = Some(format!("{error:#}")),
                 Ok(_) => {
                     run.start_dispatched = true;

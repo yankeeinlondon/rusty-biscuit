@@ -442,7 +442,13 @@ scan in `lib/tests/common/lifecycle_ownership_scan.rs` and fail on a Claudine
 definition of a Darkmatter-owned lifecycle item, a `MAX_PROXY_HOPS`
 comparison, a refusal or parser-twin error built outside its one mapping, or an
 unreviewed seam `impl` or registration; a new adapter adds an allowlist entry,
-with its reason, to the guard that scans its file. `lib/tests/l1/lifecycle_lift_ready_guard.rs` still
+with its reason, to the guard that scans its file. `lib/tests/l1/located_diagnostic_guard.rs` and
+`cli/tests/l1/located_diagnostic_guard.rs` account for every place that builds
+a located diagnostic (Darkmatter's shared scan, see the `darkmatter` skill's
+`testing.md`): a new one keeps its captured site or gets a `NoSite` entry with
+its reason, and the accepted file-only refusals (initialized reread, nested
+sequence source command, `_loop_*` read, lifecycle `shell` blacklist, unknown
+lifecycle verb) are `LinkOnly` entries. `lib/tests/l1/lifecycle_lift_ready_guard.rs` still
 reads the moved slice, so the caller injects the effect catalog
 (`LifecycleParseOptions`). Loop values are the host-declared `loop` global
 (`loop.count`, …), supplied to Darkmatter main compose through
@@ -1169,8 +1175,15 @@ related declaration, and supplied prompt source. Mapping follows presentation
 wrappers and prefers a typed Darkmatter cause's specific records; it does not
 change `select_effective_diagnostic`, handler `err.*`, check ordering, filters,
 or data envelopes. Missing inputs and prompt failures stay Claudine-owned;
-optional drops use `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable`. `authored_value_site`
-uses a preparation's already-loaded source, never a render-time read.
+optional drops use `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable`. `authored_value_sites`
+uses a preparation's already-loaded source, never a render-time read, and
+captures the whole dropped property (`CapturedSite::frontmatter_property` /
+`data_property`): the location is the value when it starts on the key's
+line, else the key, and a mapping, list, or block scalar marks every line.
+`emit_dropped_optional_warnings` gets `None` only for the reread after an
+`initialize` (the text may have been rewritten), which names the file alone;
+`document_check/preview.rs::dropped_row` locates the dry run's row the same
+way.
 
 `cli/src/output/error_walker.rs::emit_document_failure` owns real
 `compose`/`inline-compose`/`sequence` document delivery. It draws
@@ -1194,7 +1207,12 @@ inline-compose `sequence` conflict is anchored at `sequence`
 (`FrontmatterHighlight::Properties { anchor }`); a supplied one captures no
 site. A lifecycle `err.location` reads the same located record
 (`CompositionError::located_user_event_occurrence`, set in
-`staged_boot.rs::route_stabilized_failure` and `loop_control.rs`). Tests:
+`staged_boot.rs::route_stabilized_failure` and `loop_control.rs`). A schema
+problem about an undeclared or removed key is reported at the object that
+owns it, so every lookup keys on `error::offending_pointer(problem)` (path
+plus `offending_property`): `frontmatter_block_spec`,
+`capture_validation_properties`, `property_site`/`property_line` callers.
+Never key one on `problem.path` alone. Tests:
 `cli/tests/l1/authored_site_context.rs`. The dry run's locator
 (`document_check/mod.rs::task_error_source`) publishes a mapping refused
 for a key it lacks (`lacks_required_key`: a group with no `tasks`, a `loop`
@@ -1210,7 +1228,46 @@ call sites place it with `CompositionError::locate_loop_refusal`
 file, `authored_text` in Markdown frontmatter; none under a setter-supplied
 top-level key). `failure_diagnostics` takes a column only from a site's
 caret. Tests: `cli/tests/l1/missing_key_sites.rs`,
-`loop_refusal_sites.rs` (one case per loop rule, live and dry). Raw-text
+`loop_refusal_sites.rs` (one case per loop rule, live and dry). The other
+refusals that stop a real run before that report are placed the same way,
+each from text the caller already holds and never under a supplied key:
+`locate_sequence_refusal` (the early stops in `commands/sequence.rs`; a
+carried `SequenceSite` position gets its excerpt, an unpositioned variant is
+found by key or value), `locate_removed_read`
+(`prepare.rs::reject_removed_sequence_reads_in_source` and the sequence
+command; a body position is used only when the loaded body line matches the
+held text), and `locate_refused_command` (`prepare.rs::approve_document_shell`, which
+`compose/prep.rs`, the staged boot, the harness reread, and a root body
+step's probe in `wrap/sequence/jit.rs` all go through; blacklist, no-approver,
+and declined refusals of a frontmatter property). A sequence task's prompt
+document is audited by the graph, not that function, so
+`wrap/sequence/mod.rs::approve_preflight_graph` calls
+`PreflightGraph::locate_refused_prompt_command`, which adds the `with` and call
+keys of every task referencing the document to the caller's supplied keys. A retired read found while a
+task's document renders is captured in `lifecycle/bindings.rs` from its
+`SourceRef::OnDiskSpan` context. `typed_failure_diagnostic` reads a
+`RemovedGrammar` site as it does a `SequenceSite`. A wrapper's excerpt is
+read only on the document-failure route (`is_document_failure`); the outer
+renderer's `selected_occurrence` answers from the inner error, so a located
+refusal must be a document failure to show its lines
+(`SequenceInteractiveRejected` is one, placed at its key). The exceptions
+are the no-approver and declined refusals of a frontmatter command, which are
+not document failures: `diagnostics/user_events.rs::located_approval_refusal`
+answers from the outermost wrapper, also for a `SequenceShellFailed` whose
+cause is such a refusal (a root's `sequence: "$( … )"`, placed at its value by
+the shell runner in `commands/sequence.rs` through `locate_sequence_refusal`). A refused harness duration is not a `CompositionError`
+at all: `HarnessError::InvalidTimeout.site` carries its capture, set by
+`harness::locate_timeout_refusal` in `wrap/composition/runner.rs` from a
+fresh read, and in `harness_orch/loop_control.rs::prepare_harness_plan_phase`
+(a proxy target, retry, resume) from `AttemptDocument::authored`, the text and
+supplied keys of the read that attempt composed (kept only when the text
+writes the refused string under an unsupplied key). `from_harness_error`
+publishes it with `EventOccurrence::new_with_source` and pins the location, so
+`SequenceTaskPromptLaunch`'s file-only placement does not replace it. A task's
+own `timeout:` (`SequenceTaskTimeoutInvalid`, raised in
+`sequence/task/mod.rs::command_timeout`) is placed by
+`CompositionError::locate_task_timeout` from `PreflightGraph::captured_text`
+at `PreflightTask::field_location("timeout")`, only for a literal value. Tests: `cli/tests/l1/authored_site_context.rs`. Raw-text
 capture alone
 cannot prove the document of a prompt-property error. Existing wrappers keep
 their original source when another document enriches the error. The mapper
@@ -1286,7 +1343,7 @@ keeps the composition's located error, narrowed by
 an invalid optional sits beside them, which becomes the drop the run makes
 once the required value is fixed), and `check_sequence` runs the root's
 `drop_invalid_optionals` as `commands/sequence.rs` does; each drop is one
-`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` warning per `(document, property)`
+`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` warning per `(document, property)`
 (`DroppedOptional::message`, the run's own warning; dry run only, never in a
 preflight failure report). `commands/compose::authored_prompt` judges the
 invocation document's original `prompt:` before a scrub can hide an invalid
@@ -2398,7 +2455,7 @@ Cross-provider summaries, per-provider hooks research, ACP support, and the
 schema-enforced topic fleets are indexed in
 [research-index.md](research-index.md).
 
-Sequence diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Headings and host trails use the graph's authored row address. Leaf trails and source lookups share the typed path through the row, operator operand, or template, and a separate task file keeps its own field after the referencing occurrence. Computed rows carry the list declaration and have no token lookup. Plan addresses and identities still drive the graph and selection. Direct formal YAML strict violations pass through owner and child reconciliation before publication.
+Sequence diagnostics share per-source positions in `cli/src/commands/document_check/positions.rs`. A located position keeps its authored site for the report (`proved`, filled at `finish` by `(file, line, column)`): `located_in` marks from the located byte through the end of the property's value, `retain_schema_keys` keeps each key verdict's property (YAML, JSON, JSON5, and JSONL rows in the row's own file), and `carried_position` keeps a position another layer proved, from the line that layer cut (`SequenceSite::captured`, set by `sequence/data.rs::at_offset` for a parser that alone held the text) or from text the check already holds (`held_line`); none of them reads a file. Formal and selected reports use the same YAML projection and JSON-family index. Fallback YAML diagnostics use the lexical block locator and the same projection for exact flow tokens. Preserve the admitted YAML or Markdown frame. Headings and host trails use the graph's authored row address. Leaf trails and source lookups share the typed path through the row, operator operand, or template, and a separate task file keeps its own field after the referencing occurrence. Computed rows carry the list declaration and have no token lookup. Plan addresses and identities still drive the graph and selection. Direct formal YAML strict violations pass through owner and child reconciliation before publication.
 
 
 ## Classified execution occurrences
@@ -2406,8 +2463,14 @@ Sequence diagnostics share per-source positions in `cli/src/commands/document_ch
 Public delivery uses classified occurrences; legacy snapshots remain for
 persistence and existing wire consumers. `CompositionError::user_event_occurrence()` and
 `attach_user_event()` preserve typed document occurrences and collected-check
-selection. Dropped optional inputs retain `ValidationProblem`, not only its
-message, so parameter type, constraint, and file failures stay distinct.
+selection. `DroppedOptional` keeps the problem's code and typed operands, not
+only its message, so type, constraint, key, and file failures stay distinct:
+`property` is the discarded top-level value (the identity the dedupe and
+authored-site lookups use), and `pointer`, `offending_properties`,
+`suggestion`, `replacement`, `keyword`, and `file_reference` describe the
+member that failed. Every drop is built by
+`composition/schema/translate.rs::dropped_optional`; add an operand there and
+in `dropped_optional_diagnostic`, never at one drop site.
 `diagnostics::user_events::{selected,from_claudine_error,from_harness_error,from_signal,from_runtime_kind}`
 classifies typed sources; never classify their message text. `ObservedSignal`
 captures an equality-neutral, serialization-skipped attachment at observation;

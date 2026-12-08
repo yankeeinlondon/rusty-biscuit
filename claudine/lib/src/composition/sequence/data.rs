@@ -125,13 +125,21 @@ fn parse_failure(path: &Path, stage: SourceParseStage, source: SequenceLoadCause
     }
 }
 
-/// `error`, a failure reading `text`, proven written at byte `offset` of it;
-/// unchanged when the offset is not a position of `text`.
+/// `error`, a failure reading `text`, proven written at byte `offset` of it,
+/// with the line it was written on (the caller's text is not kept past the
+/// failure); unchanged when the offset is not a position of `text`.
 fn at_offset(mut error: CompositionError, text: &str, offset: Option<usize>) -> CompositionError {
+    use darkmatter::findings::DiagnosticExcerpt;
+    use darkmatter::user_events::source::CapturedSite;
+
     if let CompositionError::SequenceSourceParse { site, .. } = &mut error
-        && let Some((line, column)) = offset.and_then(|offset| biscuit_file::source_position(text, offset))
+        && let Some(offset) = offset
+        && let Some((line, column)) = biscuit_file::source_position(text, offset)
     {
         site.position = Some((line, column));
+        site.captured = DiagnosticExcerpt::at_offset(site.file.clone(), text, offset, line, column).map(|excerpt| {
+            Box::new(excerpt.with_site(CapturedSite::data_text(site.file.clone(), std::sync::Arc::from(text), offset..offset)))
+        });
     }
     error
 }

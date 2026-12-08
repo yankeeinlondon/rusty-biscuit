@@ -289,7 +289,9 @@ fn run_sequence_inner(
     // A `kind: group`/`group-catalog`/`task` document is never directly
     // executable — it runs only as (or inside) a sequence task. Catching it
     // here names the construct instead of reporting a missing `sequence:` key.
-    composition::reject_non_sequence_kind(&source)?;
+    // No setter is layered yet, so every property is the document's own.
+    composition::reject_non_sequence_kind(&source)
+        .map_err(|error| error.locate_sequence_refusal(&source, &Default::default(), stderr_is_tty))?;
     // Owned against the sequence document as authored (its own `$schema` and
     // `agent`); per-step providers never narrow the candidates.
     let owned_tokens = super::compose::ownership::own_caller_arguments(
@@ -300,7 +302,8 @@ fn run_sequence_inner(
     )?;
     let parsed = super::compose::parse_composition_positionals(&[args, owned_tokens].concat())?;
 
-    reject_sequence_interactive(&source)?;
+    reject_sequence_interactive(&source)
+        .map_err(|error| error.locate_sequence_refusal(&source, &Default::default(), stderr_is_tty))?;
 
 
     let _sequence_span = info_span!(
@@ -326,18 +329,21 @@ fn run_sequence_inner(
     let document_root: serde_json::Map<String, serde_json::Value> = source.markdown.frontmatter().as_map().iter()
         .map(|(key, value)| (key.clone(), value.clone())).collect();
     // This run stops here, before any report locates the refusal, so the
-    // text already read places a refused `loop` at its authored token.
+    // text already read places it at its authored token.
     let supplied = super::compose::prep::layered_keys(set_overrides.as_ref(), None);
-    composition::sequence::grammar::validate_sequence_root(&document_root, &source.resolved_path)
-        .map_err(|error| error.locate_loop_refusal(&source, &supplied, stderr_is_tty))?;
+    let located = |error: CompositionError| {
+        error.locate_loop_refusal(&source, &supplied, stderr_is_tty).locate_sequence_refusal(&source, &supplied, stderr_is_tty)
+    };
+    composition::sequence::grammar::validate_sequence_root(&document_root, &source.resolved_path).map_err(located)?;
     let authored = serde_json::Value::Object(authored_values);
-    let lifecycle = composition::lifecycle::parse_lifecycle_config(&authored, &source.resolved_path)?;
+    let lifecycle = composition::lifecycle::parse_lifecycle_config(&authored, &source.resolved_path).map_err(located)?;
     composition::lifecycle::bindings::reject_removed_sequence_reads(
         &source.resolved_path, composition::lifecycle::bindings::AuthoredDocument {
             frontmatter: &authored, body: source.markdown.content(),
             body_line_offset: source.markdown.frontmatter_line_count(),
         }, set_overrides.as_ref(), Some(&lifecycle),
-    )?;
+    )
+    .map_err(|error| error.locate_removed_read(&source, &supplied))?;
 
     let shell_options = super::wrap::apply_composition_shell_overrides(
         super::wrap::build_harness_shell_options(claudine::harness::CapturedPermissions::for_source(
@@ -346,13 +352,28 @@ fn run_sequence_inner(
         )),
         shared.yolo,
     );
+    // The runner outlives `source`, which the schema cleanup below consumes.
+    let root_as_read = source.clone();
     let shell_runner = |command: &str, source_file: &std::path::Path| {
-        expand_shell_source(command, source_file, &shell_options)
+        expand_shell_source(command, source_file, &shell_options).map_err(|mut error| {
+            // A refused command the root's own `sequence` value wrote is
+            // placed at that value.
+            let written = document_root.get("sequence").and_then(serde_json::Value::as_str)
+                .and_then(|value| value.trim().strip_prefix("$(")?.strip_suffix(')'))
+                .is_some_and(|inner| inner.trim() == command);
+            if written
+                && source_file == root_as_read.resolved_path
+                && let CompositionError::SequenceShellFailed { site, source: SequenceShellCause::Refused { .. }, .. } = &mut error
+            {
+                **site = claudine::composition::SequenceSite::at(source_file, "sequence");
+                return error.locate_sequence_refusal(&root_as_read, &supplied, stderr_is_tty);
+            }
+            error
+        })
     };
 
-    let admitted = composition::sequence::admit_authored_sequence(&source)
-        .map_err(|error| error.locate_loop_refusal(&source, &supplied, stderr_is_tty))?;
-    composition::sequence::formal::formal_keys(&document_root, &source.resolved_path)?;
+    let admitted = composition::sequence::admit_authored_sequence(&source).map_err(located)?;
+    composition::sequence::formal::formal_keys(&document_root, &source.resolved_path).map_err(located)?;
     let sequence_id = composition::sequence::normalize::allocate_sequence_id(&source.resolved_path);
 
     let caller_input_records =

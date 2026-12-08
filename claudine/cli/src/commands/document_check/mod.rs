@@ -1174,7 +1174,9 @@ impl Check {
                 }
                 (_, None) => DiagnosticSource::file_only(Some(source_file.clone())),
             };
-            let mut diagnostic = report_diagnostics::blacklisted_shell_diagnostic(command, reason, source);
+            // The refusal cut the command's line from the text it scanned.
+            let excerpt = authored.as_ref().filter(|_| *line > 0).and_then(|at| at.excerpt(Some(source_file.clone())));
+            let mut diagnostic = report_diagnostics::blacklisted_shell_diagnostic(command, reason, source).with_excerpt(excerpt);
             error.downcast_ref::<CompositionError>().expect("typed shell refusal").attach_user_event(&mut diagnostic);
             let diagnostic = if trail.is_empty() { diagnostic } else { diagnostic.with_trail(trail) };
             return Some(self.push_row(subject, diagnostic));
@@ -1349,10 +1351,8 @@ impl Check {
     /// alone when neither position can be established. A mapping refused for
     /// a key it lacks is published at the property that holds it.
     fn task_error_source(&self, error: &CompositionError, task: Option<&composition::CheckedTask>) -> Option<DiagnosticSource> {
-        if let Some(site) = error.sequence_site()
-            && let Some((line, column)) = site.position
-        {
-            return Some(DiagnosticSource::at(site.file.clone(), line, column));
+        if let Some(source) = error.sequence_site().and_then(|site| self.carried_position(site)) {
+            return Some(source);
         }
         if let Some((file, path, value)) = Self::task_error_address(error, task) {
             if path.is_empty() {
@@ -1395,7 +1395,7 @@ impl Check {
             claudine::composition::MarkdownLoadCause::Yaml(biscuit_file::YamlError::Parse(yaml))
                 if composition::is_yaml_source(path) =>
             {
-                yaml.location().map(|at| DiagnosticSource::at(Some(path.clone()), at.line(), at.column()))
+                yaml.location().and_then(|at| self.carried_position(&claudine::composition::SequenceSite::file(path).at_position(at.line(), at.column())))
             }
             _ => None,
         };
@@ -1403,8 +1403,8 @@ impl Check {
     }
 
     fn authored_read_source(&self, site: &claudine::composition::SequenceSite) -> DiagnosticSource {
-        if let Some((line, column)) = site.position {
-            return DiagnosticSource::at(site.file.clone(), line, column);
+        if let Some(source) = self.carried_position(site) {
+            return source;
         }
         if let (Some(file), Some(property)) = (&site.file, &site.property)
             && let Some((line, column)) = self.locate_read_path(file, &tasks::property_segments(property))

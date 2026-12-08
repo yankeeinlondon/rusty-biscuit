@@ -819,6 +819,11 @@ pub fn approve_document_shell(
         approval_options,
         PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text).as_ref(),
     )
+    .map_err(|error| {
+        let mut supplied = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
+        supplied.extend(&options.layered_overrides());
+        error.locate_refused_command(source, &supplied.values().keys().cloned().collect())
+    })
 }
 
 /// The approval discovery [`approve_document_shell`] makes of the document a
@@ -2452,6 +2457,7 @@ fn reject_removed_sequence_reads_in_source(
             body_line_offset: source.markdown.frontmatter_line_count(),
         }, Some(&supplied.to_value()), lifecycle,
     )
+    .map_err(|error| error.locate_removed_read(source, &supplied.values().keys().cloned().collect()))
 }
 
 /// Convert a `Frontmatter` to a `serde_json::Value::Object`.

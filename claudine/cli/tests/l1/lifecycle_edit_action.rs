@@ -511,7 +511,10 @@ fn a_parallel_member_refuses_a_terminal_editor_before_creating_anything() {
     let text = stderr(&output);
     assert_eq!(output.status.code(), Some(1), "{text}");
     assert!(text.contains("Lifecycle Action Failed: start[0].edit (lifecycle/failed)"), "{text}");
-    assert!(text.contains("a parallel group member has no interactive terminal"), "{text}");
+    // The message wraps at a column that depends on the length of the temp
+    // path before this phrase, so compare with the border and whitespace removed.
+    let unwrapped: String = text.chars().filter(|c| *c != '┃' && !c.is_whitespace()).collect();
+    assert!(unwrapped.contains("aparallelgroupmemberhasnointeractiveterminal"), "{text}");
     assert!(run.launches().is_empty(), "{text}");
     for leg in ["one", "two"] {
         assert!(!run.cwd().join(leg).exists(), "{leg}: nothing was created: {text}");

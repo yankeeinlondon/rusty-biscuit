@@ -17,6 +17,7 @@ use darkmatter::markdown::MappingOrders;
 use simplified_schema::{PositionMap, ValidationProblem};
 
 use darkmatter::findings::{Diagnostic, DiagnosticExcerpt};
+use darkmatter::user_events::source::CapturedSite;
 
 use super::{Check, DiagnosticSource, composition};
 
@@ -83,11 +84,37 @@ impl SourceLocations {
             if self.markdown {
                 excerpt.retaining(&self.text, offset..offset)
             } else {
-                let site = darkmatter::user_events::source::CapturedSite::data_text(Some(file.to_path_buf()), Arc::clone(&self.text), offset..offset);
+                let site = CapturedSite::data_text(Some(file.to_path_buf()), Arc::clone(&self.text), offset..offset);
                 excerpt.with_site(site)
             }
         });
         Some(Located { line, column, excerpt })
+    }
+
+    /// The property at `segments` as this source wrote it, its key through
+    /// the end of its value.
+    fn property(&self, file: &Path, segments: Vec<String>) -> Option<CapturedSite> {
+        let path = simplified_schema::PropertyPath::from_segments(segments).ok()?;
+        let (file, text) = (Some(file.to_path_buf()), Arc::clone(&self.text));
+        if self.markdown { CapturedSite::frontmatter_property(file, text, &path) } else { CapturedSite::data_property(file, text, &path) }
+    }
+
+    /// [`Self::located`] for a position inside the property at `segments`
+    /// (its key, or where its value starts): the site runs from that byte
+    /// through the end of the property's value, so every line of a value
+    /// that spans several is marked. A position the property's own text does
+    /// not hold keeps the one-line site.
+    fn located_in(&self, file: &Path, segments: Vec<String>, offset: usize) -> Option<Located> {
+        let mut located = self.located(file, offset)?;
+        let Some(end) = self.property(file, segments).map(|site| site.marked()).filter(|marked| marked.contains(&offset)).map(|marked| marked.end) else {
+            return Some(located);
+        };
+        let (named, text) = (Some(file.to_path_buf()), Arc::clone(&self.text));
+        let site = if self.markdown { CapturedSite::authored_text(named, text, offset..end) } else { CapturedSite::data_text(named, text, offset..end) };
+        if site.is_some() {
+            located.excerpt = located.excerpt.map(|excerpt| excerpt.with_site(site));
+        }
+        Some(located)
     }
 
     fn json(&self, file: &Path, format: SourceFormat) -> Option<&JsonLocations> {
@@ -151,7 +178,7 @@ impl SourceLocations {
             // Fallback findings historically point at the JSON value even
             // when they name a key. Schema key findings use the key token.
             let offset = self.json(file, format)?.value_offset(&pointer)?;
-            return self.located(file, offset);
+            return self.located_in(file, segments(path), offset);
         }
 
         let lexical = self.lexical_yaml();
@@ -161,17 +188,17 @@ impl SourceLocations {
             lexical.index.key_offset(path)
         };
         if let Some(offset) = offset {
-            return self.located(file, lexical.span.start + offset);
+            return self.located_in(file, segments(path), lexical.span.start + offset);
         }
         let map = self.schema(file);
-        let (path, key) = match (value, path.split_last()) {
+        let (owner, key) = match (value, path.split_last()) {
             (true, _) => (path, None),
             (false, Some((YamlPathSegment::Key(key), parent))) => (parent, Some(key.as_str())),
             _ => return None,
         };
-        let offset = map.exact_offset(&segments(path), key)?;
+        let offset = map.exact_offset(&segments(owner), key)?;
         let bom = if self.markdown { 0 } else { usize::from(self.text.starts_with('\u{feff}')) * '\u{feff}'.len_utf8() };
-        self.located(file, offset + bom)
+        self.located_in(file, segments(path), offset + bom)
     }
 }
 
@@ -230,6 +257,8 @@ impl Check {
         self.with_locations(file, |source| source.schema(file)).unwrap_or_default()
     }
 
+    /// Writes each key problem's authored position and keeps its site
+    /// ([`Self::retain_schema_keys`]).
     pub(super) fn locate_schema_keys(&self, file: &Path, problems: &mut [ValidationProblem]) {
         if problems.is_empty() {
             return;
@@ -237,21 +266,50 @@ impl Check {
         let format = SourceFormat::for_path(file);
         if format == SourceFormat::Yaml {
             self.position_map(file).locate_projected(problems);
-            return;
-        }
-        self.with_locations(file, |source| {
-            let Some(index) = source.json(file, format) else { return };
-            for problem in problems {
-                let Some(key) = &problem.offending_property else { continue };
-                let mut path = problem.instance_path.segments().to_vec();
-                path.push(key.clone());
-                let pointer = simplified_schema::JsonPointer::from_segments(path).as_pointer_string();
-                if let Some((line, column)) = index.key_offset(&pointer).and_then(|offset| source.coordinates(offset)) {
-                    problem.line = u32::try_from(line).ok();
-                    problem.column = u32::try_from(column).ok();
+        } else {
+            self.with_locations(file, |source| {
+                let Some(index) = source.json(file, format) else { return };
+                for problem in &mut *problems {
+                    let Some(key) = &problem.offending_property else { continue };
+                    let mut path = problem.instance_path.segments().to_vec();
+                    path.push(key.clone());
+                    let pointer = simplified_schema::JsonPointer::from_segments(path).as_pointer_string();
+                    if let Some((line, column)) = index.key_offset(&pointer).and_then(|offset| source.coordinates(offset)) {
+                        problem.line = u32::try_from(line).ok();
+                        problem.column = u32::try_from(column).ok();
+                    }
                 }
-            }
+            });
+        }
+        self.retain_schema_keys(file, problems);
+    }
+
+    /// Keeps the authored property of each located key problem, cut from
+    /// the text this pass already holds, for the finding published at that
+    /// position. A key the text does not hold at its position keeps none.
+    pub(super) fn retain_schema_keys(&self, file: &Path, problems: &[ValidationProblem]) {
+        let format = SourceFormat::for_path(file);
+        let located = self.with_locations(file, |source| {
+            problems.iter().filter_map(|problem| {
+                let (line, column) = (problem.line? as usize, problem.column? as usize);
+                let mut path = problem.instance_path.segments().to_vec();
+                path.push(problem.offending_property.clone()?);
+                let located = if format == SourceFormat::Yaml {
+                    let site = source.property(file, path).filter(|site| site.line() == line)?;
+                    let offset = site.marked().start;
+                    let excerpt = DiagnosticExcerpt::at_offset(Some(file.to_path_buf()), &source.text, offset, line, column)
+                        .map(|excerpt| excerpt.with_site(Some(site.with_caret(offset))));
+                    Located { line, column, excerpt }
+                } else {
+                    let pointer = simplified_schema::JsonPointer::from_segments(path.clone()).as_pointer_string();
+                    source.located_in(file, path, source.json(file, format)?.key_offset(&pointer)?)?
+                };
+                ((located.line, located.column) == (line, column)).then_some(located)
+            }).collect::<Vec<_>>()
         });
+        for located in located.into_iter().flatten() {
+            self.proved(file, located);
+        }
     }
 
     pub(super) fn locate_path(&self, file: &Path, path: &[YamlPathSegment], value: bool) -> DiagnosticSource {
@@ -267,10 +325,7 @@ impl Check {
     /// check already holds the file's text (the root, a loaded prompt, or a
     /// source a pass observed). It never reads the file to answer.
     pub(super) fn locate_held_path(&self, file: &Path, path: &[YamlPathSegment]) -> Option<DiagnosticSource> {
-        let held = self.locations.0.borrow().get(file).is_some_and(Option::is_some)
-            || self.root.as_ref().is_some_and(|root| root.resolved_path == file)
-            || self.loaded.contains_key(file);
-        if !held {
+        if !self.holds(file) {
             return None;
         }
         Some(self.locate_path(file, path, false)).filter(|source| source.line.is_some())
@@ -332,6 +387,42 @@ impl Check {
             None
         }).flatten()?;
         Some(self.proved(file, located))
+    }
+
+    /// `site`'s position, which the layer that raised it proved, with its
+    /// authored line: the one that layer cut, else the line of the text this
+    /// check already holds for the file. It never reads the file to answer.
+    /// `None` for a site with no position.
+    pub(super) fn carried_position(&self, site: &claudine::composition::SequenceSite) -> Option<DiagnosticSource> {
+        let (line, column) = site.position?;
+        if let Some(file) = &site.file {
+            let excerpt = site.captured.as_deref().cloned().or_else(|| self.held_line(file, line, column));
+            if let Some(excerpt) = excerpt {
+                self.locations.1.borrow_mut().entry((file.clone(), line, column)).or_insert(excerpt);
+            }
+        }
+        Some(DiagnosticSource::at(site.file.clone(), line, column))
+    }
+
+    /// The authored line at one-based `line` and `column` of `file`, only
+    /// from text this check already holds, and only when that text has such
+    /// a position.
+    pub(super) fn held_line(&self, file: &Path, line: usize, column: usize) -> Option<DiagnosticExcerpt> {
+        if !self.holds(file) {
+            return None;
+        }
+        self.with_locations(file, |source| {
+            let start = source.text.split_inclusive('\n').take(line.checked_sub(1)?).map(str::len).sum::<usize>();
+            let written = source.text.get(start..)?.lines().next()?;
+            let caret = written.char_indices().map(|(byte, _)| byte).chain([written.len()]).nth(column.checked_sub(1)?)?;
+            source.located(file, start + caret).filter(|located| (located.line, located.column) == (line, column))?.excerpt
+        }).flatten()
+    }
+
+    fn holds(&self, file: &Path) -> bool {
+        self.locations.0.borrow().get(file).is_some_and(Option::is_some)
+            || self.root.as_ref().is_some_and(|root| root.resolved_path == file)
+            || self.loaded.contains_key(file)
     }
 
     /// Keeps the authored line of a position this pass proved.

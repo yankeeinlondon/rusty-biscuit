@@ -127,7 +127,8 @@ fn approve_preflight_graph(
                 {
                     emit_missing_include_note(document);
                 }
-            })?;
+            })
+            .map_err(|error| graph.locate_refused_prompt_command(error, &caller.overrides.values().keys().cloned().collect()))?;
     Ok(result.approved_commands)
 }
 

@@ -17,6 +17,11 @@ task test (sequence[1])
   ┃ sequence task, and call this Markdown document from a prompt task.
   ┃
   ┃ review.md:6:5
+  ┃     - name: draft
+  ┃     - name: test
+  ┃ ▶     shell: just test
+  ┃       ^
+  ┃   ---
 
   ℹ not checked: command (the task could not be read)
 

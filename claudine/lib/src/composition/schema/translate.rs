@@ -431,10 +431,14 @@ pub(super) fn drop_reason(problem: &ValidationProblem) -> String {
     problem.validator_words().to_string()
 }
 
-/// The problem's instance path when it lies inside the dropped value
-/// (`/content_policy/1`), since the drop itself names only the property.
+/// Where the problem lies inside the dropped value, since the drop itself
+/// names only the property: the refused member (`/content_policy/1`), or the
+/// key a key problem names. A key problem's own path is the object that owns
+/// the key, so its key is appended (`/settings/keeep`).
 pub(super) fn drop_pointer(problem: &ValidationProblem) -> Option<String> {
-    (problem.instance_path.segments().len() > 1).then(|| problem.path.clone())
+    let names_key = problem.property.is_some() || problem.offending_property.is_some();
+    (names_key || problem.instance_path.segments().len() > 1)
+        .then(|| darkmatter::user_events::document_schema::property_pointer(problem))
 }
 
 /// The SimplifiedSchema keyword whose refusal dropped a property.
@@ -442,6 +446,36 @@ pub(super) fn drop_keyword(problem: &ValidationProblem) -> Option<Box<simplified
     match &problem.evidence {
         Some(simplified_schema::ValidationEvidence::Keyword(fault)) => Some(Box::new(fault.clone())),
         _ => None,
+    }
+}
+
+/// The record of dropping top-level `property` because `problem` refused its
+/// value. Every drop is built here, so each keeps the validator's typed
+/// operands for the member that failed beside the property the run discarded.
+pub(super) fn dropped_optional(
+    property: String,
+    source: DroppedOptionalSource,
+    stage: DroppedOptionalStage,
+    problem: &ValidationProblem,
+) -> DroppedOptional {
+    use simplified_schema::{ValidationEvidence, ValidationProblemCode};
+    DroppedOptional {
+        property,
+        source,
+        stage,
+        reason: drop_reason(problem),
+        pointer: drop_pointer(problem),
+        offending_properties: problem.offending_properties.clone(),
+        suggestion: match &problem.evidence {
+            Some(ValidationEvidence::NearMissKey { candidate }) => Some(candidate.clone()),
+            _ => None,
+        },
+        // An unknown key's hint is the validator's own advice sentence; only
+        // a removed key's is the schema author's text.
+        replacement: (problem.code == ValidationProblemCode::RemovedKey).then(|| problem.hint.clone()).flatten(),
+        code: problem.code,
+        keyword: drop_keyword(problem),
+        file_reference: problem.file_reference.clone(),
     }
 }
 
@@ -476,16 +510,7 @@ pub(super) fn source_with_dropped_optionals(
                 message = %problem.message,
                 "dropping optional schema property with invalid value",
             );
-            drops.push(DroppedOptional {
-                property: name,
-                source: DroppedOptionalSource::Frontmatter,
-                stage: DroppedOptionalStage::Composition,
-                reason: drop_reason(problem),
-                pointer: drop_pointer(problem),
-                keyword: drop_keyword(problem),
-                    code: problem.code,
-                    file_reference: problem.file_reference.clone(),
-            });
+            drops.push(dropped_optional(name, DroppedOptionalSource::Frontmatter, DroppedOptionalStage::Composition, problem));
         }
     }
     (clone, drops)
@@ -519,16 +544,7 @@ pub(super) fn options_with_dropped_optionals(
                 message = %problem.message,
                 "dropping optional schema override with invalid value",
             );
-            drops.push(DroppedOptional {
-                property: name,
-                source: DroppedOptionalSource::Override,
-                stage: DroppedOptionalStage::Composition,
-                reason: drop_reason(problem),
-                pointer: drop_pointer(problem),
-                keyword: drop_keyword(problem),
-                    code: problem.code,
-                    file_reference: problem.file_reference.clone(),
-            });
+            drops.push(dropped_optional(name, DroppedOptionalSource::Override, DroppedOptionalStage::Composition, problem));
         }
     }
     (options, drops)

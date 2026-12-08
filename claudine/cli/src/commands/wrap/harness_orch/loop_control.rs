@@ -437,6 +437,10 @@ struct AttemptDocument {
     /// `None` for the command's seed. Only a successful first-attempt
     /// stabilization hands it on ([`HarnessPromptState::stabilized_source`]).
     retained: Option<RetainedLoopSource>,
+    /// The text the fresh read loaded and the top-level keys the run
+    /// layered over it, kept past the hand-off of `retained`. `None` for the
+    /// command's seed.
+    authored: Option<(String, std::collections::BTreeSet<String>)>,
 }
 
 struct PreparedHarnessAttempt {
@@ -638,7 +642,7 @@ fn prepare_attempt_phase(
         &mut prompt,
         &mut lifecycle,
         &control,
-        &document.materialized,
+        &document,
     )?;
 
     if let Some(step) = start_lifecycle_phase(
@@ -1797,6 +1801,7 @@ fn materialize_attempt_prompt_phase(
             materialized: seed,
             launch,
             retained: None,
+            authored: None,
         });
     }
     // R8 — this is a fresh-read boundary: the document has just been re-read from
@@ -1848,6 +1853,7 @@ fn materialize_attempt_prompt_phase(
         Ok(AttemptDocument {
             materialized,
             launch,
+            authored: Some((retained.source.original_text.clone(), supplied.clone())),
             retained: Some(retained),
         })
     })
@@ -1900,8 +1906,9 @@ fn prepare_harness_plan_phase(
     prompt: &mut AttemptPromptPreparation<'_>,
     lifecycle: &mut AttemptLifecycleExecution<'_, '_>,
     control: &AttemptRetryProxyControl<'_>,
-    materialized: &MaterializedHarnessPrompt,
+    document: &AttemptDocument,
 ) -> Result<claudine::harness::HarnessPlan> {
+    let materialized = &document.materialized;
     let attempt = control.active.iteration().attempt().number();
     let show_checks = prompt.show_checks;
     let prompt_state = &*prompt.prompt_state;
@@ -1923,6 +1930,11 @@ fn prepare_harness_plan_phase(
         )
     })
     .map_err(|error| {
+        // Only a fresh read holds the text these durations were written in.
+        let error = match &document.authored {
+            Some((text, supplied)) => claudine::harness::locate_timeout_refusal(error, &materialized.frontmatter, text, supplied),
+            None => error,
+        };
         let error = CompositionError::PreFlightShellAuditFailed { source: error }.capture_user_event();
         let err_info = LifecycleErrorInfo::from_composition_error(&error);
         emit_blocked_finalize_with_err(
@@ -2100,6 +2112,7 @@ fn execute_attempt_phase(
         materialized,
         launch: rebuilt,
         retained: _,
+        authored: _,
     } = document;
     let provider = rebuilt.provider;
     let profile = rebuilt.profile;

@@ -910,7 +910,7 @@ What the check does:
   property whose value fails its schema is dropped with a warning where the
   real command drops it (`compose`, `inline-compose`, the sequence
   document's own values, and a root step composing its body), so the dry run
-  reports the same warning as a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` entry and
+  reports the same warning as a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` entry and
   previews without the value. Here `topic: missing` sits beside
   `$schema: { topic: enum(a) }`:
 
@@ -932,6 +932,15 @@ What the check does:
     ┃ ▶ topic: missing
     ┃          ^
   ```
+
+  The warning's `detail.property` is always the top-level property the run
+  discards. When the problem is one member of an optional object, the title
+  and message name that member and `detail.pointer` holds its JSON Pointer:
+  with `settings: {keeep: x}` under a schema that declares only `keep`, the
+  entry is `Unknown Parameter: /settings/keeep`, suggests `keep`
+  (`detail.suggestions`), and says the optional `settings` value was
+  discarded. See
+  [When one member of an optional object fails](../topics/composition.md#when-one-member-of-an-optional-object-fails).
 
   A sequence `prompt:` task's document, and a body step of a nested or
   referenced sequence, are composed by the task's pre-launch check, which

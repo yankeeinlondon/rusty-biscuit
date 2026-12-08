@@ -186,7 +186,9 @@ impl Check {
             None
         };
         if let Some(report) = report {
-            return verdicts(file, keyed_problems(report.problems, report.key_advice), None);
+            let problems = keyed_problems(report.problems, report.key_advice);
+            self.retain_schema_keys(file, &problems);
+            return verdicts(file, problems, None);
         }
 
         let Some(source) = observed else { return Vec::new() };

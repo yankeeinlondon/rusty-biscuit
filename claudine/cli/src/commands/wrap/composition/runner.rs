@@ -188,6 +188,20 @@ pub(super) fn run_composition_body(
                 &request.prepared.resolved_path,
             )
             .map_err(|e| {
+                // The preparation does not carry the document's text, so it
+                // is read again here; the locator keeps a site only where
+                // that text still writes the refused value.
+                let e = if matches!(e, claudine::harness::HarnessError::InvalidTimeout { .. }) {
+                    let text = std::fs::read_to_string(&request.prepared.resolved_path).unwrap_or_default();
+                    claudine::harness::locate_timeout_refusal(
+                        e,
+                        &request.prepared.effective_frontmatter,
+                        &text,
+                        &request.prepared.input_layers.supplied_keys(),
+                    )
+                } else {
+                    e
+                };
                 // Route through the stack-aware runner so `blocked.stack` and
                 // `finalize.stack` fire (spec.md:436/650/652), not just the
                 // legacy top-level surface.

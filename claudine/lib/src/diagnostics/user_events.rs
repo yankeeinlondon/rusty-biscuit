@@ -17,7 +17,11 @@ use crate::harness::error::ShellExecCause;
 
 mod runtime_facts;
 
-fn capture(code: &str, mut detail: Value, at: DateTime<Utc>, origin: EventOrigin, disposition: EventDisposition, severity: EventSeverity) -> EventOccurrence {
+fn capture(code: &str, detail: Value, at: DateTime<Utc>, origin: EventOrigin, disposition: EventDisposition, severity: EventSeverity) -> EventOccurrence {
+    EventOccurrence::new(execution_facts(code, detail, at, origin, disposition, severity)).expect("execution event has action metadata")
+}
+
+fn execution_facts(code: &str, mut detail: Value, at: DateTime<Utc>, origin: EventOrigin, disposition: EventDisposition, severity: EventSeverity) -> EventFacts {
     let detail = detail.as_object_mut().expect("execution facts are an object");
     if let Some(reason) = detail.get_mut("reason")
         && let Some(text) = reason.as_str()
@@ -28,7 +32,7 @@ fn capture(code: &str, mut detail: Value, at: DateTime<Utc>, origin: EventOrigin
     facts.disposition = Some(disposition);
     facts.app = EventApp::Claudine;
     if severity == EventSeverity::Warn { facts.severity_override = Some(severity); }
-    EventOccurrence::new(facts).expect("execution event has action metadata")
+    facts
 }
 
 /// Attribute an occurrence Claudine delivers to Claudine, whichever library
@@ -150,11 +154,37 @@ pub fn selected(error: &(dyn Error + 'static)) -> Option<EventOccurrence> {
     selected_unattributed(error).as_ref().map(attributed)
 }
 
-fn selected_unattributed(error: &(dyn Error + 'static)) -> Option<EventOccurrence> {
-    let error: &(dyn Error + 'static) = super::select_effective_diagnostic(error)
-        .map(|selected| selected.block_error() as &(dyn Error + 'static)).unwrap_or(error);
+/// The occurrence of a frontmatter command nothing could approve or the
+/// user declined (a sequence's `$( … )` source included), at the property
+/// its outermost composition wrapper located. Selection speaks for
+/// the wrapped refusal, which holds no text, and the refusal is not a
+/// document failure, whose report would read the wrapper.
+fn located_approval_refusal(root: &(dyn Error + 'static)) -> Option<EventOccurrence> {
+    use crate::composition::{CompositionError, ShellApprovalFailure};
+    let mut current = Some(root);
+    while let Some(cause) = current {
+        if let Some(composition) = cause.downcast_ref::<CompositionError>() {
+            let refused = |error: &CompositionError| matches!(
+                error,
+                CompositionError::ShellApprovalUnavailable { failure: ShellApprovalFailure::NoHandler, .. } | CompositionError::ShellCommandDenied { .. }
+            );
+            return match composition.presented() {
+                CompositionError::SequenceShellFailed { source: crate::composition::SequenceShellCause::Refused { refusal, .. }, .. } => refused(refusal),
+                presented => refused(presented),
+            }
+                .then(|| composition.located_user_event_occurrence())
+                .flatten();
+        }
+        current = cause.source();
+    }
+    None
+}
+
+fn selected_unattributed(root: &(dyn Error + 'static)) -> Option<EventOccurrence> {
+    let error: &(dyn Error + 'static) = super::select_effective_diagnostic(root)
+        .map(|selected| selected.block_error() as &(dyn Error + 'static)).unwrap_or(root);
     if let Some(error) = error.downcast_ref::<crate::composition::CompositionError>() {
-        return error.user_event_occurrence();
+        return located_approval_refusal(root).or_else(|| error.user_event_occurrence());
     }
     if let Some(error) = error.downcast_ref::<super::RestoredDiagnostic>() {
         return error.occurrence().cloned();
@@ -453,6 +483,18 @@ pub fn from_harness_error(error: &HarnessError) -> EventOccurrence {
             ("shell/malformed", detail.into())
         }
     };
+    if let InvalidTimeout { site: Some(site), .. } = error
+        && let Some(file) = site.file()
+    {
+        // The caret is a byte the capture proved, so it is the column.
+        let column = site.caret().and_then(|caret| site.source().get(..caret))
+            .map(|before| before.rsplit('\n').next().unwrap_or_default().chars().count() + 1);
+        let mut facts = execution_facts(code, detail, Utc::now(), EventOrigin::Author, EventDisposition::Correctable, EventSeverity::Error);
+        facts.location = darkmatter::user_events::document::location(&darkmatter::findings::DiagnosticSource::at(Some(file.to_path_buf()), site.line(), column.unwrap_or(1)));
+        let sources = darkmatter::user_events::source::CapturedSources { primary: Some(std::sync::Arc::clone(site)), ..Default::default() };
+        // A wrapper that knows only the file must not replace the position.
+        return EventOccurrence::new_with_source(facts, sources).expect("execution event has action metadata").pin_location();
+    }
     capture(code, detail, Utc::now(), EventOrigin::Author, EventDisposition::Correctable, EventSeverity::Error)
 }
 

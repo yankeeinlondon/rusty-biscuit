@@ -500,16 +500,7 @@ fn post_shell_validate(
                     message = %problem.message,
                     "dropping optional schema property with invalid value (post-shell expansion)",
                 );
-                dropped.push(DroppedOptional {
-                    property: name,
-                    source: DroppedOptionalSource::Composed,
-                    stage: DroppedOptionalStage::PostShellExpansion,
-                    reason: drop_reason(problem),
-                    pointer: drop_pointer(problem),
-                keyword: drop_keyword(problem),
-                    code: problem.code,
-                    file_reference: problem.file_reference.clone(),
-                });
+                dropped.push(dropped_optional(name, DroppedOptionalSource::Composed, DroppedOptionalStage::PostShellExpansion, problem));
             }
         }
 
@@ -1584,16 +1575,7 @@ fn drop_invalid_optionals_with_schemas(
                 property = %name,
                 "dropping optional schema property with invalid value (pre-preflight)",
             );
-            dropped.push(DroppedOptional {
-                property: name.clone(),
-                source: DroppedOptionalSource::Frontmatter,
-                stage: DroppedOptionalStage::PreValidation,
-                reason: drop_reason(problem),
-                pointer: drop_pointer(problem),
-                keyword: drop_keyword(problem),
-                code: problem.code,
-                file_reference: problem.file_reference.clone(),
-            });
+            dropped.push(dropped_optional(name.clone(), DroppedOptionalSource::Frontmatter, DroppedOptionalStage::PreValidation, problem));
         }
     }
 
@@ -1604,16 +1586,7 @@ fn drop_invalid_optionals_with_schemas(
                     property = %name,
                     "dropping optional schema override with invalid value (pre-preflight)",
                 );
-                dropped.push(DroppedOptional {
-                    property: name.clone(),
-                    source: DroppedOptionalSource::Override,
-                    stage: DroppedOptionalStage::PreValidation,
-                    reason: drop_reason(problem),
-                    pointer: drop_pointer(problem),
-                keyword: drop_keyword(problem),
-                code: problem.code,
-                file_reference: problem.file_reference.clone(),
-                });
+                dropped.push(dropped_optional(name.clone(), DroppedOptionalSource::Override, DroppedOptionalStage::PreValidation, problem));
             }
         }
     }

@@ -237,6 +237,18 @@ pub(crate) fn pointer_to_dotted(pointer: &str) -> String {
     }
 }
 
+/// The JSON pointer of the key `problem` is about. An undeclared or removed
+/// key is reported at the object that owns it (`""` at the root), so the key
+/// is appended (`/settings/keeep`); any other problem's path is its value.
+pub(crate) fn offending_pointer(problem: &simplified_schema::ValidationProblem) -> String {
+    let mut pointer = problem.path.clone();
+    if let Some(key) = &problem.offending_property {
+        pointer.push('/');
+        pointer.push_str(&key.replace('~', "~0").replace('/', "~1"));
+    }
+    pointer
+}
+
 /// Render an absolute OSC8 file hyperlink to `path` showing its portable form.
 ///
 /// The Prose layer downgrades `<a href>` to plain text when the terminal

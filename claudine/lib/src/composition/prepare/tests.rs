@@ -1904,6 +1904,7 @@ fn inline_shell_preflight_refuses_an_unpermitted_prompt_command_without_a_handle
 
     let error = approve_document_shell(&source, &options, &approval, CompositionMode::InlineFrontmatterPrompt)
         .expect_err("the prompt's command is not permitted");
+    let error = without_authored_site(error);
     let CompositionError::ShellApprovalUnavailable { command, failure, .. } = error else {
         panic!("expected a no-handler approval failure, got {error:?}");
     };
@@ -1953,11 +1954,22 @@ fn refused_location(dir: &TempDir, name: &str, text: &str, mode: CompositionMode
         ..Default::default()
     };
     let options = PrepareOptions::new(crate::test_support::context_for(&source.resolved_path));
-    let error = approve_document_shell(&source, &options, &approval, mode).expect_err("no rule permits the command");
+    let error = without_authored_site(
+        approve_document_shell(&source, &options, &approval, mode).expect_err("no rule permits the command"),
+    );
     let message = error.to_string();
     match error {
         CompositionError::ShellApprovalUnavailable { source_file, line, property, .. } => (source_file, line, property, message),
         other => panic!("expected an approval refusal, got {other:?}"),
+    }
+}
+
+/// The refusal itself: a refused frontmatter command arrives wrapped with
+/// the authored property it was written in.
+fn without_authored_site(error: CompositionError) -> CompositionError {
+    match error {
+        CompositionError::WithFrontmatter { inner, .. } => *inner,
+        other => other,
     }
 }
 

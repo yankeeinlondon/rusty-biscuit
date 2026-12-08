@@ -332,12 +332,30 @@ task's `with:`, a lifecycle `set`) is not written in it, so its refusal names
 the file alone and shows none of the document's lines, which hold the value it
 replaced.
 
+A site is the whole property: when its value spans several lines (a mapping,
+a list, a block scalar, a sequence task), every one of them is marked. A key
+the schema does not declare, or has removed, is located at that key, at the
+root or inside an object:
+
+```text
+┃ doc.md:7
+┃           keep: string
+┃   settings:
+┃ ▶     keeep: x
+┃   other: neighbor
+┃   ---
+```
+
+A file a parser could not read (a YAML or JSON sequence source) shows the
+line the parser stopped at, in that file, in a real run and a dry run alike.
+
 ```mermaid
 flowchart TD
     A[Refusal] --> B{Value written in the document?}
     B -- no, supplied --> F[file alone]
     B -- yes --> C{Which text is at fault?}
     C -- a value --> V[file:line:column at the value, caret]
+    C -- a key the schema refuses --> U[the key's own line, never the object that holds it]
     C -- a key the mapping lacks --> K[file:line:column at the holding property, caret]
     C -- an input with no value --> D{Declared inline in this document?}
     D -- yes --> S[file:line at the $schema declaration]
@@ -346,12 +364,47 @@ flowchart TD
 
 A sequence `loop:` refusal stops a real run before its preflight report is
 built, so the run places it itself, from the document text it already read
-(`CompositionError::locate_loop_refusal`). Nothing reads the file again to
-draw an entry.
+(`CompositionError::locate_loop_refusal`). The same holds for every other
+refusal that stops a real run before that report, so a real run and a dry run
+show the same lines:
+
+| Refusal in a real run | Placed by | Shown at |
+| --- | --- | --- |
+| a sequence root or task the admission refuses (an unknown source operator, a reserved `with` key, a misplaced `when`, a lifecycle value of the wrong shape, a `kind: list` run as a sequence, a Markdown row with its own action, `interactive: true` on the root) | `locate_sequence_refusal` | the position the admission proved, else the key or value in the root's text |
+| a read of a retired name | `locate_removed_read`, and the lifecycle binding that renders a task's document | the read in the body, or the frontmatter property that holds it |
+| a frontmatter command the shell policy refuses, that a run without a terminal cannot ask approval for, or that the user declines (in the invoked document, a sequence's root body step, or a sequence task's prompt document) | `locate_refused_command`; for a task's prompt document, `PreflightGraph::locate_refused_prompt_command` | the property that wrote the command |
+| the `$( … )` command of a sequence root's `sequence:` that cannot be approved or is declined | the sequence command's shell runner, through `locate_sequence_refusal` | the value of `sequence` |
+| a `timeout`, `step_timeout`, `timeout_warn`, or `step_timeout_warn` the launch cannot use (`claudine compose` and `inline-compose`, a proxy target, a sequence task's prompt document) | `harness::locate_timeout_refusal` | the value of the refused key, in the document that wrote it (the proxy target, never the router) |
+| a sequence task's own `timeout:` that is not a duration | `CompositionError::locate_task_timeout`, from the file text the run's graph captured | the value of the task's `timeout` |
+
+A value a setter, a task's `with:`, or a `proxy.with:` supplied is in no
+document, so none of these shows a line for it. Nothing reads the file again
+to draw an entry. The first launch that refuses a duration holds the composed
+frontmatter and not the document's text, so it reads the document once more to
+locate the value; a proxy target's launch uses the text of the read it just
+composed. Either keeps the site only when that text writes the very string it
+refused: a duration an expression or a lifecycle action produced shows no
+line, and neither does a task `timeout:` written as an expression. A wrapper
+that knows only the file (a sequence task's launch failure) keeps the located
+position, so a `failure` handler reads `err.location.line` and
+`err.location.column` for it:
+
+```yaml
+# seq.yaml
+sequence:
+  - name: one
+    prompt: ./step.md   # step.md writes `timeout: nope` on line 3
+failure:
+  - say: "fix {{ err.location.file }} line {{ err.location.line }}"
+```
 
 An eager file refusal retains its validator problem through interactive
 preparation, so a missing supplied file remains `parameters/missing-file`.
 Dropped optional values keep their source, stage and dropped consequence.
+`detail.property` is the top-level property the run discarded; a problem with
+one member of that value keeps the member's JSON Pointer in `detail.pointer`
+with the validator's operands for it (`offending_properties`, `suggestions`,
+`replacement`), so the message names the member, not the whole value.
 Completion failures show the authored schema statuses and every typed problem,
 including properties without an authored schema row. A Markdown row refusal
 exposes its action in `detail.property`, its known `detail.row` and `detail.name`,

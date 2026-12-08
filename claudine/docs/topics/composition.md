@@ -703,7 +703,11 @@ initialize → launch validation → start → provider → inline closure → v
   `output/invalid-value` (`completion_schema`, with `err.detail.problems[]`
   carrying each problem's `property`, its `kind` of `missing` or `invalid`,
   and a `reason` token such as `missing_required`; there is no per-problem
-  message, because the code's template writes the sentence),
+  message, because the code's template writes the sentence. A key the schema
+  does not declare, or has removed, is its own problem whose `property` is
+  the key's dotted path (`settings.keeep`), with `suggestions` naming the
+  declared key it most likely meant or `replacement` quoting the schema's
+  `removed(…)` text),
   fires `failure` **before** `success` can run, and enters ordinary recovery:
   `retry`, `resume`, and `proxy` recover it exactly as they recover a provider
   failure. The process exits non-zero only when none of them does.
@@ -1325,7 +1329,7 @@ refused at its field (see
 Every other setting Claudine reads from the prepared document is judged the
 same way, by the schema check the run makes before it starts the provider:
 `mode: true`, or `choice: true` with `mode: "{{ choice }}"`, is
-`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` at `mode`, as are `exit_expressions: 5`, a
+`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` at `mode`, as are `exit_expressions: 5`, a
 `description` list, and a lifecycle action's argument of the wrong type
 (`length: [true]`); an `exit_expressions` rule the runaway guards cannot use
 is `config/invalid-value` (see
@@ -1742,6 +1746,76 @@ When a setter or a task's `with:` supplied the invalid value, only that value
 is reported (`from override`), without a document line; the value the document
 writes for the same property is not blamed.
 
+#### When one member of an optional object fails
+
+Claudine drops whole top-level properties, never a part of one. When the
+problem is a key *inside* an optional object, the warning names that key and
+says which property was discarded with it. Here `settings` declares one key,
+`keep`, and the document misspells it:
+
+```yaml
+---
+$schema:
+  settings:
+    $constraints: {closed: true}
+    keep: string
+settings:
+  keeep: x
+---
+```
+
+```text
+■ Warning: Unknown Parameter: /settings/keeep (parameters/unknown)
+┃ `/settings/keeep` is not a key the schema declares inside `settings`.
+┃ Remove it, or rename it to a key the schema declares.
+┃
+┃ Did you mean:
+┃
+┃ - `keep`
+┃
+┃ The run discarded the optional `settings` value that holds it and goes on
+┃ without it.
+┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
+┃
+┃ doc.md:6:1
+┃       $constraints: {closed: true}
+┃       keep: string
+┃ ▶ settings:
+┃   ^
+┃ ▶   keeep: x
+┃   ---
+```
+
+The location is the discarded property, and every line it spans is marked: a
+real run and a dry run show the same lines. A value a caller supplied
+(`--set`, a task's `with:`) is not written in the document, so its warning
+names the file alone. So does a value dropped after an `initialize` handler
+ran, because the handler may have rewritten the file since it was read.
+
+The record keeps the two apart, so a script reading `--dry-run --json` can
+tell what to fix from what the run lost:
+
+| Field | Meaning | Here |
+| --- | --- | --- |
+| `detail.property` | the top-level property the run discarded | `settings` |
+| `detail.pointer` | the JSON Pointer of the member that failed, when the problem lies inside the value | `/settings/keeep` |
+| `detail.offending_properties` | every key the schema does not declare, for `parameters/unknown` | `["keeep"]` |
+| `detail.suggestions` | the declared key the author most likely meant | `["keep"]` |
+| `detail.replacement` | the schema author's `removed(…)` text, for `parameters/removed` | |
+
+The same holds for the other problems a member can have. A key the schema
+declares as `legacy: "removed(use keep instead)"` is a `parameters/removed`
+warning at `/settings/legacy` that quotes `use keep instead`; a required key
+the object lacks is `parameters/missing` at that key's pointer
+(`/settings/keep`); a member that is not a usable file reference is
+`parameters/malformed-path`, `parameters/missing-file`, or
+`system/file/not-readable` at the member (`/settings/source`). For a wrong
+type or a broken rule, the message names the property and adds "The refused
+part of the value is at `/config/size`."
+
 It applies only to an optional, non-eager property of the authored `$schema`;
 an invalid Claudine control fails the launch instead. It also depends on the
 route that composes the document:
@@ -1753,7 +1827,7 @@ route that composes the document:
 | a sequence `prompt:` task's document, and a body step of a nested or referenced sequence | refused: the task fails before it launches |
 
 A `--dry-run` grades the value the way its route does: a value the run would
-drop is a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/unknown`, `system/file/not-readable` warning entry with the same message
+drop is a `parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable` warning entry with the same message
 (exit 1 when no error is present). A value the run would refuse appears as
 the schema's error entry.
 
@@ -1814,10 +1888,11 @@ value is that value's problem, routed by the property's own row: with
 present but invalid, never a `name` property to collect. Every report keeps
 the problem's JSON Pointer: that `SchemaValidation` message reads
 `/config: "name" is a required property`, and a dropped optional's warning
-sends the pointer as its own fact, `err.detail.pointer`, when the problem
-lies inside the value (`/content_policy/1`), beside the validator's words in
-`err.detail.validator_message`
-(`"Duration(3mo)" is not valid under any of the schemas …`).
+sends the pointer as its own fact, `detail.pointer`, when the problem
+lies inside the value (`/content_policy/1`, or `/config/name` for the missing
+key), beside the validator's words in `detail.validator_message`
+(`"Duration(3mo)" is not valid under any of the schemas …`) for a wrong type
+or a broken rule.
 
 The `Missing` row above is the **launch** view, and it splits by mode and by
 constraint. `eager` means "validate at launch when present"; `required` means

@@ -15,8 +15,8 @@ task both (sequence[0])
   ┃   sequence:
   ┃ ▶   - name: both
   ┃       ^
-  ┃       prompt: ./x.md
-  ┃       sequence: ./y.md
+  ┃ ▶     prompt: ./x.md
+  ┃ ▶     sequence: ./y.md
 
   ℹ not checked: task (more than one executable)
 

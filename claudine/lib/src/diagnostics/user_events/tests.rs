@@ -592,11 +592,34 @@ mod parameters_proofs {
         assert!(!event.message().contains(native), "the native message is not quoted: {}", event.message());
     }
 
+    /// The location spells its file with forward slashes while the capture
+    /// keeps the native path, so the two must agree as paths: on Windows the
+    /// native spelling holds a backslash.
+    #[test]
+    fn a_located_timeout_keeps_its_site_under_a_native_path_and_survives_a_file_only_placement() {
+        let file = std::path::PathBuf::from("prompts").join("doc.md");
+        let frontmatter = serde_json::json!({"timeout": "nope"});
+        let refused = crate::harness::parse_harness_plan(&frontmatter, &file).unwrap_err();
+        let located = crate::harness::locate_timeout_refusal(refused, &frontmatter, "---\nagent: x\ntimeout: nope\n---\nBody.\n", &Default::default());
+        let occurrence = from_harness_error(&located);
+        let location = occurrence.facts().location.clone().expect("a located refusal");
+        assert_eq!((location.file.as_str(), location.line.map(usize::from), location.column.map(usize::from)), ("prompts/doc.md", Some(3), Some(10)));
+        let site = occurrence.source_for(darkmatter::user_events::source::ExcerptTarget::Primary).expect("the capture proves the location");
+        assert_eq!(site.file(), Some(file.as_path()));
+
+        // A wrapper that knows only the file proposes it as the placement.
+        let mut record = darkmatter::findings::Diagnostic::actionable("parameters/invalid-value", darkmatter::findings::Severity::Error, "refused", "write a duration")
+            .with_source(darkmatter::findings::DiagnosticSource::file_only(Some(file)));
+        record.event = occurrence.into();
+        darkmatter::user_events::document::refresh(&mut record);
+        assert_eq!(record.event.occurrence().unwrap().facts().location, Some(location));
+    }
+
     #[test]
     fn harness_parameter_failures_send_tokens() {
         let cases = [
             (HarnessError::InvalidFrontmatter { source_path: "prompt.md".into(), property: "timeout".into(), detail: "expected a mapping".into() }, "parameters/invalid-type", "invalid_frontmatter"),
-            (HarnessError::InvalidTimeout { source_path: "prompt.md".into(), raw: "soon".into(), detail: "not a duration".into() }, "parameters/invalid-value", "invalid_timeout"),
+            (HarnessError::InvalidTimeout { source_path: "prompt.md".into(), raw: "soon".into(), detail: "not a duration".into(), site: None }, "parameters/invalid-value", "invalid_timeout"),
             (HarnessError::RepoRootRequired { path: "^/docs".into() }, "parameters/malformed-path", "repo_root_required"),
             (HarnessError::PathResolutionFailed { raw: "./absent.md".into(), failure: PathResolutionFailure::TargetMissing, source_path: None, resolved: None, resolution: None }, "parameters/missing-file", "path_resolution_failed"),
             (HarnessError::PathResolutionFailed { raw: " ".into(), failure: PathResolutionFailure::EmptyReference, source_path: None, resolved: None, resolution: None }, "parameters/malformed-path", "path_resolution_failed"),
