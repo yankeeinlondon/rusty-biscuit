@@ -57,8 +57,9 @@ pub struct PreflightTask {
     /// The owning sequence's isolation, retained when a task is reread from
     /// another file or from an inline container in the same file.
     pub caller_isolation: std::sync::Arc<std::collections::BTreeSet<String>>,
-    /// Authored caller properties whose values must retain their defined rank.
-    pub caller_defined: std::collections::BTreeSet<String>,
+    /// The keys the calling scope held only as fallbacks it took, which stay
+    /// fallbacks when this task passes them on.
+    pub sender_fallbacks: std::collections::BTreeSet<String>,
     /// The authored `timeout:` value, parsed as a duration at execution time.
     pub timeout: Option<Value>,
     /// The authored `when:` guard, already checked to parse as a condition.

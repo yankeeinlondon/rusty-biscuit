@@ -352,8 +352,13 @@ pub(crate) struct HintLayers<'a> {
     /// The authored values of the keys [`Self::step_frontmatter`] holds as
     /// prepared values: what a dependency closure follows in their place.
     pub(crate) step_authored: &'a Map<String, Value>,
+    /// The invocation's setters, which outrank every other input.
     pub(crate) caller_setters: &'a Map<String, Value>,
-    /// The sequence source, which a caller setter is attributed to.
+    /// The calling scope's live state the document inherits, below its own
+    /// frontmatter. Always data: a value here is never evaluated.
+    pub(crate) inherited: &'a Map<String, Value>,
+    /// The sequence source, which a caller setter or an inherited value is
+    /// attributed to.
     pub(crate) sequence_path: &'a Path,
 }
 
@@ -405,9 +410,10 @@ impl PredictionStates {
     fn authored(&mut self, layers: &HintLayers<'_>) -> &Map<String, Value> {
         self.authored.get_or_insert_with(|| {
             crate::note_work!(PredictionStateBuild);
-            let mut state: Map<String, Value> = layers.document.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
-            state.extend(layers.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
+            let mut state = layers.inherited.clone();
+            state.extend(layers.document.iter().filter(|(_, v)| !v.is_null()).map(|(k, v)| (k.clone(), v.clone())));
             state.extend(layers.with.iter().map(|(k, v)| (k.clone(), v.clone())));
+            state.extend(layers.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
             state
         })
     }
@@ -415,13 +421,11 @@ impl PredictionStates {
     fn early(&mut self, layers: &HintLayers<'_>) -> &Map<String, Value> {
         self.early.get_or_insert_with(|| {
             crate::note_work!(PredictionStateBuild);
-            let mut state: Map<String, Value> = layers
-                .document
-                .iter()
-                .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value)))
-                .collect();
-            state.extend(layers.caller_setters.iter().map(|(key, value)| (key.clone(), value.clone())));
+            let mut state = layers.inherited.clone();
+            state.extend(layers.document.iter().filter(|(_, value)| !value.is_null())
+                .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))));
             state.extend(layers.with_evaluated.iter().map(|(key, value)| (key.clone(), value.clone())));
+            state.extend(layers.caller_setters.iter().map(|(key, value)| (key.clone(), value.clone())));
             state
         })
     }
@@ -457,6 +461,16 @@ fn predict_key(
     dependencies: &mut Vec<DependencyScope>,
     evaluate: &mut Evaluator<'_>,
 ) -> Result<HintState, crate::composition::CompositionError> {
+    if let Some(value) = layers.caller_setters.get(key) {
+        return Ok(HintState::Static {
+            value: value.clone(),
+            source: HintSource {
+                layer: HintLayer::CallerSetter,
+                source_path: layers.sequence_path.to_path_buf(),
+                property: key.to_string(),
+            },
+        });
+    }
     if let Some(value) = layers.with.get(key) {
         let source = HintSource {
             layer: HintLayer::With,
@@ -486,18 +500,26 @@ fn predict_key(
             None => HintState::DecidedAtLaunch { source, reason: LaunchDecision::LateValue },
         });
     }
-    if let Some(value) = layers.caller_setters.get(key) {
-        return Ok(HintState::Static {
-            value: value.clone(),
-            source: HintSource {
-                layer: HintLayer::CallerSetter,
-                source_path: layers.sequence_path.to_path_buf(),
-                property: key.to_string(),
+    let inherited = layers.inherited.get(key).filter(|value| !value.is_null());
+    // Launch reads an empty `model` as no hint and takes the inherited model
+    // (`prepare::apply_model_input`); the prediction has to agree with it.
+    let names_no_model = |value: &Value| {
+        key == "model" && inherited.is_some() && matches!(crate::composition::hints::parse_model_hint(value), Ok(None))
+    };
+    let Some(value) = layers.document.get(key).filter(|value| !value.is_null() && !names_no_model(value)) else {
+        // The document leaves the key unset, so the caller's live value
+        // fills it, as data.
+        return Ok(match inherited {
+            Some(value) => HintState::Static {
+                value: value.clone(),
+                source: HintSource {
+                    layer: HintLayer::Defined,
+                    source_path: layers.sequence_path.to_path_buf(),
+                    property: key.to_string(),
+                },
             },
+            None => HintState::Absent,
         });
-    }
-    let Some(value) = layers.document.get(key) else {
-        return Ok(HintState::Absent);
     };
     let source = HintSource {
         layer: HintLayer::Document,
@@ -573,9 +595,11 @@ pub(crate) fn with_value_scope(
 /// runtime write can reach is recorded here.
 fn record_document_scopes(key: &str, layers: &HintLayers<'_>, dependencies: &mut Vec<DependencyScope>) {
     let lookup = |name: &str| {
-        if layers.with.contains_key(name) { None } else {
-            layers.caller_setters.get(name).or_else(|| layers.document.get(name))
-        }
+        layers.caller_setters.get(name).or_else(|| {
+            if layers.with.contains_key(name) { None } else {
+                layers.document.get(name).filter(|value| !value.is_null()).or_else(|| layers.inherited.get(name))
+            }
+        })
     };
     let closure = read_closure(key, &lookup);
     let mut fed: BTreeSet<String> = BTreeSet::new();

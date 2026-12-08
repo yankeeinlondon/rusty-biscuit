@@ -322,6 +322,30 @@ pub struct PromptCallInputs {
     pub records: darkmatter::markdown::compose::CallerInputRecords,
     /// Authored and inherited fallbacks.
     pub defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// The calling scope's live state, beneath the document's own values.
+    pub inherited: Option<crate::composition::InheritedInputs>,
+    /// The tier of each key of [`Self::overrides`].
+    pub tiers: std::collections::BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
+}
+
+impl PromptCallInputs {
+    /// The values the called document holds before it runs: `authored` over
+    /// the inherited state, under these inputs, fallbacks filling the rest.
+    pub fn folded_values(&self, authored: &Map<String, Value>) -> Map<String, Value> {
+        crate::composition::types::fold_child_values(Some(authored), self.inherited.as_ref(), Some(self.overrides.values()), &self.defaults)
+    }
+
+    /// These inputs as the layers a preparation applies, resolving through
+    /// `context`.
+    pub fn to_layers(&self, context: biscuit_file::FileResolutionContext) -> crate::composition::CallerInputLayers {
+        let mut layers = crate::composition::CallerInputLayers::new(context);
+        layers.set_layered_overrides(self.overrides.clone());
+        layers.caller_input_records.clone_from(&self.records);
+        layers.data_defaults.clone_from(&self.defaults);
+        layers.inherited.clone_from(&self.inherited);
+        layers.value_tiers.clone_from(&self.tiers);
+        layers
+    }
 }
 
 impl From<&crate::composition::CallerInputLayers> for PromptCallInputs {
@@ -330,6 +354,8 @@ impl From<&crate::composition::CallerInputLayers> for PromptCallInputs {
             overrides: layers.layered_overrides(),
             records: layers.caller_input_records.clone(),
             defaults: layers.data_defaults.clone(),
+            inherited: layers.inherited.clone(),
+            tiers: layers.value_tiers.clone(),
         }
     }
 }
@@ -1750,19 +1776,43 @@ impl<'a> Loader<'a> {
             .filter(|declaring| *declaring != self.source_path);
         let entered = declaring.is_some();
         let rows_origin = declaring.unwrap_or_else(|| source_path.clone());
+        // The referenced document's rows run under the layers the reference
+        // hands it, as a called sequence's do. They are built here, from the
+        // walk's own inputs: the plan may have been resolved without them.
+        let received = if entered { Some(self.whole_reference_call(&source_path)?) } else { None };
         if entered {
             self.capture_source(&rows_origin);
             self.enter(&rows_origin)?;
             self.owner = rows_origin.clone();
         }
         let enclosing = entered.then(|| self.shell_schema_owner.replace(rows_origin.clone()));
+        let invoking = received.map(|received| self.caller_layers.replace(received));
         let walked = self.walk_root_steps(plan, &rows_origin, entered);
+        if let Some(invoking) = invoking {
+            self.caller_layers = invoking;
+        }
         if let Some(enclosing) = enclosing {
             self.shell_schema_owner = enclosing;
         }
         walked?;
         if entered { self.leave(); }
         Ok(())
+    }
+
+    /// The layers the root's whole `sequence:` reference hands the document
+    /// it names: a call the invoking document makes from its prepared state,
+    /// with no `with:` of its own.
+    fn whole_reference_call(&mut self, source_path: &Path) -> Result<crate::composition::CallerInputLayers, CompositionError> {
+        let resolution = self.source_context_for(source_path)
+            .map_or_else(|| self.file_resolution_context.clone(), |context| context.file_resolution_context().clone());
+        let state = reapproval::early_binding_state(&self.step_frontmatter, self.context.clone())?;
+        let parent = self.supplied_layers(&resolution);
+        let defaults = self.call_defaults(&state, &Map::new(), &resolution);
+        let isolation = self.owner_isolation();
+        let sender_context = resolution.for_source(&self.owner);
+        let sender = super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: parent.as_ref() };
+        let snapshot = self.sender_snapshot(&sender, &state);
+        Ok(sender.call(&snapshot, &Map::new(), &defaults, &resolution))
     }
 
     /// Load the root list's steps, authored in `rows_origin`.
@@ -1827,8 +1877,8 @@ impl<'a> Loader<'a> {
     /// The seed is the prepared values ([`Self::prepared_view`]) of the
     /// document that declares the rows ([`Self::owner`]): the invoking
     /// document, or with `entered` the whole document a root `sequence:`
-    /// reference names, whose rows never read the invoking document's
-    /// values, as when it is run directly or nested.
+    /// reference names, whose own values lie over the ones the reference
+    /// hands it, as a nested document's do.
     fn seed_steps(&mut self, entered: bool) -> Result<(), CompositionError> {
         let owner = self.owner.clone();
         let authored: Map<String, Value> = if entered {
@@ -1842,6 +1892,9 @@ impl<'a> Loader<'a> {
             // Composition reads a stored literal token as its text.
             .map(|(k, v)| (k.clone(), crate::composition::closure::stored_text(v)))
             .collect();
+        if let Some(received) = self.caller_layers.as_ref().filter(|_| entered) {
+            seed = received.folded_values(Some(&seed));
+        }
         seed.extend(self.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
         crate::note_work!(PreflightStepFrontmatterNodes, crate::work_counters::value_nodes(seed.iter()));
         crate::note_work!(PreflightDeferredScanNodes, crate::work_counters::value_nodes(seed.iter()));
@@ -1973,6 +2026,7 @@ impl<'a> Loader<'a> {
             .map_or_else(|| self.file_resolution_context.for_source(origin), |context| context.file_resolution_context().clone());
         let mut defaults = self.call_defaults(state, options, &resolution);
         let mut isolated = std::collections::BTreeSet::new();
+        let mut sender_fallbacks = None;
         let mut preflight_approvals = Vec::new();
         let mut shell_sites = Vec::new();
         let mut provider = None;
@@ -2031,17 +2085,17 @@ impl<'a> Loader<'a> {
                 } else {
                     let document = self.load_prompt(&reference, path, field)?;
                     let prepared = self.record_prompt_reference(&document, &with, origin, state, placement, guard.as_ref());
-                    isolated = self.owner_isolation().union(&self.call_isolation(&document)).cloned().collect();
+                    let owner_isolation = self.owner_isolation();
+                    isolated = owner_isolation.as_ref().clone();
                     defaults.retain(|key, _| !isolated.contains(key));
                     let parent = self.supplied_layers(&resolution);
-                    let defined = self.authored_default_keys(&defaults);
-                    let layers = super::caller_values::called_layers(
-                        state.data().iter(), &Map::new(), &isolated, &resolution, &resolution.for_source(&self.owner), parent.as_ref(), defaults.clone(), &defined, state.data().get("default-values"),
-                    );
+                    let sender_context = resolution.for_source(&self.owner);
+                    let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: parent.as_ref() };
+                    let snapshot = self.sender_snapshot(&sender, state);
+                    sender_fallbacks = Some(snapshot.taken_fallbacks());
+                    let layers = sender.call(&snapshot, &Map::new(), &defaults, &resolution);
                     provider = Some(self.predict_provider(&document, &with, &prepared, origin, property, &layers)?);
-                    let effective = super::caller_values::called_layers(
-                        state.data().iter(), &prepared.evaluated, &isolated, &resolution, &resolution.for_source(&self.owner), parent.as_ref(), defaults.clone(), &defined, state.data().get("default-values"),
-                    );
+                    let effective = sender.call(&snapshot, &prepared.evaluated, &defaults, &resolution);
                     prewarm_prompt_call = self.record_call_inputs(&document, placement, &effective);
                     PreflightAction::Prompt { path: document, reference }
                 }
@@ -2149,7 +2203,10 @@ impl<'a> Loader<'a> {
         let flow = option_string(options, "flow")
             .or_else(|| prompt_task.then(|| group_defaults.and_then(|d| d.flow.clone())).flatten());
 
-        let caller_defined = self.authored_default_keys(&defaults);
+        let sender_fallbacks = match sender_fallbacks {
+            Some(keys) => keys,
+            None => self.sender_fallbacks(state, &resolution),
+        };
         let mut task = PreflightTask {
             name: option_string(options, "name"),
             label: label.to_string(),
@@ -2160,7 +2217,7 @@ impl<'a> Loader<'a> {
             caller_layers: self.supplied_layers(&resolution),
             isolated_call_keys: isolated,
             caller_isolation: self.owner_isolation(),
-            caller_defined,
+            sender_fallbacks,
             timeout: options.get("timeout").cloned(),
             when: option_string(options, "when"),
             operation,
@@ -2245,9 +2302,12 @@ impl<'a> Loader<'a> {
         let with = option_map(options, "with");
         let parent = self.supplied_layers(&resolution);
         let defaults = self.call_defaults(state, options, &resolution);
-        let defined = self.authored_default_keys(&defaults);
+        let owner_isolation = self.owner_isolation();
+        let sender_context = resolution.for_source(&self.owner);
+        let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: parent.as_ref() };
+        let snapshot = self.sender_snapshot(&sender, state);
         let mut resolved_reference = None;
-        let mut isolated_call_keys = self.owner_isolation().as_ref().clone();
+        let isolated_call_keys = owner_isolation.as_ref().clone();
         let called;
         let mut recovered_items = None;
         let (plan, child_origin, child_authored, events, entered, frontmatter, inline_schema, child_isolation) = match spec {
@@ -2266,15 +2326,12 @@ impl<'a> Loader<'a> {
                     ))
                     .transpose()?;
                 let child_isolation = super::caller_values::inline_isolation(inline_schema.as_ref());
-                isolated_call_keys.extend(child_isolation.iter().cloned());
                 let explicit = if with.is_empty() {
                     with
                 } else {
                     self.record_prompt_reference(origin, &with, origin, state, placement, None).evaluated
                 };
-                called = Some(super::caller_values::called_layers(
-                    state.data().iter(), &explicit, &isolated_call_keys, &resolution, &resolution.for_source(&self.owner), parent.as_ref(), defaults.clone(), &defined, state.data().get("default-values"),
-                ));
+                called = Some(sender.call(&snapshot, &explicit, &defaults, &resolution));
                 let mut plan = match refresh {
                     // The reread rows as authored, for discovering their
                     // commands only: no template fill, no `$state`.
@@ -2288,8 +2345,16 @@ impl<'a> Loader<'a> {
                         // coercion apply as they do for a root template.
                         let keys = super::formal::FormalKeys { template: declarations.template, state_schema: declarations.state };
                         let mut values = (*self.owner_template_values(&keys)?).clone();
+                        // The list has no frontmatter of its own: beside the
+                        // owner's prepared values, its template reads what the
+                        // call hands it.
                         if let Some(layers) = &called {
                             values.values.retain(|key, _| !isolated_call_keys.contains(key));
+                            for (key, value) in layers.inherited.iter().flat_map(|inherited| inherited.values.iter()) {
+                                if values.values.get(key).is_none_or(Value::is_null) {
+                                    values.values.insert(key.clone(), value.clone());
+                                }
+                            }
                             values.values.extend(layers.layered_overrides().values().clone());
                             for (key, record) in &layers.data_defaults {
                                 if values.values.get(key).is_none_or(Value::is_null) {
@@ -2357,11 +2422,8 @@ impl<'a> Loader<'a> {
                 } else {
                     super::caller_values::inline_isolation(None)
                 };
-                isolated_call_keys.extend(child_isolation.iter().cloned());
                 let explicit = self.record_prompt_reference(&path, &with, origin, state, placement, None).evaluated;
-                called = Some(super::caller_values::called_layers(
-                    state.data().iter(), &explicit, &isolated_call_keys, &resolution, &resolution.for_source(&self.owner), parent.as_ref(), defaults, &defined, state.data().get("default-values"),
-                ));
+                called = Some(sender.call(&snapshot, &explicit, &defaults, &resolution));
                 let formal = source_resolution::is_formal_sequence(&document.value, &reference);
                 // A list document is data its rows are read from, never a
                 // whole document with events and values of its own.
@@ -2486,18 +2548,13 @@ impl<'a> Loader<'a> {
             self.owner_values.remove(&child_key)
         } else { None };
         let enclosing = called.as_ref().map(|layers| {
-            let mut values: Map<String, Value> = frontmatter.as_ref().into_iter().flatten()
-                .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))).collect();
-            if let Some(Value::Object(supplied)) = &layers.set_overrides {
-                values.extend(supplied.clone());
-            }
+            let authored: Option<Map<String, Value>> = frontmatter.as_ref().map(|frontmatter| frontmatter.iter()
+                .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))).collect());
+            let mut values = layers.folded_values(authored.as_ref());
+            // An inline list or selection is its lexical caller's scope, so
+            // it keeps the caller's own fallback declaration for its calls.
             if let Some(local) = state.data().get("default-values") && frontmatter.is_none() {
                 values.insert("default-values".into(), local.clone());
-            }
-            for (key, record) in &layers.data_defaults {
-                if values.get(key).is_none_or(Value::is_null) {
-                    values.insert(key.clone(), record.raw().clone());
-                }
             }
             crate::note_work!(PreflightStepFrontmatterNodes, crate::work_counters::value_nodes(values.iter()));
             crate::note_work!(PreflightDeferredScanNodes, crate::work_counters::value_nodes(values.iter()));
@@ -2584,10 +2641,13 @@ impl<'a> Loader<'a> {
         let parent = self.source_context_for(origin)
             .map_or_else(|| self.file_resolution_context.for_source(origin), |context| context.file_resolution_context().clone());
         let own_isolation = crate::composition::schema::document_isolated_keys(&source.markdown, path, &resolution);
-        let isolated_call_keys = self.owner_isolation().union(&own_isolation).cloned().collect();
+        let owner_isolation = self.owner_isolation();
+        let isolated_call_keys = owner_isolation.as_ref().clone();
         let supplied = self.supplied_layers(&parent);
-        let defined = self.authored_default_keys(&defaults);
-        let layers = super::caller_values::called_layers(state.data().iter(), explicit, &isolated_call_keys, &parent, &parent.for_source(&self.owner), supplied.as_ref(), defaults, &defined, state.data().get("default-values"));
+        let sender_context = parent.for_source(&self.owner);
+        let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: supplied.as_ref() };
+        let snapshot = self.sender_snapshot(&sender, state);
+        let layers = sender.call(&snapshot, explicit, &defaults, &parent);
 
         self.enter(path)?;
         self.graph.authored_sources.entry(path.clone()).or_insert_with(|| Some(source.original_text.as_bytes().to_vec()));
@@ -4191,11 +4251,11 @@ impl<'a> Loader<'a> {
             .prompt_document(document)
             .map_or(&no_frontmatter, |loaded| loaded.markdown.frontmatter().as_map());
         let context = &self.context;
-        let mut inherited = call.set_overrides.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
-        let explicit_model = call.caller_input_records.get("model").filter(|model| model.is_explicit());
-        if let Some(model) = explicit_model {
-            inherited.insert("model".into(), model.raw().clone());
-        }
+        // `call` carries no `with:` here, so its overrides are the
+        // invocation's setters alone.
+        let setters = call.set_overrides.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+        let no_state = Map::new();
+        let inherited = call.inherited.as_ref().map_or(&no_state, |inherited| inherited.values.as_ref());
         let layers = providers::HintLayers {
             document: frontmatter,
             document_path: document,
@@ -4207,7 +4267,8 @@ impl<'a> Loader<'a> {
             task_property,
             step_frontmatter: &self.step_frontmatter,
             step_authored: &self.step_authored,
-            caller_setters: &inherited,
+            caller_setters: &setters,
+            inherited,
             sequence_path: &self.owner,
         };
         let mut evaluate = |value: &Value, values: &Map<String, Value>| {
@@ -4241,12 +4302,6 @@ impl<'a> Loader<'a> {
                     };
                 }
             }
-        }
-        if explicit_model.is_none()
-            && let providers::HintState::Static { source, .. } = &mut prediction.model
-            && source.layer == providers::HintLayer::CallerSetter
-        {
-            source.layer = providers::HintLayer::Defined;
         }
         prediction.defer_runtime_written(&self.target_writes);
         Ok(prediction)
@@ -4465,16 +4520,48 @@ impl<'a> Loader<'a> {
         defaults
     }
 
-    fn authored_default_keys(&self, defaults: &darkmatter::markdown::compose::CallerInputRecords) -> std::collections::BTreeSet<String> {
-        if defaults.is_empty() { return Default::default() }
+    /// Whether the sending document itself writes a non-null `key`.
+    fn owner_authors(&self, key: &str) -> bool {
         let markdown = if self.owner == self.source_path {
             Some(&self.source.markdown)
         } else {
             self.graph.prompt_document(&self.owner).map(|prompt| &prompt.markdown)
         };
-        let data = (markdown.is_none()).then(|| self.entered_document(&self.owner).ok()).flatten();
-        defaults.keys().filter(|key| markdown.and_then(|markdown| markdown.frontmatter().as_map().get(*key))
-            .or_else(|| data.as_ref().and_then(|data| data.value.get(*key))).is_some_and(|value| !value.is_null())).cloned().collect()
+        let authored = match markdown {
+            Some(markdown) => markdown.frontmatter().as_map().get(key).cloned(),
+            None => self.entered_document(&self.owner).ok().and_then(|data| data.value.get(key).cloned()),
+        };
+        authored.is_some_and(|value| !value.is_null())
+    }
+
+    /// The current scope's snapshot at a call it makes from `state`. A value
+    /// the scope's own document writes is its own, whatever fallback also
+    /// offers it.
+    fn sender_snapshot(
+        &self, sender: &super::caller_values::Sender<'_>, state: &EffectiveState,
+    ) -> crate::composition::DocumentInputSnapshot {
+        let mut snapshot = sender.snapshot(state.data().iter());
+        for key in snapshot.taken_fallbacks() {
+            if self.owner_authors(&key) {
+                snapshot = snapshot.owning(&key);
+            }
+        }
+        snapshot
+    }
+
+    /// The keys the current scope holds only as fallbacks it took, for a task
+    /// whose call inputs are built when it runs.
+    fn sender_fallbacks(
+        &mut self, state: &EffectiveState, resolution: &biscuit_file::FileResolutionContext,
+    ) -> std::collections::BTreeSet<String> {
+        let parent = self.supplied_layers(resolution);
+        if parent.as_ref().is_none_or(|parent| parent.data_defaults.is_empty()) && state.data().get("default-values").is_none() {
+            return Default::default();
+        }
+        let isolation = self.owner_isolation();
+        let context = resolution.for_source(&self.owner);
+        let sender = super::caller_values::Sender { isolation: &isolation, context: &context, received: parent.as_ref() };
+        self.sender_snapshot(&sender, state).taken_fallbacks()
     }
 
     /// The invocation's caller inputs with their recorded origins, or the

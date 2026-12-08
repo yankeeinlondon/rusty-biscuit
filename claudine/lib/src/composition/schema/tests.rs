@@ -2494,13 +2494,13 @@ fn a_data_override_is_judged_and_an_authored_one_is_deferred() {
     let value = serde_json::json!({"count": "{{ n }}"});
 
     let authored = LayeredOverrides::from_parts(Some(&value), &Default::default());
-    pre_validate_layered_for_mode(&source, &authored, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
+    pre_validate_layered_for_mode(&source, &authored, None, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
         .expect("an authored template is deferred to composition");
 
     let data_keys = std::collections::BTreeSet::from(["count".to_string()]);
     let data = LayeredOverrides::from_parts(Some(&value), &data_keys);
     let error =
-        pre_validate_layered_for_mode(&source, &data, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
+        pre_validate_layered_for_mode(&source, &data, None, None, &crate::test_support::context(), CompositionMode::ChainedDocument, &crate::composition::TriggerFindings::default(), None)
             .expect_err("a data string cannot satisfy `number`");
     assert!(matches!(error, CompositionError::SchemaValidation { .. }), "{error:?}");
 }

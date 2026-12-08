@@ -3,8 +3,10 @@
 //! `null` value and a value is converted as its `$schema` declares, as in the
 //! composed state the command runs in. The declaring document is the owner
 //! the row is read inside (the invoked document, or a whole referenced
-//! document, however it is reached); another document's values never bind
-//! it. Every route must agree with running the declaring document directly.
+//! document, however it is reached). A calling document's values lie beneath
+//! the declaring document's own, less the keys the caller's schema isolates;
+//! where the caller supplies none, every route must agree with running the
+//! declaring document directly.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -155,20 +157,41 @@ fn a_shell_row_reads_an_authored_value_on_every_route() {
     assert_every_case_approves(child, "", "echo ada");
 }
 
-/// An isolated property stays with its author when the target is reached
-/// through any sequence call.
+/// The target's own value outranks the one its caller holds, on any
+/// sequence call.
 #[test]
 fn an_isolated_value_binds_in_its_own_document_on_every_route() {
     let child = "kind: sequence\n$schema: {rank: \"number(isolated)\"}\nrank: 1\nsequence:\n  - name: show\n    shell: \"echo {{ rank }}\"\n";
     assert_every_case_approves(child, "rank: 9\n", "echo 1");
 }
 
-/// The target schema keeps a caller-only isolated key out of the target.
+const READS_ONLY: &str = "kind: sequence\n$schema: {only: \"string(isolated)\"}\nsequence:\n  - name: show\n    shell: \"echo {{ only }}\"\n";
+
+fn leaves_only_missing(result: &Result<Vec<String>, String>) -> bool {
+    result.as_ref().is_err_and(|message| message.contains("`only`") && message.contains("missing"))
+}
+
+/// Only the sender isolates: the target's own `isolated` marker does not
+/// block a value its caller sends, so each call binds it. Run directly, the
+/// target has no caller and the value stays missing.
+#[test]
+fn a_targets_isolation_marker_admits_the_value_its_caller_defines() {
+    let failures: Vec<String> = every_case(READS_ONLY, "only: leaked\n").into_iter()
+        .filter(|(case, result)| match case.starts_with("Direct") {
+            true => !leaves_only_missing(result),
+            false => !result.as_ref().is_ok_and(|commands| commands.iter().any(|command| command == "echo leaked")),
+        })
+        .map(|(case, result)| format!("{case}: {result:?}"))
+        .collect();
+    assert!(failures.is_empty(), "{} case(s) did not follow the sender's isolation:\n{}", failures.len(), failures.join("\n"));
+}
+
+/// The invoking document's schema keeps its isolated key out of the target.
 #[test]
 fn an_isolated_value_only_the_invoking_document_defines_stays_missing() {
-    let child = "kind: sequence\n$schema: {only: \"string(isolated)\"}\nsequence:\n  - name: show\n    shell: \"echo {{ only }}\"\n";
-    let failures: Vec<String> = every_case(child, "only: leaked\n").into_iter()
-        .filter(|(_, result)| !result.as_ref().is_err_and(|message| message.contains("`only`") && message.contains("missing")))
+    let root = "$schema: {only: \"string(isolated)\"}\nonly: leaked\n";
+    let failures: Vec<String> = every_case(READS_ONLY, root).into_iter()
+        .filter(|(_, result)| !leaves_only_missing(result))
         .map(|(case, result)| format!("{case}: {result:?}"))
         .collect();
     assert!(failures.is_empty(), "{} case(s) bound `only`:\n{}", failures.len(), failures.join("\n"));

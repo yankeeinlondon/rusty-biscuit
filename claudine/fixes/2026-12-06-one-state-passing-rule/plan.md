@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 2
+phase: 3
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -34,6 +34,71 @@ docs_updated_during_phase_1:
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1:
     - .claude/skills/darkmatter/compose.md
+    - .claude/skills/claudine/SKILL.md
+source_files_during_phase_2:
+    - claudine/cli/src/commands/compose/mod.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/compose/setters.rs
+    - claudine/cli/src/commands/document_check/mod.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/src/commands/document_check/tasks.rs
+    - claudine/cli/src/commands/document_check/tasks/tests.rs
+    - claudine/cli/src/commands/sequence.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/phase1c.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/dry_run_collection_deferrals.rs
+    - claudine/cli/tests/l1/dry_run_interactive_session.rs
+    - claudine/cli/tests/l1/dry_run_later_state.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/provider_tail_ownership.rs
+    - claudine/cli/tests/l1/sequence_child_inputs_agreement.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_jit.rs
+    - claudine/cli/tests/l1/sequence_planned_model.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/l1/supplied_launch_origin.rs
+    - claudine/cli/tests/l1/task_input_precedence.rs
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/sequence.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/sequence/tests.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/schema/tests.rs
+    - claudine/lib/src/composition/sequence/caller_values.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/providers.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests/literal_hints.rs
+    - claudine/lib/src/composition/sequence/preflight/shape.rs
+    - claudine/lib/src/composition/sequence/preflight/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/sequence/task/container_regressions.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/pipeline_spike/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/effective_state.rs
+    - darkmatter/lib/src/markdown/compose/mod.rs
+docs_updated_during_phase_2:
+    - darkmatter/docs/topics/frontmatter-recursion.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
     - .claude/skills/claudine/SKILL.md
 packages:
     - darkmatter
@@ -317,7 +382,7 @@ explicitly exclude a performance spike.
 
 ## Phase 2 — Migrate sequence calls and checks
 
-- [ ] **Invocation Projection**
+- [x] **Invocation Projection**
   - Convert `commands/compose/setters.rs::project_caller_flags`,
     `compose/prep.rs::run_composition_inner`, `commands/sequence.rs::run_sequence_inner`, and the
     passive check's call in `commands/document_check/mod.rs` (`Check::run`) to create or consume
@@ -328,7 +393,7 @@ explicitly exclude a performance spike.
     malformed declarations to the existing shape checks. Do not add provider or model keys to a
     target's loaded frontmatter.
 
-- [ ] **Sequence Owners**
+- [x] **Sequence Owners**
   - In `sequence/{document,source}.rs` and `sequence/mod.rs::resolve_root_plan`, route
     `owner_values`, `prepared_owner_values`, and whole-root references through the builder before
     rendering a referenced owner's template and checking its lifecycle. In
@@ -355,7 +420,7 @@ explicitly exclude a performance spike.
     source, so the receiver's edited authorship can change a winner without refreshing the parent
     snapshot.
 
-- [ ] **Passive Agreement**
+- [x] **Passive Agreement**
   - Route `preflight/providers.rs::{predict,predict_key}`, `wrap/sequence/providers.rs`, and
     `commands/document_check/{tasks,preview,selection}.rs` through the same effective view and
     winner source. A literal inherited string is always data. Keep the dependency/deferral logic for

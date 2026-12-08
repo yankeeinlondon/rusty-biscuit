@@ -82,8 +82,10 @@ fn a_task_with_agent_outranks_the_document_and_names_its_property() {
     );
 }
 
+/// An invocation setter is the highest input, above the task's `with` and
+/// the document; a `null` setter names no value, so the `with` still decides.
 #[test]
-fn task_with_outranks_a_caller_setter() {
+fn a_caller_setter_outranks_task_with() {
     let dir = TempDir::new().unwrap();
     write(dir.path(), "review.md", "---\nagent: opencode\n---\n\nReview.\n");
     let path = sequence(
@@ -92,6 +94,8 @@ fn task_with_outranks_a_caller_setter() {
         "",
     );
     let graph = build(&path, json!({ "agent": "gemini" }));
+    assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("gemini"), HintLayer::CallerSetter, "agent"));
+    let graph = build(&path, json!({ "agent": null }));
     assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("codex"), HintLayer::With, "tasks[0].with.agent"));
 }
 
@@ -236,6 +240,7 @@ fn prediction_calls_the_evaluator_only_for_an_evaluable_template() {
             step_frontmatter: &Default::default(),
             step_authored: &empty,
             caller_setters: &empty,
+            inherited: &empty,
             sequence_path: Path::new("/seq.yaml"),
         };
         let mut evaluate = |_: &Value, _: &serde_json::Map<String, Value>| -> Result<

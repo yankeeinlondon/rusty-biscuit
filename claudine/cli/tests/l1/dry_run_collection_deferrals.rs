@@ -51,10 +51,20 @@ fn reader(region: &str) -> String {
     format!("---\nitems: [1, 2]\n$schema:\n  items: \"number[]\"\n---\n\nIntro.\n\n{region}\nOutro.\n")
 }
 
-/// R3-F2.1: the collection reads `items`, which the first task writes when
-/// `key` is `items`.
+/// R3-F2.1: the collection reads `items`, which the reader leaves unset and
+/// so inherits from the sequence: the sequence's own list, then what the
+/// first task writes when `key` is `items`.
 fn source(key: &str, region: &str) -> Vec<(&'static str, String)> {
-    two_tasks(key, &reader(region))
+    let inheriting = format!("---\n$schema:\n  items: \"number[]\"\n---\n\nIntro.\n\n{region}\nOutro.\n");
+    let mut files = two_tasks(key, &inheriting);
+    files[0].1 = files[0].1.replacen("agent: goose\n", "agent: goose\nitems: [1, 2]\n", 1);
+    files
+}
+
+/// The reader authors `items` itself, so the first task's write of `items`
+/// never reaches its collection.
+fn authored_source(region: &str) -> Vec<(&'static str, String)> {
+    two_tasks("items", &reader(region))
 }
 
 /// R3-F2.2 to R3-F2.4: the reader holds `region`; the first task writes an
@@ -192,6 +202,10 @@ collection_case! {
         Dry::Unchecked(&[COLLECTION], AT_LAUNCH), real: 0, launched: 2;
     a_filter_over_a_source_an_earlier_task_writes_is_not_checked: source("items", FILTER_SOURCE),
         Dry::Unchecked(&[COLLECTION], AT_LAUNCH), real: 0, launched: 2;
+    a_map_over_a_source_the_reader_authors_composes_despite_an_earlier_write: authored_source(MAP_SOURCE),
+        Dry::Proven, real: 0, launched: 2;
+    a_filter_over_a_source_the_reader_authors_composes_despite_an_earlier_write: authored_source(FILTER_SOURCE),
+        Dry::Proven, real: 0, launched: 2;
     a_map_beside_an_unrelated_write_composes: source("other", MAP_SOURCE), Dry::Proven, real: 0, launched: 2;
     a_filter_beside_an_unrelated_write_composes: source("other", FILTER_SOURCE), Dry::Proven, real: 0, launched: 2;
     // R3-F2.2

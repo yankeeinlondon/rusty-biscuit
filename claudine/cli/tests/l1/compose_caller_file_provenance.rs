@@ -530,7 +530,7 @@ fn sequence_task_with_and_cli_file_inputs_keep_distinct_authoring_origins() {
 }
 
 #[test]
-fn a_task_file_input_shadows_the_same_named_sequence_cli_setter() {
+fn a_sequence_cli_setter_outranks_the_same_named_task_file_input() {
     let fixture = CliProcessFixture::named("caller-file-sequence-cli-winner");
     fixture.initialize_repository();
     fixture.seed_user_config();
@@ -571,7 +571,7 @@ fn a_task_file_input_shadows_the_same_named_sequence_cli_setter() {
     let stderr = strip_ansi(&String::from_utf8_lossy(&assertion.get_output().stderr));
     let events = std::fs::read_to_string(fixture.cwd().join("events.log")).unwrap();
     assert!(
-        events.contains("winner=task"),
+        events.contains("winner=cli") && !events.contains("winner=task"),
         "events:\n{events}\nstderr:\n{stderr}"
     );
 }

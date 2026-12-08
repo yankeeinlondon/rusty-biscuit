@@ -763,6 +763,12 @@ pub struct CallerInputLayers {
     /// The tier of each key of [`set_overrides`](Self::set_overrides)
     /// ([`PrepareOptions::value_tiers`][super::PrepareOptions]).
     pub value_tiers: BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
+    /// The invocation's setters as the command captured them, when these
+    /// layers also hold values written since (a runtime write shares
+    /// [`set_overrides`](Self::set_overrides) with the setter it replaced for
+    /// this document). Every document these layers' holder calls takes its
+    /// setters from here.
+    pub invocation: Option<super::InvocationInputLayers>,
     /// Fallback data paired with the files that supplied it.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Launch-area directory that anchors caller-supplied file references.
@@ -792,6 +798,31 @@ pub struct CallerInputLayers {
     /// iteration (stabilized reread, retry, resume) composes with the same
     /// values. A `proxy` target is not an iteration and clears it.
     pub loop_values: Option<super::looping::LoopAmbient>,
+}
+
+/// [`CallerInputLayers::folded_values`] over the layers' parts.
+pub(crate) fn fold_child_values(
+    authored: Option<&serde_json::Map<String, serde_json::Value>>,
+    inherited: Option<&InheritedInputs>,
+    supplied: Option<&serde_json::Map<String, serde_json::Value>>,
+    fallbacks: &darkmatter::markdown::compose::CallerInputRecords,
+) -> serde_json::Map<String, serde_json::Value> {
+    use serde_json::Value;
+    let child = Value::Object(authored.cloned().unwrap_or_default());
+    let mut values = match inherited {
+        Some(inherited) => match darkmatter::markdown::compose::inherit_beneath(&child, &Value::Object(inherited.values.as_ref().clone())) {
+            Value::Object(values) => values,
+            _ => unreachable!("two mappings merge into a mapping"),
+        },
+        None => authored.cloned().unwrap_or_default(),
+    };
+    values.extend(supplied.into_iter().flatten().map(|(key, value)| (key.clone(), value.clone())));
+    for (key, fallback) in fallbacks {
+        if values.get(key).is_none_or(Value::is_null) {
+            values.insert(key.clone(), fallback.raw().clone());
+        }
+    }
+    values
 }
 
 /// A sender's live values with the source of each, as a child inherits them.
@@ -826,6 +857,7 @@ impl fmt::Debug for CallerInputLayers {
             .field("sequence_binding", &self.sequence_binding.is_some())
             .field("caller_input_records", &self.caller_input_records.keys().collect::<Vec<_>>())
             .field("inherited", &self.inherited)
+            .field("invocation", &self.invocation)
             .field("data_defaults", &self.data_defaults.keys().collect::<Vec<_>>())
             .field("file_ref_fallback_dir", &self.file_ref_fallback_dir)
             .field("pre_approved_commands", &self.pre_approved_commands.is_some())
@@ -846,6 +878,7 @@ impl CallerInputLayers {
             caller_input_records: Default::default(),
             inherited: None,
             value_tiers: Default::default(),
+            invocation: None,
             data_defaults: Default::default(),
             file_ref_fallback_dir: None,
             file_resolution_context,
@@ -898,6 +931,9 @@ impl CallerInputLayers {
             caller_input_records: options.caller_input_records.clone(),
             inherited: options.inherited.clone(),
             value_tiers: options.value_tiers.clone(),
+            // Options carry each setter named by its tier, which is enough
+            // to recover the invocation.
+            invocation: None,
             data_defaults: options.data_defaults.clone(),
             file_ref_fallback_dir: options.file_ref_fallback_dir.clone(),
             file_resolution_context: options.file_resolution_context.clone(),
@@ -919,6 +955,33 @@ impl CallerInputLayers {
         super::LayeredOverrides::from_parts(self.set_overrides.as_ref(), &self.data_override_keys)
             .with_suppliers(&self.value_suppliers)
             .with_sequence_value(self.sequence_binding.clone())
+    }
+
+    /// The values a document called with these layers holds before it runs,
+    /// by top-level key: `authored` (its own frontmatter, absent for an
+    /// inline list) over the inherited state, under the call's inputs and the
+    /// invocation's setters, with a fallback filling each key still unset.
+    ///
+    /// A list with no frontmatter has no schema to resolve a setter's raw
+    /// value, and it is its sender's own lexical scope: for a key the sender
+    /// holds, it reads the sender's value, which the sender's preparation
+    /// already resolved from that setter.
+    ///
+    /// A reader that needs a child's values without composing it. The merge
+    /// is Darkmatter's; composition applies the same one.
+    pub fn folded_values(&self, authored: Option<&serde_json::Map<String, serde_json::Value>>) -> serde_json::Map<String, serde_json::Value> {
+        let supplied = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
+        let held = self.inherited.as_ref().filter(|_| authored.is_none());
+        let lexical: Option<serde_json::Map<String, serde_json::Value>> = held.zip(supplied).map(|(held, supplied)| {
+            supplied.iter()
+                .filter(|(key, _)| {
+                    self.value_tiers.get(*key) != Some(&darkmatter::markdown::compose::SourceTier::Invocation)
+                        || !held.values.contains_key(*key)
+                })
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        });
+        fold_child_values(authored, self.inherited.as_ref(), lexical.as_ref().or(supplied), &self.data_defaults)
     }
 
     /// Replace the overrides and their origins together.

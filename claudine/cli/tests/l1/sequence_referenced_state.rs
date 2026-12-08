@@ -1,8 +1,11 @@
-//! A referenced child sequence starts with its authored frontmatter. The
-//! caller's live values override it unless either schema isolates the key,
-//! and explicit `with:` takes precedence even for isolated keys. Its events
-//! and rows read the resulting prepared state. At a root `sequence:` file
-//! reference, the referenced file supplies the roster and its authored inputs.
+//! A called sequence keeps its own authored frontmatter. The caller's live
+//! values (authored, inherited, or written at run time) fill only the keys the
+//! child leaves unset or null, and never a key the caller's schema isolates. A
+//! call's `with:` forces a value and an invocation setter outranks both, even
+//! for an isolated key. A child's own `isolated` marker governs what it sends
+//! to its children, not what it receives. A root `sequence:` file reference is
+//! a call like any other. The child's events and rows read the resulting
+//! prepared state.
 
 use std::fs;
 
@@ -73,94 +76,125 @@ referenced_state!(referenced_markdown_sequence_keeps_its_isolated_value,
     ],
     expected: "child-value");
 
-referenced_state!(referenced_yaml_sequence_reads_the_callers_value,
-    root: "root.yaml",
-    files: [
-        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
-        ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n"),
-    ],
-    expected: "caller-value");
+fn assert_root_prints(files: &[(&str, &str)], expected: &str) {
+    let (stdout, stderr, code) = run_sequence("root.yaml", files, &[]);
+    assert_eq!(code, 0, "{stderr}\n{stdout}");
+    assert_eq!(stdout.trim(), expected, "{stderr}");
+}
 
-referenced_state!(referenced_json_sequence_reads_the_callers_value,
-    root: "root.yaml",
+/// Runs `files` with the `authors` text cut out of the document that wrote
+/// it, so that document leaves the key unset.
+fn assert_root_prints_without(files: &[(&str, &str)], authors: &str, expected: &str) {
+    let unset: Vec<(&str, String)> = files.iter().map(|(name, contents)| (*name, contents.replace(authors, ""))).collect();
+    assert!(unset.iter().zip(files).any(|((_, cut), (_, written))| cut != written), "no file authors `{authors}`");
+    let files: Vec<(&str, &str)> = unset.iter().map(|(name, contents)| (*name, contents.as_str())).collect();
+    assert_root_prints(&files, expected);
+}
+
+/// One route to a called document, run twice: as written the child keeps the
+/// value it authors (`authors` is that text), and with it removed the child
+/// reads the caller's value.
+macro_rules! authored_then_inherited {
+    ($kept:ident, $inherited:ident, files: [$(($file:literal, $contents:expr)),* $(,)?], authors: $authors:literal, expected: ($own:literal, $callers:literal)) => {
+        #[test]
+        fn $kept() {
+            assert_root_prints(&[$(($file, $contents)),*], $own);
+        }
+
+        #[test]
+        fn $inherited() {
+            assert_root_prints_without(&[$(($file, $contents)),*], $authors, $callers);
+        }
+    };
+}
+
+const CALLING_ROOT: &str = "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n";
+
+authored_then_inherited!(referenced_yaml_sequence_keeps_its_authored_value, referenced_yaml_sequence_inherits_an_unset_value,
+    files: [("root.yaml", CALLING_ROOT), ("child.yaml", EMPTY_CHILD)],
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
+
+authored_then_inherited!(referenced_json_sequence_keeps_its_authored_value, referenced_json_sequence_inherits_an_unset_value,
     files: [
         ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.json }]\n"),
         ("child.json", r#"{"kind":"sequence","local_value":"child-value","start":[{"stdout":"{{ local_value }}"}],"sequence":[]}"#),
     ],
-    expected: "caller-value");
+    authors: r#""local_value":"child-value","#,
+    expected: ("child-value", "caller-value"));
 
-referenced_state!(referenced_json5_sequence_reads_the_callers_value,
-    root: "root.yaml",
+authored_then_inherited!(referenced_json5_sequence_keeps_its_authored_value, referenced_json5_sequence_inherits_an_unset_value,
     files: [
         ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.json5 }]\n"),
         ("child.json5", "{ kind: 'sequence', local_value: 'child-value', start: [{ stdout: '{{ local_value }}' }], sequence: [] }"),
     ],
-    expected: "caller-value");
+    authors: "local_value: 'child-value', ",
+    expected: ("child-value", "caller-value"));
 
-referenced_state!(referenced_sequence_in_a_group_leg_reads_the_callers_value,
-    root: "root.yaml",
+authored_then_inherited!(referenced_sequence_in_a_group_leg_keeps_its_authored_value, referenced_sequence_in_a_group_leg_inherits_an_unset_value,
     files: [
         ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks: [{ name: leg, sequence: child.yaml }]\n"),
         ("child.yaml", EMPTY_CHILD),
     ],
-    expected: "caller-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
 
-referenced_state!(external_task_sequence_reads_the_callers_value,
-    root: "root.yaml",
+authored_then_inherited!(external_task_sequence_keeps_its_authored_value, external_task_sequence_inherits_an_unset_value,
     files: [
         ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, task: task.yaml }]\n"),
         ("task.yaml", "kind: task\nsequence: child.yaml\n"),
         ("child.yaml", EMPTY_CHILD),
     ],
-    expected: "caller-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
 
-referenced_state!(referenced_sequence_initialize_reads_the_callers_property,
-    root: "root.yaml",
+authored_then_inherited!(referenced_sequence_initialize_reads_its_authored_property, referenced_sequence_initialize_inherits_an_unset_property,
     files: [
-        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("root.yaml", CALLING_ROOT),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\ninitialize: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n"),
     ],
-    expected: "caller-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
 
-referenced_state!(referenced_sequence_finalize_reads_the_callers_property,
-    root: "root.yaml",
+authored_then_inherited!(referenced_sequence_finalize_reads_its_authored_property, referenced_sequence_finalize_inherits_an_unset_property,
     files: [
-        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("root.yaml", CALLING_ROOT),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\nfinalize: [{ stdout: \"{{ local_value }}\" }]\nsequence: []\n"),
     ],
-    expected: "caller-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
 
-referenced_state!(referenced_sequence_condition_reads_the_callers_property,
-    root: "root.yaml",
+authored_then_inherited!(referenced_sequence_condition_reads_its_authored_property, referenced_sequence_condition_inherits_an_unset_property,
     files: [
-        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("root.yaml", CALLING_ROOT),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart:\n  - when: \"local_value == 'caller-value'\"\n    then: [{ stdout: true-branch }]\n    else: [{ stdout: false-branch }]\nsequence: []\n"),
     ],
-    expected: "true-branch");
+    authors: "local_value: child-value\n",
+    expected: ("false-branch", "true-branch"));
 
-referenced_state!(referenced_sequence_runtime_set_copies_the_callers_property,
-    root: "root.yaml",
+authored_then_inherited!(referenced_sequence_runtime_set_copies_its_authored_property, referenced_sequence_runtime_set_copies_an_inherited_property,
     files: [
-        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("root.yaml", CALLING_ROOT),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart:\n  - set: { copied: \"{{ local_value }}\" }\n  - stdout: \"{{ copied }}\"\nsequence: []\n"),
     ],
-    expected: "caller-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
 
-referenced_state!(referenced_sequence_children_read_the_callers_property,
-    root: "root.yaml",
+authored_then_inherited!(referenced_sequence_children_read_its_authored_property, referenced_sequence_children_inherit_an_unset_property,
     files: [
         ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\n"),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\nsequence:\n  - { name: leaf, shell: \"echo {{ local_value }}\" }\n"),
     ],
-    expected: r#"[["caller-value"]]"#);
+    authors: "local_value: child-value\n",
+    expected: (r#"[["child-value"]]"#, r#"[["caller-value"]]"#));
 
-referenced_state!(inline_sequence_inside_a_called_document_inherits_the_folded_value,
-    root: "root.yaml",
+authored_then_inherited!(inline_sequence_inside_a_called_document_reads_that_documents_authored_value, inline_sequence_inside_a_called_document_inherits_the_callers_value,
     files: [
-        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("root.yaml", CALLING_ROOT),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\nsequence:\n  - name: inner\n    sequence: []\n    start: [{ stdout: \"{{ local_value }}\" }]\n"),
     ],
-    expected: "caller-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
 
 referenced_state!(called_sequence_reads_caller_only_properties,
     root: "root.yaml",
@@ -170,30 +204,35 @@ referenced_state!(called_sequence_reads_caller_only_properties,
     ],
     expected: "[caller-value]");
 
-referenced_state!(invocation_setter_outranks_the_referenced_property,
+referenced_state!(a_calls_with_forces_the_callers_value_over_the_referenced_property,
     root: "root.yaml",
     files: [
-        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n"),
+        ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml, with: { local_value: \"{{ local_value }}\" } }]\n"),
         ("child.yaml", EMPTY_CHILD),
     ],
+    expected: "caller-value");
+
+referenced_state!(invocation_setter_outranks_the_referenced_property,
+    root: "root.yaml",
+    files: [("root.yaml", CALLING_ROOT), ("child.yaml", EMPTY_CHILD)],
     args: ["--set", r#"{"local_value":"setter-value"}"#],
     expected: "setter-value");
 
-referenced_state!(caller_runtime_mutation_outranks_the_referenced_property,
-    root: "root.yaml",
+authored_then_inherited!(referenced_property_outranks_a_caller_runtime_mutation, caller_runtime_mutation_fills_an_unset_referenced_property,
     files: [
         ("root.yaml", "kind: sequence\nsequence:\n  - { name: change, side_effect: { set: { local_value: mutated-value } } }\n  - { name: child, sequence: child.yaml }\n"),
         ("child.yaml", EMPTY_CHILD),
     ],
-    expected: "mutated-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "mutated-value"));
 
-referenced_state!(referenced_sequence_mutation_reaches_the_caller,
-    root: "root.yaml",
+authored_then_inherited!(referenced_sequence_mutation_of_its_authored_value_reaches_the_caller, referenced_sequence_mutation_of_an_inherited_value_reaches_the_caller,
     files: [
         ("root.yaml", "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\nsuccess: [{ stdout: \"{{ copied }}\" }]\n"),
         ("child.yaml", "kind: sequence\nlocal_value: child-value\nstart: [{ set: { copied: \"{{ local_value }}\" } }]\nsequence: []\n"),
     ],
-    expected: "caller-value");
+    authors: "local_value: child-value\n",
+    expected: ("child-value", "caller-value"));
 
 mod child_scope {
     use super::*;
@@ -209,7 +248,10 @@ mod child_scope {
         if referenced { "sequence: child.yaml\n" } else { body }
     }
 
-    fn run_events(referenced: bool, route: &str, root_setup: &str, explicit: bool, args: &[&str]) {
+    /// `expected_guarded` is what the child reads for the key the root's
+    /// schema isolates: nothing, unless the call's `with:` or an invocation
+    /// setter supplies it.
+    fn run_events(referenced: bool, route: &str, root_setup: &str, explicit: bool, args: &[&str], expected_guarded: &str) {
         let with = if explicit { "with: { topic: inner, guarded: explicit }" } else { "with: { topic: inner }" };
         let child = format!("{with}\n{}", child_options(referenced, EVENTS));
         let (rows, outer) = match route {
@@ -225,28 +267,30 @@ mod child_scope {
             ("root.yaml", &root), ("child.yaml", &format!("kind: sequence\n{EVENTS}")), ("outer.yaml", &outer),
         ], args);
         assert_eq!(code, 0, "{stderr}\n{stdout}");
-        let expected_guarded = if explicit { "explicit" } else { "" };
         let expected = format!("INIT [{expected_guarded}] inner\nSTART [{expected_guarded}] inner\nSUCCESS [{expected_guarded}] inner\nFINAL [{expected_guarded}] inner\nROOT parent");
         assert_eq!(stdout.trim(), expected, "{stderr}");
     }
 
     macro_rules! event_route {
-        ($inline:ident, $reference:ident, $route:literal, $setup:expr, $explicit:expr, $args:expr) => {
+        ($inline:ident, $reference:ident, $route:literal, $setup:expr, $explicit:expr, $args:expr, $guarded:literal) => {
             #[test]
-            fn $inline() { run_events(false, $route, $setup, $explicit, $args); }
+            fn $inline() { run_events(false, $route, $setup, $explicit, $args, $guarded); }
             #[test]
-            fn $reference() { run_events(true, $route, $setup, $explicit, $args); }
+            fn $reference() { run_events(true, $route, $setup, $explicit, $args, $guarded); }
         };
     }
 
-    event_route!(inline_authored, referenced_authored, "root", "", false, &[]);
-    event_route!(inline_cli, referenced_cli, "root", "", false, &["guarded=cli"]);
-    event_route!(inline_runtime, referenced_runtime, "root", "initialize: [{ set: { guarded: runtime } }]\n", false, &[]);
-    event_route!(inline_explicit, referenced_explicit, "root", "", true, &[]);
-    event_route!(inline_group_leg, referenced_group_leg, "group", "", false, &[]);
-    event_route!(inline_task_file, referenced_task_file, "task", "", false, &[]);
-    event_route!(inline_inside_inline, referenced_inside_inline, "inline", "", false, &[]);
-    event_route!(inline_inside_reference, referenced_inside_reference, "referenced", "", false, &[]);
+    event_route!(inline_authored, referenced_authored, "root", "", false, &[], "");
+    // An invocation setter reaches every document, past the sender's isolation
+    // and over the call's `with:`.
+    event_route!(inline_cli_setter_reaches_the_child, referenced_cli_setter_reaches_the_child, "root", "", false, &["guarded=cli"], "cli");
+    event_route!(inline_cli_setter_outranks_explicit, referenced_cli_setter_outranks_explicit, "root", "", true, &["guarded=cli"], "cli");
+    event_route!(inline_runtime, referenced_runtime, "root", "initialize: [{ set: { guarded: runtime } }]\n", false, &[], "");
+    event_route!(inline_explicit, referenced_explicit, "root", "", true, &[], "explicit");
+    event_route!(inline_group_leg, referenced_group_leg, "group", "", false, &[], "");
+    event_route!(inline_task_file, referenced_task_file, "task", "", false, &[], "");
+    event_route!(inline_inside_inline, referenced_inside_inline, "inline", "", false, &[], "");
+    event_route!(inline_inside_reference, referenced_inside_reference, "referenced", "", false, &[], "");
 
     fn run_child(fixture: &CliProcessFixture, referenced: bool, input: &str, body: &str) -> (String, String, i32) {
         let task = format!("{input}{}", child_options(referenced, body));
@@ -376,6 +420,8 @@ mod child_scope {
     #[test]
     fn referenced_proxy_passes_its_explicit_input() { child_prompt(true, Some(true)); }
 
+    /// The child's own `isolated` marker lets `topic` in, inherited or
+    /// explicit, and keeps it from the grandchild.
     fn child_schema(referenced: bool, explicit: bool) {
         let fixture = CliProcessFixture::named("sequence-child-inline-schema");
         fs::write(fixture.cwd().join("grandchild.yaml"),
@@ -384,18 +430,18 @@ mod child_scope {
         let input = if explicit { "with: {topic: inner}\n" } else { "" };
         let (stdout, stderr, code) = run_child(&fixture, referenced, input, body);
         assert_eq!(code, 0, "{stderr}\n{stdout}");
-        let expected = if explicit { "CHILD [inner]" } else { "CHILD []" };
+        let expected = if explicit { "CHILD [inner]" } else { "CHILD [parent]" };
         assert_eq!(stdout.trim(), format!("{expected}\nGRANDCHILD []\nROOT parent"), "{stderr}");
     }
 
     #[test]
-    fn inline_schema_isolates_both_edges() { child_schema(false, false); }
+    fn inline_schema_receives_the_parents_value_and_sends_none_on() { child_schema(false, false); }
 
     #[test]
     fn inline_schema_explicit_input_stays_at_its_edge() { child_schema(false, true); }
 
     #[test]
-    fn referenced_schema_isolates_both_edges() { child_schema(true, false); }
+    fn referenced_schema_receives_the_parents_value_and_sends_none_on() { child_schema(true, false); }
 
     #[test]
     fn referenced_schema_explicit_input_stays_at_its_edge() { child_schema(true, true); }
@@ -419,12 +465,14 @@ mod child_scope {
     fn referenced_template_uses_folded_values_without_task_options() { child_template(true); }
 
 
+    /// A schema the child's `initialize` adds to itself isolates only what
+    /// the child sends: the value it inherited is still its own to read.
     #[test]
-    fn initialize_can_isolate_an_inherited_runtime_value_before_start() {
-        let root = "kind: sequence\ninitialize: [{set: {topic: ancestor, owned: kept}}]\nfinalize: [{stdout: 'ROOT {{ topic }}'}]\nsequence:\n  - name: child\n    initialize:\n      - stdout: 'INITIAL {{ topic }}'\n      - set: {owned: kept}\n      - append_line: [root.yaml, '    $schema: {topic: \"string(isolated)\", owned: \"string(isolated)\"}']\n    start: [{stdout: 'START [{{ topic }}] [{{ owned }}]'}]\n    sequence: []\n";
+    fn a_schema_initialize_adds_keeps_an_inherited_runtime_value_and_sends_none_on() {
+        let root = "kind: sequence\ninitialize: [{set: {topic: ancestor, owned: kept}}]\nfinalize: [{stdout: 'ROOT {{ topic }}'}]\nsequence:\n  - name: child\n    initialize:\n      - stdout: 'INITIAL {{ topic }}'\n      - set: {owned: kept}\n      - append_line: [root.yaml, '    $schema: {topic: \"string(isolated)\", owned: \"string(isolated)\"}']\n    start: [{stdout: 'START [{{ topic }}] [{{ owned }}]'}]\n    sequence:\n      - name: grandchild\n        start: [{stdout: 'GRANDCHILD [{{ topic }}] [{{ owned }}]'}]\n        sequence: []\n";
         let (stdout, stderr, code) = run_sequence("root.yaml", &[("root.yaml", root)], &[]);
         assert_eq!(code, 0, "{stderr}\n{stdout}");
-        assert_eq!(stdout.trim(), "INITIAL ancestor\nSTART [] [kept]\nROOT ancestor", "{stderr}");
+        assert_eq!(stdout.trim(), "INITIAL ancestor\nSTART [ancestor] [kept]\nGRANDCHILD [] []\nROOT ancestor", "{stderr}");
     }
 
     #[test]
@@ -438,47 +486,63 @@ mod child_scope {
 }
 
 /// Writes the argv recorder and a sequence whose referenced `start` shell
-/// reads a caller property, and returns the fixture and its record file.
+/// reads a property the caller authors and, when `authored`, the child
+/// authors too, and returns the fixture and its record file.
 #[cfg(feature = "test-fixtures")]
-fn shell_fixture(name: &str) -> (CliProcessFixture, std::path::PathBuf) {
+fn shell_fixture(name: &str, authored: bool) -> (CliProcessFixture, std::path::PathBuf) {
     let fixture = CliProcessFixture::named(name);
     fixture.install_argv_recorder("argv-recorder");
     fs::write(fixture.cwd().join("root.yaml"),
         "kind: sequence\nlocal_value: caller-value\nsequence: [{ name: child, sequence: child.yaml }]\n").unwrap();
+    let own = if authored { "local_value: child-value\n" } else { "" };
     fs::write(fixture.cwd().join("child.yaml"),
-        "kind: sequence\nlocal_value: child-value\nstart: [{ shell: 'argv-recorder {{ local_value }}' }]\nsequence: []\n").unwrap();
+        format!("kind: sequence\n{own}start: [{{ shell: 'argv-recorder {{{{ local_value }}}}' }}]\nsequence: []\n")).unwrap();
     let records = fixture.cwd().join("argv.bin");
     (fixture, records)
 }
 
 #[cfg(feature = "test-fixtures")]
-#[test]
-fn referenced_sequence_shell_executes_with_the_callers_property() {
+fn assert_shell_executes_with(authored: bool, value: &str) {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
-    let (fixture, records) = shell_fixture("sequence-referenced-shell");
+    let (fixture, records) = shell_fixture("sequence-referenced-shell", authored);
     let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
         .args(["sequence", "--goose", "--yolo", "--silent"]).arg(fixture.cwd().join("root.yaml"))
         .assert().get_output().clone();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(read_argv_records(&records).unwrap(), [vec!["caller-value".to_string()]]);
+    assert_eq!(read_argv_records(&records).unwrap(), [vec![value.to_string()]]);
     assert!(!fixture.audio_spool().exists());
 }
 
-/// Without `--yolo`, preflight discovers the referenced shell with the
-/// caller’s folded value and accepts the exact approval for it.
 #[cfg(feature = "test-fixtures")]
 #[test]
-fn referenced_sequence_shell_is_approved_with_the_callers_property() {
+fn referenced_sequence_shell_executes_with_its_authored_property() { assert_shell_executes_with(true, "child-value"); }
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn referenced_sequence_shell_executes_with_an_inherited_property() { assert_shell_executes_with(false, "caller-value"); }
+
+/// Without `--yolo`, preflight discovers the referenced shell with the value
+/// the child will run it with, and accepts the exact approval for it.
+#[cfg(feature = "test-fixtures")]
+fn assert_shell_is_approved_with(authored: bool, value: &str) {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
-    let (fixture, records) = shell_fixture("sequence-referenced-shell-approval");
-    crate::common::write_shell_permissions(fixture.home(), "exact argv-recorder caller-value\n");
+    let (fixture, records) = shell_fixture("sequence-referenced-shell-approval", authored);
+    crate::common::write_shell_permissions(fixture.home(), &format!("exact argv-recorder {value}\n"));
     let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
         .args(["sequence", "--goose", "--silent"]).arg(fixture.cwd().join("root.yaml"))
         .assert().get_output().clone();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(read_argv_records(&records).unwrap(), [vec!["caller-value".to_string()]]);
+    assert_eq!(read_argv_records(&records).unwrap(), [vec![value.to_string()]]);
     assert!(!fixture.audio_spool().exists());
 }
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn referenced_sequence_shell_is_approved_with_its_authored_property() { assert_shell_is_approved_with(true, "child-value"); }
+
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn referenced_sequence_shell_is_approved_with_an_inherited_property() { assert_shell_is_approved_with(false, "caller-value"); }
 
 // ============================================================================
 // A referenced document's `$schema` inputs
@@ -572,10 +636,11 @@ fn a_nested_references_missing_input_joins_the_roots_in_one_report_and_runs_no_e
 // Template inputs for root roster references and child calls
 // ============================================================================
 //
-// Each row prints the value its template filled. A direct run and a root
-// roster reference use the roster's fallback for an unset key. Nested,
-// group-leg, and task-file calls supply live caller values. Setters and root
-// `initialize` writes can supply values to the root roster.
+// Each row prints the value its template filled. A direct run uses the
+// roster's fallback for an unset key. Root-reference, nested, group-leg, and
+// task-file calls supply the caller's live values for it, authored or written
+// by `initialize`. A value the roster authors wins over them, and a setter
+// wins over that.
 
 /// Runs `root` like [`run_sequence`] but without `--silent`, so a shell row's
 /// output reaches stdout, and asserts it printed `expected` and nothing else.
@@ -617,13 +682,13 @@ template_fill!(a_directly_run_template_reads_its_fallback,
     files: [("sub/child.yaml", TEMPLATED_CHILD)],
     expected: "none");
 
-template_fill!(a_root_referenced_template_never_reads_the_referrers_property,
+template_fill!(a_root_referenced_template_reads_the_referrers_property,
     root: "root.yaml",
     files: [
         ("root.yaml", "kind: sequence\nreviewer: leaked\nsequence: sub/child.yaml\n"),
         ("sub/child.yaml", TEMPLATED_CHILD),
     ],
-    expected: "none");
+    expected: "leaked");
 
 template_fill!(a_nested_referenced_template_reads_the_referrers_property,
     root: "root.yaml",
@@ -650,7 +715,7 @@ template_fill!(a_task_file_referenced_template_reads_the_referrers_property,
     ],
     expected: "leaked");
 
-template_fill!(a_referenced_template_reads_its_own_property_over_nothing_of_the_referrers,
+template_fill!(a_root_referenced_template_reads_its_own_property_over_the_referrers,
     root: "root.yaml",
     files: [
         ("root.yaml", "kind: sequence\nreviewer: leaked\nsequence: sub/child.yaml\n"),
@@ -667,8 +732,16 @@ template_fill!(a_setter_fills_a_referenced_template_over_its_own_property,
     args: ["reviewer=caller"],
     expected: "caller");
 
+template_fill!(a_root_referenced_template_reads_its_own_property_over_a_root_initialize_write,
+    root: "root.yaml",
+    files: [
+        ("root.yaml", "kind: sequence\ninitialize: [{ set: { reviewer: written } }]\nsequence: sub/child.yaml\n"),
+        ("sub/child.yaml", &format!("reviewer: own\n{TEMPLATED_CHILD}")),
+    ],
+    expected: "own");
+
 // The research fleets' channel: the referrer parameterizes a shared roster by
-// writing the value at run time, which is a layer the template does read.
+// writing the value at run time.
 template_fill!(a_root_initialize_write_fills_a_referenced_template,
     root: "root.yaml",
     files: [
@@ -713,14 +786,18 @@ template_fill!(a_referenced_inline_template_reads_the_caller_before_the_schema_d
 // ============================================================================
 //
 // A whole referenced document is judged by its own `$schema` where it is
-// prepared at run time, against its own properties under the setters and
-// every runtime write so far, exactly as a directly run document is judged at
-// each of its steps. An earlier write that breaks the document's contract
-// therefore stops it before its shell runs, on every route that reaches it.
-// `OBSERVED` is printed only by a row that ran.
+// prepared at run time, against the values it ends up with: the setters, its
+// own properties and runtime writes, and what it inherits for the keys it
+// leaves unset. A caller's earlier write that breaks the contract of a
+// document relying on it therefore stops that document before its shell runs,
+// on every route that reaches it; a document authoring the key keeps its own
+// valid value and runs. `OBSERVED` is printed only by a row that ran.
 
 /// A document requiring a numeric `rank`, authored valid, with one shell row.
 const RANKED: &str = "kind: sequence\n$schema:\n  rank: number(required)\nrank: 1\nsequence:\n  - { name: observe, shell: echo OBSERVED }\n";
+
+/// [`RANKED`] leaving `rank` for its caller to supply.
+const UNRANKED: &str = "kind: sequence\n$schema:\n  rank: number(required)\nsequence:\n  - { name: observe, shell: echo OBSERVED }\n";
 
 /// [`RANKED`] whose own first row writes `rank` as `value`.
 fn self_writing(value: &str) -> String {
@@ -731,6 +808,13 @@ fn self_writing(value: &str) -> String {
 /// `sub/check.yaml` through `route` (a list item without its leading `- `).
 fn writing_root(value: &str, route: &str) -> String {
     format!("kind: sequence\nsequence:\n  - {{ name: change, side_effect: {{ set: {{ rank: {value} }} }} }}\n  - {route}\n")
+}
+
+/// [`writing_root`] authoring a valid `rank` of its own. A child that leaves
+/// `rank` to its caller passes the checks made before any row runs, which
+/// cannot see a row's write, so only the write itself can break its contract.
+fn ranked_writing_root(value: &str, route: &str) -> String {
+    writing_root(value, route).replacen("kind: sequence\n", "kind: sequence\nrank: 1\n", 1)
 }
 
 const NESTED: &str = "{ name: nested, sequence: sub/check.yaml }";
@@ -780,22 +864,30 @@ fn a_root_reference_judges_its_document_after_its_own_row_writes_an_invalid_valu
     assert_rejected("root.yaml", &[("root.yaml", "kind: sequence\nsequence: sub/check.yaml\n"), ("sub/check.yaml", &child)], "sub/check.yaml");
 }
 
-#[test]
-fn a_nested_reference_judges_its_document_against_an_earlier_invalid_write() {
-    assert_rejected("root.yaml", &[("root.yaml", &writing_root("bad", NESTED)), ("sub/check.yaml", RANKED)], "sub/check.yaml");
+macro_rules! invalid_write_route {
+    ($inherited:ident, $authored:ident, $route:expr) => {
+        #[test]
+        fn $inherited() {
+            assert_rejected("root.yaml", &[
+                ("root.yaml", &ranked_writing_root("bad", $route)), ("task.yaml", TASK_YAML), ("sub/check.yaml", UNRANKED),
+            ], "sub/check.yaml");
+        }
+
+        #[test]
+        fn $authored() {
+            assert_observed("root.yaml", &[
+                ("root.yaml", &writing_root("bad", $route)), ("task.yaml", TASK_YAML), ("sub/check.yaml", RANKED),
+            ]);
+        }
+    };
 }
 
-#[test]
-fn a_group_leg_reference_judges_its_document_against_an_earlier_invalid_write() {
-    assert_rejected("root.yaml", &[("root.yaml", &writing_root("bad", GROUP_LEG)), ("sub/check.yaml", RANKED)], "sub/check.yaml");
-}
-
-#[test]
-fn a_task_file_reference_judges_its_document_against_an_earlier_invalid_write() {
-    assert_rejected("root.yaml", &[
-        ("root.yaml", &writing_root("bad", TASK_FILE)), ("task.yaml", TASK_YAML), ("sub/check.yaml", RANKED),
-    ], "sub/check.yaml");
-}
+invalid_write_route!(a_nested_reference_judges_its_document_against_an_inherited_invalid_write,
+    a_nested_reference_keeps_its_authored_value_over_an_earlier_invalid_write, NESTED);
+invalid_write_route!(a_group_leg_reference_judges_its_document_against_an_inherited_invalid_write,
+    a_group_leg_reference_keeps_its_authored_value_over_an_earlier_invalid_write, GROUP_LEG);
+invalid_write_route!(a_task_file_reference_judges_its_document_against_an_inherited_invalid_write,
+    a_task_file_reference_keeps_its_authored_value_over_an_earlier_invalid_write, TASK_FILE);
 
 // Controls: the same schema and write in a directly run document, and in an
 // inline container's check, are refused the same way.
@@ -811,7 +903,8 @@ fn an_inline_container_check_judges_an_earlier_invalid_write() {
     assert_rejected("root.yaml", &[("root.yaml", root)], "root.yaml");
 }
 
-// A valid write, and no write at all, run the row on every route.
+// A valid write, inherited or not, and no write at all, run the row on every
+// route.
 #[test]
 fn a_root_reference_runs_its_document_after_a_valid_write() {
     let child = self_writing("2");
@@ -824,10 +917,15 @@ fn a_root_reference_accepts_its_documents_valid_authored_values() {
 }
 
 macro_rules! valid_route {
-    ($written:ident, $authored:ident, $route:expr) => {
+    ($written:ident, $inherited:ident, $authored:ident, $route:expr) => {
         #[test]
         fn $written() {
             assert_observed("root.yaml", &[("root.yaml", &writing_root("2", $route)), ("task.yaml", TASK_YAML), ("sub/check.yaml", RANKED)]);
+        }
+
+        #[test]
+        fn $inherited() {
+            assert_observed("root.yaml", &[("root.yaml", &ranked_writing_root("2", $route)), ("task.yaml", TASK_YAML), ("sub/check.yaml", UNRANKED)]);
         }
 
         #[test]
@@ -839,34 +937,62 @@ macro_rules! valid_route {
 }
 
 valid_route!(a_nested_reference_runs_its_document_after_a_valid_write,
+    a_nested_reference_runs_its_document_after_an_inherited_valid_write,
     a_nested_reference_accepts_its_documents_valid_authored_values, NESTED);
 valid_route!(a_group_leg_reference_runs_its_document_after_a_valid_write,
+    a_group_leg_reference_runs_its_document_after_an_inherited_valid_write,
     a_group_leg_reference_accepts_its_documents_valid_authored_values, GROUP_LEG);
 valid_route!(a_task_file_reference_runs_its_document_after_a_valid_write,
+    a_task_file_reference_runs_its_document_after_an_inherited_valid_write,
     a_task_file_reference_accepts_its_documents_valid_authored_values, TASK_FILE);
 
 // A document with no rows has no step whose preparation could catch it: it is
 // judged where it is entered all the same.
 const EMPTY: &str = "kind: sequence\n$schema:\n  rank: number(required)\nrank: 1\nsequence: []\n";
 
+/// [`EMPTY`] leaving `rank` for its caller to supply.
+const EMPTY_UNRANKED: &str = "kind: sequence\n$schema:\n  rank: number(required)\nsequence: []\n";
+
 #[test]
-fn an_empty_nested_document_is_judged_against_an_earlier_invalid_write() {
-    assert_rejected("root.yaml", &[("root.yaml", &writing_root("bad", NESTED)), ("sub/check.yaml", EMPTY)], "sub/check.yaml");
+fn an_empty_nested_document_is_judged_against_an_inherited_invalid_write() {
+    assert_rejected("root.yaml", &[("root.yaml", &ranked_writing_root("bad", NESTED)), ("sub/check.yaml", EMPTY_UNRANKED)], "sub/check.yaml");
 }
 
 #[test]
-fn an_empty_root_referenced_document_is_judged_against_a_root_initialize_write() {
-    assert_rejected("root.yaml", &[
-        ("root.yaml", "kind: sequence\ninitialize: [{ set: { rank: bad } }]\nsequence: sub/check.yaml\n"), ("sub/check.yaml", EMPTY),
-    ], "sub/check.yaml");
+fn an_empty_nested_document_keeps_its_authored_value_over_an_earlier_invalid_write() {
+    let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", &writing_root("bad", NESTED)), ("sub/check.yaml", EMPTY)]);
+    assert_eq!(code, 0, "{stderr}\n{stdout}");
+}
+
+const INITIALIZE_WRITING_ROOT: &str = "kind: sequence\ninitialize: [{ set: { rank: bad } }]\nsequence: sub/check.yaml\n";
+
+#[test]
+fn an_empty_root_referenced_document_is_judged_against_an_inherited_root_initialize_write() {
+    assert_rejected("root.yaml", &[("root.yaml", INITIALIZE_WRITING_ROOT), ("sub/check.yaml", EMPTY_UNRANKED)], "sub/check.yaml");
+}
+
+// The referrer's write is the caller's live state, which the referenced
+// document's own valid value outranks, as its template already reads it
+// (`a_root_referenced_template_reads_its_own_property_over_a_root_initialize_write`).
+#[test]
+fn an_empty_root_referenced_document_keeps_its_authored_value_over_a_root_initialize_write() {
+    let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", INITIALIZE_WRITING_ROOT), ("sub/check.yaml", EMPTY)]);
+    assert_eq!(code, 0, "{stderr}\n{stdout}");
 }
 
 // The document's own `initialize` runs before the verdict, so it can still
-// correct a value an earlier task wrote.
+// correct a value an earlier task wrote, whether or not the document also
+// authors the key.
 #[test]
 fn a_referenced_documents_initialize_corrects_a_value_before_it_is_judged() {
     let child = "kind: sequence\n$schema:\n  rank: number(required)\nrank: 1\ninitialize: [{ set: { rank: 2 } }]\nsequence:\n  - { name: observe, shell: echo OBSERVED }\n";
     assert_observed("root.yaml", &[("root.yaml", &writing_root("bad", NESTED)), ("sub/check.yaml", child)]);
+}
+
+#[test]
+fn a_referenced_documents_initialize_corrects_an_inherited_value_before_it_is_judged() {
+    let child = "kind: sequence\n$schema:\n  rank: number(required)\ninitialize: [{ set: { rank: 2 } }]\nsequence:\n  - { name: observe, shell: echo OBSERVED }\n";
+    assert_observed("root.yaml", &[("root.yaml", &ranked_writing_root("bad", NESTED)), ("sub/check.yaml", child)]);
 }
 
 // Each loop pass enters the document again, and is judged again.
@@ -908,8 +1034,9 @@ referenced_state!(a_setter_layers_over_a_referenced_documents_prepared_values,
 //
 // The same document run directly, through the root's `sequence:` reference,
 // and as a nested task reads the same values in its events and its rows: its
-// prepared values, then the writes made so far. The invoking root's own
-// values never reach it.
+// prepared values, then the writes made so far. The caller's value reaches it
+// only for a key it leaves unset, and is prepared by the document's schema
+// like its own.
 
 /// A document whose events print a schema default and a converted number.
 const EVENTS_CHILD: &str = "kind: sequence\n$schema:\n  who: string(default(ada))\n  rank: number\nrank: \"3\"\ninitialize: [{ stdout: \"init {{ who }} {{ rank + 1 }}\" }]\nstart: [{ stdout: \"start {{ who }} {{ rank + 1 }}\" }]\nsuccess: [{ stdout: \"success {{ who }} {{ rank + 1 }}\" }]\nsequence: []\n";
@@ -924,9 +1051,18 @@ referenced_state!(a_directly_run_documents_events_read_its_prepared_values,
     files: [("sub/child.yaml", EVENTS_CHILD)],
     expected: "init ada 4\nstart ada 4\nsuccess ada 4");
 
-referenced_state!(a_nested_documents_events_read_prepared_caller_values,
+referenced_state!(a_nested_documents_events_read_its_prepared_values_over_the_callers,
     root: "root.yaml",
     files: [("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", EVENTS_CHILD)],
+    expected: "init ada 4\nstart ada 4\nsuccess ada 4");
+
+/// [`EVENTS_CHILD`] leaving `rank` unset, read from a caller that wrote it as
+/// text: the child's schema converts the inherited value.
+const TEXT_RANKED_NESTED_REFERENCE: &str = "kind: sequence\nrank: \"9\"\nsequence:\n  - { name: nested, sequence: sub/child.yaml }\n";
+
+referenced_state!(a_nested_documents_events_read_prepared_caller_values,
+    root: "root.yaml",
+    files: [("root.yaml", TEXT_RANKED_NESTED_REFERENCE), ("sub/child.yaml", &EVENTS_CHILD.replace("rank: \"3\"\n", ""))],
     expected: "init ada 10\nstart ada 10\nsuccess ada 10");
 
 /// A derived value an `initialize` write feeds is prepared again when the
@@ -967,8 +1103,20 @@ fn a_root_reference_rows_read_their_documents_values_not_the_roots() {
 }
 
 #[test]
-fn a_nested_documents_rows_read_caller_values_then_runtime_writes() {
-    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", ROWS_CHILD)], 9);
+fn a_nested_documents_rows_read_its_values_not_the_callers() {
+    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", ROWS_CHILD)], 1);
+}
+
+#[test]
+fn a_nested_documents_rows_read_an_unset_callers_value_then_runtime_writes() {
+    let child = ROWS_CHILD.replace("rank: 1\n", "");
+    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_NESTED_REFERENCE), ("sub/child.yaml", &child)], 9);
+}
+
+#[test]
+fn a_root_reference_rows_read_an_unset_roots_value_then_runtime_writes() {
+    let child = ROWS_CHILD.replace("rank: 1\n", "");
+    assert_rows_read_their_document("root.yaml", &[("root.yaml", RANKED_ROOT_REFERENCE), ("sub/child.yaml", &child)], 9);
 }
 
 // ============================================================================

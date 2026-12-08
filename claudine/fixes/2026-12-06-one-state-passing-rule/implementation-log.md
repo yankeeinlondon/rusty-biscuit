@@ -32,6 +32,71 @@ docs_created_during_phase_1: []
 skills_files_updated_during_phase_1:
   - .claude/skills/darkmatter/compose.md
   - .claude/skills/claudine/SKILL.md
+source_files_during_phase_2:
+  - claudine/cli/src/commands/compose/mod.rs
+  - claudine/cli/src/commands/compose/prep.rs
+  - claudine/cli/src/commands/compose/setters.rs
+  - claudine/cli/src/commands/document_check/mod.rs
+  - claudine/cli/src/commands/document_check/preview.rs
+  - claudine/cli/src/commands/document_check/tasks.rs
+  - claudine/cli/src/commands/document_check/tasks/tests.rs
+  - claudine/cli/src/commands/sequence.rs
+  - claudine/cli/src/commands/wrap/sequence/container.rs
+  - claudine/cli/src/commands/wrap/sequence/iterate.rs
+  - claudine/cli/src/commands/wrap/sequence/jit.rs
+  - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+  - claudine/cli/src/commands/wrap/sequence/mod.rs
+  - claudine/cli/src/commands/wrap/sequence/phase1c.rs
+  - claudine/cli/src/commands/wrap/sequence/task_run.rs
+  - claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+  - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+  - claudine/cli/tests/l1/dry_run_collection_deferrals.rs
+  - claudine/cli/tests/l1/dry_run_interactive_session.rs
+  - claudine/cli/tests/l1/dry_run_later_state.rs
+  - claudine/cli/tests/l1/main.rs
+  - claudine/cli/tests/l1/provider_tail_ownership.rs
+  - claudine/cli/tests/l1/sequence_child_inputs_agreement.rs
+  - claudine/cli/tests/l1/sequence_frozen_graph.rs
+  - claudine/cli/tests/l1/sequence_jit.rs
+  - claudine/cli/tests/l1/sequence_planned_model.rs
+  - claudine/cli/tests/l1/sequence_referenced_state.rs
+  - claudine/cli/tests/l1/sequence_task_providers.rs
+  - claudine/cli/tests/l1/supplied_launch_origin.rs
+  - claudine/cli/tests/l1/task_input_precedence.rs
+  - claudine/lib/src/composition/child_inputs.rs
+  - claudine/lib/src/composition/lifecycle/prewarm/sequence.rs
+  - claudine/lib/src/composition/lifecycle/prewarm/sequence/tests.rs
+  - claudine/lib/src/composition/prepare.rs
+  - claudine/lib/src/composition/schema/mod.rs
+  - claudine/lib/src/composition/schema/tests.rs
+  - claudine/lib/src/composition/sequence/caller_values.rs
+  - claudine/lib/src/composition/sequence/document.rs
+  - claudine/lib/src/composition/sequence/document/tests.rs
+  - claudine/lib/src/composition/sequence/mod.rs
+  - claudine/lib/src/composition/sequence/preflight/inputs.rs
+  - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+  - claudine/lib/src/composition/sequence/preflight/mod.rs
+  - claudine/lib/src/composition/sequence/preflight/providers.rs
+  - claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+  - claudine/lib/src/composition/sequence/preflight/providers/tests/literal_hints.rs
+  - claudine/lib/src/composition/sequence/preflight/shape.rs
+  - claudine/lib/src/composition/sequence/preflight/tests.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+  - claudine/lib/src/composition/sequence/source.rs
+  - claudine/lib/src/composition/sequence/task/container_regressions.rs
+  - claudine/lib/src/composition/sequence/task/mod.rs
+  - claudine/lib/src/composition/sequence/task/sequence.rs
+  - claudine/lib/src/composition/sequence/task/tests.rs
+  - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+  - claudine/lib/src/composition/types.rs
+  - claudine/lib/src/pipeline_spike/tests.rs
+  - darkmatter/lib/src/markdown/compose/context/effective_state.rs
+  - darkmatter/lib/src/markdown/compose/mod.rs
+docs_updated_during_phase_2:
+  - darkmatter/docs/topics/frontmatter-recursion.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+  - .claude/skills/claudine/SKILL.md
 packages:
   - darkmatter
   - claudine
@@ -83,24 +148,117 @@ decisions-for-review:
     The file context a child uses for values with no recorded writer is the place the call was
     written, matching today's behavior for sequence tasks. If rejected, choose another default
     (for example the sender document) and recheck relative paths in `with:`.
+  - |-
+    (Phase 2) A command-line setter given the value `null` is not passed on to documents a
+    sequence calls. The spec says a setter applies to every document and defines `null` as "clear
+    this value" only for a call's `with:`. A `null` setter is treated as "names no value": the
+    called document keeps its own value, and a `with:` value for that key still applies. This
+    matches what the product did before and what an existing test pins. Alternative: a `null`
+    setter clears the key in every called document, leaving only fallbacks. If the reviewer
+    prefers that, remove one null check where call inputs are built and flip the two tests that
+    pin it (one library provider-prediction test, one command-line provider test).
+  - |-
+    (Phase 2) A called document that writes `model: ''` (an empty text) still takes the model its
+    caller holds. Under the general rule a child's own non-null value wins, and `''` is a value,
+    so strictly the child would have no model from its frontmatter. An empty model was already
+    read as "no model named" before this work and a test pins that a task with an empty model can
+    use its enclosing sequence's model, so both the launch and the dry-run prediction keep that.
+    This is a rule that treats one named key specially, which the spec's last acceptance
+    criterion discourages. Alternative: treat `''` as the child's value, so the model falls to
+    the environment or the provider default. If rejected, remove the empty-model branch in model
+    selection and in the prediction, and change that test.
+  - |-
+    (Phase 2) Provider selection for a task that names no provider of its own still looks at the
+    enclosing sequence documents' raw `agent` and `model` text as a last resort. The plan said
+    this lookup must read the same winning values as everything else, including a cleared value.
+    It was left alone because the winning values now already include what a task inherits, so the
+    lookup only matters when inheritance supplied nothing, and rewriting it means rewriting how
+    the "provider came from the sequence" explanation is traced and shown. Known consequence:
+    a task with `with: {agent: null}` can still run on the enclosing sequence's provider, which
+    an existing test expects ("null inherits") but the spec says should fall only to fallbacks.
+    Alternative: remove the lookup and let a cleared provider reach the picker or fail headless.
+    If chosen, that test and the selection trace output change.
+  - |-
+    (Phase 2) For a sequence scope that is not itself a prepared document (an inline list, a
+    group, rows of a data file), the record of where each of its values came from is rebuilt by
+    comparing its current values with what it was handed, plus a list of keys the earlier check
+    recorded as "only taken from a fallback". The plan asked that origins never be inferred from
+    equal values. A fully recorded origin would need every scope to keep a report of its own
+    preparation, which most scopes do not have. Known limit: a scope that received a value and
+    then had the same value written again at run time reports the original supplier. Alternative:
+    give every scope a recorded source map. If chosen, the scope walk in the pre-flight check and
+    the task runner must carry and update that map.
+  - |-
+    (Phase 2) An inline list, which has no frontmatter and no schema, reads its enclosing
+    document's already-resolved value for a key a command-line setter supplied, not the raw
+    setter text. Example: the document types `input` as a file and the command gives
+    `input=my file.md`; a shell command inside the inline list sees the absolute path, as a
+    command directly in the document does. The strict reading of the rule would give the inline
+    list the raw text, because setters outrank inherited values, and approval and execution then
+    disagreed. A called document with its own frontmatter still gets the raw setter and resolves
+    it with its own schema. If rejected, shell commands inside an inline list receive the
+    unresolved text and two existing tests change.
+  - |-
+    (Phase 2) Inside the invoked document itself, a value its own lifecycle step writes at run
+    time still replaces a command-line setter for that document's own reads, as before. Every
+    document it calls receives the setter, as the spec requires. So with `word=caller` on the
+    command line and a root step that sets `word: initialized`, the root reads `initialized` and
+    a called prompt reads `caller`. The spec is about what a parent passes to a child and says
+    in-document behavior is unchanged, so both were kept. Alternative: make the setter win inside
+    the invoked document too. If chosen, the root's own preparation and several existing tests
+    of run-time writes change.
+  - |-
+    (Phase 2) The command line's setters are recovered, where a call is built, from the inputs
+    the calling scope was handed (each setter is labeled as such), and are carried as a separate
+    captured copy only once a run-time write has replaced one. The plan described capturing the
+    invocation once at the command and threading that one object to every call. The labels give
+    the same answer with far fewer signature changes. If rejected, thread the captured invocation
+    through the sequence planner, the pre-flight walk, and the task runner and delete the
+    recovery from labels.
+  - |-
+    (Phase 2) When a root document names a whole sequence file and that file's row template reads
+    no values, the root's contribution to planning is its frontmatter as written, not its
+    composed values. Composing the root at that point made a failure in the root's context mask
+    the referenced file's own, better-located error. Rows, shell commands, and prompts are not
+    affected: they are built later from the root's composed state. Known limit: on that planning
+    path a root value containing `{{ ... }}` reaches a `$state` default as text. If rejected,
+    always compose the root there and accept the changed error on that route.
 message-to-agent: |-
-  Phase 1 built the layers and left every caller on the old path. What exists now:
-  - `claudine::composition::build_child_inputs(&DocumentInputSnapshot, CallInputs, &InvocationInputLayers)
-    -> CallerInputLayers` in `claudine/lib/src/composition/child_inputs.rs`. Pure; 13 tests beside it.
-  - Build a sender with `DocumentInputSnapshot::from_prepared(&PreparedComposition, ..)`; it reads the
-    new `PreparedComposition::value_winners` and `isolated_keys`. Record a value written after
-    preparation with `with_runtime_write`, and fallbacks with `with_local_defaults` /
-    `with_received_defaults`. Build a call with `CallInputs::task(..)` or `CallInputs::lifecycle(..)`.
-  - `CallerInputLayers` and `PrepareOptions` have `inherited` and `value_tiers`;
-    `canonical_compose_options` passes them to Darkmatter
-    (`ComposeOptions::with_inherited_frontmatter`, `with_value_tiers`).
-  - Not done: `sequence/caller_values.rs::called_layers` and the lifecycle `proxy_overlay` still
-    build inputs the old way. Replace them; do not add a third path.
-  - A runtime write is reported at the input tier unless you name its tier in `value_tiers`.
-  - Darkmatter does not carry value origins across a plain `::file` include (see
-    decisions-for-review). A test that expects it will fail until that is built.
-  - The child's default file context is the call site, as `called_layers` does today.
-  - Read the signatures in `child_inputs.rs` before use; this note is a summary, not the contract.
+  Phase 2 moved every sequence call onto `build_child_inputs`. `called_layers` is gone. What a
+  Phase 3 implementer needs:
+  - The sequence side is `claudine/lib/src/composition/sequence/caller_values.rs::Sender`
+    (`snapshot`, then `call`). Lifecycle `proxy`/`prep` still use `proxy_overlay` and
+    `merge_frontmatter_overlay`; move them to `build_child_inputs` with
+    `CallInputs::lifecycle(..)` and do not add a third path.
+  - `CallerInputLayers` gained `invocation: Option<InvocationInputLayers>`.
+    `InvocationInputLayers::from_layers` returns it when set, else recovers the setters from
+    `value_tiers` (`SourceTier::Invocation`). `RootPlanRequest::layers`
+    (`claudine/cli/src/commands/wrap/sequence/phase1c.rs`) sets it when a root runtime write
+    shares the override map with a setter. A handoff must keep it, or a setter is lost after a
+    write of the same key.
+  - Everything that judges a document from "frontmatter plus overrides" must also read
+    `inherited`, or the dry run and the launch disagree. Fixed so far: provider prediction,
+    `schema::pre_validate_layered_for_mode` (new `inherited` argument), the passive preview, and
+    the CLI step path (`StepScope`, `StepComposeContext`, `PromptTaskRequest` carry `inherited`
+    and `value_tiers`). `compose/prep.rs` (`inherited_selection`, near the `read_selection_hints`
+    call) reads the overlay and `data_defaults` only; check it when proxy/prep carry `inherited`.
+  - `sequence/document.rs::handoff_data_defaults` is still used by the container proxy
+    (`wrap/sequence/container.rs::run_proxy`). The earlier attempt already made it filter by the
+    source's isolation only. The plan (rule 8) deletes it once handoffs carry fallbacks in the
+    layers.
+  - `container.rs::run_proxy` builds its `StepScope` with `inherited: None` and empty
+    `value_tiers`; that is the Phase 3 gap, not an oversight.
+  - Not done, recorded in decisions-for-review: `wrap/sequence/providers.rs::enclosing_target`
+    still reads raw enclosing hints, and `wrap/sequence/jit.rs::step_set_overrides` still folds
+    setters and runtime writes for the root's own body steps (in-document behavior).
+  - Tests: the plan says to run the proxy cases of `sequence_referenced_state.rs` after Phase 3
+    adopts the layers; they were left untouched and pass today on the old overlay. The new
+    agreement tests are `claudine/cli/tests/l1/sequence_child_inputs_agreement.rs`; copy their
+    dry/live helper shape for proxy and prep.
+  - `claudine/docs/` still describes the old precedence (docs are Phase 5). Only the repo skill
+    `.claude/skills/claudine/SKILL.md` ("Sequence call inputs and provider evidence") is current.
+  - A full `just test` in `claudine/` takes about 11 minutes and was green (17,222 tests, none
+    slow) at the end of Phase 2.
 ---
 
 # Implementation Log for 2026-12-06-one-state-passing-rule (6 phases)
@@ -255,3 +413,136 @@ does not change how a path is built or compared: it chooses which existing
 `FileResolutionContext` a value resolves from, and resolution itself is unchanged. The new tests
 compare paths through the repository's `canonicalize_simplified` helper. Cross-OS proof is left
 to the final phase.
+
+## Phase 2
+
+### Starting state
+
+The working tree already held an unfinished attempt at this phase (35 files, no log section). It
+compiled. The first full `just test --no-fail-fast` in `claudine/` ran 17,147 tests with 77
+failures, none slow. They fell into two groups: tests that asserted the old rule (the caller's live
+value beat the child's authored value, `with:` beat an invocation setter, a child's schema blocked
+incoming values, a root reference read nothing from its referrer), and real regressions in the
+migrated code. The work of this session was triaging and closing those 77, then finishing the
+plan's remaining items.
+
+### What was implemented
+
+- **Invocation projection.** `project_caller_flags` returns an `InvocationProjection`: the
+  invocation setters, and the provider/model flags a data sequence takes as root `default-values`
+  fallbacks. `apply_to_root` and `reload_root` put the fallbacks on the invoked root at the first
+  read and at every reread; no called or handed-off document gets them projected again.
+  `run_composition_inner`, `run_sequence_inner`, and `Check::run` consume it.
+- **Sequence owners.** `called_layers` is deleted. Every sequence call goes through
+  `caller_values::Sender` (`snapshot`, `call`) over `build_child_inputs`: the pre-flight walk
+  (`preflight/mod.rs`, including `called_markdown`, `record_call_inputs`, and the new
+  `whole_reference_call`), input discovery (`preflight/inputs.rs::call_layers`), the task runner
+  (`task/mod.rs::call_layers_with_writes`, `task/sequence.rs`), and a root's whole `sequence:`
+  reference (`whole_reference_layers`), which is now a call like any other. Deleted with it:
+  `caller_defined`, `authored_default_keys`, the receiver-schema isolation unions, the per-site
+  `ROOT_OVERLAY_KEYS` and declaration-name filters at the call boundary, and the pinned-`model`
+  carry. Only the sender's schema isolates.
+- **CLI step path.** `StepScope`, `StepComposeContext`, and `PromptTaskRequest` carry `inherited`
+  and `value_tiers` beside `data_defaults`, and `step_prepare_options`, `eager_shell_preflight`,
+  `execute_loop_or_single`, and `approval_compose_request` apply them. The dead second assembly
+  in `task_run.rs::task_caller_records` is removed; it returns the request's retained records.
+- **Passive agreement.** Provider prediction reads the inherited state (`HintLayers::inherited`)
+  and ranks an invocation setter above `with:`; the passive preview carries `inherited` and
+  tiers; schema pre-validation reads the inherited state.
+- **Darkmatter.** One additive export, `compose::inherit_beneath`, so a reader that needs a
+  child's merged values without composing uses Darkmatter's merge and Claudine holds no second
+  implementation of it.
+
+### Regressions found in the migrated code and fixed
+
+Each was found by a test that asserted the new rule and failed.
+
+| Defect | Fix |
+| --- | --- |
+| A root runtime write of a key the command line also set erased the setter for called documents. | `CallerInputLayers::invocation` keeps the setters as captured; `RootPlanRequest::layers` sets it before folding writes; `InvocationInputLayers::from_layers` prefers it. |
+| A `null` setter cleared a called document's key at launch while the prediction said "missing". | `build_child_inputs` does not carry a `null` setter (decision for review). |
+| A plan resolved without setters lost them for every row of a root-referenced document; input discovery prepared a root-referenced owner with no caller state. | The walk builds a root reference's layers itself (`Loader::whole_reference_call`); discovery gives a root reference call layers. |
+| Preparing the referrer at plan time surfaced a context error ahead of the referenced file's own located declaration error. | The referrer is prepared only when the referenced template reads values (decision for review). |
+| The dry run skipped an input a setter decides when the task's `with:` for that key was only known later. | A late `with:` key a setter decides is not late (`document_check/tasks.rs`). |
+| A setter's missing file was attributed to the task's `with:` on the task's row. | The passive preview names the `with:` supplier only for keys no setter decides (`preview.rs`, `tasks.rs::schema_problem_site`). |
+| An inline list read a setter's raw text where its document had resolved a file path, so approval and execution disagreed. | `CallerInputLayers::folded_values` gives a frontmatter-less list its sender's resolved value (decision for review). |
+| The prediction did not let an empty `model` hint yield to the inherited model, as launch does. | `predict_key` agrees with `apply_model_input` (decision for review). |
+| A late `with:` key was filled from the sender's raw template in the preview; a key the called document authors was deferred as "written earlier" though its own value wins. | `passive_prepare_options` drops late keys from the inherited layer; `tasks.rs::written_before_called`. |
+| `--model` on a Markdown root stopped reaching tasks after a root `initialize` wrote `model`. | `RootPlanRequest::layers` names tiers when writes are folded in. |
+| A document requiring a property only its sequence supplies passed the dry run and failed at its turn with `parameters/missing`. | `schema::pre_validate_layered_for_mode` takes the inherited state. |
+
+### Tests
+
+Requirement to test mapping. All are L1. The boundary is the `claudine` binary reading files and
+launching a provider, so the behavior tests spawn the real CLI against a fake provider (F2); the
+library tests cover prediction, discovery, and the task runner in-process (F1).
+
+| Behavior | Tests |
+| --- | --- |
+| Child-authored value beats the caller's live value; an unset key inherits; `with:` forces | `sequence_referenced_state` (`authored_then_inherited!` rows for yaml/json/json5, group leg, external task, initialize, finalize, condition, runtime set, children, shell execute, shell approve, inline-in-called, mutation, caller runtime mutation; `a_calls_with_forces_the_callers_value_over_the_referenced_property`), lib `phase7::referenced_sequence_shells_use_their_own_value_then_the_callers`, `inputs::tests::a_called_templates_prompt_reads_its_own_value_then_the_callers` |
+| Only the sender isolates; a child's marker blocks its own outbound call | `child_scope::{inline,referenced}_schema_receives_the_parents_value_and_sends_none_on` (the plan's named replacements), `a_schema_initialize_adds_keeps_an_inherited_runtime_value_and_sends_none_on`, lib `a_targets_isolation_marker_admits_the_value_its_caller_defines`, `an_isolated_value_only_the_invoking_document_defines_stays_missing`, `provider_tail_ownership::a_tasks_own_isolated_marker_does_not_block_the_invocations_argv` |
+| Invocation setter beats `with:` on every route (dry run, approval, blacklist, live) with a no-setter control per route | all of `task_input_precedence` (rewritten), `compose_caller_file_provenance::a_sequence_cli_setter_outranks_the_same_named_task_file_input`, `child_scope::{inline,referenced}_cli_setter_outranks_explicit`, lib `a_caller_setter_outranks_task_with`, `setters_override_task_inputs_which_override_runtime_mutations` |
+| A setter survives a root runtime write for called documents | `task_input_precedence::a_setter_is_approved_over_an_initialize_write`, `a_setter_is_approved_over_a_with_and_an_initialize_write` |
+| A root reference is a call | `a_root_referenced_template_reads_the_referrers_property`, lib `a_referenced_template_reads_its_referrers_value_beneath_its_own`, `caller_setter_overrides_stay_static::root_reference` |
+| Inherited value judged by the receiver's schema; child-authored value shields it | `*_against_an_inherited_invalid_write`, `*_keeps_its_authored_value_over_an_earlier_invalid_write`, lib `referenced_owner_schema` |
+| Provider and model: setter over `with`, child-authored over caller, data-sequence flag is a fallback, authored equals fallback stays live | `sequence_task_providers` (updated rows, `identity_shell_document_agent_under_an_agent_setter`), `sequence_planned_model::{a_markdown_model_flag_survives_runtime_writes_and_outranks_task_inputs, task_model_inputs_decide_without_an_invocation_model}`, `sequence_frozen_graph::{an_authored_value_equal_to_a_fallback_remains_defined_on_the_next_call, a_value_taken_from_a_fallback_yields_to_a_nearer_fallback_on_the_next_call}` |
+| Preview, pre-flight, and execution agree; a later write is checked at execution; a dry run fires no event | new `sequence_child_inputs_agreement` (16 tests: inherited required property and its missing control; wrong-type inherited value with authored and `with:` controls; competing file targets resolving beside their writers; competing shell runners with approval on the winner; later invalid and valid writes; a required key only a later row writes is deferred; no lifecycle event in a dry run) |
+| Inline list and extracted list agree; relative paths in moved rows | existing `sequence_list_parity` (unchanged, green), `sequence_shell_templates::shell_schema_owner_*` |
+| Darkmatter export contract | `effective_state::tests::inherit_beneath_keeps_the_child_and_fills_only_its_gaps` |
+
+The plan's slice
+`test(sequence_list_parity) | test(dry_run_file_choices) | test(/sequence_referenced_state::.*_schema_/)`
+passes within the full run.
+
+Input robustness matrix: not applicable. No file loader, parser, or validator was added or
+changed; `default-values` and `with:` shapes keep `grammar.rs::validate_default_values` and the
+lifecycle action parser unchanged, and no error code, typed detail, or located-diagnostic
+construction was added or moved (both `located_diagnostic_guard` tests pass untouched).
+
+### Gates
+
+- `claudine/`: `just test --no-fail-fast` ran 17,222 tests, 17,222 passed, 16 skipped, none at or
+  above 5 s. Three full runs in the session: 77 failed, then 1 failed, then 0.
+- `claudine/`: `just lint` exit 0. Repository root: `just check-tier-coverage claudine` exit 0,
+  0 stranded.
+- `darkmatter/`: `just test --no-fail-fast` ran 20,182 tests, all passed, 10 skipped, none slow;
+  `just lint` exit 0.
+- No failures skipped and none pre-existing. No test was load-sensitive. No slow tests, so no
+  slow-test attempts were needed. `just slow-tests fresh` exits 1 because files were touched
+  after the last recorded run; it is not a gate and the runs above are the record.
+
+Test scope by bracket:
+
+1. Bracket 1 (changed symbols): skipped. The change touches the input layers of every sequence
+   call, well over 200 dependent tests, so work started at bracket 2.
+2. Bracket 2 (changed packages in full): `claudine`, `claudine-cli`, and the rest of the
+   `claudine` area in one run; `darkmatter` in one run. Both green.
+3. Bracket 3 (dependents): `claudine`'s dependents (`claudine-cli`, `claudine-gen`) are inside
+   the area run. Darkmatter's only seam change is the added `inherit_beneath`; a search shows
+   only `claudine` uses it, and `claudine` ran in full. No other dependent was run.
+
+Cross-OS: left to the final phase. The source diff adds no `#[cfg]`, no OS-specific crate, and no
+path, file-system, or process code; it changes which already-captured file context travels with
+a value.
+
+### Verification of the gate-skip rule
+
+Not used. `python3 scripts/ci/affected_scope.py` over the doc and skill edits alone reports
+`packages: ["darkmatter"]`, `change_class: package`, so every gate ran.
+
+### Drift and leftovers
+
+- The earlier attempt had already changed `sequence/document.rs::handoff_data_defaults` (a
+  lifecycle handoff, Phase 3 work) to filter by the source's isolation only. Left as found.
+- `claudine/docs/` still describes the old precedence; the plan puts those pages in Phase 5. The
+  repo skill `.claude/skills/claudine/SKILL.md` and
+  `darkmatter/docs/topics/frontmatter-recursion.md` (the new export) were updated now.
+- `wrap/sequence/providers.rs::enclosing_target` and `wrap/sequence/jit.rs::step_set_overrides`
+  were not migrated (see decisions-for-review).
+- Comment drift found and resolved: the `//!` headers of `task_input_precedence.rs`,
+  `sequence_referenced_state.rs`, `dry_run_later_state.rs`, `prepared_shell_values.rs`, and
+  `referenced_owner_schema.rs` described the old rule and were rewritten to match the code, as
+  was the row comment on
+  `dry_run_later_state::with_literal_under_a_write_of_its_key_passes_both_runs`. That comment was
+  edited after the full gate run; `just test-slice 'test(/^dry_run_later_state::/)'` was rerun
+  on it.

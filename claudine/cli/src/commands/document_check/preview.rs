@@ -702,6 +702,12 @@ impl Check {
         }
     }
 
+    /// Whether an invocation setter supplies `key`, which then outranks a
+    /// task's `with:` entry for it.
+    pub(super) fn setter_decides(&self, key: &str) -> bool {
+        self.setters.get(key).is_some_and(|value| !value.is_null())
+    }
+
     /// The canonical preparation options of `task`'s prompt as a dry run
     /// recording into `session`: the caller fold with explicit `with:` data
     /// above inherited values. With `launch`, it also sets the selected
@@ -726,9 +732,9 @@ impl Check {
             values.retain(|key, _| !task.with_late.contains(key));
             (values, call.overrides.data_keys().clone())
         } else {
-            let mut values = self.setters.clone();
-            values.extend(task.with_evaluated.clone());
-            (values, task.with_evaluated.keys().cloned().collect())
+            let mut values = task.with_evaluated.clone();
+            values.extend(self.setters.iter().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), value.clone())));
+            (values, task.with_evaluated.keys().filter(|key| !self.setter_decides(key)).cloned().collect())
         };
         // A task's own file can change independently of its caller's
         // values. Expressions and schema checks read the same rewrite
@@ -746,6 +752,16 @@ impl Check {
             layers.caller_input_records.clone_from(&call.records);
             layers.caller_input_records.retain(|key, _| !task.with_late.contains(key));
             layers.data_defaults.clone_from(&call.defaults);
+            layers.inherited.clone_from(&call.inherited);
+            // A late `with:` value replaces its key at the task's turn, so
+            // the sender's value for that key must not fill it here.
+            if let Some(inherited) = layers.inherited.as_mut()
+                && task.with_late.iter().any(|key| inherited.values.contains_key(key))
+            {
+                std::sync::Arc::make_mut(&mut inherited.values).retain(|key, _| !task.with_late.contains(key));
+            }
+            layers.value_tiers.clone_from(&call.tiers);
+            layers.value_tiers.retain(|key, _| !task.with_late.contains(key));
             layers.value_suppliers.clone_from(call.overrides.suppliers());
         }
         let epoch = invocation.begin_document_epoch();
@@ -760,8 +776,10 @@ impl Check {
         options.file_resolution_context = context;
         options.source_repo_root = source_repo_root;
         options.file_ref_fallback_dir = Some(invocation.launch_cwd().to_path_buf());
+        // A key the invocation set keeps the setter as its supplier.
         options.value_suppliers.extend(
-            task.with_evaluated.keys().map(|key| (key.clone(), composition::task_with_supplier(key))),
+            task.with_evaluated.keys().filter(|key| !self.setter_decides(key))
+                .map(|key| (key.clone(), composition::task_with_supplier(key))),
         );
         options.data_override_keys.extend(data_keys);
         // Runtime writes replace caller values below explicit task inputs.

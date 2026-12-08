@@ -193,6 +193,11 @@ pub struct PromptTaskRequest {
     pub sequence_caller_inputs: Option<darkmatter::markdown::compose::CallerInputRecords>,
     /// Default data for this call, below defined and document-authored values.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// The calling scope's live state, merged beneath the document's own
+    /// frontmatter.
+    pub inherited: Option<crate::composition::InheritedInputs>,
+    /// The tier of each key of [`Self::set_overrides`].
+    pub value_tiers: std::collections::BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
     /// The shell approvals for this occurrence's resolved graph.
     pub approved_shell_commands: Option<darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals>,
     /// Established lexical group variables; absent outside groups.
@@ -701,7 +706,7 @@ impl TaskExecution<'_> {
             && matches!(sequence.plan.source, super::model::SequenceSource::Inline)
         {
             sequence.own_isolation = super::caller_values::inline_isolation(inline_schema.as_ref());
-            sequence.isolated_call_keys = task.caller_isolation.union(&sequence.own_isolation).cloned().collect();
+            sequence.isolated_call_keys = task.caller_isolation.as_ref().clone();
             sequence.inline_schema = inline_schema;
         }
         self.graph.settle_task_shell_modes(&mut task);
@@ -943,6 +948,8 @@ impl TaskExecution<'_> {
                         request.set_overrides = self.with_lexical_binding(layers.layered_overrides());
                         request.sequence_caller_inputs = Some(layers.caller_input_records);
                         request.data_defaults = layers.data_defaults;
+                        request.inherited = layers.inherited;
+                        request.value_tiers = layers.value_tiers;
                     }
                     Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
                 }
@@ -1031,6 +1038,8 @@ impl TaskExecution<'_> {
         Ok(PromptTaskRequest {
             body_only: false, authored_sequence: None, sequence_caller_inputs: Some(layers.caller_input_records.clone()),
             data_defaults: layers.data_defaults.clone(),
+            inherited: layers.inherited.clone(),
+            value_tiers: layers.value_tiers.clone(),
             approved_shell_commands: self.graph.approved_shell_commands(),
             lifecycle_group: self.stack.group.cloned(),
             prepared_context: Default::default(),
@@ -1594,30 +1603,32 @@ impl TaskExecution<'_> {
             self.user_setters.cloned(), origin.as_ref().clone(),
         );
         let recorded = self.owning_inputs.or(self.task.caller_layers.as_ref()).or(self.graph.caller_layers());
-        let mut parent = recorded.unwrap_or(&fallback).clone();
-        let mut defined = self.task.caller_defined.clone();
+        let received = recorded.unwrap_or(&fallback);
         let mut state = self.state.data().clone();
         if recorded.is_none() && let Some(Value::Object(setters)) = self.user_setters {
             state.extend(setters.clone());
         }
-        for (key, value) in writes {
-            if key == "model" && parent.caller_input_records.get(key).is_some_and(|model| model.is_explicit()) {
-                continue;
-            }
-            parent.caller_input_records.remove(key);
-            parent.value_suppliers.insert(key.clone(), crate::composition::runtime_set_supplier());
-            if let Some(path) = sources.get(key) {
-                parent.caller_input_records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(
-                    value.clone(), origin.for_source(path),
-                ));
+        let isolation = std::sync::Arc::new(isolated.clone());
+        let sender_context = origin.for_source(&self.task.caller_owner);
+        let sender = super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: Some(received) };
+        let mut snapshot = sender.snapshot(state.iter());
+        // The walk settled which values the scope only took from a fallback;
+        // equal values cannot show it here.
+        for key in snapshot.taken_fallbacks() {
+            if !self.task.sender_fallbacks.contains(&key) {
+                snapshot = snapshot.owning(&key);
             }
         }
-        defined.extend(writes.keys().cloned());
-        state.extend(writes.iter().map(|(key, value)| (key.clone(), value.clone())));
-        Ok(super::caller_values::called_layers(
-            state.iter(), with, isolated, &origin, &origin.for_source(&self.task.caller_owner), Some(&parent), self.task.data_defaults.clone(), &defined,
-            state.get("default-values"),
-        ))
+        for key in &self.task.sender_fallbacks {
+            snapshot = snapshot.taking_fallback(key);
+        }
+        // A write the scope made while it ran is its live state from then on,
+        // resolved from the document that wrote it.
+        for (key, value) in writes {
+            let written_in = sources.get(key).map_or_else(|| sender_context.clone(), |path| origin.for_source(path));
+            snapshot = snapshot.with_runtime_write(key, value.clone(), crate::composition::runtime_set_supplier(), written_in);
+        }
+        Ok(sender.call(&snapshot, with, &self.task.data_defaults, &origin))
     }
 
     fn with_lexical_binding(&self, layers: LayeredOverrides) -> LayeredOverrides {

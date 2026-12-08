@@ -2051,30 +2051,58 @@ top-level texts whose runtime reader refuses a non-string (`prompt`,
 
 ## Sequence call inputs and provider evidence
 
-`sequence/caller_values.rs` folds live caller values and evaluated `with`
-at each call. Filter the caller, callee and baseline isolated keys
-before applying explicit inputs. Keep fallback records in `CallerInputLayers::data_defaults`
-through preparation and lifecycle handoffs. Darkmatter installs those
-values before schema defaults and resolves file leaves using the records’
-authoring contexts.
-
-`composition/child_inputs.rs::build_child_inputs(sender, call, invocation)` is
-the entry point every call is moving to; no production caller uses it yet, and
-`called_layers` above still feeds sequence calls until they migrate. It takes
-a `DocumentInputSnapshot` (the sender's composed values, its
-`PreparedComposition::value_winners`, its `isolated_keys`, and its declared
-and received fallbacks; `from_prepared` builds one), the call's `CallInputs`
+Every sequence call (a root's whole `sequence:` reference, a nested referenced
+or inline sequence, a prompt task) builds the called document's inputs with
+`composition/child_inputs.rs::build_child_inputs(sender, call, invocation)`.
+Lifecycle `proxy` and `prep` still use their own overlay until they migrate;
+never add a third path. The builder takes a `DocumentInputSnapshot` (the
+sender's live values, the source of each value it did not write, its isolated
+keys, and its declared and received fallbacks), the call's `CallInputs`
 (`with:`, call defaults, the writing file's context), and the
-`InvocationInputLayers`. It reads no receiving document and opens no file. The
-result is a `CallerInputLayers` whose `inherited` field
-(`InheritedInputs`: values plus Darkmatter `ValueSources`) reaches Darkmatter
-through `PrepareOptions::inherited` and
-`ComposeOptions::with_inherited_frontmatter`, where the one child-first merge
-runs. `with:` values are data overrides ranked `SourceTier::Input`, invocation
-setters are layered over them, and `value_tiers` names both. Only the
-sender's schemas isolate; a value the sender took from `default-values`
-(`SourceTier::DataDefault`) travels as a fallback, never as live state. Every
+`InvocationInputLayers`. It reads no receiving document and opens no file.
+
+`sequence/caller_values.rs::Sender` is the sequence side of that call:
+`Sender::snapshot` takes the scope's live state and `Sender::call` returns the
+layers. A scope that has only state, not a preparation report, builds its
+snapshot with `DocumentInputSnapshot::of_state`; equal values cannot show that
+the document itself wrote a value a fallback also offers, so the caller
+settles that with `owning` (the document authors the key) and
+`taking_fallback` (the walk recorded it in `PreflightTask::sender_fallbacks`).
+`whole_reference_layers` and `Loader::whole_reference_call` make a root
+reference a call like any other.
+
+The result is a `CallerInputLayers`, applied in this order by the called
+document's preparation:
+
+1. invocation setters (`value_tiers` names them `SourceTier::Invocation`). A
+   `null` setter is not carried to a called document;
+2. the call's `with:` (`SourceTier::Input`), each replacing its whole key;
+3. the document's own frontmatter;
+4. `inherited` (`InheritedInputs`: values plus Darkmatter `ValueSources`),
+   merged beneath the frontmatter by Darkmatter through
+   `PrepareOptions::inherited` and `ComposeOptions::with_inherited_frontmatter`;
+5. `data_defaults`, then the document's own `default-values` and schema
+   defaults.
+
+Only the sender's schemas isolate a key; a called document's own `isolated`
+marker governs what it sends on. A value the sender took from `default-values`
+travels as a fallback, never as live state. `CallerInputLayers::invocation`
+holds the setters as the command captured them once a root's runtime write has
+replaced one in the root's own view (`RootPlanRequest::layers`), so a called
+document still receives the setter. A reader that needs a called document's
+values without composing it uses `CallerInputLayers::folded_values` (or
+`PromptCallInputs::folded_values`); the merge inside is Darkmatter's
+`inherit_beneath`. A list with no frontmatter is its sender's lexical scope and
+reads the sender's resolved value for a setter-supplied key. Every
 value-bearing transport prints keys only in `Debug`.
+
+Each consumer that judged a document from its frontmatter plus overrides must
+also read `inherited`: provider prediction (`preflight/providers.rs`,
+`HintLayers::inherited`), schema pre-validation
+(`schema::pre_validate_layered_for_mode`), the passive preview
+(`document_check/preview.rs::passive_prepare_options`), and the CLI step path
+(`StepScope`, `StepComposeContext`, `PromptTaskRequest` carry `inherited` and
+`value_tiers` beside `data_defaults`).
 
 `sequence/grammar.rs` validates `default-values:` on sequence roots and
 eligible tasks before preparation. A written fallback declaration must be a

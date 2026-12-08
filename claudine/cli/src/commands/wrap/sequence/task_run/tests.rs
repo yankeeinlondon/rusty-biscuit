@@ -87,7 +87,7 @@ impl Fixture {
             caller_layers: None,
             isolated_call_keys: Default::default(),
             caller_isolation: Default::default(),
-            caller_defined: Default::default(),
+            sender_fallbacks: Default::default(),
             with: Map::new(),
             prewarm_prompt_call: None,
             timeout: None,

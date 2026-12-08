@@ -530,15 +530,32 @@ fn a_runtime_file_value_keeps_its_writers_directory(#[case] route: &str) {
     assert_eq!(stdout.trim(), "task");
 }
 
+/// `child.yaml` authors the value its caller's fallback also offers, so it
+/// passes it on as live state: above its own nearer fallback in a leaf that
+/// leaves the key unset, and beneath a leaf's own authored value.
 #[test]
 fn an_authored_value_equal_to_a_fallback_remains_defined_on_the_next_call() {
     let (stdout, stderr, code) = run_sequence("run.yaml", &[
         ("run.yaml", "default-values: {topic: shared}\nsequence: [{name: child, sequence: ./child.yaml}]\n"),
-        ("child.yaml", "topic: shared\nsequence: [{name: leaf, sequence: ./leaf.yaml}]\n"),
+        ("child.yaml", "topic: shared\ndefault-values: {topic: nearer}\nsequence: [{name: unset, sequence: ./unset.yaml}, {name: leaf, sequence: ./leaf.yaml}]\n"),
+        ("unset.yaml", "start: [{stdout: '{{ topic }}'}]\nsequence: []\n"),
         ("leaf.yaml", "topic: leaf\nstart: [{stdout: '{{ topic }}'}]\nsequence: []\n"),
     ]);
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(stdout.trim(), "shared");
+    assert_eq!(stdout.lines().collect::<Vec<_>>(), ["shared", "leaf"]);
+}
+
+/// The contrast: a value `child.yaml` only took from its caller's fallback
+/// stays a fallback, so the nearer declaration wins in the leaf.
+#[test]
+fn a_value_taken_from_a_fallback_yields_to_a_nearer_fallback_on_the_next_call() {
+    let (stdout, stderr, code) = run_sequence("run.yaml", &[
+        ("run.yaml", "default-values: {topic: shared}\nsequence: [{name: child, sequence: ./child.yaml}]\n"),
+        ("child.yaml", "default-values: {topic: nearer}\nsequence: [{name: unset, sequence: ./unset.yaml}]\n"),
+        ("unset.yaml", "start: [{stdout: '{{ topic }}'}]\nsequence: []\n"),
+    ]);
+    assert_eq!(code, 0, "{stderr}");
+    assert_eq!(stdout.trim(), "nearer");
 }
 
 #[rstest::rstest]

@@ -179,16 +179,42 @@ fn sequence_proxy_targets_keep_the_data_fallback_and_their_own_model() {
     ]);
 }
 
-#[test]
-fn a_markdown_model_flag_survives_runtime_writes_and_yields_to_a_task_input() {
-    let fixture = stage("markdown-pinned-model");
+/// A Markdown root whose `initialize` rewrites `model`, calling a task with
+/// no `with.model`, one with its own, and one that clears it.
+fn stage_markdown_root_with_task_models(name: &str) -> CliProcessFixture {
+    let fixture = stage(name);
     write(&fixture.cwd().join("seq.md"), "---\nagent: claude\ninitialize:\n  - set: {model: runtime-model}\nsequence: ./inner.yaml\n---\nBody.\n");
     write(&fixture.cwd().join("inner.yaml"), "kind: sequence\nsequence:\n  - name: body\n    prompt: body.md\n  - name: own\n    prompt: own-model.md\n    with: {model: with-model}\n  - name: cleared\n    prompt: no-model.md\n    with: {model: null}\n");
+    fixture
+}
+
+/// A model flag on a Markdown root is an invocation setter: it outranks the
+/// root's runtime write, a task's `with.model`, and a `with: {model: null}`.
+#[test]
+fn a_markdown_model_flag_survives_runtime_writes_and_outranks_task_inputs() {
+    let fixture = stage_markdown_root_with_task_models("markdown-pinned-model");
     let output = fixture.command().args(["sequence", "seq.md", "--model", "cli-model"])
         .env("CLAUDE_MODEL", "env-model").output().unwrap();
     assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(launches(&fixture), vec![
         ("BODY-STEP".into(), some("cli-model"), some("cli-model")),
+        ("NO-MODEL-STEP".into(), some("cli-model"), some("cli-model")),
+        ("OWN-MODEL-STEP".into(), some("cli-model"), some("cli-model")),
+    ]);
+}
+
+/// With no invocation model, a task's `with.model` is explicit for its
+/// document and `with: {model: null}` clears the key, leaving the
+/// environment's model; so does the inherited runtime write, which the
+/// environment outranks.
+#[test]
+fn task_model_inputs_decide_without_an_invocation_model() {
+    let fixture = stage_markdown_root_with_task_models("markdown-task-model-inputs");
+    let output = fixture.command().args(["sequence", "seq.md"])
+        .env("CLAUDE_MODEL", "env-model").output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(launches(&fixture), vec![
+        ("BODY-STEP".into(), some("env-model"), some("env-model")),
         ("NO-MODEL-STEP".into(), some("env-model"), some("env-model")),
         ("OWN-MODEL-STEP".into(), some("with-model"), some("with-model")),
     ]);

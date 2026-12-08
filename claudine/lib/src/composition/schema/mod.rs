@@ -840,7 +840,8 @@ pub(super) fn load_effective_schema(
 
 /// The top-level keys `markdown` (the document at `path`) never passes to a
 /// child implicitly: its effective schema's isolated keys under Claudine's
-/// registration and its triggers, joined with Darkmatter's baseline ones.
+/// registration and its triggers, joined with Darkmatter's baseline ones and,
+/// for a whole YAML document, those of the registered sequence contract.
 ///
 /// Passive: a template `$schema` contributes what its template declares and
 /// no slot is evaluated. A trigger scan that fails leaves the baseline's keys
@@ -855,11 +856,17 @@ pub(crate) fn document_isolated_keys(
         .with_trigger_discovery();
     let Ok(schemas) = schemas else { return std::sync::Arc::clone(baseline) };
     let keys = schemas.with_file_resolution_context(file_resolution_context.clone()).isolated_keys_for(markdown);
-    if baseline.is_subset(&keys) {
+    // A whole YAML sequence is governed by the registered contract no
+    // frontmatter trigger selects.
+    let registered = (!super::sequence::data::is_markdown(path)).then(|| {
+        darkmatter::markdown::schemas::isolated_keys_in_json(&shipped::formal_sequence_kind().json_schema)
+    });
+    if baseline.is_subset(&keys) && registered.as_ref().is_none_or(|registered| registered.is_subset(&keys)) {
         return keys;
     }
     let mut union = keys.as_ref().clone();
     union.extend(baseline.iter().cloned());
+    union.extend(registered.into_iter().flatten());
     std::sync::Arc::new(union)
 }
 
@@ -1111,6 +1118,7 @@ pub fn pre_validate_schema_for_mode(
         source,
         set_overrides,
         &std::collections::BTreeSet::new(),
+        None,
         file_ref_fallback_dir,
         file_resolution_context,
         mode,
@@ -1124,14 +1132,20 @@ pub fn pre_validate_schema_for_mode(
 /// A data override (a runtime value, never typed by a person) is final, so a
 /// value holding `{{` or `$(` is judged rather than deferred to composition.
 ///
+/// `inherited` is the calling scope's live state the document composes over.
+/// A required property it supplies is not missing here; its value is judged
+/// by composition, which names the parent as its supplier.
+///
 /// `slot_session` as for [`pre_validate_schema_for_mode`].
 ///
 /// ## Errors
 ///
 /// See [`pre_validate_schema`].
+#[allow(clippy::too_many_arguments)]
 pub fn pre_validate_layered_for_mode(
     source: &ResolvedCompositionSource,
     overrides: &crate::composition::LayeredOverrides,
+    inherited: Option<&crate::composition::InheritedInputs>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
     mode: CompositionMode,
@@ -1142,6 +1156,7 @@ pub fn pre_validate_layered_for_mode(
         source,
         Some(&overrides.to_value()),
         overrides.data_keys(),
+        inherited,
         file_ref_fallback_dir,
         file_resolution_context,
         mode,
@@ -1155,6 +1170,7 @@ fn pre_validate_with_origin(
     source: &ResolvedCompositionSource,
     set_overrides: Option<&serde_json::Value>,
     data_keys: &std::collections::BTreeSet<String>,
+    inherited: Option<&crate::composition::InheritedInputs>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
     mode: CompositionMode,
@@ -1165,6 +1181,7 @@ fn pre_validate_with_origin(
         source,
         set_overrides,
         data_keys,
+        inherited,
         file_ref_fallback_dir,
         file_resolution_context,
         mode,
@@ -1197,6 +1214,7 @@ fn pre_validate_verdict(
     source: &ResolvedCompositionSource,
     set_overrides: Option<&serde_json::Value>,
     data_keys: &std::collections::BTreeSet<String>,
+    inherited: Option<&crate::composition::InheritedInputs>,
     file_ref_fallback_dir: Option<&std::path::Path>,
     file_resolution_context: &biscuit_file::FileResolutionContext,
     mode: CompositionMode,
@@ -1268,10 +1286,17 @@ fn pre_validate_verdict(
     // preparation, but only after the literal reference resolves there. An
     // unresolved partial must remain visible so the CLI can offer completion.
     // Missing verdicts are composition-independent (no template or provenance
-    // can conjure a key absent from both raw frontmatter and overrides).
+    // can conjure a key absent from both raw frontmatter and overrides),
+    // except for a key the inherited state supplies beneath the document.
+    let inherited_instance = inherited.map(|inherited| instance_over_inherited(&source, set_overrides.as_ref(), inherited));
+    let inherits = |p: &ValidationProblem| {
+        matches!(p.kind, ValidationProblemKind::Missing)
+            && inherited_instance.as_ref().and_then(|instance| instance.pointer(&p.path)).is_some_and(|value| !value.is_null())
+    };
     let composition_independent: Vec<_> = report
         .problems
         .iter()
+        .filter(|p| !inherits(p))
         .filter(|p| {
             let caller_resolved = !matches!(p.kind, ValidationProblemKind::Missing)
                 && top_level_pointer_segment(&p.path)
@@ -1362,6 +1387,22 @@ pub(super) fn build_effective_instance(
         for (k, v) in overrides {
             map.insert(k.clone(), v.clone());
         }
+    }
+    serde_json::Value::Object(map)
+}
+
+/// [`build_effective_instance`] with the calling scope's live state beneath
+/// the document's own values, merged as composition merges it.
+fn instance_over_inherited(
+    source: &ResolvedCompositionSource,
+    set_overrides: Option<&serde_json::Value>,
+    inherited: &crate::composition::InheritedInputs,
+) -> serde_json::Value {
+    let authored = build_effective_instance(source, None);
+    let merged = darkmatter::markdown::compose::inherit_beneath(&authored, &serde_json::Value::Object(inherited.values.as_ref().clone()));
+    let mut map = merged.as_object().cloned().unwrap_or_default();
+    if let Some(serde_json::Value::Object(overrides)) = set_overrides {
+        map.extend(overrides.clone());
     }
     serde_json::Value::Object(map)
 }

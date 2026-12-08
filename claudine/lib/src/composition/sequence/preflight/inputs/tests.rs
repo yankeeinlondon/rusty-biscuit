@@ -307,10 +307,12 @@ mod counted {
     }
 }
 
-/// A whole root reference keeps its own template. A called sequence's
-/// template reads the caller's defined value before its own authored value.
+/// A called sequence's template reads its own authored value before the
+/// caller's, and the caller's where it leaves the key unset, alike through a
+/// root's whole reference and a nested one. A task's `with:` forces the
+/// caller's value, and an invocation setter outranks both.
 #[test]
-fn a_called_templates_prompt_reads_the_callers_values() {
+fn a_called_templates_prompt_reads_its_own_value_then_the_callers() {
     let dir = TempDir::new().unwrap();
     let leaked = write(dir.path(), "elsewhere/leaked.md", "---\ntitle: l\n---\nLeaked.\n");
     let fallback = write(dir.path(), "fallback.md", "---\ntitle: f\n---\nFallback.\n");
@@ -325,15 +327,22 @@ fn a_called_templates_prompt_reads_the_callers_values() {
         let inventory = discover(root, dir.path(), setters).unwrap();
         inventory.prompts.iter().map(|prompt| prompt.path.file_name().unwrap().to_owned()).collect()
     };
-    for (roster, expected) in [("roster.yaml", "fallback.md"), ("own.yaml", "own.md")] {
-        let referrer = format!("prompt_path: {}\n", leaked.display());
+    let referrer = format!("prompt_path: {}\n", leaked.display());
+    for (roster, expected) in [("roster.yaml", "leaked.md"), ("own.yaml", "own.md")] {
         let root = write(dir.path(), "root.md", &format!("---\nsequence: \"{roster}\"\n{referrer}---\n"));
         assert_eq!(prompts(&root, json!({})), vec![std::ffi::OsString::from(expected)], "root reference to {roster}");
         let nested = write(dir.path(), "nested.yaml", &format!("kind: sequence\nsequence:\n  - name: child\n    sequence: \"{roster}\"\n{referrer}"));
-        assert_eq!(prompts(&nested, json!({})), vec![std::ffi::OsString::from("leaked.md")], "nested reference to {roster}");
+        assert_eq!(prompts(&nested, json!({})), vec![std::ffi::OsString::from(expected)], "nested reference to {roster}");
     }
-    let root = write(dir.path(), "root.md", &format!("---\nsequence: roster.yaml\nprompt_path: {}\n---\n", leaked.display()));
-    assert_eq!(prompts(&root, json!({"prompt_path": own.display().to_string()})), vec![std::ffi::OsString::from("own.md")], "a setter selects it");
+    let root = write(dir.path(), "root.md", "---\nsequence: roster.yaml\n---\n");
+    assert_eq!(prompts(&root, json!({})), vec![std::ffi::OsString::from("fallback.md")], "neither document defines it");
+    let forced = write(dir.path(), "forced.yaml", &format!(
+        "kind: sequence\nsequence:\n  - name: child\n    sequence: own.yaml\n    with:\n      prompt_path: \"{{{{ prompt_path }}}}\"\n{referrer}",
+    ));
+    assert_eq!(prompts(&forced, json!({})), vec![std::ffi::OsString::from("leaked.md")], "`with:` forces the caller's value");
+    let root = write(dir.path(), "root.md", &format!("---\nsequence: own.yaml\nprompt_path: {}\n---\n", leaked.display()));
+    let fallback_setter = dir.path().join("fallback.md").display().to_string();
+    assert_eq!(prompts(&root, json!({"prompt_path": fallback_setter})), vec![std::ffi::OsString::from("fallback.md")], "a setter outranks both");
 }
 
 /// Under `leaving_verdicts`, an owner whose own preparation fails for a

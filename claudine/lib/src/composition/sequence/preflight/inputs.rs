@@ -316,7 +316,9 @@ pub(super) fn discover_inputs(
     match root_discovery {
         RootDiscovery::OwnersOnly(referenced) => {
             if let Some(referenced) = referenced {
-                discovery.push_owner(referenced, InputOwnerRole::RootReference, Some(root_path), "sequence".into(), None)?;
+                let scope = Scope { owner: root, template: None, values: Arc::clone(&discovery.inventory.owners[root].values), layers: None, isolation: None };
+                let layers = discovery.call_layers(&root_path, &scope, &Map::new())?;
+                discovery.push_owner(referenced, InputOwnerRole::RootReference, Some(root_path), "sequence".into(), Some(layers))?;
             }
             return Ok(discovery.inventory);
         }
@@ -481,6 +483,7 @@ impl Discovery<'_> {
         composition::pre_validate_layered_for_mode(
             &composition::resolve::composition_view(source),
             &options.layered_overrides(),
+            options.inherited.as_ref(),
             options.file_ref_fallback_dir.as_deref(),
             &options.file_resolution_context,
             CompositionMode::ChainedDocument,
@@ -805,9 +808,10 @@ impl Discovery<'_> {
             let keys = self.recovered(grammar::validate_sequence_root(root, path).and_then(|()| formal::formal_keys(root, path)))?;
             let mut source = source_resolution::whole_document_source(path, root, &document.orders)?;
             source.original_text = document.text().unwrap_or_default().into();
-            let layers = (role == InputOwnerRole::Nested).then(|| self.call_layers(Some(&source), origin, scope, options, None))
-                .transpose()?;
-            let owner = self.push_owner(&source, role, Some(origin.to_path_buf()), property.to_string(), layers)?;
+            // A root's whole reference is a call like a nested one, with no
+            // `with:` of its own.
+            let layers = self.call_layers(origin, scope, options)?;
+            let owner = self.push_owner(&source, role, Some(origin.to_path_buf()), property.to_string(), Some(layers))?;
             let Some(keys) = keys else { return Ok(()) };
             let items = source_resolution::formal_sequence_items(root, path)?;
             let scope = Scope { owner, template: keys.template, values: Arc::clone(&self.inventory.owners[owner].values), layers: None, isolation: None };
@@ -843,8 +847,7 @@ impl Discovery<'_> {
     }
 
     fn call_layers(
-        &mut self, source: Option<&ResolvedCompositionSource>, origin: &Path, scope: &Scope<'_>, options: &Map<String, Value>,
-        local_isolation: Option<&std::collections::BTreeSet<String>>,
+        &mut self, origin: &Path, scope: &Scope<'_>, options: &Map<String, Value>,
     ) -> Result<CallerInputLayers, CompositionError> {
         let parent = &self.inventory.owners[scope.owner];
         let resolution = self.options.file_resolution_context.for_source(origin);
@@ -866,20 +869,19 @@ impl Discovery<'_> {
                 }
             }
         }
-        let mut isolated = scope.isolation.as_ref().map_or_else(
-            || super::super::caller_values::isolated_keys(&parent.path, None, &resolution),
-            |keys| keys.as_ref().clone(),
-        );
-        if let Some(source) = source {
-            isolated.extend(crate::composition::schema::document_isolated_keys(
-                &source.markdown, &source.resolved_path, &resolution.for_source(&source.resolved_path),
-            ).iter().cloned());
+        // Only the sender isolates: the scope's own declaration, else the
+        // schema of the document that owns it.
+        let isolation = scope.isolation.clone()
+            .unwrap_or_else(|| source_resolution::caller_isolated_keys(&parent.path, &resolution));
+        let sender_context = resolution.for_source(&parent.path);
+        let sender = super::super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: upstream };
+        let mut snapshot = sender.snapshot(scope.values.values.iter());
+        for key in snapshot.taken_fallbacks() {
+            if parent.authored.contains(&key) {
+                snapshot = snapshot.owning(&key);
+            }
         }
-        isolated.extend(local_isolation.into_iter().flatten().cloned());
-        Ok(super::super::caller_values::called_layers(
-            scope.values.values.iter(), &explicit, &isolated, &resolution, &resolution.for_source(&parent.path), upstream, defaults, &parent.authored,
-            scope.values.values.get("default-values"),
-        ))
+        Ok(sender.call(&snapshot, &explicit, &defaults, &resolution))
     }
 
     fn selection_scope<'s>(
@@ -888,13 +890,8 @@ impl Discovery<'_> {
         check: Option<&declarations::PreparedSequenceSchema>,
     ) -> Result<Scope<'s>, CompositionError> {
         let isolation = super::super::caller_values::inline_isolation(check);
-        let layers = self.call_layers(None, origin, scope, options, Some(&isolation))?;
-        let mut values = layers.layered_overrides().values().clone();
-        for (key, record) in &layers.data_defaults {
-            if values.get(key).is_none_or(Value::is_null) {
-                values.insert(key.clone(), record.raw().clone());
-            }
-        }
+        let layers = self.call_layers(origin, scope, options)?;
+        let values = layers.folded_values(None);
         Ok(Scope { owner: scope.owner, template, values: Arc::new(super::super::document::OwnerValues::authored(values)), layers: Some(Arc::new(layers)), isolation: Some(isolation) })
     }
 
@@ -913,7 +910,7 @@ impl Discovery<'_> {
         options: &Map<String, Value>,
     ) -> Result<(), CompositionError> {
         super::super::admit_authored_sequence(source)?;
-        let layers = self.call_layers(Some(source), origin, scope, options, None)?;
+        let layers = self.call_layers(origin, scope, options)?;
         self.push_owner(source, InputOwnerRole::Nested, Some(origin.to_path_buf()), property.into(), Some(layers))?;
         Ok(())
     }

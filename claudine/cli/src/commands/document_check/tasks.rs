@@ -1056,8 +1056,8 @@ impl Check {
         }
         if let Some(key) = problem.instance_path.segments().first() {
             // Preparation folds explicit task input over the values retained
-            // by the run, which include runtime writes over caller setters.
-            if let Some(task) = task.filter(|task| task.with_evaluated.contains_key(key)) {
+            // by the run, and an invocation setter over that input.
+            if let Some(task) = task.filter(|task| task.with_evaluated.contains_key(key) && !self.setter_decides(key)) {
                 let supplier = claudine::composition::task_with_supplier(key);
                 let source = self.with_field_source(task, key, true)
                     .unwrap_or_else(|| DiagnosticSource::file_only(Some(task.task_path.clone())));
@@ -1339,14 +1339,19 @@ impl Check {
                     mode: task.prompt_mode.expect("an explicit prompt has a graph-backed mode"),
                     with_evaluated: task.with_evaluated.clone(),
                     with_source: (!with_source.1.is_empty()).then_some(with_source),
-                    with_late: task.with_late.clone(),
+                    // An invocation setter decides its key for every document,
+                    // so a `with:` entry for it that is only known later
+                    // leaves nothing to wait for.
+                    with_late: task.with_late.iter()
+                        .filter(|key| !self.setter_decides(key))
+                        .cloned().collect(),
                     caller_inputs: task.reference.as_ref().and_then(|reference| reference.call.as_ref()),
                     step_agent,
                     referenced_prompt,
                     selection: self.task_hints(task),
                     label: site.name.clone(),
                     task_path: site.file.clone(),
-                    written: self.written_before(task),
+                    written: self.written_before_called(task, &document),
                     in_loop: self.looping.contains(task.site.identity.as_str()),
                     in_group: task.in_group(),
                     seq: task.seq.clone(),
@@ -1761,6 +1766,22 @@ impl Check {
                     .map(|member| (*member).to_string()),
             );
         }
+        written
+    }
+
+    /// [`Self::written_before`] for a task that calls `document`, less each
+    /// key the document authors itself: its own value outranks what the
+    /// calling scope writes, so the write never reaches it. A key the task's
+    /// `with:` names stays, since that input replaces the authored value,
+    /// and so does an authored mapping, which the written value still fills.
+    fn written_before_called(&self, task: &CheckedTask, document: &ResolvedCompositionSource) -> Vec<String> {
+        let authored = document.markdown.frontmatter().as_map();
+        let mut written = self.written_before(task);
+        written.retain(|key| {
+            authored.get(key).is_none_or(|value| value.is_null() || value.is_object())
+                || task.with_evaluated.contains_key(key)
+                || task.with_late.contains(key)
+        });
         written
     }
 

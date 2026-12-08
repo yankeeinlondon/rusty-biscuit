@@ -2209,10 +2209,22 @@ fn apply_model_input(
             return Ok(());
         }
     }
-    if defined.or_else(|| options.proxy_overlay.values().get("model"))
-        .or_else(|| authored.as_map().get("model")).is_none_or(serde_json::Value::is_null)
-    {
+    // An explicit `null` clears the key, leaving only a fallback. Otherwise
+    // the document's own value, or the live value it inherits, is defined.
+    let set = |value: &&serde_json::Value| !value.is_null();
+    let cleared = defined.is_some_and(serde_json::Value::is_null);
+    let live = defined.or_else(|| options.proxy_overlay.values().get("model")).filter(set)
+        .or_else(|| authored.as_map().get("model").filter(set))
+        .or_else(|| options.inherited.as_ref().and_then(|inherited| inherited.values.get("model")).filter(set));
+    if cleared || live.is_none() {
         hints.model_input = ModelInput::Default;
+        return Ok(());
+    }
+    // An empty hint names no model, so the inherited one still applies.
+    if hints.model.is_none()
+        && let Some(inherited) = options.inherited.as_ref().and_then(|inherited| inherited.values.get("model")).filter(set)
+    {
+        hints.model = parse_model_hint(inherited)?;
     }
     Ok(())
 }

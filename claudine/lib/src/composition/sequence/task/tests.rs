@@ -3461,12 +3461,15 @@ mod prompt_tasks {
         assert_eq!(outcome.stdout, "final text");
     }
 
+    /// An invocation setter outranks the task's `with:`, which outranks the
+    /// calling scope's runtime write.
     #[test]
-    fn task_inputs_override_setters_and_runtime_mutations() {
+    fn setters_override_task_inputs_which_override_runtime_mutations() {
         let (dir, source) = prompt_fixture(json!({
             "only_with": "from-with",
             "shared": "from-with",
             "mutated": "from-with",
+            "written": "from-with",
         }));
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();
@@ -3476,6 +3479,9 @@ mod prompt_tasks {
         let engine = EffectEngine::builder().auto_rehash(false).build();
         runtime
             .set(&engine, "mutated", json!("from-mutation"), &Map::new())
+            .unwrap();
+        runtime
+            .set(&engine, "written", json!("from-mutation"), &Map::new())
             .unwrap();
         let setters = json!({ "shared": "from-setters", "mutated": "from-setters" });
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -3490,11 +3496,16 @@ mod prompt_tasks {
         assert_eq!(overrides["only_with"], json!("from-with"));
         assert_eq!(
             overrides["shared"],
-            json!("from-with"),
-            "explicit inputs win over setters",
+            json!("from-setters"),
+            "a setter wins over an explicit input",
         );
         assert_eq!(
             overrides["mutated"],
+            json!("from-setters"),
+            "a setter wins over an explicit input and a runtime mutation",
+        );
+        assert_eq!(
+            overrides["written"],
             json!("from-with"),
             "explicit inputs win over runtime mutations",
         );
@@ -3510,8 +3521,9 @@ mod prompt_tasks {
             OverrideOrigin::Data,
             "an evaluated `with` value is data",
         );
-        assert_eq!(request.set_overrides.origin_of("shared"), OverrideOrigin::Data);
-        assert_eq!(request.set_overrides.origin_of("mutated"), OverrideOrigin::Data);
+        assert_eq!(request.set_overrides.origin_of("written"), OverrideOrigin::Data);
+        assert_eq!(request.set_overrides.origin_of("shared"), OverrideOrigin::Authored, "a setter is authored input");
+        assert_eq!(request.set_overrides.origin_of("mutated"), OverrideOrigin::Authored);
         assert!(!overrides.contains_key("seq"));
     }
 

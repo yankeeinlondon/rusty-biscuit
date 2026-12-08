@@ -109,8 +109,9 @@ fn tasks_name_their_providers_in_a_looping_sequence_with_no_document_agent() {
     assert_eq!(run.stderr.matches("step 2/2 succeeded (via Claude)").count(), 2, "stderr:\n{}", run.stderr);
 }
 
-/// An explicit task input wins, and the caller's live agent overrides the
-/// authored agent in a referenced child sequence.
+/// A task's `with.agent` is explicit for its document, a referenced child
+/// sequence keeps the agent it authors, and an invocation agent outranks
+/// both.
 mod task_with_and_caller_agent_precedence {
     use super::*;
 
@@ -128,7 +129,7 @@ mod task_with_and_caller_agent_precedence {
         let (fixture, record) = stage("seq-task-providers-precedence", FILES, &["claude", "goose"]);
         let plain = run(&fixture, &record, &[]);
         assert_eq!(plain.code, Some(0), "stderr:\n{}", plain.stderr);
-        assert_eq!(binaries(&plain), ["goose", "claude", "claude"], "stderr:\n{}", plain.stderr);
+        assert_eq!(binaries(&plain), ["goose", "claude", "goose"], "stderr:\n{}", plain.stderr);
     }
 
     #[test]
@@ -136,7 +137,7 @@ mod task_with_and_caller_agent_precedence {
         let (fixture, record) = stage("seq-task-providers-caller", FILES, &["claude", "goose"]);
         let caller = run(&fixture, &record, &["--set", r#"{"agent":"claude"}"#]);
         assert_eq!(caller.code, Some(0), "stderr:\n{}", caller.stderr);
-        assert_eq!(binaries(&caller), ["goose", "claude", "claude"], "stderr:\n{}", caller.stderr);
+        assert_eq!(binaries(&caller), ["claude", "claude", "claude"], "stderr:\n{}", caller.stderr);
     }
 }
 
@@ -759,7 +760,8 @@ fn a_captured_provider_model_variable_replaces_a_circular_document_model() {
     assert_explicit_model(&run_with_env(&fixture, &record, &[], &[("CLAUDE_MODEL", "explicit-model")]));
 }
 
-/// A defined caller agent reaches group legs and nested sequence calls.
+/// An invocation agent reaches group legs and nested sequence calls, above a
+/// leg's own `with.agent`.
 #[test]
 fn a_caller_agent_replaces_circular_document_agents_in_legs_and_nested_tasks() {
     let (fixture, record) = stage(
@@ -776,11 +778,7 @@ fn a_caller_agent_replaces_circular_document_agents_in_legs_and_nested_tasks() {
     );
     let run = run(&fixture, &record, &["agent=claude"]);
     assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
-    let launched = binaries(&run);
-    let mut legs = launched[..2].to_vec();
-    legs.sort_unstable();
-    assert_eq!(legs, ["claude", "goose"], "stderr:\n{}", run.stderr);
-    assert_eq!(launched[2..], ["claude"], "stderr:\n{}", run.stderr);
+    assert_eq!(binaries(&run), ["claude", "claude", "claude"], "stderr:\n{}", run.stderr);
 }
 
 /// A provider flag decides only the provider: a circular `model` with no
@@ -1176,12 +1174,25 @@ fn identity_literal_command_looking_with_agent_fails_without_a_launch() {
     assert!(run.stderr.contains("run"), "the task is named; stderr:\n{}", run.stderr);
 }
 
-/// R3-F1.11 (control): `--claude` outranks the document's agent command for
-/// the body and the child alike.
+/// R3-F1.11 (control): on a data sequence `--claude` is a fallback, and the
+/// sequence's own `agent` is inherited state, so the document's agent command
+/// decides the body and the child alike.
 #[test]
-fn identity_shell_document_agent_under_a_provider_flag() {
+fn identity_shell_document_agent_outranks_a_data_sequence_provider_flag() {
     let (fixture, record) = stage_identity_model("shell-agent-claude-flag", "agent: '$(echo goose)'\n", "");
     let run = run(&fixture, &record, &["--claude"]);
+    assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
+    assert_eq!(binaries(&run), ["goose"], "stderr:\n{}", run.stderr);
+    assert!(run.launches[0].1.starts_with("goose|"), "AGENT|MODEL={}", run.launches[0].1);
+    assert!(run.launches[0].2.contains("BODY_AGENT=goose"), "prompt: {}", run.launches[0].2);
+}
+
+/// An invocation `agent` setter outranks the document's agent command for
+/// the body and the child alike.
+#[test]
+fn identity_shell_document_agent_under_an_agent_setter() {
+    let (fixture, record) = stage_identity_model("shell-agent-claude-setter", "agent: '$(echo goose)'\n", "");
+    let run = run(&fixture, &record, &["agent=claude"]);
     assert_one_claude(&run);
     assert!(run.launches[0].2.contains("BODY_AGENT=claude"), "prompt: {}", run.launches[0].2);
 }
@@ -1350,8 +1361,11 @@ fn a_rewritten_prompt_drops_its_predicted_model_before_first_launch() {
 }
 
 
+/// A provider flag on a data sequence is a fallback beneath a document's own
+/// agent and a task's `with.agent`; on a Markdown root it is an invocation
+/// setter, above both.
 #[test]
-fn a_markdown_flag_defines_the_agent_while_a_data_flag_supplies_a_fallback() {
+fn a_markdown_flag_sets_the_agent_while_a_data_flag_supplies_a_fallback() {
     let (fixture, record) = stage(
         "seq-flag-agent-shape",
         &[
@@ -1367,5 +1381,5 @@ fn a_markdown_flag_defines_the_agent_while_a_data_flag_supplies_a_fallback() {
     assert_eq!(binaries(&data), ["claude", "goose", "goose"]);
     let markdown = run_document(&fixture, &record, "seq.md", &["--claude"]);
     assert_eq!(markdown.code, Some(0), "{}", markdown.stderr);
-    assert_eq!(&binaries(&markdown)[3..], ["claude", "claude", "goose"]);
+    assert_eq!(&binaries(&markdown)[3..], ["claude", "claude", "claude"]);
 }

@@ -66,6 +66,8 @@ pub(super) struct SequenceRunContext<'a> {
     pub(super) task_selections: &'a super::providers::TaskSelections,
     pub(super) selection: super::resolve::StepSelection<'a>,
     pub(super) source: &'a ResolvedCompositionSource,
+    /// The command line's projection, applied to each reread of `source`.
+    pub(super) projection: &'a crate::commands::compose::InvocationProjection,
     pub(super) prep_context: &'a CompositionPrepContext,
     pub(super) shared: &'a SharedComposeArgs,
     pub(super) compose: &'a StepComposeContext<'a>,
@@ -99,6 +101,7 @@ impl SequenceRunContext<'_> {
             task_selections: self.task_selections,
             selection: self.selection,
             source: self.source,
+            projection: self.projection,
             prep_context,
             shared: self.shared,
             compose,
@@ -379,7 +382,7 @@ fn run_one_step(
 ) -> StepOutcome {
     // The live re-read is the boundary the spec ratifies: everything an earlier
     // step wrote to this file is visible from here on.
-    let live = match composition::reload_composition_source(run.source) {
+    let live = match run.projection.reload_root(run.source) {
         Ok(live) => live,
         Err(error) => return StepOutcome::failed(&error),
     };
@@ -559,6 +562,8 @@ fn run_one_step(
         lifecycle_group: None,
         caller_overrides: set_overrides,
         data_defaults: run.compose.data_defaults.clone(),
+        inherited: run.compose.inherited.clone(),
+        value_tiers: run.compose.value_tiers.clone(),
         runtime_state: Arc::clone(runtime_state),
         suppress_output_commit: false,
         task_frame_writer: None,

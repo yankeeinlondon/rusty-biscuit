@@ -215,7 +215,11 @@ pub(crate) fn approval_compose_request(
     if let Some(call) = &reference.call {
         opts = call.overrides.apply_to(opts)
             .with_caller_input_records(call.records.clone())
-            .with_data_defaults(call.defaults.clone());
+            .with_data_defaults(call.defaults.clone())
+            .with_value_tiers(call.tiers.clone());
+        if let Some(inherited) = &call.inherited {
+            opts = opts.with_inherited_frontmatter(Arc::clone(&inherited.values), Arc::clone(&inherited.sources));
+        }
         if let Some(area) = launch_area {
             opts = opts.with_file_ref_fallback_dir(area.to_path_buf());
         }
@@ -1002,6 +1006,8 @@ fn execute_sequence_inner(
         inline_mode,
         file_resolution_context: &file_resolution_context,
         data_defaults: Default::default(),
+        inherited: None,
+        value_tiers: Default::default(),
         caller_input_records: &caller_input_records,
         invocation: &prep_context.invocation,
         // Each step opens its own run at its turn.
@@ -1086,6 +1092,7 @@ fn execute_sequence_inner(
             cli_model,
         },
         source,
+        projection: &root_sequence.projection,
         prep_context: &prep_context,
         shared,
         compose: &compose_ctx,
@@ -1112,7 +1119,7 @@ fn execute_sequence_inner(
         // Each entry reads the root's values as prepared now, from the
         // file as it reads now: what the caller supplied and was
         // collected, then every write so far.
-        let live = composition::reload_composition_source(source).ok();
+        let live = root_sequence.projection.reload_root(source).ok();
         if let Some(values) = root_event_values(&RootEventInputs {
             source: live.as_ref().unwrap_or(source), overrides: run_context.user_set_overrides.as_ref(), runtime_writes: root.runtime.mutations().into_iter().collect(),
             caller_input_records: &caller_input_records, launch: prep_context.invocation.launch_file_resolution_context(),

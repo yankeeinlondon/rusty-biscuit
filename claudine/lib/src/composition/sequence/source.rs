@@ -273,6 +273,14 @@ fn plan_referenced(
             root.iter().map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))).collect(),
         );
         let keys = formal::formal_keys(root, path)?;
+        // The referrer is prepared only where the referenced document is: a
+        // template that fills nothing reads authored values on both sides.
+        let prepared = formal::template_reads_values(&keys);
+        let received = options.owner
+            .map(|referrer| super::caller_values::whole_reference_layers(referrer, options, prepared))
+            .transpose()?;
+        let called = SequenceSourceOptions { caller_layers: received.as_ref().or(options.caller_layers), ..*options };
+        let options = &called;
         let own = super::document::owner_values(&authored, &keys, options, Some(path), || {
             if data::is_markdown(path)
                 && let Some(sources) = options.sources
@@ -282,9 +290,6 @@ fn plan_referenced(
             }
             whole_document_source(path, root, &orders).map(std::borrow::Cow::Owned)
         })?;
-        // Only the document's own values and the caller's inputs: the
-        // referrer's `frontmatter` never enters them (it serves the data
-        // operators above), so a key neither defines stays undefined.
         let values = Arc::new(own);
         let owner = formal::FormalOwner { keys, declaring_path: path, list_property: "sequence", values: &*values };
         let source = SequenceSource::External { path: path.to_path_buf() };

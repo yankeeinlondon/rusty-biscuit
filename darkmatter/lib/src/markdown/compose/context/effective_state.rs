@@ -57,6 +57,17 @@ pub(crate) fn deep_merge(base: &Value, overlay: &Value, winner: ConflictWinner) 
     }
 }
 
+/// `child`'s frontmatter over the state its caller hands it: the merge
+/// composition applies to inherited frontmatter, for a reader that needs the
+/// merged values without composing.
+///
+/// `child` wins every conflict and fixes key order at every depth; a mapping
+/// takes only its missing or `null` leaves from `inherited`, and a `null` in
+/// `child` yields.
+pub fn inherit_beneath(child: &Value, inherited: &Value) -> Value {
+    deep_merge(child, inherited, ConflictWinner::Base)
+}
+
 /// Deeply merges two JSON values, treating null in the overlay as a literal value.
 ///
 /// Behaves like [`deep_merge`] except that an overlay of `Value::Null`
@@ -1473,6 +1484,23 @@ mod tests {
         let overlay_wins = deep_merge(&base, &overlay, ConflictWinner::Overlay);
         assert_eq!(overlay_wins["z"], json!(9));
         assert_eq!(overlay_wins["nested"]["b"], json!("over-b"));
+    }
+
+    /// The exported reader's contract, as a host that folds a child's values
+    /// without composing relies on it.
+    #[test]
+    fn inherit_beneath_keeps_the_child_and_fills_only_its_gaps() {
+        let child = json!({"own": "child", "unset": null, "list": [1], "nested": {"kept": "child", "gap": null}});
+        let inherited = json!({"own": "parent", "unset": "parent", "list": [2, 3], "nested": {"kept": "parent", "gap": "parent", "extra": 1}, "only": true});
+
+        let merged = inherit_beneath(&child, &inherited);
+
+        assert_eq!(merged, json!({
+            "own": "child", "unset": "parent", "list": [1],
+            "nested": {"kept": "child", "gap": "parent", "extra": 1}, "only": true,
+        }));
+        assert_eq!(object_keys(&merged), ["own", "unset", "list", "nested", "only"]);
+        assert_eq!(object_keys(&merged["nested"]), ["kept", "gap", "extra"]);
     }
 
     /// The precedence parameter replaced swapping the arguments; values must be

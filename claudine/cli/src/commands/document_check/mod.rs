@@ -978,9 +978,13 @@ impl Check {
                 return;
             }
         };
-        match super::compose::project_caller_flags(&self.shared, parsed, &mut root, self.mode == Mode::Sequence) {
-            Ok(Some(Value::Object(values))) => self.setters = values,
-            Ok(_) => {}
+        match super::compose::project_caller_flags(&self.shared, parsed, &root, self.mode == Mode::Sequence) {
+            Ok(projection) => {
+                projection.apply_to_root(&mut root);
+                if let Some(Value::Object(values)) = projection.setters {
+                    self.setters = values;
+                }
+            }
             Err(error) => {
                 if let Some(conflict) = error.downcast_ref::<claudine::diagnostics::RestoredDiagnostic>() {
                     let snapshot = conflict.snapshot();

@@ -297,9 +297,9 @@ fn markdown_and_yaml_lists_are_filled_and_typed_alike() {
     assert_eq!((state.row(), state.id()), (Some(2), Some("red")));
 }
 
-/// A root `sequence:` file reference uses the roster's own properties under
-/// the invocation's setters in every supported whole-document format. File
-/// references resolve from the roster's folder.
+/// A root `sequence:` file reference uses the roster's own properties over
+/// its referrer's, under the invocation's setters, in every supported
+/// whole-document format. File references resolve from the roster's folder.
 #[test]
 fn a_referenced_whole_document_fills_its_template_from_its_own_values() {
     let dir = TempDir::new().unwrap();
@@ -334,7 +334,7 @@ sequence:
         let referrer = write(dir.path(), "run.yaml", &format!("kind: sequence\nowner: referrer\ntone: referrer\nsequence: lists/{name}\n"));
         let plan = plan_with(&referrer, dir.path(), json!({"tone": "setter"})).unwrap_or_else(|error| panic!("{name}: {error:?}"));
         let state = &plan.steps[0].state.extra;
-        assert_eq!(state["owned_by"], json!("child"), "{name}: the referrer's `owner` never reaches the child");
+        assert_eq!(state["owned_by"], json!("child"), "{name}: the child's own `owner` wins over the referrer's");
         assert_eq!(state["toned"], json!("setter"), "{name}: a setter wins over the child's own value");
         assert_eq!(state["found"], json!(true), "{name}: files resolve beside the declaring document");
         let scope = plan.document_scope.as_ref().expect("a whole referenced document has its scope");
@@ -376,24 +376,35 @@ fn a_selection_ignores_the_selected_documents_declarations() {
     }
 }
 
-/// At a root roster reference, the template uses the roster's values and
-/// fallback. An invocation setter can supply either value.
+/// A root roster reference is a call: the roster's template reads its own
+/// value first, then the referrer's for a key the roster leaves unset, less
+/// the keys the referrer's schema isolates. An invocation setter outranks
+/// both.
 #[test]
-fn a_referenced_template_never_reads_a_value_only_its_referrer_defines() {
+fn a_referenced_template_reads_its_referrers_value_beneath_its_own() {
     let dir = TempDir::new().unwrap();
     write(
         dir.path(),
         "sub/child.yaml",
         "kind: sequence\nshared: own\ntemplate:\n  who: \"{{ reviewer || 'none' }}\"\n  echoed: \"{{ shared }}\"\nsequence:\n  - one\n",
     );
-    let referrer = write(dir.path(), "root.yaml", "kind: sequence\nreviewer: leaked\nshared: referrer\nsequence: sub/child.yaml\n");
+    let referrer = write(dir.path(), "root.yaml", "kind: sequence\nreviewer: sent\nshared: referrer\nsequence: sub/child.yaml\n");
     let direct = plan_with(&dir.path().join("sub/child.yaml"), dir.path(), json!({})).unwrap();
     assert_eq!(direct.steps[0].state.extra["who"], json!("none"), "the direct owner control");
 
     let plan = plan_with(&referrer, dir.path(), json!({})).unwrap();
-    assert_eq!(plan.steps[0].state.extra["who"], json!("none"), "the referrer's `reviewer` never reaches the child");
-    assert_eq!(plan.steps[0].state.extra["echoed"], json!("own"));
-    assert_eq!(plan.document_scope.as_ref().unwrap().values.values.get("reviewer"), None, "the owner's values hold no referrer key");
+    assert_eq!(plan.steps[0].state.extra["who"], json!("sent"), "the child leaves `reviewer` unset, so the referrer's reaches it");
+    assert_eq!(plan.steps[0].state.extra["echoed"], json!("own"), "the child's own value wins");
+    assert_eq!(plan.document_scope.as_ref().unwrap().values.values.get("reviewer"), Some(&json!("sent")));
+
+    let isolating = write(
+        dir.path(),
+        "isolating.yaml",
+        "kind: sequence\n$schema: {reviewer: string(isolated)}\nreviewer: kept\nshared: referrer\nsequence: sub/child.yaml\n",
+    );
+    let plan = plan_with(&isolating, dir.path(), json!({})).unwrap();
+    assert_eq!(plan.steps[0].state.extra["who"], json!("none"), "the referrer's schema isolates `reviewer`");
+    assert_eq!(plan.document_scope.as_ref().unwrap().values.values.get("reviewer"), None, "the owner's values hold no isolated referrer key");
 
     let plan = plan_with(&referrer, dir.path(), json!({"reviewer": "caller", "shared": "caller"})).unwrap();
     assert_eq!(plan.steps[0].state.extra["who"], json!("caller"), "a setter supplies the key");

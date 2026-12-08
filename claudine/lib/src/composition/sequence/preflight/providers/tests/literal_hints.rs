@@ -174,22 +174,22 @@ fn precedence_holds_between_literals_and_expressions_at_every_layer() {
         ),
         "{state:?}"
     );
-    // An explicit runtime-dependent value clears a static prediction from
-    // a lower caller layer.
+    // A caller setter outranks a `with` value, a runtime-dependent one
+    // included: the setter's literal is the prediction.
     let state = run(
         "late.md",
         json!({ "agent": "{{ seq.outputs[0] }}" }),
         "",
         json!({ "agent": "gemini" }),
     );
-    assert!(matches!(state, HintState::DecidedAtLaunch { reason: LaunchDecision::LateValue, .. }), "{state:?}");
+    assert_eq!((agent(&state), layer(&state)), (json!("gemini"), HintLayer::CallerSetter));
     let state = run("late.md", json!({}), "", json!({ "agent": "gemini" }));
     assert_eq!(
         (agent(&state), layer(&state)),
         (json!("gemini"), HintLayer::CallerSetter)
     );
     // A document expression over the literal a caller setter and a `with`
-    // supply for the key it reads: the task wins that key, so the
+    // supply for the key it reads: the setter wins that key, so the
     // expression reads its value.
     let state = run(
         "reads.md",
@@ -199,7 +199,7 @@ fn precedence_holds_between_literals_and_expressions_at_every_layer() {
     );
     assert_eq!(
         (agent(&state), layer(&state)),
-        (json!("codex"), HintLayer::Document)
+        (json!("gemini"), HintLayer::Document)
     );
     let state = run("reads.md", json!({ "pick": "codex" }), "", json!({}));
     assert_eq!(
@@ -300,6 +300,7 @@ fn layers<'a>(
         step_frontmatter: &STEP,
         step_authored: &EMPTY,
         caller_setters: if setters.is_empty() { &EMPTY } else { setters },
+        inherited: &EMPTY,
         sequence_path: Path::new("/seq.md"),
     }
 }
@@ -411,8 +412,8 @@ mod counted {
         assert_no_state(&work, "caller setter");
 
         let (prediction, work) = counted(&layers(&large, &with, &setters), &mut calls);
-        assert_eq!(sources(&prediction)[0], (HintLayer::With, "tasks[0].with.agent".into()));
-        assert_no_state(&work, "with over setter");
+        assert_eq!(sources(&prediction)[0], (HintLayer::CallerSetter, "agent".into()));
+        assert_no_state(&work, "setter over with");
 
         // A literal over an expression in a lower layer reads nothing below it.
         let expression = document(

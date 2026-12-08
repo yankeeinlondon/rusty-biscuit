@@ -149,6 +149,10 @@ pub(crate) struct StepScope {
     pub(crate) caller_overrides: claudine::composition::LayeredOverrides,
     /// Default data retained across a task document’s lifecycle handoffs.
     pub(crate) data_defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// The calling scope's live state the task's document inherits beneath
+    /// its own frontmatter, and the tier of each caller override above it.
+    pub(crate) inherited: Option<claudine::composition::InheritedInputs>,
+    pub(crate) value_tiers: BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
     pub(crate) lifecycle_group: Option<serde_json::Map<String, serde_json::Value>>,
     pub(crate) runtime_state: Arc<claudine::composition::RuntimeState>,
     pub(crate) suppress_output_commit: bool,
@@ -237,7 +241,7 @@ pub(crate) fn run_composition_inner(
     let _trigger_warnings =
         super::loop_run::TriggerWarningDrain::new(invocation.trigger_findings(), shared.silent);
     let provisional_context = invocation.launch_file_resolution_context().clone();
-    let mut source = resolve_composition_source(&file, kind, &shared, &provisional_context)?;
+    let source = resolve_composition_source(&file, kind, &shared, &provisional_context)?;
     // Derive the definitive source bundle from the same owner so a
     // top-level document selected from a different repository keeps that
     // repository's nested references (D2/D10, AC12). The launch projection is
@@ -256,7 +260,7 @@ pub(crate) fn run_composition_inner(
         Some(invocation.launch_cwd()),
     )?;
     let parsed = parse_composition_positionals(&[args, owned_tokens].concat())?;
-    let mut set_overrides = project_caller_flags(&shared, parsed, &mut source, false)?;
+    let mut set_overrides = project_caller_flags(&shared, parsed, &source, false)?.setters;
     let mut caller_input_records =
         super::caller_input_records(&shared, set_overrides.clone(), provisional_context.clone());
     record_prep_substage(
@@ -678,6 +682,8 @@ pub(crate) fn prepare_and_run_active_document(
         options.data_override_keys = caller_data_keys(step_scope);
         if let Some(scope) = step_scope {
             options.data_defaults.clone_from(&scope.data_defaults);
+            options.inherited.clone_from(&scope.inherited);
+            options.value_tiers.clone_from(&scope.value_tiers);
         }
         if let Some(prepared) = claudine::composition::read_selection_hints(&source, &options, kind.mode()) {
             raw_hints = prepared;
@@ -820,7 +826,7 @@ pub(crate) fn prepare_and_run_active_document(
             ).with_suppliers(&step_scope.map(|scope| scope.caller_overrides.suppliers().clone()).unwrap_or_default())
             .with_sequence_value(step_scope.and_then(|scope| scope.caller_overrides.sequence_value().cloned())),
             &caller_input_records,
-            step_scope.map(|scope| &scope.data_defaults),
+            step_scope,
             &approval_options,
             kind.mode(),
             &mut prep_substages,
@@ -899,7 +905,7 @@ fn eager_shell_preflight(
     proxy_overlay: &claudine::composition::AnchoredOverlay,
     caller_overrides: &claudine::composition::LayeredOverrides,
     caller_input_records: &darkmatter::markdown::compose::CallerInputRecords,
-    data_defaults: Option<&darkmatter::markdown::compose::CallerInputRecords>,
+    step_scope: Option<&StepScope>,
     approval_options: &claudine::harness::ShellApprovalOptions,
     mode: claudine::composition::CompositionMode,
     prep_substages: &mut Vec<crate::perf::SubstageTiming>,
@@ -912,7 +918,9 @@ fn eager_shell_preflight(
         invocation_context: Some(prep_context.invocation.clone()),
         document_epoch: Some(document_epoch.clone()),
         caller_input_records: caller_input_records.clone(),
-        data_defaults: data_defaults.cloned().unwrap_or_default(),
+        data_defaults: step_scope.map(|scope| scope.data_defaults.clone()).unwrap_or_default(),
+        inherited: step_scope.and_then(|scope| scope.inherited.clone()),
+        value_tiers: step_scope.map(|scope| scope.value_tiers.clone()).unwrap_or_default(),
         source_repo_root: prep_context.source_repo_root.clone(),
         shell_working_directory: Some(prep_context.launch_workspace.child_cwd.clone()),
         prepared_context: Some(prepared_context.clone()),
@@ -1745,8 +1753,8 @@ fn execute_loop_or_single(
         set_overrides: set_overrides.clone(),
         data_defaults: step_scope.map(|scope| scope.data_defaults.clone()).unwrap_or_default(),
         caller_input_records: caller_input_records.clone(),
-        inherited: None,
-        value_tiers: Default::default(),
+        inherited: step_scope.and_then(|scope| scope.inherited.clone()),
+        value_tiers: step_scope.map(|scope| scope.value_tiers.clone()).unwrap_or_default(),
         pre_approved_commands: eager_approved.clone(),
         deferred_shell_roots: Default::default(),
         validate_deferred_shell_values: false,

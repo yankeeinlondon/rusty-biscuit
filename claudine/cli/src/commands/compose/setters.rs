@@ -191,13 +191,65 @@ pub(crate) fn merge_set_overrides(
     }
 }
 
-/// Project the selection flags into the same input the document's caller uses.
+/// What one command line supplies, projected once: its invocation setters,
+/// and the selection flags a data sequence takes as fallbacks instead.
+///
+/// The fallbacks belong to the invoked root alone. They are applied to each
+/// read of that root ([`Self::apply_to_root`]) and never to a document it
+/// calls or hands off to, which receives them only as inherited fallbacks.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct InvocationProjection {
+    /// The setters every document of the invocation takes.
+    pub(crate) setters: Option<serde_json::Value>,
+    root_fallbacks: serde_json::Map<String, serde_json::Value>,
+}
+
+impl InvocationProjection {
+    /// Put the projected fallbacks in `root`'s `default-values`, over what it
+    /// authors there. A malformed authored declaration is left for the
+    /// sequence validator.
+    pub(crate) fn apply_to_root(&self, root: &mut claudine::composition::ResolvedCompositionSource) {
+        if self.root_fallbacks.is_empty() {
+            return;
+        }
+        let defaults = root.markdown.frontmatter_mut().as_map_mut()
+            .entry("default-values".to_string())
+            .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+        if let Some(defaults) = defaults.as_object_mut() {
+            defaults.extend(self.root_fallbacks.clone());
+        }
+    }
+
+    /// `root` read again from disk, with the projected fallbacks it was
+    /// first read under.
+    ///
+    /// ## Errors
+    ///
+    /// As [`claudine::composition::reload_composition_source`].
+    pub(crate) fn reload_root(
+        &self,
+        root: &claudine::composition::ResolvedCompositionSource,
+    ) -> Result<claudine::composition::ResolvedCompositionSource, claudine::composition::CompositionError> {
+        let mut live = claudine::composition::reload_composition_source(root)?;
+        self.apply_to_root(&mut live);
+        Ok(live)
+    }
+}
+
+/// Project the command line's setters and selection flags for `source`.
+///
+/// A flag is an invocation setter, except on a data sequence run as a
+/// sequence, where it is a fallback beneath each task's own choice.
+///
+/// ## Errors
+///
+/// Invalid setters, or a flag and a setter supplying the same property.
 pub(crate) fn project_caller_flags(
     shared: &super::SharedComposeArgs,
     parsed: ParsedCompositionPositionals,
-    source: &mut claudine::composition::ResolvedCompositionSource,
+    source: &claudine::composition::ResolvedCompositionSource,
     sequence: bool,
-) -> Result<Option<serde_json::Value>> {
+) -> Result<InvocationProjection> {
     use claudine::diagnostics::{DiagnosticSnapshot, DiagnosticSnapshotExt, RestoredDiagnostic};
     use serde_json::{Map, Value};
 
@@ -224,20 +276,16 @@ pub(crate) fn project_caller_flags(
     let flags: Map<String, Value> = flags.into_iter()
         .filter_map(|(key, _, value)| value.map(|value| (key.to_string(), Value::String(value))))
         .collect();
+    let mut root_fallbacks = Map::new();
     if !flags.is_empty() && sequence
         && claudine::composition::classify_document(&source.resolved_path, None)
             == Some(claudine::composition::DocumentClass::DataSequence)
     {
-        let defaults = source.markdown.frontmatter_mut().as_map_mut()
-            .entry("default-values".to_string()).or_insert_with(|| Value::Object(Map::new()));
-        // Leave a malformed authored declaration for the sequence validator.
-        if let Some(defaults) = defaults.as_object_mut() {
-            defaults.extend(flags);
-        }
+        root_fallbacks = flags;
     } else {
         values.extend(flags);
     }
-    Ok((!values.is_empty()).then_some(Value::Object(values)))
+    Ok(InvocationProjection { setters: (!values.is_empty()).then_some(Value::Object(values)), root_fallbacks })
 }
 
 /// Setters that can require a schema verdict with caller file provenance.

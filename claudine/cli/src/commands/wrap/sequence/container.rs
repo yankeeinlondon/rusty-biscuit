@@ -284,7 +284,7 @@ pub(super) fn run_proxy(
         location, vec![source.resolved_path.clone()]);
     let mut handoff = SurfacedHandoff::Request(composition::EvaluatedProxyRequest::new(target, overlay, provenance));
     let overrides = composition::layered_set_overrides(composition::LayeredOverrides::authored(setters), Some(&runtime.snapshot()), None);
-    let mut scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: overrides.clone(), data_defaults: Default::default(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
+    let mut scope = StepScope { shell_approvals: approved.cloned(), caller_overrides: overrides.clone(), data_defaults: Default::default(), inherited: None, value_tiers: Default::default(), lifecycle_group: None, runtime_state: Arc::clone(runtime), suppress_output_commit: false,
         task_frame_writer: None, env_overrides: Default::default(), operation: shared.operation.clone(),
         // The root's own handoff reports no step status line.
         launch_log: None };

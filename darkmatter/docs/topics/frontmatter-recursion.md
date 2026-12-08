@@ -143,6 +143,23 @@ The source map decides two things for each value the document takes:
   is the document's own. The winner is recorded where it is chosen, so two
   sources that supplied equal values stay distinct.
 
+A host sometimes needs the merged values without composing the document, for
+example to preview what a called document will read. `inherit_beneath` applies
+the same merge to two plain values:
+
+```rust
+use darkmatter::markdown::compose::inherit_beneath;
+use serde_json::json;
+
+let child = json!({ "topic": null, "inputs": { "notes": "./notes.md" } });
+let inherited = json!({ "topic": "auth", "inputs": { "spec": "./spec.md" } });
+
+assert_eq!(
+    inherit_beneath(&child, &inherited),
+    json!({ "topic": "auth", "inputs": { "notes": "./notes.md", "spec": "./spec.md" } }),
+);
+```
+
 Overrides, setters, and fallback values apply above and below this state
 exactly as they do without it: an override or setter replaces an inherited
 value, and a data override of `null` clears the key so that only a fallback

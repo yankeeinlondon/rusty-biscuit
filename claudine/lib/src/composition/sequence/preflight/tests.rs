@@ -3028,20 +3028,39 @@ mod phase7 {
         assert_eq!(graph.steps.len(), 2);
     }
 
+    /// A referenced sequence's shells read its own authored value over the
+    /// caller's, the caller's where it leaves the key unset, and the task's
+    /// `with:` value over both.
     #[test]
-    fn referenced_sequence_shells_use_defined_caller_values() {
-        let dir = TempDir::new().unwrap();
-        write_yaml(dir.path(), "child.json", &json!({"value":"child","start":[{"shell":"echo {{ value }}"}],
-            "sequence":[{"name":"leaf","shell":"echo {{ value }}-leaf"}]}));
-        let path = write_sequence_fixture(dir.path(), "root.yaml", &[("value", json!("caller")), ("sequence", json!([
-            {"name":"child","sequence":"child.json"}, {"name":"after","shell":"echo {{ value }}-after"}
-        ]))]);
-        let graph = graph_for(&path).unwrap();
-        let commands = graph.shell_commands.iter().map(|command| command.command.as_str()).collect::<Vec<_>>();
-        assert_eq!(commands, ["echo caller", "echo caller-leaf"], "the root's later step offers only a template");
-        assert_eq!(graph.steps[0].task.as_ref().map(|task| matches!(&task.action,
-            PreflightAction::Sequence(sequence) if sequence.frontmatter.as_ref().and_then(|fm| fm.get("value")) == Some(&json!("child")))),
-            Some(true));
+    fn referenced_sequence_shells_use_their_own_value_then_the_callers() {
+        let child = |value: Option<&str>| {
+            let mut child = json!({"start":[{"shell":"echo {{ value }}"}], "sequence":[{"name":"leaf","shell":"echo {{ value }}-leaf"}]});
+            if let Some(value) = value { child["value"] = json!(value); }
+            child
+        };
+        let commands = |child: Value, with: Option<Value>| {
+            let dir = TempDir::new().unwrap();
+            write_yaml(dir.path(), "child.json", &child);
+            let mut call = json!({"name":"child","sequence":"child.json"});
+            if let Some(with) = with { call["with"] = with; }
+            let path = write_sequence_fixture(dir.path(), "root.yaml", &[("value", json!("caller")), ("sequence", json!([
+                call, {"name":"after","shell":"echo {{ value }}-after"}
+            ]))]);
+            let graph = graph_for(&path).unwrap();
+            let authored = match &graph.steps[0].task.as_ref().unwrap().action {
+                PreflightAction::Sequence(sequence) => sequence.frontmatter.as_ref().and_then(|fm| fm.get("value")).cloned(),
+                _ => panic!("a sequence"),
+            };
+            (graph.shell_commands.iter().map(|command| command.command.clone()).collect::<Vec<_>>(), authored)
+        };
+        // The root's later step offers only a template in every case.
+        let (own, authored) = commands(child(Some("child")), None);
+        assert_eq!(own, ["echo child", "echo child-leaf"], "the child's authored value wins");
+        assert_eq!(authored, Some(json!("child")));
+        let (inherited, _) = commands(child(None), None);
+        assert_eq!(inherited, ["echo caller", "echo caller-leaf"], "an unset key inherits the caller's value");
+        let (forced, _) = commands(child(Some("child")), Some(json!({"value": "{{ value }}"})));
+        assert_eq!(forced, ["echo caller", "echo caller-leaf"], "`with:` forces the caller's value");
     }
 
     #[test]

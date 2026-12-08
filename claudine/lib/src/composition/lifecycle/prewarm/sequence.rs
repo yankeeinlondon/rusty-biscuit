@@ -111,18 +111,13 @@ impl Walk<'_> {
                         .iter()
                         .map(|(key, value)| (key.clone(), value.clone()))
                         .collect();
-                    let mut values = authored.clone();
-                    if let Some(call) = task.prewarm_prompt_call
+                    let values = match task.prewarm_prompt_call
                         .and_then(|index| self.graph.prompt_references.get(index))
                         .and_then(|reference| reference.call.as_ref())
                     {
-                        values.extend(call.overrides.values().clone());
-                        for (key, fallback) in &call.defaults {
-                            if values.get(key).is_none_or(Value::is_null) {
-                                values.insert(key.clone(), fallback.raw().clone());
-                            }
-                        }
-                    }
+                        Some(call) => call.folded_values(&authored),
+                        None => authored.clone(),
+                    };
                     let late = frontmatter.call_late(&task.isolated_call_keys, task.with.keys());
                     queued += self.document(authored, &document.path, &Readable::new(values, late));
                 }

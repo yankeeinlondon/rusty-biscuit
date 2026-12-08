@@ -27,13 +27,13 @@ use super::super::prepare::PrepareOptions;
 use super::super::types::{CallerInputLayers, CompositionMode, LaunchSchema, ResolvedCompositionSource};
 
 /// Carry a sequence document's data defaults into a lifecycle handoff.
-/// The caller and the target can both isolate a property from inheritance.
+/// Only the source's schema isolates a property from inheritance.
 pub fn handoff_data_defaults(
     source: &ResolvedCompositionSource,
     target: &ResolvedCompositionSource,
     resolution: &biscuit_file::FileResolutionContext,
 ) -> darkmatter::markdown::compose::CallerInputRecords {
-    let isolated = super::caller_values::isolated_keys(&source.resolved_path, Some(target), resolution);
+    let isolated = super::source::caller_isolated_keys(&source.resolved_path, &resolution.for_source(&source.resolved_path));
     let origin = resolution.for_source(&source.resolved_path);
     let mut defaults = super::caller_values::defaults_at(source.markdown.frontmatter().as_map().get("default-values"), &origin);
     defaults.retain(|key, _| !isolated.contains(key));
@@ -214,11 +214,10 @@ pub(crate) fn owner_values<'s>(
     if options.compose_context.is_some() && super::formal::template_reads_values(keys) {
         return prepared_owner_values(options, referenced, source).map(Option::unwrap_or_default);
     }
-    let mut values = authored.clone();
-    if let Some(Value::Object(setters)) = options.caller_layers.and_then(|layers| layers.set_overrides.as_ref()) {
-        values.extend(setters.iter().map(|(key, value)| (key.clone(), value.clone())));
-    }
-    Ok(OwnerValues::authored(values))
+    Ok(OwnerValues::authored(match options.caller_layers {
+        Some(layers) => layers.folded_values(Some(authored)),
+        None => authored.clone(),
+    }))
 }
 
 /// An owner's prepared values ([`prepare_sequence_document_values`], verdict

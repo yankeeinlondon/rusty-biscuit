@@ -7,7 +7,10 @@
 //! value it holds before the run. Each row pairs the dry run with the real
 //! non-interactive run of the same files: a write of the read key passes
 //! both, and a write of an unrelated `other` leaves the value static, which
-//! both refuse. Static values stay checked: the step's position, a literal,
+//! both refuse. A write reaches a reader only where the reader leaves the
+//! key unset: a reader that authors the key keeps its own value, which both
+//! runs refuse whatever is written. Static values stay checked: the step's
+//! position, a literal,
 //! the pre-flight reference walk, and a standalone document's own
 //! `initialize`, whose writes do not reach its own composition. A pass the
 //! real run makes before any task starts (a prompt's approval discovery,
@@ -65,13 +68,29 @@ fn guarded(condition: &str) -> String {
     format!("---\n---\n\n::block when=\"{condition}\"\nRead.\n::end-block\n")
 }
 
-/// R2-F2.1: the reader's whole body is guarded by `topic == 'a'`.
+/// The sequence's own `topic`, which a reader that leaves the key unset
+/// inherits until a task writes it.
+const SEQUENCE_TOPIC: &str = "topic: missing\n";
+
+/// R2-F2.1: the reader's whole body is guarded by `topic == 'a'`, a key it
+/// inherits from the sequence.
 fn page_block(key: &str) -> Vec<(&'static str, String)> {
+    two_tasks(key, &guarded("topic == 'a'"), "", SEQUENCE_TOPIC)
+}
+
+/// The same guard in a reader that authors `topic: missing` itself.
+fn page_block_authored(key: &str) -> Vec<(&'static str, String)> {
     two_tasks(key, GUARDED, "", "")
 }
 
-/// R2-F2.2: the reader's schema refuses its own `topic: missing`.
+/// R2-F2.2: the reader's schema refuses the `topic: missing` it inherits
+/// from the sequence.
 fn schema(key: &str) -> Vec<(&'static str, String)> {
+    two_tasks(key, SCHEMA_ONLY, "", SEQUENCE_TOPIC)
+}
+
+/// The same schema in a reader that authors `topic: missing` itself.
+fn schema_authored(key: &str) -> Vec<(&'static str, String)> {
     two_tasks(key, SCHEMA, "", "")
 }
 
@@ -298,6 +317,12 @@ later_state! {
         Dry::Unchecked(&["schema check", "interpolation"]), real: Some(0), launched: 2;
     schema_after_an_unrelated_write_is_the_proven_constraint: schema("other"), SEQUENCE,
         Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
+    // The reader's own value outranks what the sequence holds, so a write
+    // of the key changes nothing the reader composes with.
+    an_authored_page_block_key_keeps_the_proven_empty_body_after_a_write_of_it: page_block_authored("topic"), SEQUENCE,
+        Dry::Refused("body/empty"), real: Some(1), launched: 1;
+    an_authored_schema_key_keeps_the_proven_constraint_after_a_write_of_it: schema_authored("topic"), SEQUENCE,
+        Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
     with_chain_to_a_written_key_is_known_at_the_tasks_turn: with_chain("topic"), SEQUENCE,
         Dry::Unchecked(&["input `topic`", "interpolation"]), real: Some(0), launched: 2;
     with_chain_beside_an_unrelated_write_is_the_proven_constraint: with_chain("other"), SEQUENCE,
@@ -308,8 +333,8 @@ later_state! {
         Dry::Refused("parameters/invalid-value"), real: Some(1), launched: 1;
     with_literal_beside_an_unrelated_write_is_proven: with_literal("other"), SEQUENCE,
         Dry::Proven, real: Some(0), launched: 2;
-    // The write replaces the literal at the task's turn, so the reader's
-    // reads of it wait for launch; both runs pass.
+    // The `with:` literal outranks the write at the task's turn. The dry run
+    // still leaves reads of a written key for launch; both runs pass.
     with_literal_under_a_write_of_its_key_passes_both_runs: with_literal("topic"), SEQUENCE,
         Dry::Unchecked(&["interpolation"]), real: Some(0), launched: 2;
     root_initialize_writing_the_key_leaves_the_body_conditional: root_initialize("topic"), MARKDOWN_SEQUENCE,

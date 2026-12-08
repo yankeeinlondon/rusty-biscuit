@@ -184,6 +184,10 @@ impl<'a> SequenceSourceOptions<'a> {
         self.file_resolution_context
     }
 
+    pub(super) fn caller_layers(&self) -> Option<&'a super::types::CallerInputLayers> {
+        self.caller_layers
+    }
+
     /// The run's schema-slot session, when the caller supplied one.
     pub(crate) fn slot_session(&self) -> Option<&'a Arc<darkmatter::markdown::schemas::slots::SlotSession>> {
         self.slot_session

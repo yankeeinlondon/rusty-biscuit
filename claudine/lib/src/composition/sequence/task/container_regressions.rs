@@ -39,22 +39,25 @@ fn nested_group_legs_keep_memory_private_but_reread_shared_files_between_steps()
     // The discovered graph is frozen, so the sibling's edit is observed through
     // a file the step reads when it runs, not by rewriting the step itself.
     fs::write(dir.path().join("shared.md"), "---\nstate: old-file\n---\n").unwrap();
-    // A referenced document reads its own properties, under the leg's
-    // runtime writes: `own` shows the leg's write, `sibling` that the other
-    // leg's write stayed private.
+    // A referenced document reads its own properties over the leg's live
+    // state: `own` and `sibling`, which it authors, stay its own. A key it
+    // leaves unset comes from the leg: `passed` shows the leg's write, and
+    // `unseen` that the other leg's write stayed private.
     write_yaml(dir.path(), "next.yaml", &json!({"own":"initial", "sibling":"initial", "sequence":[
-        {"name":"observe", "side_effect":{"set":{"observed":"{{ frontmatter('shared.md', 'state') }};own={{ own }};sibling={{ sibling }}"}}}
+        {"name":"observe", "side_effect":{"set":{"observed":
+            "{{ frontmatter('shared.md', 'state') }};own={{ own }};sibling={{ sibling }};passed={{ passed }};unseen={{ unseen }}"}}}
     ]}));
     let source = write_sequence_fixture(dir.path(), "root.yaml", &[
         ("own", json!("initial")), ("sibling", json!("initial")),
+        ("passed", json!("initial")), ("unseen", json!("initial")),
         ("sequence", json!([{"name":"container", "group":{"name":"concurrent", "tasks":[
             {"name":"a", "sequence":[
                 {"name":"mutate-and-wait", "sequence":[{"name":"wait", "shell":"await-file"}],
-                    "initialize":[{"set":{"own":"a-write"}}]},
+                    "initialize":[{"set":{"own":"a-write", "passed":"a-write"}}]},
                 {"name":"read", "sequence":"next.yaml"}
             ]},
             {"name":"b", "sequence":[
-                {"name":"mutate", "side_effect":{"set":{"sibling":"b-write"}}},
+                {"name":"mutate", "side_effect":{"set":{"sibling":"b-write", "unseen":"b-write"}}},
                 {"name":"publish", "shell":"publish-file"}
             ]}
         ]}}]))
@@ -69,10 +72,16 @@ fn nested_group_legs_keep_memory_private_but_reread_shared_files_between_steps()
     wiring.runtime = Some(&runtime); wiring.shell = &shell;
     let outcome = fixture.execute(&wiring);
     assert!(outcome.succeeded(), "{}", failure_message(&outcome));
-    assert_eq!(runtime.snapshot().mutations.get("observed"), Some(&json!("new-file;own=a-write;sibling=initial")));
+    assert_eq!(
+        runtime.snapshot().mutations.get("observed"),
+        Some(&json!("new-file;own=initial;sibling=initial;passed=a-write;unseen=initial")),
+    );
     assert_eq!(runtime.snapshot().mutations.get("own"), Some(&json!("a-write")));
+    assert_eq!(runtime.snapshot().mutations.get("passed"), Some(&json!("a-write")));
     assert_eq!(runtime.snapshot().mutations.get("sibling"), Some(&json!("b-write")));
-    assert_eq!(outcome.result, json!({"a":[["await-file"],["{\"observed\":null}"]], "b":["{\"sibling\":\"initial\"}","publish-file"]}));
+    assert_eq!(runtime.snapshot().mutations.get("unseen"), Some(&json!("b-write")));
+    assert_eq!(outcome.result, json!({"a":[["await-file"],["{\"observed\":null}"]],
+        "b":["{\"sibling\":\"initial\",\"unseen\":\"initial\"}","publish-file"]}));
     assert_eq!(runtime.outputs_value(), json!([outcome.result]));
 }
 

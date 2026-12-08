@@ -243,6 +243,9 @@ mod supplied_value_origin;
 mod task_input_precedence;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod sequence_child_inputs_agreement;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
 mod supplied_retry_origin;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]

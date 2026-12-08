@@ -1,8 +1,9 @@
 //! A whole referenced sequence document is prepared where it runs: its events
-//! and children read its prepared values (its own properties, coerced and
-//! defaulted by its `$schema`, under the setters and the runtime writes so
-//! far), and its schema judges them each time the container starts, after
-//! its own `initialize`. A refusal fails the task before any child runs.
+//! and children read its prepared values (its own properties over the
+//! calling scope's live values, runtime writes so far included, coerced and
+//! defaulted by its `$schema`, under the setters), and its schema judges them
+//! each time the container starts, after its own `initialize`. A refusal
+//! fails the task before any child runs.
 
 use super::*;
 
@@ -41,9 +42,28 @@ fn run(child: &Value, step: Value, setters: Option<&Value>) -> (TaskOutcome, Vec
     (outcome, recorder.events(), shell.commands())
 }
 
+/// [`ranked`] leaving `rank` unset, so the calling scope's value fills it.
+fn unranked(extra: Value) -> Value {
+    let mut document = ranked(extra);
+    document.as_object_mut().unwrap().remove("rank");
+    document
+}
+
+/// The document's own `rank` outranks the calling scope's live value, an
+/// invalid runtime write included.
+#[test]
+fn the_documents_own_value_outranks_an_earlier_invalid_write() {
+    let (outcome, _, commands) = run(
+        &ranked(json!({})), outer(json!([write_rank(json!("bad")), { "name": "nested", "sequence": "child.yaml" }])), None,
+    );
+    assert!(outcome.succeeded(), "{}", failure_message(&outcome));
+    assert_eq!(commands, vec!["echo observed".to_string()]);
+}
+
+/// A value the document inherits is judged by the document's own schema.
 #[test]
 fn an_earlier_invalid_write_fails_the_referenced_document_before_its_child_runs() {
-    let child = ranked(json!({ "finalize": [{ "notify": "child-finalize" }] }));
+    let child = unranked(json!({ "finalize": [{ "notify": "child-finalize" }] }));
     let (outcome, events, commands) = run(
         &child, outer(json!([write_rank(json!("bad")), { "name": "nested", "sequence": "child.yaml" }])), None,
     );
@@ -57,11 +77,13 @@ fn an_earlier_invalid_write_fails_the_referenced_document_before_its_child_runs(
 
 #[test]
 fn a_valid_write_runs_the_referenced_document() {
-    let (outcome, _, commands) = run(
-        &ranked(json!({})), outer(json!([write_rank(json!(2)), { "name": "nested", "sequence": "child.yaml" }])), None,
-    );
-    assert!(outcome.succeeded(), "{}", failure_message(&outcome));
-    assert_eq!(commands, vec!["echo observed".to_string()]);
+    for child in [ranked(json!({})), unranked(json!({}))] {
+        let (outcome, _, commands) = run(
+            &child, outer(json!([write_rank(json!(2)), { "name": "nested", "sequence": "child.yaml" }])), None,
+        );
+        assert!(outcome.succeeded(), "{}", failure_message(&outcome));
+        assert_eq!(commands, vec!["echo observed".to_string()]);
+    }
 }
 
 #[test]
@@ -75,7 +97,7 @@ fn an_invalid_setter_fails_the_referenced_document() {
 
 #[test]
 fn the_documents_initialize_runs_before_the_verdict_and_may_correct_a_value() {
-    let child = ranked(json!({ "initialize": [{ "set": { "rank": 2 } }] }));
+    let child = unranked(json!({ "initialize": [{ "set": { "rank": 2 } }] }));
     let (outcome, _, commands) = run(
         &child, outer(json!([write_rank(json!("bad")), { "name": "nested", "sequence": "child.yaml" }])), None,
     );

@@ -61,6 +61,10 @@ pub(super) struct StepComposeContext<'a> {
     pub(super) file_resolution_context: &'a biscuit_file::FileResolutionContext,
     /// Immutable CLI caller values, kept separate from task and runtime layers.
     pub(super) data_defaults: darkmatter::markdown::compose::CallerInputRecords,
+    /// The calling scope's live state a called document inherits beneath its
+    /// own frontmatter, and the tier of each override above it.
+    pub(super) inherited: Option<composition::InheritedInputs>,
+    pub(super) value_tiers: BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
     pub(super) caller_input_records: &'a darkmatter::markdown::compose::CallerInputRecords,
     /// The view of the document being composed; its environment is the one
     /// every epoch opened from it reads.
@@ -234,6 +238,7 @@ pub(super) fn compose_step_selecting(
     let pre = composition::pre_validate_layered_for_mode(
         source,
         set_overrides,
+        ctx.inherited.as_ref(),
         ctx.launch_area,
         ctx.file_resolution_context,
         if ctx.inline_mode {
@@ -377,6 +382,8 @@ pub(super) fn step_prepare_options(
         file_ref_fallback_dir: ctx.launch_area.map(Path::to_path_buf),
         caller_input_records: ctx.caller_input_records.clone(),
         data_defaults: ctx.data_defaults.clone(),
+        inherited: ctx.inherited.clone(),
+        value_tiers: ctx.value_tiers.clone(),
         name_coercion_keys: composition::sequence::reserved::NAME_COERCION_KEYS
             .iter()
             .map(|s| (*s).to_string())

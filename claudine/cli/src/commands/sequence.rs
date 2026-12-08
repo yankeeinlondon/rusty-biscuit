@@ -312,7 +312,9 @@ fn run_sequence_inner(
     )
     .entered();
 
-    let set_overrides = super::compose::project_caller_flags(&shared, parsed, &mut source, true)?;
+    let projection = super::compose::project_caller_flags(&shared, parsed, &source, true)?;
+    projection.apply_to_root(&mut source);
+    let set_overrides = projection.setters.clone();
     // A setter supplies a value; the sequence's `$state`/`template` are its
     // plan, so a setter (or `--set` key) naming one, or a path under one, is
     // refused before anything reads it.
@@ -420,6 +422,7 @@ fn run_sequence_inner(
         yaml,
         admitted,
         shell_runner: &shell_runner,
+        projection,
     };
     super::compose::emit_trigger_warnings(invocation.trigger_findings(), shared.silent);
 

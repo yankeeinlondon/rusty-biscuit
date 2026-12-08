@@ -61,8 +61,14 @@ fn owner_and_body_keep_independent_problems_after_reconciliation() {
     let mut with_task = check.root_probe_task(&root, with_subject);
     with_task.with_evaluated.insert("name".into(), Value::String(String::new()));
     with_task.with_evaluated.insert("state".into(), Value::String(String::new()));
+    with_task.with_evaluated.insert("count".into(), Value::String("abc".into()));
     with_task.with_source = Some((&path, vec![YamlPathSegment::Key("with".into())]));
     assert!(check.report_repeated_body_schema(&with_task, &failure(), true));
+    // A `with:` entry supplies its key unless an invocation setter names it.
+    let with_site = check.schema_problem_site(&path, &duplicate, Some(&with_task));
+    assert!(matches!(with_site.supply, Some(darkmatter::markdown::compose::SupplySite::With)));
+    let outranked = check.schema_problem_site(&path, &make_problem("name", ValidationProblemCode::TypeMismatch), Some(&with_task));
+    assert!(matches!(outranked.supply, Some(darkmatter::markdown::compose::SupplySite::Setter)));
     // A setter's own event names the argument as written; a summary row
     // carries only `via` and `origin`.
     let site = check.schema_problem_site(&path, &make_problem("name", ValidationProblemCode::TypeMismatch), None);
@@ -88,10 +94,11 @@ fn owner_and_body_keep_independent_problems_after_reconciliation() {
         }));
     }
     // `state` is in `assigned_at_run`: a lifecycle `set` wrote it, so the
-    // document's author supplied it, not the caller's setter.
+    // document's author supplied it, not the caller's setter. The third
+    // row's task also names both keys in `with:`, which the setters outrank.
     assert_eq!(suppliers, [
         ("setter".into(), "caller".into(), None), ("lifecycle_set".into(), "author".into(), None),
         ("setter".into(), "caller".into(), None), ("lifecycle_set".into(), "author".into(), None),
-        ("with".into(), "author".into(), Some(8)), ("with".into(), "author".into(), Some(9)),
+        ("setter".into(), "caller".into(), None), ("lifecycle_set".into(), "author".into(), None),
     ]);
 }

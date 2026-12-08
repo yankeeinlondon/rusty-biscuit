@@ -196,9 +196,9 @@ fn a_body_shell_expansion_reads_the_filesystem_at_its_turn() {
 // Runtime layers across steps
 // ============================================================================
 
-/// A `set` in step 1's lifecycle is visible to step 2's *composition*, not just
-/// to step 2's lifecycle: the mutation layer sits under the sequence binding and
-/// above the live document, so the body interpolates the mutated value.
+/// A `set` in step 1's lifecycle is the sequence's live state from then on:
+/// step 2's document, which leaves the key unset, composes with the written
+/// value, and step 3's document keeps the value it authors itself.
 #[test]
 fn a_set_from_an_earlier_step_is_composed_into_a_later_step() {
     let fixture = CliProcessFixture::named("sequence-jit");
@@ -206,11 +206,12 @@ fn a_set_from_an_earlier_step_is_composed_into_a_later_step() {
     let md = fixture.cwd().join("seq.yaml");
     fs::write(
         &md,
-        "kind: sequence\nphase: initial\nsequence:\n  - name: alpha\n    prompt: child.md\n  - name: beta\n    prompt: child.md\n",
+        "kind: sequence\nphase: initial\nsequence:\n  - name: alpha\n    prompt: child.md\n  - name: beta\n    prompt: child.md\n  - name: gamma\n    prompt: own.md\n",
     )
     .unwrap();
 
-    fs::write(fixture.cwd().join("child.md"), "---\nphase: initial\nsuccess:\n  - {set: {phase: advanced}}\nstart:\n  info: 'phase={{ fm.phase }}'\n---\nBody for {{seq}} in {{ fm.phase }}.\n").unwrap();
+    fs::write(fixture.cwd().join("child.md"), "---\nsuccess:\n  - {set: {phase: advanced}}\nstart:\n  info: 'phase={{ fm.phase }}'\n---\nBody for {{seq}} in {{ fm.phase }}.\n").unwrap();
+    fs::write(fixture.cwd().join("own.md"), "---\nphase: own\nstart:\n  info: 'phase={{ fm.phase }}'\n---\nBody for {{seq}} in {{ fm.phase }}.\n").unwrap();
 
     let (_, stderr, code) = run(
         &fixture,
@@ -226,8 +227,13 @@ fn a_set_from_an_earlier_step_is_composed_into_a_later_step() {
         stderr.contains("phase=advanced"),
         "step 2 must compose against the accumulated mutation; stderr:\n{stderr}"
     );
+    assert!(
+        stderr.contains("phase=own"),
+        "step 3's own value outranks the mutation; stderr:\n{stderr}"
+    );
     let prompts = recorded_prompts(&fixture);
-    assert_eq!(prompts.len(), 2);
+    assert_eq!(prompts.len(), 3);
+    assert!(prompts[2].contains("in own."), "{prompts:?}");
     assert!(prompts[0].contains("in initial."), "{prompts:?}");
     assert!(prompts[1].contains("in advanced."), "{prompts:?}");
     // The mutation is in-memory only: the document on disk is untouched.

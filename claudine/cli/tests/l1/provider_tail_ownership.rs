@@ -434,9 +434,10 @@ fn argv_reaches_every_sequence_step_and_a_proxy_target() {
     );
 }
 
-#[test]
-fn an_isolated_argv_keeps_the_tasks_own_positional_value() {
-    let fixture = CliProcessFixture::named("own-argv-sequence-isolated");
+/// A task whose own schema isolates `argv` and that authors one, run with
+/// `words` after the sequence file; the `argv` its `success` recorded.
+fn isolated_task_argv(name: &str, words: &[&str]) -> String {
+    let fixture = CliProcessFixture::named(name);
     stub(&fixture, "codex", "exit 0");
     doc(
         &fixture,
@@ -445,10 +446,22 @@ fn an_isolated_argv_keeps_the_tasks_own_positional_value() {
     );
     let seq = doc(&fixture, "seq.yaml", "kind: sequence\nagent: codex\nsequence: [{name: task, prompt: task.md}]\n");
 
-    let (code, stderr) = run(&fixture, &["sequence", &seq, "one", "two"]);
+    let (code, stderr) = run(&fixture, &[&["sequence", seq.as_str()], words].concat());
 
     assert_eq!(code, 0, "{stderr}");
-    assert_eq!(probe(&fixture).trim(), r#"argv=["local"]"#);
+    probe(&fixture).trim().to_string()
+}
+
+/// A document's own `isolated` marker governs what it passes on, not what it
+/// receives: the invocation's words reach it above the `argv` it authors.
+#[test]
+fn a_tasks_own_isolated_marker_does_not_block_the_invocations_argv() {
+    assert_eq!(isolated_task_argv("own-argv-sequence-isolated", &["one", "two"]), r#"argv=["one","two"]"#);
+}
+
+#[test]
+fn a_task_keeps_its_authored_argv_when_the_invocation_gives_no_words() {
+    assert_eq!(isolated_task_argv("own-argv-sequence-authored", &[]), r#"argv=["local"]"#);
 }
 
 #[test]

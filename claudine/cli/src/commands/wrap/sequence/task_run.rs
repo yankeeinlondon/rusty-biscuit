@@ -575,6 +575,8 @@ impl<'a> WrapperPromptRunner<'a> {
             lifecycle_group: request.lifecycle_group.clone(),
             caller_overrides: request.set_overrides.clone(),
             data_defaults: request.data_defaults.clone(),
+            inherited: request.inherited.clone(),
+            value_tiers: request.value_tiers.clone(),
             runtime_state: request.runtime.clone().unwrap_or_else(|| std::sync::Arc::clone(self.runtime_state)),
             suppress_output_commit: true,
             task_frame_writer: request.frame_writer.clone(),
@@ -832,40 +834,11 @@ impl WrapperPromptRunner<'_> {
         Ok(target)
     }
 
-    /// The caller records a prompt task's document composes under: its
-    /// `with` values, supplied from the file that authored them, below the
-    /// step's own caller records. A key a runtime write or the reserved
-    /// overlay replaces keeps no record, since the value it now reads is not
-    /// the caller's.
-    fn task_caller_records(
-        &self,
-        document: &InvocationContext,
-        request: &PromptTaskRequest,
-    ) -> darkmatter::markdown::compose::CallerInputRecords {
-        if let Some(records) = &request.sequence_caller_inputs {
-            return records.clone();
-        }
-        let with_source_context = document
-            .derive_source(&request.with_origin_path)
-            .expect("a preflight task always has an authoring source");
-        let mut caller_input_records =
-            claudine::composition::CallerInputLayers::from_caller_overrides(
-                Some(Value::Object(request.with.clone())),
-                with_source_context.file_resolution_context().clone(),
-            )
-            .caller_input_records;
-        caller_input_records.extend(self.run.compose.caller_input_records.clone());
-        if let Some(runtime) = &request.runtime {
-            for key in runtime.mutation_keys() {
-                if key != "model" {
-                    caller_input_records.remove(&key);
-                }
-            }
-        }
-        for key in claudine::composition::sequence::reserved::ROOT_OVERLAY_KEYS {
-            caller_input_records.remove(*key);
-        }
-        caller_input_records
+    /// The caller records a prompt task's document composes under: those of
+    /// the layers its calling scope built for it, each anchored where its
+    /// value was written.
+    fn task_caller_records(request: &PromptTaskRequest) -> darkmatter::markdown::compose::CallerInputRecords {
+        request.sequence_caller_inputs.clone().unwrap_or_default()
     }
 }
 
@@ -999,10 +972,12 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             .expect("resolved prompt document always has a parent directory");
         // The barrier judges the task's `with` files from their author, as
         // the run that follows does.
-        let caller_input_records = self.task_caller_records(document, request);
+        let caller_input_records = Self::task_caller_records(request);
         let mut context = self.run.compose.for_referenced_document(request.inline_compose, &source_context);
         context.caller_input_records = &caller_input_records;
         context.data_defaults = request.data_defaults.clone();
+        context.inherited.clone_from(&request.inherited);
+        context.value_tiers.clone_from(&request.value_tiers);
         context.lifecycle_group = request.lifecycle_group.clone();
         context.invocation = document;
         context.run_evidence = request.run_evidence.as_ref();
@@ -1149,7 +1124,7 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         let prompt_source_context = document
             .derive_source(&source.resolved_path)
             .expect("resolved prompt document always has a parent directory");
-        let caller_input_records = self.task_caller_records(&document, request);
+        let caller_input_records = Self::task_caller_records(request);
         // A document with its own `loop:` repeats here exactly as `compose`
         // repeats it. The body of a container's own document is not that: its
         // loop is the container's.
@@ -1165,6 +1140,8 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         prompt_compose_context.prepared_context = request.prepared_context.lock().expect("prompt document context poisoned").clone();
         prompt_compose_context.caller_input_records = &caller_input_records;
         prompt_compose_context.data_defaults = request.data_defaults.clone();
+        prompt_compose_context.inherited.clone_from(&request.inherited);
+        prompt_compose_context.value_tiers.clone_from(&request.value_tiers);
         prompt_compose_context.run_evidence = request.run_evidence.as_ref();
         prompt_compose_context.invocation = &document;
         prompt_compose_context.deferred_shell_roots = request.deferred_shell_roots.clone();
@@ -1300,6 +1277,8 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             lifecycle_group: request.lifecycle_group.clone(),
             caller_overrides: request.set_overrides.clone(),
             data_defaults: request.data_defaults.clone(),
+            inherited: request.inherited.clone(),
+            value_tiers: request.value_tiers.clone(),
             runtime_state,
             suppress_output_commit: true,
             task_frame_writer: request.frame_writer.clone(),
