@@ -76,6 +76,38 @@ Three facts were not final at refresh time. Task 1.3 checks each before any
 code changes: that fix is complete, the declaration census, and the field
 used by the cold editor test.
 
+### Refreshed on 2026-12-08 after event-templates closed
+
+`2026-12-05-event-templates-own-their-messages` is finished and its review is
+production ready. Its repairs landed part of this plan's Rules 3, 4, 6, 7,
+and 8 after the refresh above (commit `8b74cae6d`). Those rules now say what
+to change in the code that exists; none of them adds a second accessor,
+type, or file beside it. What the refresh changed:
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| `catalog.rs::embedded_detail` exists and returns `Option<&'static DetailDeclaration>`; an invalid declaration is reported as `None` | Rule 3 changes its return type to `Result<Option<&'static DetailDeclaration>, TemplateError>` and updates its callers. `DetailDeclaration` gains `prefix()` and `field_names()`; no `EmbeddedDetail` type is added |
+| `template/mod.rs::DetailDeclaration` is the detail-only reader (`parse`, `of_frontmatter`, `declaration()`, `schema()`), and `declaration_unlocated` already reads through it | Rules 4 and 6 extend it where it is. No `template/declaration.rs` is created |
+| `embedded_detail` caches one `OnceLock<Option<DetailDeclaration>>` per embedded template | Rule 4 changes the slot to hold the `Result` and adds the lazy facts cell; full preparation of an embedded template still compiles its own copy today, which Rule 5 removes |
+| `host_profile::builtin_error_codes` already builds its names through `embedded_detail`, and still returns an owned map built on every call | Rule 7 keeps the borrowed-map change only |
+| `dmls::overlay::error_codes::template_detail` already reads `embedded_detail`; `KnownCodes::builtin` still builds a table on every call | Rule 8 keeps the base-table cells only |
+| `schema::validate_embedded_cause_detail` still selects, re-reads, and recompiles the cause template on every call | Rule 6 is unchanged in intent and is the reason the accessor returns `Result` |
+| No caller of `embedded_catalog(` remains in `darkmatter/lib/src` or `darkmatter/dmls/src`; the remaining ones are `claudine/cli/src/commands/errors.rs::inventory` and two examples under `darkmatter/lib/examples/` | Task 1.3 confirms this instead of looking for two hot-path callers |
+
+Part of the saving the spec measured is therefore already in the tree. The
+Phase 1 baselines are captured from this tree, and the final report compares
+against them; where a spec figure assumed the full-catalog lookup on the open
+path, say beside that row that the lookup was already gone at baseline.
+
+The three facts the earlier refresh left open were read on 2026-12-08. Task
+1.3 still checks each, because the tree it starts from may have moved:
+
+- That fix is complete: `LEGACY_DETAIL_USAGE` is gone from `catalog.rs`.
+- Census: 156 templates, 153 distinct declarations, 6 templates in three
+  repeating pairs. That is the "fewer than one third" branch of Rule 4.
+- `agent/exited` no longer declares `native_line`. Its first declared scalar
+  field is `reason`.
+
 ## Phase 1: Establish contracts and capture baselines
 
 ### Necessary Rules
@@ -107,28 +139,53 @@ used by the cold editor test.
    `spikes/S2-one-pass-html-extraction.md`, and
    `spikes/S4-borrow-in-def-at-path.md`.
 
-3. **Add one borrowed public detail accessor.** In
-   `darkmatter/lib/src/user_events/catalog.rs`, add
+3. **Keep one borrowed public detail accessor, and make it report an invalid
+   declaration.** `darkmatter/lib/src/user_events/catalog.rs` already has
    `embedded_detail(classification: Classification) ->
-   Result<Option<&'static EmbeddedDetail>, TemplateError>`. Define
-   `EmbeddedDetail` there with private storage and methods
-   `prefix() -> &str`, `field_names() -> &[String]`, and
-   `detail_schema() -> &SimplifiedSchema`. The returned reference lends all
-   three values for the process lifetime. `None` means no matching embedded
-   template; malformed selected detail returns the existing located
-   `TemplateError`. Reuse `embedded_index` for longest whole-segment prefix
-   selection, including inherited `agent/plan-capped/5-hour` and the distinct
-   weekly template. Evidence: `catalog.rs::{embedded_index, PreparedCatalog::select}`
-   and `inspection.rs::EventTypeCatalog::insert`, whose schema references
-   already require `'static`.
+   Option<&'static DetailDeclaration>`. Change its return type to
+   `Result<Option<&'static DetailDeclaration>, TemplateError>`; do not add a
+   second accessor or an `EmbeddedDetail` type. `Ok(None)` means no embedded
+   template selects the code; a selected template whose detail declaration is
+   invalid returns the existing located `TemplateError`. Keep
+   `DetailDeclaration::declaration() -> &Value` and
+   `schema() -> &SimplifiedSchema`, and add two methods.
+   `field_names() -> &[String]` gives the ordered names of the declaration,
+   without those that start with `$`, computed once when the declaration is
+   read. `prefix() -> &str` gives the prefix of the template the declaration
+   was read from, so that a test can prove which template a code selected
+   (Rule 17); three pairs of templates declare identical detail, and only the
+   prefix tells the members of a pair apart. To carry it,
+   `DetailDeclaration::parse` takes `(prefix, source)`, as
+   `PreparedTemplate::parse_declaration` does, and `of_frontmatter` takes the
+   prefix from its caller; the only caller of `parse` is `embedded_detail`.
+   The returned reference lends all four values for the process lifetime. Keep
+   `embedded_index` for longest whole-segment prefix selection, including
+   inherited `agent/plan-capped/5-hour` and the distinct weekly template.
+   Update the three existing callers in the same change:
+   `host_profile::builtin_error_codes` (Rule 7),
+   `dmls::overlay::error_codes::template_detail` (Rule 8; an invalid
+   declaration stays "no typed detail" there, as today), and
+   `lib/tests/l1/user_event_catalog.rs::the_detail_only_reading_equals_each_prepared_templates_detail`.
+   Correct the accessor's doc comment, which says an invalid declaration
+   yields `None`. Evidence: `catalog.rs::{embedded_detail, embedded_index, PreparedCatalog::select}`,
+   `template/mod.rs::DetailDeclaration`, and
+   `inspection.rs::EventTypeCatalog::insert`, whose schema references already
+   require `'static`.
 
 4. **Cache each embedded declaration once; share between templates only if
-   the census justifies it.** Put the common declaration reader in a new
-   `darkmatter/lib/src/user_events/template/declaration.rs`. Each embedded
-   template has one `OnceLock<Result<EmbeddedDetail, TemplateError>>` slot,
-   bounded by `embedded_sources().len()`. An entry owns the complete parsed
+   the census justifies it.** The common declaration reader is the existing
+   `DetailDeclaration` in `darkmatter/lib/src/user_events/template/mod.rs`;
+   extend it there and create no `template/declaration.rs`. `embedded_detail`
+   already holds one `OnceLock<Option<DetailDeclaration>>` slot per embedded
+   template, bounded by `embedded_sources().len()`. Change each slot to hold
+   `Result<DetailDeclaration, TemplateError>`, and move the slots out of the
+   accessor's function-local static so that embedded full preparation
+   (Rule 5) reads the same entry. An entry owns the complete parsed
    detail `Value`, ordered non-`$` field names, the prepared detail schema,
-   and a lazy facts-preparation cell. A detail-only lookup and full
+   and a lazy facts-preparation cell. The facts cell is private to the crate:
+   keep it in the entry beside the `DetailDeclaration`, or inside it, whichever
+   leaves `DetailDeclaration::parse` over caller-supplied text free of
+   embedded storage. A detail-only lookup and full
    preparation of that template read the same entry, so its detail schema is
    compiled once per process.
 
@@ -180,10 +237,11 @@ used by the cold editor test.
    `template/mod.rs::PreparedTemplate`, which keeps the declaration value and
    its three prepared schema fields apart from template-local content.
 
-6. **Use one detail reader and preserve all validation.** Extract the current
-   `$schema`/`detail` envelope checks from `declaration_unlocated`; run
-   `check_detail` and `compile` through that reader for both full and detail-only
-   preparation. Cache schema errors before source location is attached, then
+6. **Use one detail reader and preserve all validation.** The
+   `$schema`/`detail` envelope checks, `check_detail`, and `compile` already
+   run through `DetailDeclaration::of_frontmatter` for both full and
+   detail-only preparation; keep that single reader and add no second one.
+   What remains is the embedded cache and the cause check. Cache schema errors before source location is attached, then
    locate them against the template being read. Route
    `schema::validate_embedded_cause_detail` through `embedded_detail`, preserving
    its `example.cause.detail` path and optional-null checks. It must never call
@@ -204,8 +262,10 @@ used by the cold editor test.
 7. **Borrow each built-in inventory independently.** Change
    `host_profile::builtin_error_codes(host: &str)` to return
    `&'static BTreeMap<String, Vec<String>>`, with separate lazy maps for `md`
-   and `claudine` and one shared empty map for every other name. Build names
-   through `embedded_detail`; retain the exact current first-segment exclusion
+   and `claudine` and one shared empty map for every other name. It already
+   builds names through `embedded_detail`; read them from `field_names()` and
+   keep its panic on an active classification without a valid template, for
+   both `Ok(None)` and `Err`. Retain the exact current first-segment exclusion
    list for `md` and Claudine's `composition.cancelled` detail order
    `group, leg, cause`. Update
    `host_profile::lifecycle_artifact_with_errors`,
@@ -218,7 +278,7 @@ used by the cold editor test.
    whose final phase regenerated the inventory and lifecycle artifacts. Those
    regenerated files are this plan's baseline: borrowing must leave them
    byte-identical. Evidence: the complete `builtin_error_codes` caller search,
-   repeated on 2026-12-06, and the three production call sites above.
+   repeated on 2026-12-08, and the three production call sites above.
 
 8. **Cache only the built-in DMLS base tables.** Give `KnownCodes` separate
    `OnceLock<Arc<KnownCodes>>` cells for `md` and `claudine`. `builtin` and
@@ -226,8 +286,8 @@ used by the cold editor test.
    `errors` map is empty: `from_metadata` reads only that map. Nonempty states
    create a document-specific table through the existing builder, with state
    fields replacing a matching built-in code and clearing that code's template
-   schema as today. Replace `template_detail`'s full-catalog lookup with
-   `embedded_detail`. Preserve `KnownCodes::open`, external published metadata,
+   schema as today. `template_detail` already reads `embedded_detail` and
+   not the full catalog; adapt it to the `Result` of Rule 3. Preserve `KnownCodes::open`, external published metadata,
    legacy list-field precedence, classification guards, and independent error
    and cause proofs. Leave `EventTypeCatalog`'s ownership API unchanged.
    `from_metadata` asks `template_detail` for every published code of a
@@ -360,8 +420,11 @@ used by the cold editor test.
 17. **Keep compatibility checks independent of the cache under test.** Build
     the expected full catalog with
     `PreparedCatalog::parse(embedded_sources().iter().copied())`. Compare every
-    active classification's selected prefix, ordered field names, and lowered
-    detail schema to `embedded_detail`. Also compare facts schemas and facts
+    active classification's selected prefix, complete declaration, ordered
+    field names, and lowered detail schema to `embedded_detail`, extending the
+    existing `the_detail_only_reading_equals_each_prepared_templates_detail`
+    test. Compare the prefix with `PreparedTemplate::prefix()` of the template
+    that source-built catalog selects. Also compare facts schemas and facts
     shapes for every embedded template. Preserve full verifier/gallery tests
     and published-event range/payload tests. Use pointer equality and work
     deltas to prove reuse, not just equal schema values: one template's
@@ -546,10 +609,12 @@ the wave.
   - Read the final `darkmatter/user-events/agent/exited/event.md` and record
     the detail field the cold editor test reads (Rule 16).
   - Search `darkmatter/lib/src`, `darkmatter/dmls/src`, and `claudine/` for
-    `embedded_catalog(` and `builtin_error_codes(`. Rules 7 and 8 name three
-    production callers of the second and two hot-path callers of the first;
-    record any caller event-templates added after this refresh and treat it
-    under the same rules.
+    `embedded_catalog(`, `builtin_error_codes(`, and `embedded_detail(`.
+    Rules 7 and 8 name three production callers of the second, and Rule 3
+    names the callers of the third. On 2026-12-08 the first had no caller on
+    an open or edit path: only `errors.rs::inventory`, an allowed
+    full-catalog consumer, and two examples. Record any caller that differs
+    from these lists and treat it under the same rules.
   - Write all four results at the top of `./implementation.md`.
 
 Checkpoint: run focused `just test-slice` selections for the new baselines,
@@ -567,11 +632,12 @@ stages; the borrowing task owns `dmls/src/overlay/schema.rs`. Do not edit the
 central counter registry concurrently; its kinds were established in Phase 1.
 
 - [ ] **2.1 Shared declarations**
-  - Implement Rules 3–6 in `catalog.rs`, `template/mod.rs`, the new
-    `template/declaration.rs`, and `template/schema.rs`, on the branch of
-    Rule 4 that task 1.3 recorded. Separate the detail
-    reader from header/example/message preparation and make embedded full
-    preparation reuse its entry's lazy facts bundle. Leave
+  - Implement Rules 3–6 in `catalog.rs`, `template/mod.rs`, and
+    `template/schema.rs`, on the branch of Rule 4 that task 1.3 recorded. The
+    detail reader is already separate from header/example/message
+    preparation; change `embedded_detail` to the `Result` of Rule 3, update
+    its callers, and make embedded full preparation reuse its entry's
+    declaration and lazy facts bundle. Leave
     `template/{usage, directives, expressions, completion}.rs` and
     `producer_contracts.rs` unchanged.
   - Keep a common catalog admission/verification pipeline with separate
