@@ -98,6 +98,32 @@ this order: `2026-12-05-event-templates-own-their-messages`, then
   fix's plan refreshes this one against the finished tree and adds a dated
   entry here. Do not start Phase 1 before that entry exists.
 
+### Refreshed on 2026-12-08 after event-templates closed
+
+`2026-12-05-event-templates-own-their-messages` is finished.
+`2026-12-04-dmls-hot-paths` is still not implemented, so the pending entry
+above stands and this refresh predicts nothing about it. Every file, symbol,
+test, and recipe this plan cites was checked in the tree of 2026-12-08. Since
+the 2026-12-06 refresh, the router, configuration, scheduler, inbox-related,
+slot, registry-queue, context, watch, host, and fixture code, and all of
+Sniff, are unchanged. What the refresh changed:
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| A finding with an authored line now retains the text of the snapshot it was cut from: `DocumentEvents::source` holds the `Arc<str>`, and `DocumentContext::excerpt_at` anchors the excerpt to it | R29a says so. The rule and its Phase 5 test are unchanged; a reused finding's excerpt cannot follow a later text |
+| `tests/l1/located_diagnostic_guard.rs` scans `dmls/src` for every construction of `DiagnosticSource` with a line, `EventLocation`, and `WarningLocation`, and fails on one its entry table does not list | R29a tells the implementer to construct none and to update the entry table if a listed item moves. Phase 3 "Migrate fixtures" notes that it is a source scan, not a session test |
+| `tests/l1/registered_error_codes.rs` has existed since 2026-11-30; `2026-12-04-dmls-hot-paths` extends it and does not create it | Phase 3 "Migrate fixtures" says so |
+| `StartupHooks` and `StartupEvent` are defined in `router.rs`; `lib.rs` only re-exports them (true since before this plan was written) | The Phase 2 "Test messages" and Phase 7 "Presentation lane" tasks name `router.rs` |
+| `darkmatter/docs/lsp/indexing.md` repeats the "debounced diagnostics publishing" wording of the `request_timing.rs` module doc, and the Phase 1 list did not name it (also true before this plan was written) | Phase 1 "Remove debounce" lists it |
+| The worktree no longer holds several hundred uncommitted files | R1 states the rule without the count |
+
+Checked and left as written: nothing in this plan names the embedded detail
+accessor. It is `user_events::catalog::embedded_detail`, which exists today,
+and `2026-12-04-dmls-hot-paths` changes its return type; this plan adds no
+reader of it. Commit `d8db9f810` (shared default plans for inline schemas)
+touches only `darkmatter/lib/src/markdown/schemas/` and no cache, key, or
+counter this plan uses.
+
 ## Phase 1: Foundations
 
 ### Necessary Rules
@@ -106,11 +132,10 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
 
 #### Working rules
 
-- **R1. Preserve the worktree.** `feat/fix-sequence` holds several hundred
-  uncommitted files, including DMLS sources this plan edits. Never revert,
-  restore, stash, or checkout them. Never commit. Never run `cargo fmt`. Never
-  create a branch or worktree. Evidence: `git status` at planning time; repo
-  `CLAUDE.md`.
+- **R1. Preserve the worktree.** `feat/fix-sequence` can hold uncommitted
+  files from other sessions, including DMLS sources this plan edits. Never
+  revert, restore, stash, or checkout them. Never commit. Never run
+  `cargo fmt`. Never create a branch or worktree. Evidence: repo `CLAUDE.md`.
 - **R2. Commands.** Iterate with `just test-slice '<filterset>'` from
   `darkmatter/`; finish each phase with `just test` and `just lint` there. Sniff
   work uses `just test` and `just lint` from `sniff/`. Never `cargo test`.
@@ -348,9 +373,16 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   the epoch; keep it true if a later change adds another reader. A hit
   captures no new occurrence, keeps the observation time and prepared
   message, and reads no file. Reused findings must never be shown with an
-  excerpt cut from a later text. Evidence: `overlay/analysis.rs`,
-  `workspace/documents.rs`, `providers/mod.rs`, and
-  `tests/l1/user_event_occurrences.rs`.
+  excerpt cut from a later text. The tree already guarantees that for the
+  excerpt itself: a finding cut from an open document keeps the `Arc<str>` of
+  its snapshot (`DocumentEvents::source`, `DocumentContext::excerpt_at`), so
+  an entry keeps its snapshot's text alive until the entry is replaced or
+  cleared. The memo copies findings and constructs no `DiagnosticSource`,
+  `EventLocation`, or `WarningLocation`; if a change moves one of the items
+  listed in `tests/l1/located_diagnostic_guard.rs`, update its entry table in
+  the same change. Evidence: `overlay/analysis.rs`,
+  `workspace/documents.rs`, `providers/mod.rs`,
+  `diagnostics/user_events.rs`, and `tests/l1/user_event_occurrences.rs`.
 
 #### Discovery inputs
 
@@ -441,8 +473,10 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
 - [ ] Remove debounce
     - Apply R5 and R6.
     - Update `darkmatter/dmls/README.md`, `dmls/docs/diagnostics.md` (both
-      debounce passages), `dmls/docs/features.md`, and
-      `darkmatter/docs/lsp/configuration.md` (`[diagnostics]`); check
+      debounce passages), `dmls/docs/features.md`,
+      `darkmatter/docs/lsp/configuration.md` (`[diagnostics]`), and
+      `darkmatter/docs/lsp/indexing.md` (the "debounced diagnostics
+      publishing" wording that mirrors `request_timing.rs`); check
       `docs/use-skills/use-dmls/configuration.md` and
       `.claude/skills/darkmatter/dmls.md` with `git grep -n debounce`.
     - Add the tests in the Input Robustness Matrix below.
@@ -524,8 +558,8 @@ Transport behavior changes here; publication timing does not.
 - [ ] Visible cancellation
     - Depends on Router loop. Implement R12.
 - [ ] Test messages
-    - Depends on Router loop. Implement R17 in `lib.rs` (`StartupHooks`,
-      `StartupEvent`) and R18's `barrier()` plus a
+    - Depends on Router loop. Implement R17 in `router.rs` (`StartupHooks`
+      and `StartupEvent`, which `lib.rs` re-exports) and R18's `barrier()` plus a
       `LspFixture::start_with_inbox_gate` constructor with `release_inbox_hold`
       and `wait_for_admitted(method)`. Until Phase 3 the barrier only runs
       `after_message` and acknowledges.
@@ -570,9 +604,12 @@ Transport behavior changes here; publication timing does not.
     - Depends on Wave 1. Apply R18. The spec records ten tests failing under
       coalescing (in `yaml_document_session`, `schema_slots_editor`, and
       `workspace_file_list` among others). That count predates the DMLS tests
-      added by event-templates (`user_event_templates`, `document_user_events`,
-      `user_event_occurrences`) and by `2026-12-04-dmls-hot-paths`
-      (`registered_error_codes`). Collect the actual list with one
+      added by event-templates (in `user_event_templates`,
+      `document_user_events`, `user_event_occurrences`, and
+      `schema_key_diagnostics`) and the ones `2026-12-04-dmls-hot-paths` adds
+      to the existing `registered_error_codes`.
+      `located_diagnostic_guard` is a source scan and sends no messages, so
+      it needs no migration. Collect the actual list with one
       `just test --no-fail-fast` run after Wave 1 and treat ten as a minimum.
       Each failing test moves its publication proof to
       `barrier()` or a direct publication or worker-event wait. Do not add sleeps
@@ -774,8 +811,8 @@ Independent of one another.
 - [ ] Split preparation
     - Implement R35 and R37 in `overlay/hosts.rs`, adding `host_presentations`.
 - [ ] Presentation lane
-    - Implement R36 and R39 in `registry_jobs.rs`, `lib.rs`, and the registry
-      worker. `Drop`/`shut_down` clear the lane. Add queue-priority unit tests.
+    - Implement R36 and R39 in `registry_jobs.rs`, `router.rs` (the hooks
+      and events `lib.rs` re-exports), and the registry worker. `Drop`/`shut_down` clear the lane. Add queue-priority unit tests.
 
 ### Wave 2
 
