@@ -420,9 +420,157 @@ impl OverrideLayer {
 
 /// One step of a path from the frontmatter root to a value.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) enum ValuePathSegment {
+pub enum ValuePathSegment {
+    /// A mapping key.
     Key(String),
+    /// A list position.
     Index(usize),
+}
+
+/// Which input of a document supplied a value, from the document's own
+/// frontmatter up to the invocation. It says how the value ranked, never
+/// whether it is a template: that is [`OverrideOrigin`]'s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SourceTier {
+    /// The document wrote the value.
+    Document,
+    /// The document left the value absent or `null` and took it from the
+    /// state it inherits
+    /// ([`ComposeOptions::with_inherited_frontmatter`](super::ComposeOptions::with_inherited_frontmatter),
+    /// or the state of the document that includes it).
+    Inherited,
+    /// An input of this one call: a data override, or the including
+    /// directive's `set` option.
+    Input,
+    /// The invocation: a `--set` override or a `key=value` setter.
+    Invocation,
+    /// A write the host made while the document ran.
+    Runtime,
+    /// A caller fallback
+    /// ([`ComposeOptions::with_data_defaults`](super::ComposeOptions::with_data_defaults)).
+    DataDefault,
+    /// A `default(...)` of the document's schema.
+    SchemaDefault,
+}
+
+/// Where one winning frontmatter value came from: how it ranked, who supplied
+/// it, and the context its relative file references resolve in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValueSource {
+    tier: SourceTier,
+    supplier: Supplier,
+    context: biscuit_file::FileResolutionContext,
+}
+
+impl ValueSource {
+    #[allow(missing_docs)]
+    pub fn new(tier: SourceTier, supplier: Supplier, context: biscuit_file::FileResolutionContext) -> Self {
+        Self { tier, supplier, context }
+    }
+
+    #[allow(missing_docs)]
+    pub fn tier(&self) -> SourceTier { self.tier }
+
+    #[allow(missing_docs)]
+    pub fn supplier(&self) -> &Supplier { &self.supplier }
+
+    /// The context of the file (or launch directory) that wrote the value.
+    pub fn context(&self) -> &biscuit_file::FileResolutionContext { &self.context }
+
+    /// This source ranked at `tier`, with the same supplier and context: a
+    /// value keeps who wrote it and where when a later document receives it.
+    #[must_use]
+    pub fn at_tier(mut self, tier: SourceTier) -> Self {
+        self.tier = tier;
+        self
+    }
+}
+
+/// The source of each frontmatter value, keyed by its path from the root.
+///
+/// An entry covers its whole subtree until a deeper entry says otherwise, so
+/// a value one source owns entirely is one entry at its root, and a mapping
+/// two documents contributed to holds one entry per contributed leaf. The
+/// entry at the empty path, when present, covers every value no other entry
+/// does.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ValueSources {
+    entries: std::collections::BTreeMap<Vec<ValuePathSegment>, ValueSource>,
+}
+
+impl ValueSources {
+    #[allow(missing_docs)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Records `source` as the owner of the value at `path` and of everything
+    /// below it, replacing what was recorded there.
+    pub fn record(&mut self, path: Vec<ValuePathSegment>, source: ValueSource) {
+        self.entries.retain(|existing, _| !existing.starts_with(&path));
+        self.entries.insert(path, source);
+    }
+
+    /// The source of the value at `path`: the deepest entry at or above it.
+    pub fn source_at(&self, path: &[ValuePathSegment]) -> Option<&ValueSource> {
+        (0..=path.len()).rev().find_map(|depth| self.entries.get(&path[..depth]))
+    }
+
+    /// The source of top-level `key`'s value.
+    pub fn source_of(&self, key: &str) -> Option<&ValueSource> {
+        self.source_at(&[ValuePathSegment::Key(key.to_string())])
+    }
+
+    /// Every entry, in path order.
+    pub fn iter(&self) -> impl Iterator<Item = (&[ValuePathSegment], &ValueSource)> {
+        self.entries.iter().map(|(path, source)| (path.as_slice(), source))
+    }
+
+    /// Every entry strictly below `path`, in path order.
+    pub fn below<'a>(&'a self, path: &'a [ValuePathSegment]) -> impl Iterator<Item = (&'a [ValuePathSegment], &'a ValueSource)> {
+        self.iter().filter(move |(existing, _)| existing.len() > path.len() && existing.starts_with(path))
+    }
+
+    #[allow(missing_docs)]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Drops every entry whose path `frontmatter` no longer holds, as when a
+    /// host removes a supplied value after composition. The empty path stays.
+    pub fn retain_present(&mut self, frontmatter: &serde_json::Map<String, Value>) {
+        self.entries.retain(|path, _| {
+            let Some((ValuePathSegment::Key(first), rest)) = path.split_first() else {
+                return path.is_empty();
+            };
+            let mut node = frontmatter.get(first);
+            for segment in rest {
+                node = match (segment, node) {
+                    (ValuePathSegment::Key(key), Some(value)) => value.get(key),
+                    (ValuePathSegment::Index(index), Some(value)) => value.get(index),
+                    (_, None) => None,
+                };
+            }
+            node.is_some()
+        });
+    }
+}
+
+/// The live state a document inherits beneath its own frontmatter
+/// ([`ComposeOptions::with_inherited_frontmatter`](super::ComposeOptions::with_inherited_frontmatter)).
+#[derive(Clone, PartialEq)]
+pub(crate) struct InheritedFrontmatter {
+    pub(crate) values: Arc<serde_json::Map<String, Value>>,
+    pub(crate) sources: Arc<ValueSources>,
+}
+
+/// One inherited string the document took, with the context it was written
+/// in: the document's schema may select it as a file reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InheritedLeaf {
+    pub(crate) path: Vec<ValuePathSegment>,
+    pub(crate) raw: Value,
+    pub(crate) origin: biscuit_file::FileResolutionContext,
 }
 
 /// The frontmatter values that are data, as paths from the root.

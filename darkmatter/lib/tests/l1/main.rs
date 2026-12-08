@@ -281,6 +281,7 @@ mod reference_inline_and_suppressed_inclusions;
 mod reference_malformed_inclusions;
 mod section_site_guard;
 mod section_value_origin;
+mod inherited_frontmatter;
 mod supplied_value_origin;
 mod reference_missing_target_class;
 mod typed_diagnostic_codes;

@@ -948,7 +948,24 @@ strings to numbers.
   `util::apply_data_defaults` after setters and before the caller
   projection (all three preparation sites), their winners displace the
   caller records (`schema_validation::caller_input_records`), and
-  `directive_child_request` clears them for every child. A `::toc-linking` target's prepared
+  `directive_child_request` clears them for every child. A caller's live
+  state (`ComposeOptions::with_inherited_frontmatter`: ordered values plus a
+  path-indexed `ValueSources`) and `external_state` both go through
+  `util::merge_underlay`, the one child-first merge, inherited state first.
+  Every winner is recorded where it is chosen through
+  `Markdown::record_value_source` (the two merges, the directive `set`
+  overlay, `--set` and data overrides, `apply_setter_plan`,
+  `apply_data_defaults`, `schema_validation::insert_defaults`) and exported
+  as `ComposeReport::value_winners()`; a host names an override key's tier
+  with `with_value_tiers`. An inherited string from another file's context is
+  projected as a caller value (`util::inherited_leaves` →
+  `caller_input_records` for a whole key, `CallerInput` leaves below one).
+  `directive_child_request` clears the inherited input for every child, so a
+  local child takes the parent's composed state less its isolated keys and a
+  remote child takes nothing; `ComposeReport::isolated_keys()` is also set
+  for a root document. Both identity encoders hash the inherited values and
+  each source path's file context, never the supplier or tier. A
+  `::toc-linking` target's prepared
   headings are never the authority for the anchors it generates: like
   composition, `graph.rs::generate_toc_link_references` links raw headings,
   and records those slugs per generated reference id and target (copies of

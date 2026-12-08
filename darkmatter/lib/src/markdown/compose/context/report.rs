@@ -145,10 +145,15 @@ pub struct ComposeReport {
 
     /// The keys of this document's state its children never inherit
     /// ([`PreparedSchemas::isolated_keys_for`](crate::markdown::compose::schema_validation::PreparedSchemas::isolated_keys_for)),
-    /// under the same condition as [`Self::body_data`]: pre-flight discovery
-    /// and reference analysis derive each child's inputs with them. Never
-    /// merged from a child report.
+    /// for the root document and under the same condition as
+    /// [`Self::body_data`]: pre-flight discovery and reference analysis
+    /// derive each child's inputs with them. Never merged from a child
+    /// report.
     pub(crate) isolated_keys: Option<std::sync::Arc<std::collections::BTreeSet<String>>>,
+
+    /// The source of each frontmatter value this document did not write
+    /// ([`Self::value_winners`]). Never merged from a child report.
+    pub(crate) value_winners: std::sync::Arc<crate::markdown::compose::ValueSources>,
 
     /// The repeated copies of the composed body ([`Self::body_data`]'s
     /// counterpart for `::map` / `::filter`), and the body before any stage
@@ -348,6 +353,22 @@ impl ComposeReport {
     /// Creates a new empty report.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The source of each value in the composed frontmatter that the document
+    /// did not write: how it ranked, who supplied it, and the context its
+    /// file references resolve in, by path. A value with no entry at or above
+    /// its path is the document's own. The winner is recorded where it is
+    /// chosen, so two sources that supplied equal values stay distinct.
+    pub fn value_winners(&self) -> &std::sync::Arc<crate::markdown::compose::ValueSources> {
+        &self.value_winners
+    }
+
+    /// The top-level keys of the composed document's state a child never
+    /// inherits: those its effective schema and Darkmatter's baseline mark
+    /// `isolated`. `None` for a report that is not a root document's.
+    pub fn isolated_keys(&self) -> Option<&std::sync::Arc<std::collections::BTreeSet<String>>> {
+        self.isolated_keys.as_ref()
     }
 
     pub(crate) fn skip_unread_transclusion(&mut self) {

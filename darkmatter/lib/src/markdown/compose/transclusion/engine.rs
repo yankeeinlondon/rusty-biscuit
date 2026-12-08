@@ -2324,6 +2324,10 @@ fn directive_child_request(
         // A child inherits the value its parent took, never the fallback.
         options.data_defaults.clear();
         options.data_default_winners.clear();
+        // Likewise the state its parent inherited: the child takes it, less
+        // the parent's isolated keys, from the parent's composed state.
+        options.inherited_frontmatter = None;
+        options.inherited_leaves = Default::default();
         options
             .with_replace_parent_wins(matches!(
                 directive_options.replace,

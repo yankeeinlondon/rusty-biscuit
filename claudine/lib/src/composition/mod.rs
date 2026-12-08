@@ -15,6 +15,7 @@ use std::path::Path;
 
 pub mod agent_message;
 pub use darkmatter::lifecycle::authored_order;
+pub mod child_inputs;
 pub mod closure;
 pub mod completion;
 pub mod coordinator;
@@ -62,6 +63,7 @@ pub use ownership::{
 pub use provider_tail::{ProviderTail, ProviderTailNotices, SwitchAssignment};
 
 pub use document_class::{DocumentClass, classify_document};
+pub use child_inputs::{CallInputs, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
 pub use agent_message::{agent_message_prose, agent_state_breakdown, invalid_agent_message};
 pub use authored_order::AuthoredOrder;
 pub use closure::{
@@ -204,7 +206,7 @@ pub use sequence::{
     build_step_overlay, resolve_sequence_plan, resolve_sequence_plan_with,
 };
 pub use types::{
-    AgentHint, AnchoredOverlay, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan,
+    AgentHint, AnchoredOverlay, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan, InheritedInputs,
     CompositionExecutionRequest, CompositionMode, EffectiveSelectionHints, InlineClosurePlan, LaunchLog,
     InstalledProviderSnapshot, LaunchSchema, LoopAction, LoopCondition, LoopConfig, LoopLocation,
     LoopOwner, ModelHint, ModelInput,

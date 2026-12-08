@@ -1,0 +1,391 @@
+//! The inputs a document hands a document it calls: a sequence task, a
+//! `proxy`, or a `prep`.
+//!
+//! [`build_child_inputs`] is the one place that decides them. It reads only
+//! what the sender already knows (its prepared state, the call's own inputs,
+//! the invocation's) and returns layers the receiving document's ordinary
+//! preparation applies, so the child keeps its own authored source and
+//! Darkmatter performs the one parent-under-child merge.
+//!
+//! The rule and its examples:
+//! `claudine/docs/topics/flow-control/flow-control-reference.md`.
+
+use std::collections::BTreeSet;
+use std::fmt;
+use std::sync::Arc;
+
+use biscuit_file::FileResolutionContext;
+use darkmatter::markdown::compose::{
+    CallerInputRecord, CallerInputRecords, ComposeReport, OverrideOrigin, SourceTier, Supplier, SupplySite,
+    ValuePathSegment, ValueSource, ValueSources,
+};
+use serde_json::{Map, Value};
+
+use super::{CallerInputLayers, InheritedInputs, LayeredOverrides, PreparedComposition};
+
+#[cfg(test)]
+mod tests;
+
+/// The frontmatter key that declares a document's fallback values.
+const DEFAULT_VALUES: &str = "default-values";
+
+/// What a preparation's report says about the document as a sender: the
+/// source of each value it did not write, and the keys it never passes on.
+pub(super) fn sender_authority(report: &ComposeReport) -> (Arc<ValueSources>, Arc<BTreeSet<String>>) {
+    let isolated = report.isolated_keys().cloned().unwrap_or_else(|| {
+        Arc::clone(darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys())
+    });
+    (Arc::clone(report.value_winners()), isolated)
+}
+
+/// The supplier of a value the sending document wrote itself.
+fn sending_document() -> Supplier {
+    Supplier::new("the calling document")
+        .with_site(SupplySite::Parent)
+        .with_origin(darkmatter::user_events::EventOrigin::Author)
+}
+
+/// A sending document's state at the moment it calls another document.
+///
+/// It holds what the sender's own preparation decided, so a call rediscovers
+/// no schema and reads no file: the live values, who won each, the keys the
+/// sender's schemas isolate, and the fallbacks it declares and received.
+#[derive(Clone)]
+pub struct DocumentInputSnapshot {
+    values: Arc<Map<String, Value>>,
+    winners: Arc<ValueSources>,
+    document: ValueSource,
+    isolated: Arc<BTreeSet<String>>,
+    local_defaults: CallerInputRecords,
+    received_defaults: CallerInputRecords,
+}
+
+impl fmt::Debug for DocumentInputSnapshot {
+    /// Names the properties, never the values: a document's state may carry
+    /// secrets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DocumentInputSnapshot")
+            .field("values", &self.values.keys().collect::<Vec<_>>())
+            .field("isolated", &self.isolated)
+            .field("local_defaults", &self.local_defaults.keys().collect::<Vec<_>>())
+            .field("received_defaults", &self.received_defaults.keys().collect::<Vec<_>>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DocumentInputSnapshot {
+    /// A sender holding `values`, every one of them written in `context`,
+    /// isolating Darkmatter's baseline keys and declaring no fallback.
+    pub fn new(values: Map<String, Value>, context: FileResolutionContext) -> Self {
+        Self {
+            values: Arc::new(values),
+            winners: Arc::default(),
+            document: ValueSource::new(SourceTier::Document, sending_document(), context),
+            isolated: Arc::clone(darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys()),
+            local_defaults: CallerInputRecords::new(),
+            received_defaults: CallerInputRecords::new(),
+        }
+    }
+
+    /// The snapshot of a prepared document: its composed frontmatter, the
+    /// winners and isolation its preparation recorded, its own
+    /// `default-values` declaration, and the fallbacks it was handed.
+    ///
+    /// A winner whose value the preparation later dropped (an invalid
+    /// optional) is dropped with it. A whole YAML document also isolates what
+    /// Claudine's registered sequence contract isolates.
+    pub fn from_prepared(prepared: &PreparedComposition) -> Self {
+        let values = prepared.effective_frontmatter.as_object().cloned().unwrap_or_default();
+        let context = prepared.input_layers.file_resolution_context.for_source(&prepared.resolved_path);
+        let mut winners = prepared.value_winners.as_ref().clone();
+        winners.retain_present(&values);
+        let declared_in = winners.source_of(DEFAULT_VALUES).map_or(&context, ValueSource::context).clone();
+        let local_defaults = defaults_declared(values.get(DEFAULT_VALUES), &declared_in);
+        let mut snapshot = Self::new(values, context)
+            .with_winners(Arc::new(winners))
+            .with_isolation(Arc::clone(&prepared.isolated_keys))
+            .with_local_defaults(local_defaults)
+            .with_received_defaults(prepared.input_layers.data_defaults.clone());
+        if !super::sequence::data::is_markdown(&prepared.resolved_path) {
+            snapshot = snapshot.with_registered_sequence_contract();
+        }
+        snapshot
+    }
+
+    /// This snapshot with `winners` as the source of each value the sender
+    /// did not write.
+    #[must_use]
+    pub fn with_winners(mut self, winners: Arc<ValueSources>) -> Self {
+        self.winners = winners;
+        self
+    }
+
+    /// This snapshot isolating exactly `isolated`, the keys every schema that
+    /// governs the sender marks.
+    #[must_use]
+    pub fn with_isolation(mut self, isolated: Arc<BTreeSet<String>>) -> Self {
+        self.isolated = isolated;
+        self
+    }
+
+    /// This snapshot also isolating what Claudine's registered contract for a
+    /// whole YAML sequence isolates.
+    #[must_use]
+    pub fn with_registered_sequence_contract(mut self) -> Self {
+        let registered = darkmatter::markdown::schemas::isolated_keys_in_json(
+            &super::schema::shipped::formal_sequence_kind().json_schema,
+        );
+        if !registered.is_subset(&self.isolated) {
+            Arc::make_mut(&mut self.isolated).extend(registered);
+        }
+        self
+    }
+
+    /// This snapshot declaring `defaults` as its own fallbacks: the nearest
+    /// declaration on every call it makes.
+    #[must_use]
+    pub fn with_local_defaults(mut self, defaults: CallerInputRecords) -> Self {
+        self.local_defaults = defaults;
+        self
+    }
+
+    /// This snapshot holding `defaults` as the fallbacks it was handed, each
+    /// key already settled nearest sender first.
+    #[must_use]
+    pub fn with_received_defaults(mut self, defaults: CallerInputRecords) -> Self {
+        self.received_defaults = defaults;
+        self
+    }
+
+    /// This snapshot after the sender wrote `value` to top-level `key` while
+    /// it ran. The whole value is the writer's from then on, including a
+    /// value equal to the one it replaced.
+    #[must_use]
+    pub fn with_runtime_write(mut self, key: &str, value: Value, supplier: Supplier, context: FileResolutionContext) -> Self {
+        Arc::make_mut(&mut self.values).insert(key.to_string(), value);
+        Arc::make_mut(&mut self.winners).record(
+            vec![ValuePathSegment::Key(key.to_string())],
+            ValueSource::new(SourceTier::Runtime, supplier, context),
+        );
+        self
+    }
+
+    /// The sender's live values, before isolation.
+    pub fn values(&self) -> &Map<String, Value> {
+        &self.values
+    }
+
+    /// The keys the sender never passes on implicitly.
+    pub fn isolated_keys(&self) -> &BTreeSet<String> {
+        &self.isolated
+    }
+
+    /// The source of the value at `path`: its recorded winner, else the
+    /// sending document itself.
+    pub fn source_at(&self, path: &[ValuePathSegment]) -> &ValueSource {
+        self.winners.source_at(path).unwrap_or(&self.document)
+    }
+
+    /// Whether top-level `key` holds a value the sender only took from a
+    /// fallback declaration, which stays a fallback when passed on.
+    fn took_fallback(&self, key: &str) -> bool {
+        self.winners.source_of(key).is_some_and(|source| source.tier() == SourceTier::DataDefault)
+    }
+}
+
+/// The non-null entries of a `default-values` mapping, each written in
+/// `context`. The declaration's shape was admitted where it was parsed.
+fn defaults_declared(declaration: Option<&Value>, context: &FileResolutionContext) -> CallerInputRecords {
+    declaration
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, value)| !value.is_null())
+        .map(|(key, value)| (key.clone(), CallerInputRecord::new(value.clone(), context.clone())))
+        .collect()
+}
+
+/// Who supplies the values of one call's `with:`.
+#[derive(Debug, Clone, Copy)]
+enum CallSite<'a> {
+    Task,
+    Lifecycle(&'a str),
+}
+
+/// What one call supplies beside the sender's state: its evaluated `with:`
+/// values, any `default-values` the call syntax allows, and the file that
+/// wrote them.
+#[derive(Clone, Copy)]
+pub struct CallInputs<'a> {
+    with: Option<&'a Map<String, Value>>,
+    defaults: Option<&'a CallerInputRecords>,
+    suppliers: Option<&'a std::collections::BTreeMap<String, Supplier>>,
+    context: &'a FileResolutionContext,
+    site: CallSite<'a>,
+}
+
+impl fmt::Debug for CallInputs<'_> {
+    /// Names the properties, never the values.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CallInputs")
+            .field("with", &self.with.map(|with| with.keys().collect::<Vec<_>>()))
+            .field("defaults", &self.defaults.map(|defaults| defaults.keys().collect::<Vec<_>>()))
+            .field("site", &self.site)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<'a> CallInputs<'a> {
+    /// A sequence task's call, written in the file `context` describes. An
+    /// omitted `with:` and an empty one supply nothing.
+    pub fn task(with: Option<&'a Map<String, Value>>, context: &'a FileResolutionContext) -> Self {
+        Self { with, defaults: None, suppliers: None, context, site: CallSite::Task }
+    }
+
+    /// The call of the lifecycle `action` (`proxy`, `prep`), written in the
+    /// file `context` describes.
+    pub fn lifecycle(action: &'a str, with: Option<&'a Map<String, Value>>, context: &'a FileResolutionContext) -> Self {
+        Self { with, defaults: None, suppliers: None, context, site: CallSite::Lifecycle(action) }
+    }
+
+    /// This call with its own admitted `default-values`, the nearest
+    /// fallbacks of all.
+    #[must_use]
+    pub fn with_defaults(mut self, defaults: &'a CallerInputRecords) -> Self {
+        self.defaults = Some(defaults);
+        self
+    }
+
+    /// This call naming, per `with:` key, the supplier the call site already
+    /// built (with its authored location), used unchanged.
+    #[must_use]
+    pub fn with_suppliers(mut self, suppliers: &'a std::collections::BTreeMap<String, Supplier>) -> Self {
+        self.suppliers = Some(suppliers);
+        self
+    }
+
+    fn supplier(&self, key: &str) -> Supplier {
+        self.suppliers.and_then(|suppliers| suppliers.get(key).cloned()).unwrap_or_else(|| match self.site {
+            CallSite::Task => Supplier::task_with(key),
+            CallSite::Lifecycle(action) => Supplier::lifecycle_action(action, key),
+        })
+    }
+}
+
+/// The invocation's own inputs, captured once at the command and applied
+/// unchanged to every document the invocation reaches.
+#[derive(Clone)]
+pub struct InvocationInputLayers {
+    overrides: Arc<LayeredOverrides>,
+    records: Arc<CallerInputRecords>,
+    launch: FileResolutionContext,
+    file_ref_fallback_dir: Option<std::path::PathBuf>,
+}
+
+impl fmt::Debug for InvocationInputLayers {
+    /// Names the properties, never the values.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("InvocationInputLayers")
+            .field("overrides", &self.overrides.values().keys().collect::<Vec<_>>())
+            .field("file_ref_fallback_dir", &self.file_ref_fallback_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+impl InvocationInputLayers {
+    /// An invocation that supplied no setter, launched in `launch`.
+    pub fn new(launch: FileResolutionContext) -> Self {
+        Self { overrides: Arc::default(), records: Arc::default(), launch, file_ref_fallback_dir: None }
+    }
+
+    /// An invocation whose command-line setters are `setters`, a JSON object
+    /// of top-level keys a person typed, each resolving from `launch`.
+    pub fn from_setters(setters: Option<&Value>, launch: FileResolutionContext) -> Self {
+        let overrides = LayeredOverrides::authored(setters);
+        let records = overrides
+            .values()
+            .iter()
+            .map(|(key, value)| (key.clone(), CallerInputRecord::new(value.clone(), launch.clone()).explicit()))
+            .collect();
+        Self { overrides: Arc::new(overrides), records: Arc::new(records), launch, file_ref_fallback_dir: None }
+    }
+
+    /// This invocation anchoring caller-supplied file references in `dir`.
+    #[must_use]
+    pub fn with_file_ref_fallback_dir(mut self, dir: Option<std::path::PathBuf>) -> Self {
+        self.file_ref_fallback_dir = dir;
+        self
+    }
+
+    /// The context the invocation was launched in.
+    pub fn launch_context(&self) -> &FileResolutionContext {
+        &self.launch
+    }
+}
+
+/// Builds the inputs the document `sender` calls receives.
+///
+/// From highest precedence to lowest, the child applies:
+///
+/// 1. the `invocation`'s setters;
+/// 2. the `call`'s `with:` values, each replacing its whole top-level key, a
+///    `null` clearing the key so only a fallback can fill it;
+/// 3. its own authored frontmatter;
+/// 4. the sender's live state, less the keys the sender's schemas isolate and
+///    less a value the sender itself only took from `default-values`.
+///
+/// Fallbacks travel beside the live state: the call's own, then the sender's
+/// declaration, then those the sender received, the nearest candidate winning
+/// each key. The sender's isolation filters them too. The receiving
+/// document's own declaration and its schema defaults come after, in its
+/// preparation.
+///
+/// An isolated key may still arrive through `with:` or a setter. Nothing here
+/// reads the receiving document, and no file is opened.
+pub fn build_child_inputs(
+    sender: &DocumentInputSnapshot,
+    call: CallInputs<'_>,
+    invocation: &InvocationInputLayers,
+) -> CallerInputLayers {
+    let mut layers = CallerInputLayers::new(call.context.clone());
+    layers.file_ref_fallback_dir = invocation.file_ref_fallback_dir.clone();
+
+    let mut inherited = Map::new();
+    let mut sources = ValueSources::new();
+    sources.record(Vec::new(), sender.document.clone());
+    for (key, value) in sender.values.iter() {
+        if sender.isolated.contains(key) || sender.took_fallback(key) {
+            continue;
+        }
+        inherited.insert(key.clone(), value.clone());
+        let path = [ValuePathSegment::Key(key.clone())];
+        if let Some(source) = sender.winners.source_of(key) {
+            sources.record(path.to_vec(), source.clone());
+        }
+        for (below, source) in sender.winners.below(&path) {
+            sources.record(below.to_vec(), source.clone());
+        }
+    }
+    layers.inherited = Some(InheritedInputs { values: Arc::new(inherited), sources: Arc::new(sources) });
+
+    let mut overrides = LayeredOverrides::new();
+    for (key, value) in call.with.into_iter().flatten() {
+        overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), call.supplier(key));
+        layers.value_tiers.insert(key.clone(), SourceTier::Input);
+        layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), call.context.clone()).explicit());
+    }
+    overrides.extend(&invocation.overrides);
+    for (key, record) in invocation.records.iter() {
+        layers.value_tiers.insert(key.clone(), SourceTier::Invocation);
+        layers.caller_input_records.insert(key.clone(), record.clone());
+    }
+    layers.set_layered_overrides(overrides);
+
+    let nearest_first = call.defaults.into_iter().chain([&sender.local_defaults, &sender.received_defaults]);
+    for (key, record) in nearest_first.flatten() {
+        if !record.raw().is_null() && !sender.isolated.contains(key) {
+            layers.data_defaults.entry(key.clone()).or_insert_with(|| record.clone());
+        }
+    }
+    layers
+}

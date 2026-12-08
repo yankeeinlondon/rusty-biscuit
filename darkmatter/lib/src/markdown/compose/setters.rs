@@ -355,8 +355,10 @@ pub(crate) fn apply_setter_plan(
     let frontmatter = markdown.frontmatter().as_map();
     let as_json = Value::Object(frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect());
     let mut supplied = Vec::new();
+    let mut written = Vec::new();
     for setter in &active {
         let path = typed_path(setter, frontmatter);
+        written.push((path.clone(), setter.argument.clone()));
         match path.as_slice() {
             [ValuePathSegment::Key(key)] => {
                 provenance.data_mut().clear_key(key);
@@ -371,6 +373,13 @@ pub(crate) fn apply_setter_plan(
     for (key, argument) in supplied {
         provenance.mark_supplied(&key);
         markdown.record_value_supplier(&key, crate::markdown::compose::value_origin::Supplier::setter(&argument));
+    }
+    let launch = crate::markdown::compose::context::options::caller_origin(
+        options.resolution_context(), options.file_ref_fallback_dir.as_deref(),
+    );
+    for (path, argument) in written {
+        use crate::markdown::compose::value_origin::{SourceTier, Supplier, ValueSource};
+        markdown.record_value_source(path, ValueSource::new(SourceTier::Invocation, Supplier::setter(&argument), launch.clone()));
     }
     Ok(bindings)
 }

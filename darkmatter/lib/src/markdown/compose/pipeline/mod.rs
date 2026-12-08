@@ -385,7 +385,10 @@ impl Markdown {
                 report.body_data = Some(body.data);
                 report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
                 report.body_sites = super::body_origin::BodySites { scopes: body.scopes, authored: body.authored };
+            } else if runtime.is_root() {
+                report.isolated_keys = Some(prepared_schemas.isolated_keys_for(self));
             }
+            report.value_winners = self.value_sources().cloned().unwrap_or_default();
 
             super::unknown_identifiers::reconcile(
                 &mut report,
@@ -455,6 +458,7 @@ impl Markdown {
             }).cloned().collect()
         }).or_else(|| passive_shell.then(std::collections::HashSet::new));
         let mut provenance = prepare_frontmatter_for_compose(self, options);
+        options.inherited_leaves = std::sync::Arc::new(super::util::inherited_leaves(self, options));
         let mut deferred_keys = Vec::new();
         let mut provisional_keys = std::collections::HashSet::new();
 
@@ -478,6 +482,10 @@ impl Markdown {
             options.setter_bindings = super::setters::apply_setter_plan(self, options, &prepared_schemas, &mut provenance)?;
         }
         options.data_default_winners = super::util::apply_data_defaults(self, options, &mut provenance);
+        // A setter or a default may have replaced an inherited value.
+        if !options.inherited_leaves.is_empty() {
+            options.inherited_leaves = std::sync::Arc::new(super::util::inherited_leaves(self, options));
+        }
         prepared_schemas.adopt_data_defaults(options);
         let caller_projection = schema_validation::prepare_caller_projection(
             self,

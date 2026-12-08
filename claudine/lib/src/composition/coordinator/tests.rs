@@ -795,6 +795,8 @@ fn prepared_composition() -> crate::composition::types::PreparedComposition {
         entry: crate::composition::DocumentEntryReason::Direct,
         compose_context: darkmatter::markdown::compose::ComposeContext::capture_for_content(std::path::Path::new("."), ""),
         caller_file_origins: Default::default(),
+        value_winners: Default::default(),
+        isolated_keys: Default::default(),
         document_epoch: None,
         attempt_pid: None,
     }

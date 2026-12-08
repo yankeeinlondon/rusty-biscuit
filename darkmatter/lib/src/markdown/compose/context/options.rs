@@ -297,6 +297,22 @@ pub struct ComposeOptions {
     /// only: it changes no composed value, so no cache key holds it.
     pub(crate) value_suppliers: std::collections::HashMap<String, super::super::value_origin::Supplier>,
 
+    /// The tier each override key ranks at, when the caller names it
+    /// ([`with_value_tiers`](Self::with_value_tiers)). Like
+    /// `value_suppliers`, it changes no composed value.
+    pub(crate) value_tiers: std::collections::HashMap<String, super::super::value_origin::SourceTier>,
+
+    /// A caller's live state, merged beneath the document's own frontmatter
+    /// ([`with_inherited_frontmatter`](Self::with_inherited_frontmatter)).
+    /// Never propagated to a transcluded child, which inherits this
+    /// document's composed state instead.
+    pub(crate) inherited_frontmatter: Option<super::super::value_origin::InheritedFrontmatter>,
+
+    /// The inherited strings the current document took from another file's
+    /// context. Derived per document, as `setter_bindings` is, so no cache
+    /// key holds it.
+    pub(crate) inherited_leaves: Arc<Vec<super::super::value_origin::InheritedLeaf>>,
+
     /// Origin of the values this document receives from the document that
     /// transcludes it. Never propagated to grandchildren.
     pub(crate) inherited_origin: InheritedOrigin,
@@ -823,6 +839,8 @@ impl std::fmt::Debug for ComposeOptions {
             .field("external_state", &self.external_state)
             .field("set_overrides", &self.set_overrides)
             .field("data_overrides", &self.data_overrides)
+            // Keys only: inherited values are another document's data.
+            .field("inherited_frontmatter", &self.inherited_frontmatter.as_ref().map(|inherited| inherited.values.keys().collect::<Vec<_>>()))
             .field("inherited_origin", &self.inherited_origin)
             .field("setters", &self.setters)
             .field("caller_input_records", &self.caller_input_records)
@@ -1157,6 +1175,9 @@ impl ComposeOptions {
             set_overrides: None,
             data_overrides: None,
             value_suppliers: std::collections::HashMap::new(),
+            value_tiers: std::collections::HashMap::new(),
+            inherited_frontmatter: None,
+            inherited_leaves: Arc::default(),
             inherited_origin: InheritedOrigin::default(),
             setters: crate::markdown::compose::setters::SetterPlan::default(),
             setter_bindings: crate::markdown::compose::setters::SetterBindings::default(),
@@ -1616,6 +1637,49 @@ impl ComposeOptions {
     #[must_use]
     pub fn with_data_defaults(mut self, defaults: CallerInputRecords) -> Self {
         self.data_defaults = defaults;
+        self
+    }
+
+    /// Merges a caller's live state beneath the document's own frontmatter.
+    ///
+    /// The document's values win. A key it leaves absent or `null` takes the
+    /// inherited value, at any depth of a mapping both hold; a scalar or list
+    /// the document wrote replaces the inherited value whole. The document's
+    /// keys keep their order and inherited-only keys follow in `values`'
+    /// order. An inherited value is data: it is never scanned for `{{ … }}`
+    /// or `$( … )`.
+    ///
+    /// `sources` says where each inherited value came from, by path; its
+    /// entry at the empty path covers every value no deeper entry names. A
+    /// string the document's schema selects as a file reference resolves from
+    /// its source's context, and the report's
+    /// [`value_winners`](crate::markdown::compose::ComposeReport::value_winners)
+    /// carry each source on, ranked
+    /// [`SourceTier::Inherited`](crate::markdown::compose::SourceTier::Inherited).
+    ///
+    /// Overrides, setters, and data defaults apply as they do without it. An
+    /// included child receives none of this directly: it inherits the state
+    /// this document composed, and an HTTP child inherits nothing.
+    #[must_use]
+    pub fn with_inherited_frontmatter(
+        mut self,
+        values: Arc<serde_json::Map<String, serde_json::Value>>,
+        sources: Arc<crate::markdown::compose::ValueSources>,
+    ) -> Self {
+        self.inherited_frontmatter = Some(super::super::value_origin::InheritedFrontmatter { values, sources });
+        self
+    }
+
+    /// Names the tier each override key ranks at in the report's
+    /// [`value_winners`](crate::markdown::compose::ComposeReport::value_winners).
+    /// An unnamed `--set` key is the invocation's and an unnamed data
+    /// override is an input of this call.
+    #[must_use]
+    pub fn with_value_tiers(
+        mut self,
+        tiers: impl IntoIterator<Item = (String, crate::markdown::compose::SourceTier)>,
+    ) -> Self {
+        self.value_tiers.extend(tiers);
         self
     }
 
@@ -3552,6 +3616,44 @@ fn baseline_canonical_json(
 /// the whole `@` chain independently of the source anchors), and each
 /// configured magic root's tier policy (a `User` override reorders the chain
 /// even when the root path is unchanged).
+/// Inherited values in their own order, then the context each path's source
+/// resolves in. Who supplied a value and how it ranked change no composed
+/// byte, so neither is encoded.
+fn encode_inherited_frontmatter(
+    enc: &mut GraphIdentityEncoder,
+    inherited: Option<&super::super::value_origin::InheritedFrontmatter>,
+) {
+    use super::super::value_origin::ValuePathSegment;
+    let Some(inherited) = inherited else {
+        enc.tag(0);
+        return;
+    };
+    enc.tag(1);
+    enc.count(inherited.values.len());
+    for (key, value) in inherited.values.iter() {
+        enc.str(key);
+        enc.str(&crate::markdown::compose::cache::hashing::ordered_canonical(value));
+    }
+    let sources: Vec<_> = inherited.sources.iter().collect();
+    enc.count(sources.len());
+    for (path, source) in sources {
+        enc.count(path.len());
+        for segment in path {
+            match segment {
+                ValuePathSegment::Key(key) => {
+                    enc.tag(0);
+                    enc.str(key);
+                }
+                ValuePathSegment::Index(index) => {
+                    enc.tag(1);
+                    enc.count(*index);
+                }
+            }
+        }
+        encode_file_resolution_context(enc, source.context());
+    }
+}
+
 fn encode_file_resolution_context(
     enc: &mut GraphIdentityEncoder,
     context: &biscuit_file::FileResolutionContext,
@@ -3753,6 +3855,10 @@ impl ComposeOptions {
             set_overrides,
             data_overrides,
             value_suppliers: _,
+            value_tiers: _,
+            inherited_frontmatter,
+            // Derived per document from `inherited_frontmatter`.
+            inherited_leaves: _,
             inherited_origin,
             setters,
             setter_bindings: _,
@@ -3938,6 +4044,8 @@ impl ComposeOptions {
             }
             None => enc.tag(0),
         }
+        enc.field("inherited_frontmatter");
+        encode_inherited_frontmatter(&mut enc, inherited_frontmatter.as_ref());
         enc.field("inherited_origin");
         inherited_origin.encode(&mut enc);
         enc.field("setters");
@@ -4498,6 +4606,8 @@ impl ComposeOptions {
             }
             None => cenc.tag(0),
         }
+        cenc.field("inherited_frontmatter");
+        encode_inherited_frontmatter(&mut cenc, inherited_frontmatter.as_ref());
         cenc.field("inherited_origin");
         inherited_origin.encode(&mut cenc);
         cenc.field("setters");
@@ -5167,6 +5277,36 @@ mod tests {
             a.caller_input_records()["spec"].raw(),
             &serde_json::json!("fixes/case/spec.md")
         );
+    }
+
+    #[test]
+    fn inherited_frontmatter_and_its_origins_participate_in_graph_and_cache_identity() {
+        use crate::markdown::compose::{SourceTier, Supplier, ValueSource, ValueSources};
+        let inherited = |base: &str, topic: &str, supplier: &str| {
+            let context = biscuit_file::FileResolutionContext::from_snapshot(
+                fixture_root(base),
+                None,
+                std::collections::HashMap::new(),
+            );
+            let mut sources = ValueSources::new();
+            sources.record(Vec::new(), ValueSource::new(SourceTier::Document, Supplier::new(supplier), context));
+            let values = serde_json::json!({ "topic": topic }).as_object().unwrap().clone();
+            fixed_opts().with_inherited_frontmatter(Arc::new(values), Arc::new(sources))
+        };
+        let a = inherited("repo/one", "auth", "the caller");
+        // The same content under another origin, and a shared child prepared
+        // with another inherited value.
+        for other in [inherited("repo/two", "auth", "the caller"), inherited("repo/one", "billing", "the caller")] {
+            assert_ne!(id(&a), id(&other));
+            assert_ne!(fp(&a), fp(&other));
+        }
+        assert_ne!(id(&a), id(&fixed_opts()));
+        assert_ne!(fp(&a), fp(&fixed_opts()));
+        // Who supplied a value changes no composed byte.
+        let renamed = inherited("repo/one", "auth", "another phrase");
+        assert_eq!(id(&a), id(&renamed));
+        assert_eq!(fp(&a), fp(&renamed));
+        assert!(!format!("{a:?}").contains("auth"), "debug output names inherited keys only");
     }
 
     #[test]

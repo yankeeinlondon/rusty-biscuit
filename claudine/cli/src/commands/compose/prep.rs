@@ -1745,6 +1745,8 @@ fn execute_loop_or_single(
         set_overrides: set_overrides.clone(),
         data_defaults: step_scope.map(|scope| scope.data_defaults.clone()).unwrap_or_default(),
         caller_input_records: caller_input_records.clone(),
+        inherited: None,
+        value_tiers: Default::default(),
         pre_approved_commands: eager_approved.clone(),
         deferred_shell_roots: Default::default(),
         validate_deferred_shell_values: false,

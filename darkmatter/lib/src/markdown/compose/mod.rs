@@ -204,7 +204,9 @@ pub use context::repository_scope_catalog;
 pub(crate) use context::options::ReferenceGraphOptionsIdentity;
 pub use context::report::{ComposeFailure, ComposeReport, ComposeWarning, SourceRange};
 pub use context::runtime::ComposeContext;
-pub use value_origin::{OverrideLayer, OverrideOrigin, Supplier, SupplyFacts, SupplySite};
+pub use value_origin::{
+    OverrideLayer, OverrideOrigin, SourceTier, Supplier, SupplyFacts, SupplySite, ValuePathSegment, ValueSource, ValueSources,
+};
 pub use perf::{
     ComposePerfMetric, ComposePerfReport, ComposeStage, ShellCommandSpan, redact_shell_command,
 };

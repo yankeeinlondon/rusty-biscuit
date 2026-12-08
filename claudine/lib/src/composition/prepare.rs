@@ -109,6 +109,15 @@ pub struct PrepareOptions {
     pub proxy_overlay: super::AnchoredOverlay,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
+    /// The sender's live state this document inherits beneath its own
+    /// frontmatter, as [`build_child_inputs`](super::build_child_inputs)
+    /// captured it.
+    pub inherited: Option<super::InheritedInputs>,
+    /// The tier of each key of [`set_overrides`](Self::set_overrides) a layer
+    /// named: an immediate `with:` input, an invocation setter, a runtime
+    /// write. An unnamed authored key is the invocation's and an unnamed data
+    /// key is an input of this call.
+    pub value_tiers: std::collections::BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
     /// Fallback data paired with the files that supplied it.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Commands pre-approved during pre-flight shell discovery: resolved
@@ -350,6 +359,8 @@ impl PrepareOptions {
             sequence_binding: None,
             proxy_overlay: Default::default(),
             caller_input_records: Default::default(),
+            inherited: None,
+            value_tiers: Default::default(),
             data_defaults: Default::default(),
             pre_approved_commands: None,
             lifecycle_group: None,
@@ -558,7 +569,12 @@ fn canonical_compose_options(
     let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
     overrides.extend(&options.layered_overrides());
     overrides.initialize_outputs();
-    compose_opts = overrides.apply_to(compose_opts);
+    compose_opts = overrides.apply_to(compose_opts).with_value_tiers(options.value_tiers.clone());
+    if let Some(inherited) = &options.inherited {
+        compose_opts = compose_opts.with_inherited_frontmatter(
+            std::sync::Arc::clone(&inherited.values), std::sync::Arc::clone(&inherited.sources),
+        );
+    }
     let mut defaults = options.data_defaults.clone();
     let local = source.markdown.frontmatter().as_map().get("default-values").and_then(serde_json::Value::as_object);
     for (key, value) in local.into_iter().flatten().filter(|(_, value)| !value.is_null()) {
@@ -1766,6 +1782,7 @@ pub(super) fn prepare_values_on(
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let launch_schema =
         resolve_launch_schema(source, &effective_frontmatter, &options, schema_phase, &request, recording.as_ref())?;
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report);
     Ok(PreparedComposition {
         mode,
         entry: DocumentEntryReason::Direct,
@@ -1784,6 +1801,8 @@ pub(super) fn prepare_values_on(
         input_layers,
         compose_context: ctx,
         caller_file_origins: report.caller_file_origins,
+        value_winners,
+        isolated_keys,
         attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
@@ -1921,6 +1940,7 @@ fn prepare_direct_on(
     )?;
     let source_repo_root = options.source_repo_root.clone();
 
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report);
     Ok(PreparedComposition {
         mode: CompositionMode::ChainedDocument,
         entry: DocumentEntryReason::Direct,
@@ -1939,6 +1959,8 @@ fn prepare_direct_on(
         input_layers,
         compose_context: ctx,
         caller_file_origins: report.caller_file_origins,
+        value_winners,
+        isolated_keys,
         attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })
@@ -2139,6 +2161,7 @@ fn prepare_inline_on(
         warnings.push(super::guardrails::retired_guardrails_warning(path));
     }
 
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report);
     Ok(PreparedComposition {
         mode: CompositionMode::InlineFrontmatterPrompt,
         entry: DocumentEntryReason::Direct,
@@ -2161,6 +2184,8 @@ fn prepare_inline_on(
         input_layers,
         compose_context: ctx,
         caller_file_origins: report.caller_file_origins,
+        value_winners,
+        isolated_keys,
         attempt_pid: options.attempt_pid.clone(),
         document_epoch: options.document_epoch,
     })

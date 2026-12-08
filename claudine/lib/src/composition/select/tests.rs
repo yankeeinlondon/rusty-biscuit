@@ -38,6 +38,8 @@ fn make_prepared_composition(
             "",
         ),
         caller_file_origins: Default::default(),
+        value_winners: Default::default(),
+        isolated_keys: Default::default(),
         document_epoch: None,
         attempt_pid: None,
     }

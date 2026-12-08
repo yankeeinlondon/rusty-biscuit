@@ -229,7 +229,7 @@ impl PreparedSchemas {
     /// prepared ([`ComposeOptions::with_data_defaults`](crate::markdown::compose::ComposeOptions::with_data_defaults))
     /// from the contexts that authored them, as every other caller value is.
     pub(crate) fn adopt_data_defaults(&mut self, options: &crate::markdown::compose::ComposeRequest) {
-        if options.data_default_winners.is_empty() {
+        if options.data_default_winners.is_empty() && options.inherited_leaves.is_empty() {
             return;
         }
         if let Some(schemas) = self.schemas.take() {
@@ -1019,7 +1019,10 @@ fn authored_view(
             .any(|overrides| overrides.get(key).is_some())
             || options.setters.names_whole_key(key)
     };
-    let inherited = |key: &str| options.external_state.as_ref().is_some_and(|state| state.get(key).is_some());
+    let inherited = |key: &str| {
+        options.external_state.as_ref().is_some_and(|state| state.get(key).is_some())
+            || options.inherited_frontmatter.as_ref().is_some_and(|state| state.values.contains_key(key))
+    };
     let current = frontmatter.as_map();
     let authored = unfilled
         .into_iter()
@@ -1102,6 +1105,7 @@ fn insert_defaults(
     filled: &mut Vec<FilledDefault>,
 ) -> bool {
     let mut wrote = false;
+    let mut sourced = Vec::new();
     let fm_map = markdown.frontmatter_mut().as_map_mut();
     for applied in defaults {
         let segments = applied.path.segments();
@@ -1119,8 +1123,20 @@ fn insert_defaults(
         }
         let path = value_path(fm_map, segments);
         filled.push(FilledDefault { path: path.clone(), replaced_null, applied: applied.clone() });
-        inserted.push(path);
+        inserted.push(path.clone());
+        sourced.push(path);
         wrote = true;
+    }
+    if !sourced.is_empty() {
+        use crate::markdown::compose::value_origin::{SourceTier, Supplier, SupplySite, ValueSource};
+        let source = ValueSource::new(
+            SourceTier::SchemaDefault,
+            Supplier::new("a default of the document's schema").with_site(SupplySite::Default),
+            options.source_file_resolution_context(),
+        );
+        for path in sourced {
+            markdown.record_value_source(path, source.clone());
+        }
     }
     wrote
 }
@@ -1642,6 +1658,14 @@ impl<'a> CallerInput<'a> {
                 collect_leaves(record.raw(), &mut path, key, record.origin(), &mut leaves);
             }
         }
+        for leaf in options.inherited_leaves.iter() {
+            let Some(ValuePathSegment::Key(key)) = leaf.path.first() else {
+                continue;
+            };
+            if leaf.path.len() > 1 && !options.exclude_keys.contains(key) && !records.contains_key(key) {
+                leaves.push(SuppliedLeaf { path: leaf.path.clone(), raw: leaf.raw.clone(), label: key.clone(), origin: leaf.origin.clone() });
+            }
+        }
         Self { records, leaves, unprojected: std::cell::RefCell::default() }
     }
 
@@ -1920,6 +1944,15 @@ fn caller_input_records(options: &crate::markdown::compose::ComposeRequest) -> c
     } else {
         options.caller_input_records().clone()
     };
+    // An inherited top-level string the document took is its supplier's, and
+    // a caller value for the same key displaced it.
+    for leaf in options.inherited_leaves.iter() {
+        if let [ValuePathSegment::Key(key)] = leaf.path.as_slice() {
+            records.entry(key.clone()).or_insert_with(|| {
+                crate::markdown::compose::CallerInputRecord::new(leaf.raw.clone(), leaf.origin.clone())
+            });
+        }
+    }
     records.extend(options.data_default_winners.iter().map(|(key, record)| (key.clone(), record.clone())));
     records
 }

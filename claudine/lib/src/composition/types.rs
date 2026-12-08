@@ -743,7 +743,7 @@ impl AnchoredOverlay {
 /// ([`prepare_document`][super::prepare_document]), and only these four layers.
 /// A source-specific value does not belong here: it belongs to the prepared
 /// document, which is rebuilt per target.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct CallerInputLayers {
     /// Frontmatter `--set` overrides (JSON object) the caller supplied.
     pub set_overrides: Option<serde_json::Value>,
@@ -757,6 +757,12 @@ pub struct CallerInputLayers {
     pub sequence_binding: Option<serde_json::Value>,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
+    /// The sender's live state, merged beneath the receiving document's own
+    /// frontmatter ([`PrepareOptions::inherited`][super::PrepareOptions]).
+    pub inherited: Option<InheritedInputs>,
+    /// The tier of each key of [`set_overrides`](Self::set_overrides)
+    /// ([`PrepareOptions::value_tiers`][super::PrepareOptions]).
+    pub value_tiers: BTreeMap<String, darkmatter::markdown::compose::SourceTier>,
     /// Fallback data paired with the files that supplied it.
     pub data_defaults: darkmatter::markdown::compose::CallerInputRecords,
     /// Launch-area directory that anchors caller-supplied file references.
@@ -788,6 +794,47 @@ pub struct CallerInputLayers {
     pub loop_values: Option<super::looping::LoopAmbient>,
 }
 
+/// A sender's live values with the source of each, as a child inherits them.
+#[derive(Clone, PartialEq)]
+pub struct InheritedInputs {
+    /// The values, in the sender's key order.
+    pub values: std::sync::Arc<serde_json::Map<String, serde_json::Value>>,
+    /// Who wrote each value and where, by path.
+    pub sources: std::sync::Arc<darkmatter::markdown::compose::ValueSources>,
+}
+
+impl fmt::Debug for InheritedInputs {
+    /// Names the properties, never the values: inherited state may carry
+    /// secrets.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.values.keys()).finish()
+    }
+}
+
+impl fmt::Debug for CallerInputLayers {
+    /// Names the properties of every value-bearing layer, never the values:
+    /// a supplied value may be a secret, and a supplier's phrase can quote
+    /// one.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let keys = |value: Option<&serde_json::Value>| -> Vec<String> {
+            value.and_then(serde_json::Value::as_object).into_iter().flat_map(|map| map.keys().cloned()).collect()
+        };
+        f.debug_struct("CallerInputLayers")
+            .field("set_overrides", &keys(self.set_overrides.as_ref()))
+            .field("data_override_keys", &self.data_override_keys)
+            .field("value_tiers", &self.value_tiers)
+            .field("sequence_binding", &self.sequence_binding.is_some())
+            .field("caller_input_records", &self.caller_input_records.keys().collect::<Vec<_>>())
+            .field("inherited", &self.inherited)
+            .field("data_defaults", &self.data_defaults.keys().collect::<Vec<_>>())
+            .field("file_ref_fallback_dir", &self.file_ref_fallback_dir)
+            .field("pre_approved_commands", &self.pre_approved_commands.is_some())
+            .field("env_overrides", &self.env_overrides.keys().collect::<Vec<_>>())
+            .field("loop_values", &self.loop_values.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
 impl CallerInputLayers {
     /// Empty layers resolving through `file_resolution_context`.
     pub fn new(file_resolution_context: biscuit_file::FileResolutionContext) -> Self {
@@ -797,6 +844,8 @@ impl CallerInputLayers {
             value_suppliers: Default::default(),
             sequence_binding: None,
             caller_input_records: Default::default(),
+            inherited: None,
+            value_tiers: Default::default(),
             data_defaults: Default::default(),
             file_ref_fallback_dir: None,
             file_resolution_context,
@@ -847,6 +896,8 @@ impl CallerInputLayers {
             value_suppliers: options.value_suppliers.clone(),
             sequence_binding: options.sequence_binding.clone(),
             caller_input_records: options.caller_input_records.clone(),
+            inherited: options.inherited.clone(),
+            value_tiers: options.value_tiers.clone(),
             data_defaults: options.data_defaults.clone(),
             file_ref_fallback_dir: options.file_ref_fallback_dir.clone(),
             file_resolution_context: options.file_resolution_context.clone(),
@@ -886,6 +937,8 @@ impl CallerInputLayers {
         options.value_suppliers = self.value_suppliers.clone();
         options.sequence_binding = self.sequence_binding.clone();
         options.caller_input_records = self.caller_input_records.clone();
+        options.inherited = self.inherited.clone();
+        options.value_tiers = self.value_tiers.clone();
         options.data_defaults = self.data_defaults.clone();
         options.file_ref_fallback_dir = self.file_ref_fallback_dir.clone();
         options.file_resolution_context = self.file_resolution_context.clone();
@@ -984,6 +1037,14 @@ pub struct PreparedComposition {
     /// expression read outside composition (a sequence `template:`) still
     /// names the caller's file when it fails.
     pub caller_file_origins: darkmatter::markdown::compose::expression::CallerFileOrigins,
+    /// The source of each value of [`Self::effective_frontmatter`] the
+    /// document did not write, as composition recorded where each winner was
+    /// chosen: its tier, its supplier, and the file context it resolves in.
+    pub value_winners: std::sync::Arc<darkmatter::markdown::compose::ValueSources>,
+    /// The top-level keys this document never passes to a document it calls:
+    /// those its effective schema, a registered trigger, or Darkmatter's
+    /// baseline marks `isolated`.
+    pub isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// Claudine-local recorder that attributes work to this exact epoch.
     ///
     /// This remains outside Darkmatter's context value: it observes Claudine

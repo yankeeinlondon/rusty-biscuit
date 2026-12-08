@@ -2057,6 +2057,25 @@ before applying explicit inputs. Keep fallback records in `CallerInputLayers::da
 through preparation and lifecycle handoffs. Darkmatter installs those
 values before schema defaults and resolves file leaves using the records’
 authoring contexts.
+
+`composition/child_inputs.rs::build_child_inputs(sender, call, invocation)` is
+the entry point every call is moving to; no production caller uses it yet, and
+`called_layers` above still feeds sequence calls until they migrate. It takes
+a `DocumentInputSnapshot` (the sender's composed values, its
+`PreparedComposition::value_winners`, its `isolated_keys`, and its declared
+and received fallbacks; `from_prepared` builds one), the call's `CallInputs`
+(`with:`, call defaults, the writing file's context), and the
+`InvocationInputLayers`. It reads no receiving document and opens no file. The
+result is a `CallerInputLayers` whose `inherited` field
+(`InheritedInputs`: values plus Darkmatter `ValueSources`) reaches Darkmatter
+through `PrepareOptions::inherited` and
+`ComposeOptions::with_inherited_frontmatter`, where the one child-first merge
+runs. `with:` values are data overrides ranked `SourceTier::Input`, invocation
+setters are layered over them, and `value_tiers` names both. Only the
+sender's schemas isolate; a value the sender took from `default-values`
+(`SourceTier::DataDefault`) travels as a fallback, never as live state. Every
+value-bearing transport prints keys only in `Debug`.
+
 `sequence/grammar.rs` validates `default-values:` on sequence roots and
 eligible tasks before preparation. A written fallback declaration must be a
 mapping. Null entries inside it supply no fallback for their keys.
@@ -2182,6 +2201,31 @@ the first spawn. Shared redirection targets identify original destinations:
 `2>&1 > /dev/null` retains stderr on original stdout; never collapse it to
 stderr's own capture channel. Native `native_task_` and `native_lifecycle_`
 CLI regressions prove routing and downstream output on every OS. See [Pre-flight Checks](topics/pre-flight-checks.md).
+
+**Which `$schema` types a sequence shell placeholder.** One rule for the
+launch walk, the dry run, and every nested reread: the sequence document the
+command is written in. `Loader::shell_schema_owner` holds that document's
+canonical path, separately from `Loader::owner` (which follows prepared values
+and can switch to a data path). It is set where a walk enters a whole sequence
+document (root, a root `sequence:` reference, a referenced YAML or Markdown
+document), kept through inline lists, inline groups, their events, and rows
+selected as data (`./rows.yaml -> rows`), and cleared around a `kind: task`
+file, a group file, and a catalog group, whose holes are `string`. Each
+`PreflightTask` stores it (`shell_schema_owner`) and `restore_task_owner` puts
+it back on every reread, so a reread projects the same shape the audit
+approved; never derive the owner from the reread's own source path.
+`Loader::owner_schema` prepares each owner once per walk (`owner_schemas`,
+absent and failed lookups included) and serves both `prepare_site` and the
+guard path. `prepare_owner_schema` records the owner and every schema file it
+read in the captured sources, so `PreflightGroup::sources` and
+`PreflightGraph::sources_unchanged` see a schema-only edit and the group fast
+path cannot keep a stale shape. An inline container's `$schema` stays an
+admission and isolation check (`prepared_task_schema`) and types no command.
+Pinned by the `shell_schema_owner_` tests (`preflight/tests/prepared_shell_values.rs`,
+`preflight/tests/check_tree.rs`, `task/tests/referenced_owner_schema.rs`,
+`task/tests/group_freshness.rs`, `cli/tests/l1/sequence_shell_templates.rs`).
+Author-facing rule: [Pre-flight Checks](topics/pre-flight-checks.md) → "Which
+document types a placeholder".
 
 Sequence shell-site static analysis (`SequencePreflight::prepare_site`) parses each
 placeholder occurrence once into Darkmatter's `PreparedInterpolation` (raw view for
