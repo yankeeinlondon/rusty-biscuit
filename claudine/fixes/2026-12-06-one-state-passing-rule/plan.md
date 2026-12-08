@@ -3,9 +3,42 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+    - darkmatter/lib/src/markdown/compose/value_origin.rs
+    - darkmatter/lib/src/markdown/compose/mod.rs
+    - darkmatter/lib/src/markdown/mod.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/util.rs
+    - darkmatter/lib/src/markdown/compose/setters.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/child_inputs/tests.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/cli/src/commands/compose/prep.rs
+docs_updated_during_phase_1:
+    - darkmatter/docs/topics/frontmatter-recursion.md
+    - darkmatter/docs/topics/compose-requests.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+    - .claude/skills/darkmatter/compose.md
+    - .claude/skills/claudine/SKILL.md
+packages:
+    - darkmatter
+    - claudine
+    - claudine-cli
 ---
 
 # Implement one parent-to-child state rule
@@ -260,7 +293,7 @@ explicitly exclude a performance spike.
     property. Keep their existing row/reference wiring. Existing unrelated missing legacy references
     in the YAML routers remain outside this change.
 
-- [ ] **Darkmatter Merge**
+- [x] **Darkmatter Merge**
   - Add the inherited input option and winner capture in the common preparation path. Export the
     completed winner and isolation data through `ComposeReport` for frontmatter-only and full
     preparation. Reuse the setter and schema default events and retain the existing projection and
@@ -270,7 +303,7 @@ explicitly exclude a performance spike.
     content under two origins and a shared child prepared twice with different inherited values. Do
     not key on redacted `Debug` or pointer identity.
 
-- [ ] **Claudine Layers**
+- [x] **Claudine Layers**
   - Implement the builder and snapshot, wire `PrepareOptions` and canonical composition, and cover
     winner reporting, data-only interpolation, clearing, fallback classification, and registered
     whole-YAML isolation via public preparation results. Leave the old adapters until their
