@@ -39,6 +39,19 @@ validation, host registration, and embedded preparation.
   event catalog check pass. Reference docs and caller skills are current and
   published. The implementation log links evidence to each acceptance criterion.
 
+### Refreshed on 2026-12-08
+
+Checked against the tree after `2026-12-05-event-templates-own-their-messages`
+finished. `2026-12-05-built-in-schema-registration` is still unimplemented, so
+`darkmatter/registration/` and the seams in rule 1 do not exist yet.
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| `StandaloneSchemaEnvelope` lists each envelope's keys in `allowed_keys`. No `top_level_keys` exists. | Rule 3 cites `allowed_keys`. |
+| Simplified Schema gained `CatalogRule` and `CatalogFault`. `DocumentChecks::categories` and `named_types` attach one to every refusal, and a callable catalog publishes it as `schema/malformed` with `reason: callable_catalog` and `detail.catalog` (`category_blank`, `category_description`, `duplicate_category`, `undeclared_category`). | Rule 3 keeps those faults when the parser is reused. Rule 8 keeps the namespace error a separate variant. |
+| `yaml_documents/semantic.rs` is in `simplified-schema/lib/src/`. Darkmatter's `markdown/schemas/yaml_documents/` holds only `mod.rs`. | Rules 6 and 8 name the crate. |
+| Each of `darkmatter/{lib,cli,dmls}` and `claudine/{lib,cli}` now has `tests/l1/located_diagnostic_guard.rs`, a source guard that fails on an unlisted construction of an authored line. | Rule 8 requires each new located construction to retain its site or be listed there. |
+
 ## Phase 1 — Establish the implementation baseline
 
 Schedule this plan after `2026-12-05-built-in-schema-registration` is
@@ -83,7 +96,7 @@ staging, commits, interactive tools, and `cargo fmt`.
 3. **Admit the written list first.** Declare optional
    `categories: string[](not-empty)` in
    `simplified-schema/schemas/namespace-schema.yaml`. Add the key to
-   `StandaloneSchemaEnvelope::{admits_top_level_key, top_level_keys}` and
+   `StandaloneSchemaEnvelope::{admits_top_level_key, allowed_keys}` and
    `member_envelope.rs::MemberKind::keys`. Share a raw YAML list shape check
    from the existing `member_envelope.rs::categories` logic, with an indexed
    error site for a namespace's bad entry. Invoke it before soft envelope
@@ -93,7 +106,9 @@ staging, commits, interactive tools, and `cargo fmt`.
    existing envelope error kinds for invalid shapes. An omitted list or an
    explicit YAML null produces `None`. Reuse the trim and split logic in
    `standalone.rs::DocumentChecks::categories` for namespace name and
-   description parsing. Preserve its other callers' behavior. The direct
+   description parsing. Preserve its other callers' behavior, including the
+   `CatalogRule` fault each of its refusals now carries, which a callable
+   catalog publishes as `detail.catalog`. The direct
    envelope uses `validate_soft`, the bundle checks raw YAML, and
    `YamlContract::validate` normally checks kind semantics after coercion.
    These are three entry points to the same rule.
@@ -156,8 +171,8 @@ staging, commits, interactive tools, and `cargo fmt`.
    `SchemaSourceMap::constraint_span` and `resolution_source_map` with
    `resolve::buffers::recording` texts, the supplied namespace buffer, and the
    embedded document tables. Resolve positions on the original document
-   text, including its BOM, and carry the one offset through
-   `yaml_documents/semantic.rs`. Use the full authored carrier in the
+   text, including its BOM, and carry the one offset through Simplified
+   Schema's `yaml_documents/semantic.rs`. Use the full authored carrier in the
    diagnostic path, such as `types.context.branch`, and retain original byte span,
    one-based coordinates, and line prefix for LSP position encoding. Position
    an origin from retained bytes only. `locate_origin_spans` currently
@@ -179,7 +194,10 @@ staging, commits, interactive tools, and `cargo fmt`.
    `SchemaError::NamespaceCategory(Box<NamespaceCategoryError>)` with typed
    reasons `BlankName`, `BlankDescription`, `DuplicateName { name }`, and
    `Undeclared { category, property, namespace_file }`. Retain the
-   primary and related source sites on the error. Use
+   primary and related source sites on the error. Keep it separate from
+   `SchemaError::CallableCatalog` and its `CatalogFault`, which reports a
+   callable catalog's own category rules as `schema/malformed` with
+   `reason: callable_catalog`. Use
    `schema/malformed` with `blank_category_name` or
    `blank_category_description` for blanks, and `schema/conflict` with
    `duplicate_category` for the second occurrence, with the duplicate
@@ -192,7 +210,8 @@ staging, commits, interactive tools, and `cargo fmt`.
    templates and use one detail/site projection in
    `user_events/document_schema.rs`. Add the category case to
    `ValidationEvidence`; carry the same error through
-   `yaml_documents/semantic.rs::namespace_checks`. Its whole-file
+   Simplified Schema's `yaml_documents/semantic.rs::namespace_checks`. Its
+   whole-file
    `ValidationProblem` range anchors in the importing document for an
    inherited error, while the evidence retains both source sites. Today that
    function emits a generic `KindCheck` and drops the typed cause. Preserve
@@ -200,7 +219,12 @@ staging, commits, interactive tools, and `cargo fmt`.
    `NamespaceRefusal`, and the `namespaces::prepare_catalog` refusal
    adapter in `config/registration.rs`, using its existing event placement
    and severity machinery. Host refusal still blocks publication, including
-   the installed and embedded registration routes.
+   the installed and embedded registration routes. Every new construction
+   that gives a diagnostic an authored line (`DiagnosticSource::at`, or a
+   `DiagnosticSource`, `EventLocation`, or `WarningLocation` written with a
+   `line`) retains its captured site or is listed with its reason in the
+   owning package's `tests/l1/located_diagnostic_guard.rs`. A construction
+   added to an item that table already lists changes that item's count.
 
 9. **Project the same error on each surface.** In
    `darkmatter/cli/src/commands/schema/validate.rs`, render the typed
