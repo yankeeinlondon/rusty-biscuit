@@ -46,6 +46,12 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
   `all` (the default) skips the local OS and names it in the banner. It
   errors if no other OS is declared. An explicit `--os` runs even when it
   matches the local OS, and errors if that host is undeclared.
+- **Narrowing a run.** Pass plain nextest name filters
+  (`just cross-check claudine-cli --os macos loop_break::a_break_from`). A
+  filterset with parentheses (`-E 'test(=…)'`) does not survive the recipe
+  and remote shells: the run fails with a shell syntax error, no test runs,
+  and the summary still prints `pass`. Confirm the `Summary` line's test
+  count before trusting a narrowed run.
 - **Archive vs native mode.** The `wsl` leg runs CI's nextest archive mode,
   with the builder's target dir hidden. It catches failures that only the
   `wsl2-ubuntu` CI leg would see. Any Cargo build flag (`--features`,
