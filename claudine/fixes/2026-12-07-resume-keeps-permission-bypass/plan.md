@@ -35,6 +35,25 @@ verified behavior, and `just publish-skills` completes. Record the baseline,
 provider setting evidence, live versions, and validation results in
 `implementation-log.md` beside this plan. [Functional specification](./spec.md)
 
+### Refreshed on 2026-12-08 against the current tree
+
+Every cited path and symbol was rechecked at `3b414a04b`, after
+`2026-12-05-event-templates-own-their-messages` landed. The files, functions,
+types, tests, fixtures, and recipes this plan names exist with the behavior it
+describes, except as listed, and nothing it says to add exists yet. This fix
+runs after `2026-12-06-one-state-passing-rule`, so treat that fix's result as
+the starting tree too.
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| The event-template changes this plan was traced against are committed (through `d8db9f810`); the planning checkout held them uncommitted. | Rule 1 now names the committed baseline in place of the planning checkout. |
+| A child event template must repeat every detail field of its parent with the same type, constraints, and presence (`PreparedTemplate::check_inherits`, reported as `schema/conflict`). `lifecycle/invalid-value` declares `reason` as a required closed enum and `property` and `event` as optional strings; `lifecycle/not-allowed` and its two children share one closed `reason` enum. | Rule 7 said the new duration code has three required string fields. It now says to repeat the parent's fields, extend the shared `reason` enum, and always send `property` and `event`. Rule 5 now says the same for `lifecycle/not-allowed/resume-setting`, which also needs a reason token. |
+| `DurationSyntaxError` carries a typed `rule: DurationRule` and `unit`, and an event sends them as `duration_fault` and `unit`, never the `detail` sentence (`command/invalid-value` declares both). | Rules 6 and 7 now say to send those two facts for a malformed delay. |
+| `located_diagnostic_guard.rs` in `claudine/lib/tests/l1/`, `claudine/cli/tests/l1/`, and `darkmatter/lib/tests/l1/` lists every construction of a located diagnostic by file and enclosing item, with counts. The tables name `composition/error/user_events.rs`, `composition/error/user_events/lifecycle_facts.rs`, and `commands/wrap/harness_orch/loop_control.rs`, which this plan edits. | Rule 13 now says to update the tables when a listed construction moves or a new one is added. |
+| The type that owns `run_prompt_request` in `claudine/lib/src/composition/sequence/task/mod.rs` is `TaskExecution`, and the `agent/exited` detail of `SequenceTaskPromptFailed` is built in `composition/error/user_events/agent_facts.rs`. | Rule 12 named `TaskExecutor`; corrected, and the facts file is named. |
+| `agent/exited` and `session/timed-out` both declare `exit_code`; only `task` and `target` are specific to the first and `limit_ms` to the second. | The Verify Editor Recovery task now uses `task` and `limit_ms` as the crossed-field witnesses. |
+| `mcp/inject.rs` and `provider/qwen/data.rs` are under `claudine/lib/src/`, not beside the wrapper profiles. | Rule 4's Gemini and Qwen rows give the full paths. |
+
 ## Phase 1 — Establish the baseline
 
 ### Necessary Rules
@@ -45,10 +64,11 @@ provider setting evidence, live versions, and validation results in
    reproduction uses dotted codes from an installed binary. Current
    `classify_attempt_phase` and `SequenceTaskPromptFailed` project
    `session/timed-out/wall-clock` and `agent/exited`. Use the current
-   source and typed events for all assertions. The GitNexus index is at
-   `24bff7f` and the planning checkout is at `e5c928477` with local
-   event-template changes. The traces in this plan come from the worktree
-   source. The required live checks are acceptance tests after integration.
+   source and typed events for all assertions. The plan was traced at
+   `e5c928477` with the event-template changes uncommitted; they are now
+   committed, and the traces were rechecked at `3b414a04b`. The traces in
+   this plan come from the worktree source, not the GitNexus index. The
+   required live checks are acceptance tests after integration.
    Source inspection, checked-in provider research, and read-only CLI help
    settle the design, so there is no spike or wider measurement.
 
@@ -107,8 +127,8 @@ provider setting evidence, live versions, and validation results in
    | --- | --- |
    | Claude | Replay `--dangerously-skip-permissions`, the `--permission-mode` and repeatable `--add-dir` grants, the model flag, and `--output-format` with `--verbose`. The `-r <id> --print` command accepts the native launch options. Preserve the provider's recorded system prompt in snapshot mode. With explicit snapshot `off`, or `--bare` without explicit snapshot `on`, replay the captured append or replace argument, including its file-backed spelling. Claude Code 2.1.337 help documents the snapshot behavior and its bare-mode default. |
    | Codex | Replay `--dangerously-bypass-approvals-and-sandbox`, model, JSON/output sink, and injected `-c` groups for captured `developer_instructions` and `model_instructions_file` overrides. Carry an injected `--sandbox <mode>` and each `--add-dir <dir>` between `exec` and `resume`, where Codex CLI 0.174.0 accepts them. Keep the forwarded tail after the session selector. Update `exec/codex_app_server/launch.rs::plan` to read that generated prefix before the resume selector and map the sandbox and bypass to the same `thread/resume` params as fresh `thread/start`. Keep the existing native `exec` fallback for `--add-dir`, which the mapper does not translate on fresh launches. Keep the opening and resumed transport selection aligned by testing both mapper branches. |
-   | Gemini | Replay `--approval-mode=yolo`, the `--approval-mode` and `--include-directories` grants, model, output format, and `--allowed-mcp-server-names`. `profile/gemini.rs`, `mcp/inject.rs`, and provider help/research describe the shared CLI surface, the server allowlist, and `GEMINI_SYSTEM_MD` delivery through the child environment. |
-   | Qwen | Replay `--yolo`, `--approval-mode` and `--include-directories` grants, sandbox switch, model, output and input format when injected, and the captured append or replacement system prompt argument. `profile/qwen.rs`, `provider/qwen/data.rs`, and the Qwen resume research describe call-time flag resolution over the restored transcript. |
+   | Gemini | Replay `--approval-mode=yolo`, the `--approval-mode` and `--include-directories` grants, model, output format, and `--allowed-mcp-server-names`. `profile/gemini.rs`, `claudine/lib/src/mcp/inject.rs`, and provider help/research describe the shared CLI surface, the server allowlist, and `GEMINI_SYSTEM_MD` delivery through the child environment. |
+   | Qwen | Replay `--yolo`, `--approval-mode` and `--include-directories` grants, sandbox switch, model, output and input format when injected, and the captured append or replacement system prompt argument. `profile/qwen.rs`, `claudine/lib/src/provider/qwen/data.rs`, and the Qwen resume research describe call-time flag resolution over the restored transcript. |
    | Kimi | Retain the entrypoint's `--wire` once. Replay `--yolo`, model, the `--add-dir` write grant, and the `--agent-file` with its captured replacement prompt. Keep the native AFK write posture through the same wire mode. `profile/kimi.rs`, `write_grant.rs`, and the Kimi resume research document the selectors, run-mode overrides, and unsupported append behavior. |
    | Goose | Keep `GOOSE_MODE=auto` and any injected environment settings through the rebuilt environment. Explicit `run --resume --session-id` restores saved provider/model metadata. Replay `--system` for captured append instructions. The Goose catalog's output formats have no injected selector and its prompt adapter supplies `-t`. |
    | OpenCode | Under `run`, replay the injected `--dangerously-skip-permissions` when the opener applied it, model, `--format`, `--print-logs`, and `--log-level`. Keep the folded `OPENCODE_CONFIG_CONTENT` for MCP, append instructions, and permission/write overlays. The interactive profile reports bypass unapplied. Refuse an injected `--system <file>` replacement as `system_prompt`. The installed OpenCode 2.3.2 `run --help` exposes no such delivery, and `docs/research/providers/system-prompt/opencode.md` shows that selecting a custom agent replaces only one prompt layer and changes the agent. |
@@ -125,7 +145,15 @@ provider setting evidence, live versions, and validation results in
    provider, settings }` for `lifecycle/not-allowed/resume-setting`. Put
    the provider slug and a sorted unique list of stable setting names in
    `err.detail.provider` and `err.detail.settings`. Keep launch values and
-   paths to setting artifacts out of the detail and message. Run the
+   paths to setting artifacts out of the detail and message. The template
+   is a child of `lifecycle/not-allowed`, and a child repeats every detail
+   field of its parent with the same type, constraints, and presence
+   (`PreparedTemplate::check_inherits`). Repeat the parent's `reason`,
+   `property`, `action`, `event`, and `certain` as
+   `lifecycle/not-allowed/resume` does, declare `provider` and `settings`
+   as the child's own fields, and send one new `reason` token for this
+   refusal. Add that token to the `reason` enum of the parent and of both
+   existing children, since the three enums must stay identical. Run the
    compatibility comparison first, so a changed setting always yields
    `lifecycle/not-allowed/resume` and `err.detail.changed`. Send both through
    `error_routing.rs::route_incompatible_resume`, renamed `route_resume_refusal`,
@@ -149,7 +177,9 @@ provider setting evidence, live versions, and validation results in
    for a nonzero converted value. Map the unsigned grammar's errors,
    including a leading minus, to `Malformed(DurationSyntaxError)`, a parsed
    zero to `NonPositive`, and overflow, nonfinite values, and positive values
-   that round to zero to `OutOfRange`. Remove `control::parse_delay`'s silent
+   that round to zero to `OutOfRange`. `DurationSyntaxError` already carries
+   the typed `rule: DurationRule` and `unit` that Rule 7 sends; keep them on
+   the `Malformed` arm. Remove `control::parse_delay`'s silent
    zero fallback. Add `delay: Option<Expr>` and `backoff: Option<RetryBackoff>`
    to authored `LifecycleControlAction::Resume`. Both evaluated
    `StackControl::{Retry, Resume}` variants carry `delay: Duration` and
@@ -173,9 +203,19 @@ provider setting evidence, live versions, and validation results in
    source: PositiveDurationError }` for preparation and project it through the same event-facts
    builder used by executor failures. Use `ActionLocation.path().field("delay")`
    for the runtime property and `signal.property_name()` for the event.
-   `lifecycle/invalid-value/duration` has required string fields `property`,
-   `event`, and `reason`. Use the reason tokens `malformed`, `non_positive`,
-   and `out_of_range`, and give the correction in the template. Keep
+   `lifecycle/invalid-value/duration` is a child of `lifecycle/invalid-value`,
+   and a child repeats every detail field of its parent with the same type,
+   constraints, and presence (`PreparedTemplate::check_inherits`; see
+   `darkmatter/docs/errors/user-events.md`). The parent declares `reason` as
+   a required closed enum and `property` and `event` as optional strings, so
+   the child cannot make them required strings. Repeat every parent field
+   unchanged, add the reason tokens `malformed`, `non_positive`, and
+   `out_of_range` to the `reason` enum of both templates, and have both
+   producers always send `property` and `event`. For `malformed`, also send
+   `duration_fault` (`DurationRule::token()`) and, for an unknown unit,
+   `unit`, declared as the child's own fields the way `command/invalid-value`
+   declares them; never send the parser's `detail` sentence. Give the
+   correction in the template. Keep
    `lifecycle_evaluation`'s existing catch, location, and propagation contract.
    This stops the bad action before `StackControl` is returned, so the
    attempt counter and control budget never see it. `executor.rs` already
@@ -262,9 +302,10 @@ provider setting evidence, live versions, and validation results in
     `CompositionError::SequenceTaskPromptFailed` and attach its occurrence
     in `composition/error/user_events.rs` via `EventOccurrence::with_cause`.
     Keep the authored task and prompt document in the outer `task` and
-    `target` fields, and the final exit status in `exit_code`. The final
+    `target` fields, and the final exit status in `exit_code`; those facts
+    are built in `composition/error/user_events/agent_facts.rs`. The final
     provider document supplies the cause's location and facts. Use the same
-    wrapper in `TaskExecutor::run_prompt_request` for direct and inline
+    wrapper in `TaskExecution::run_prompt_request` for direct and inline
     prompt tasks, including the `prompt:` alias path. The legacy
     `run_one_step` document-body path remains a step without an executable
     task and uses its existing event projection with the final handoff's
@@ -288,7 +329,12 @@ provider setting evidence, live versions, and validation results in
     outer and cause typing. `LifecycleInvalidDuration` flows through
     `user_events/execution.rs::lifecycle_error` and Claudine's
     `error/lifecycle_authoring.rs` projection, using their authored-site
-    location handling. Match the template schemas in completion and
+    location handling. The `located_diagnostic_guard.rs` tables in
+    `claudine/lib/tests/l1/`, `claudine/cli/tests/l1/`, and
+    `darkmatter/lib/tests/l1/` list every construction of a located
+    diagnostic by file and enclosing item, with counts. When this work moves
+    a listed construction or adds one, update the table in the same change
+    and retain the captured site. Match the template schemas in completion and
     diagnostics. The generated inventory and shipped artifacts are produced
     by `just user-event-catalog --write` in Darkmatter and root
     `just shipped-schemas`; include the changed outputs in the implementation.
@@ -320,7 +366,7 @@ provider setting evidence, live versions, and validation results in
   - Implement Rules 11–12 from the completed attempt through the public prompt runner and sequence reports. Update all `PromptRunOutcome` producers and fixture constructors, the staged and unstaged prep paths, `run_one_step`, the prompt runner's proxy and loop callers, and the container proxy consumer in `sequence/container.rs`. Use presence/content assertions for `EventAttachment`, whose `PartialEq` ignores metadata.
   - Add a provider-free sequence regression using `CliProcessFixture` and scratch versions of the timeout reproduction. Extend the compiled `claudine-fake-goose` test binary with an opt-in `FAKE_CLAUDE_EVENTS_DIR` fixture mode that emits `launch-<n>.jsonl` from that directory, flushes the session header, and uses the existing exit/hang plan. Install it as `claude` using `install_fake_provider`. Save argv and follow-up for assertions in the same mode. Assert the outer task/document/exit status, `err.cause.code`, transient disposition, typed cause detail, and the same cause in the report. Exercise direct and inline tasks, `prompt:` alias resolution, timeout followed by authorization failure on retry, proxy to a separately failing prompt, plain process exit, successful recovery, cancellation, and typed preparation/launch/authored errors with task trail. Count the original child diagnostic once and show that an authored `error` never matches the guarded example retry. Prove replay of a previously successful task with a bounded marker-based container retry.
 - [ ] **Verify editor recovery**
-  - Following Rule 13, extend `darkmatter/dmls/tests/l1/{lifecycle_host_profile.rs,registered_error_codes.rs}`. Assert completion of `delay` and `backoff` under resume and `fixed`/`exponential` under `backoff`. Cover a malformed literal at the `delay` token, both new code completions, all declared detail fields, and an unknown detail field diagnostic. Narrow `err.detail` to `agent/exited` and `err.cause.detail` independently to `session/timed-out/wall-clock`. Complete `exit_code` and `limit_ms` in their respective namespaces and reject a crossed field. Check the registered Claudine host view and YAML sequence kind using the already assembled host bundle.
+  - Following Rule 13, extend `darkmatter/dmls/tests/l1/{lifecycle_host_profile.rs,registered_error_codes.rs}`. Assert completion of `delay` and `backoff` under resume and `fixed`/`exponential` under `backoff`. Cover a malformed literal at the `delay` token, both new code completions, all declared detail fields, and an unknown detail field diagnostic. Narrow `err.detail` to `agent/exited` and `err.cause.detail` independently to `session/timed-out/wall-clock`. Complete `task` under `err.detail` and `limit_ms` under `err.cause.detail`, and reject each under the other. Both templates declare `exit_code`, so it cannot be the crossed field. Check the registered Claudine host view and YAML sequence kind using the already assembled host bundle.
 
 - [ ] **Classify Claude overloads**
   - Implement Rule 10 in the parser and `claudine/lib/src/composition/lifecycle/runtime.rs`. Test the registered `failure` inputs from structured Claude events, including a terminal result that reports failure despite process exit zero. A successful final result after an interim retry notice is the negative control. Wave 2 adds the wait and resume assertions.
