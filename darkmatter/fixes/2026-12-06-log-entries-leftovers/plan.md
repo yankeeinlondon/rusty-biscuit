@@ -38,16 +38,47 @@ command contracts on the tree containing the finished event-templates fix.
   log accounts for every required timing, the macOS run or specific blocker,
   and all six pending rows from the earlier review.
 
+### Refreshed on 2026-12-08 against the finished event-templates fix
+
+`2026-12-05-event-templates-own-their-messages` finished after this plan was
+written (its Phase 6 and five review cycles are in the tree). Its slow-test
+repairs changed three of the test modules this plan restructures.
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| The dependency's `implementation-log.md` records Phase 6 and its spec is `implemented: true`. | The dependency rule no longer says the fix is in progress or that its log ends at Phase 5. Phases 1 through 3 all run on the finished source. |
+| `darkmatter/cli/tests/l1/compose_after_initialize.rs` already generates a module per construct and one test per mutation (`set`, `create_file`, …), guarded by `every_mutation_has_a_generated_test_for_every_construct`. Each test still loops over both file states: four launches. | The Darkmatter subprocess rule now describes only the remaining split by file state, keeps the guard, and corrects the launch counts. |
+| `darkmatter/cli/tests/l1/supplied_section_recovery.rs` already generates one test per route, section, and setter for `recovered_once` and `denied_after_composition` (`key_flag_tests!`), guarded by `every_key_and_flag_has_a_generated_test`. The denial rows still loop over both stop causes, and every recovery row still runs the empty `--set` control. | The same rule now names only the stop-cause split and the control hoist as remaining. The dependency spent one attempt on these two modules, so this pass is the second and last. |
+| The macOS rig's `just: command not found` failure was fixed on 2026-12-07 (`.claude/skills/os/build-hosts.md`). | The macOS task treats the direct SSH run as a fallback if the failure recurs. |
+
+Not changed here, because each needs the author's decision:
+
+- **`initialize_state_matrix.rs` is already split.** `matrix!` generates a
+  module per row with `with_the_old_file` and `with_the_new_file`, the eight
+  assigned cases are one test each under
+  `an_assigned_value_is_judged_at_launch` with the guard
+  `every_case_has_exactly_one_test`, the branch test is split into
+  `a_real_preflight_report_judges_the_inputs_initialize_left` and
+  `a_real_sequence_launches_when_initialize_assigns_the_required_input`, and
+  no `std::thread::scope` remains. The dependency's reviews record two
+  attempts for this module, the second marked last. The "Bound Claudine
+  subprocess work" rule and the attempt count in "Use existing timing
+  evidence" still describe the earlier file.
+- **The two `dry_run_body_mode` cases are unsplit, and the dependency's
+  reviews list both under an exhausted shared process-work budget** (two
+  attempts on the per-process cost of `claudine`). Whether the split in
+  "Bound dry-run body work" is a new cause or a third attempt on that one is
+  not settled by this plan or its spec.
+
 ## Phase 1 — Repair fixtures and the component index
 
 ### Necessary Rules
 
-- **Dependency and scope.** Develop the Phase 1 changes on the session
-  worktree while `2026-12-05-event-templates-own-their-messages` is in progress.
-  Phase 2 consumes that fix's completed Phase 6 source on the same worktree,
-  and Phase 3 tests the integrated result. The dependency's
-  `implementation-log.md` currently ends at Phase 5 and its plan names the
-  remaining enforcement and verification work in Phase 6. Use the December 6
+- **Dependency and scope.** `2026-12-05-event-templates-own-their-messages`
+  is implemented on the session worktree: its `implementation-log.md` records
+  Phase 6 and its review cycles have run. Phase 1 changes are developed on
+  that finished source, Phase 2 pins the contracts on it, and Phase 3 tests
+  the integrated result. Use the December 6
   command results described in spec section 4 as the behavior baseline.
   This is test, verification, and component-index work. Correct regressions
   in the specified public contracts at their owning command or policy
@@ -137,19 +168,27 @@ command contracts on the tree containing the finished event-templates fix.
   second round of rewrites. Each test spawns once. The warning and clean
   graphs have different inputs and expected exit statuses.
 - **Bound Darkmatter subprocess work.** In
-  `darkmatter/cli/tests/l1/compose_after_initialize.rs`, expand
-  `constructs!` into a module per existing construct test and one named
-  test per mutation and file-presence pair. Keep the default and allowed
+  `darkmatter/cli/tests/l1/compose_after_initialize.rs`, `constructs!`
+  already generates a module per construct and, through `mutation_rows!`,
+  one test per mutation. Finish the split so each module has one named
+  test per mutation and file-presence pair, and keep
+  `every_mutation_has_a_generated_test_for_every_construct` covering every
+  generated row. Keep the default and allowed
   runs per pair in separate fixtures, as `RewriteOwnFrontmatter`,
-  `CreateFile`, and `AppendToFile` can mutate their inputs. The existing
-  loop runs 24 CLI invocations per construct. A scheduled case runs two.
-  In `supplied_section_recovery.rs`, split `recovered_once` by route,
-  section, and setter, and `denied_after_composition` by those dimensions
-  plus stop cause. Use a single named empty-`--set` control per route and
-  section, because both setter iterations currently issue identical
+  `CreateFile`, and `AppendToFile` can mutate their inputs. A generated
+  test runs four CLI invocations today (two file states, each with a
+  default and an allowed run). A scheduled case runs two.
+  In `supplied_section_recovery.rs`, `key_flag_tests!` already splits
+  `recovered_once` and `denied_after_composition` by route, section, and
+  setter. Split `denied_after_composition` further by stop cause, which it
+  still loops over, and keep `every_key_and_flag_has_a_generated_test`
+  covering every generated row. Use a single named empty-`--set` control per
+  route and section, because both setter rows currently issue identical
   arguments for that check. The `--state` existing-target control stays
   with its row. Keep JSON and plain executions for assertions specific to
-  the output, and one positive control per denial input. These are the
+  the output, and one positive control per denial input. The dependency
+  spent one attempt on these two modules (one test per row, Windows slowest
+  1.745 s afterward), so this pass is the second and last for them. These are the
   largest nested subprocess loops in the two modules identified in Phase 4
   of the dependency. The already-split depth-four and child policy-stop
   cases only need final timing evidence.
@@ -471,7 +510,8 @@ and fallback commands.
     `darkmatter-lsp`, `darkmatter-cli`, `darkmatter`, and
     `claudine-cli`. Use the Phase 1 and Phase 2 module selections,
     including the added schema validation and retired selector cases.
-  - Recover the documented `just: command not found` on the staged host
+  - The rig's `just: command not found` failure was fixed on 2026-12-07.
+    If a leg still stops with it, recover on the staged host
     checkout by using the OS skill's direct SSH command with
     `PATH=/opt/homebrew/bin:$HOME/.cargo/bin:$PATH` and
     `cargo nextest run`. Preserve the exact selection and use
