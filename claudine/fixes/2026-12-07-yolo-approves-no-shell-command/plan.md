@@ -34,6 +34,21 @@ the same published contract. The implementation log records affected prompts,
 permission rules, and recipe migration. The updated documentation, generated
 schemas, published caller skill, and verification results are ready for review.
 
+### Refreshed on 2026-12-08 against the current tree
+
+Every cited path and symbol was rechecked at `3b414a04b`, after
+`2026-12-05-event-templates-own-their-messages` landed. The files, functions,
+types, tests, fixtures, prompts, and recipes this plan names exist with the
+behavior it describes, and nothing it says to add exists yet. The seven
+`apply_composition_shell_overrides` call sites and three re-exports in Rule 2
+were recounted and match. These points changed.
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| `commands/sequence.rs::expand_shell_source` now projects an approval refusal through `composition::preflight::shell_approval_refusal` into `SequenceShellCause::Refused` on `SequenceShellFailed`. The root runner closure in `run_sequence_inner` then places a refused root command at the `sequence` value and calls `locate_sequence_refusal`. | Rule 3 now names that projection as the one other verdicts keep, and says the closed miss is mapped ahead of it and the root's relocation stays as it is. |
+| `CompositionError::ShellApprovalUnavailable` and `ShellCommandDenied` carry `authored`, the command's proven opener, set from `CommandLocation::authored()` in `composition/preflight.rs`; reports cut the authored excerpt from it. | Rule 6 now lists the captured site among what the enrichment preserves. Rule 10 now says each per-source pass keeps its command's own location and `authored` span. |
+| `located_diagnostic_guard.rs` in `claudine/lib/tests/l1/` and `claudine/cli/tests/l1/` lists every construction of a located diagnostic by file and enclosing item, with counts. The tables name `composition/preflight.rs`, `composition/error/user_events.rs`, `commands/compose/prep.rs`, `commands/document_check/preview.rs`, and `commands/wrap/harness_orch/loop_control.rs`, which this plan edits. | Rule 6 now says to update the tables when a listed construction moves or a new one is added. |
+
 ## Phase 1 — Remove shell approval bypasses
 
 ### Necessary Rules
@@ -96,7 +111,12 @@ schemas, published caller skill, and verification results are ready for review.
    handler. `claudine/cli/src/commands/sequence.rs::expand_shell_source`
    maps that closed miss directly to `CompositionError::SequenceShellResolution`
    with `approval_closed: true` and `SequenceSite::at(source_file, "sequence")`.
-   Other runner verdicts retain their existing projection. The nested
+   Map it ahead of the existing projection, which turns an approval refusal
+   into `SequenceShellCause::Refused` on `SequenceShellFailed` through
+   `composition::preflight::shell_approval_refusal`. Other runner verdicts
+   retain that projection, and the root runner closure in
+   `run_sequence_inner` keeps placing a refused root command at its
+   `sequence` value with `locate_sequence_refusal`. The nested
    runner already supplies `closed_approvals`, but this command validator
    never reads it today. `Loader::load_markdown_sequence` registers the
    known generator as resolved bytes. Normalize those bytes before
@@ -170,7 +190,8 @@ schemas, published caller skill, and verification results are ready for review.
    `shell/not-approved/non-interactive` and exact reason `approval_required`.
    Carry the resulting occurrence in `CompositionError::Captured` as
    `capture_user_event` does. Preserve all ordered records, original causes,
-   source or trail, evidence and delivery claim. For an already captured
+   source or trail, evidence and delivery claim, and the captured authored
+   site and excerpt a refusal's `authored` span gave its record. For an already captured
    refusal update the retained record without capturing the error again.
    The existing occurrence also carries any declared exclusion, rule
    suggestions, and save target. Use its typed fields unchanged. The helper
@@ -203,6 +224,10 @@ schemas, published caller skill, and verification results are ready for review.
    The absence of a handler alone cannot distinguish an open nonterminal
    gate from a frozen one. Pass no intent into `ShellApprovalOptions`, the
    policy, or the shell runner. Do not read frontmatter solely to decorate an error.
+   The `located_diagnostic_guard.rs` tables in `claudine/lib/tests/l1/` and
+   `claudine/cli/tests/l1/` list every construction of a located diagnostic
+   by file and enclosing item, with counts. When this work moves a listed
+   construction or adds one, update the table in the same change.
 
 7. **Publish one optional typed field.** In
    `darkmatter/user-events/shell/not-approved/event.md`, add optional
@@ -259,6 +284,8 @@ schemas, published caller skill, and verification results are ready for review.
     the owner policy. For open audits with an invocation, group commands and
     candidates by their authored source in first-discovery order and call
     the existing approval pass for each source, deduplicating only within it.
+    Each pass keeps its command's own `CommandLocation`, so a refusal still
+    carries that site's line, property, and `authored` span.
     Clone the existing options for each source and replace only
     `permissions` using `InvocationContext::derive_source` and
     `CapturedPermissions::for_source`. Inline-generated body sites retain
