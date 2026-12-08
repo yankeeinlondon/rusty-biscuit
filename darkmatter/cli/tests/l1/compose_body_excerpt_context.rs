@@ -305,6 +305,74 @@ fn a_finding_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
     assert!(!run.stderr.contains("Root before.") && !run.stderr.contains("Root after."), "{}", run.stderr);
 }
 
+/// Key advice on a transcluded child's frontmatter shows the child's key,
+/// between the child's own frontmatter lines.
+#[test]
+fn key_advice_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
+    let fixture = CliProcessFixture::named("body-excerpt-child-key-advice");
+    fixture.write_file("cwd/doc.md", "---\ntitle: Top\nagent: root\n---\nRoot before.\n\n::file ./child.md\n\nRoot after.\n");
+    fixture.write_file(
+        "cwd/child.md",
+        "---\n$schema:\n  prompt: string\n  \"<string>\": unknown\n  $advise-unknown-keys: [agent]\npromt: x\nagent: goose\ncolour: blue\n---\nChild body.\n",
+    );
+    let run = compose(&fixture, "doc.md", &["--disable", "baseline-schema"], 0);
+
+    assert!(run.stderr.contains("(parameters/unknown)"), "{}", run.stderr);
+    let block =
+        ["┃ child.md:6:1", "┃     \"<string>\": unknown", "┃     $advise-unknown-keys: [agent]", "┃ ▶ promt: x", "┃   agent: goose", "┃   colour: blue"];
+    assert_block(&run.stderr, &block.map(str::to_string));
+    for absent in ["title: Top", "agent: root", "Root before.", "Child body."] {
+        assert!(!run.stderr.contains(absent), "{absent:?} in:\n{}", run.stderr);
+    }
+}
+
+/// A recovered untyped `::map` source is marked where its file wrote it,
+/// root or transcluded child, and its JSON message carries no excerpt.
+#[test]
+fn a_recovered_untyped_collection_source_shows_its_opener_and_neighbors() {
+    let fixture = CliProcessFixture::named("body-excerpt-untyped-source");
+    let body = "Map before.\n\n::map unknown\n- {{i}}\n::end-map\n\nMap after.\n";
+    fixture.write_file("cwd/doc.md", &format!("---\nunknown: [a, b]\n---\n{body}"));
+    fixture.write_file("cwd/parent.md", "---\ntitle: Top\n---\nRoot before.\n\n::file ./doc.md\n\nRoot after.\n");
+
+    for document in ["doc.md", "parent.md"] {
+        let run = compose(&fixture, document, &["--allow", "untyped-map-variables"], 0);
+
+        assert!(run.stderr.contains("(collection/untyped-source)"), "{}", run.stderr);
+        let block = ["┃ doc.md:6:7", "┃   Map before.", "┃", "┃ ▶ ::map unknown", "┃         ^", "┃   - {{i}}", "┃   ::end-map"];
+        assert_block(&run.stderr, &block.map(str::to_string));
+        assert!(!run.stderr.contains("unknown: [a, b]") && !run.stderr.contains("Root before."), "{}", run.stderr);
+    }
+
+    let run = compose(&fixture, "doc.md", &["--allow", "untyped-map-variables", "--output", "json"], 0);
+    let envelope: Value = serde_json::from_str(&run.stdout).expect("one JSON envelope");
+    let record = &envelope["diagnostics"][0];
+    assert_eq!(record["code"], "collection/untyped-source", "{envelope:#}");
+    assert_eq!((&record["location"]["line"], &record["location"]["column"]), (&serde_json::json!(6), &serde_json::json!(7)), "{record:#}");
+    let message = record["message"].as_str().expect("a prepared message");
+    assert!(!message.contains("Map before.") && !message.contains("::map unknown") && !message.contains('▶'), "{record:#}");
+}
+
+/// A shell block whose command cannot be read is marked at that command,
+/// inside the file that wrote the block.
+#[test]
+fn a_malformed_shell_block_command_shows_its_marked_line_and_neighbors() {
+    let fixture = CliProcessFixture::named("body-excerpt-shell-block-parse");
+    let block = "Block before.\n::shell-block\nls | wc\n::end-block\nBlock after.\n";
+    fixture.write_file("cwd/doc.md", &format!("---\ntitle: Top\n---\n{block}"));
+    fixture.write_file("cwd/parent.md", "---\ntitle: Top\n---\nRoot before.\n\n::file ./child.md\n\nRoot after.\n");
+    fixture.write_file("cwd/child.md", block);
+
+    for (document, location) in [("doc.md", "doc.md:6:1"), ("parent.md", "child.md:3:1")] {
+        let run = compose(&fixture, document, &[], 1);
+
+        assert!(run.stderr.contains("(shell/malformed)"), "{}", run.stderr);
+        let expected = [&format!("┃ {location}"), "┃   Block before.", "┃   ::shell-block", "┃ ▶ ls | wc", "┃   ^", "┃   ::end-block", "┃   Block after."];
+        assert_block(&run.stderr, &expected.map(str::to_string));
+        assert!(!run.stderr.contains("title: Top") && !run.stderr.contains("Root before."), "{}", run.stderr);
+    }
+}
+
 #[test]
 fn a_broken_link_in_a_transcluded_child_takes_its_neighbors_from_the_child() {
     let fixture = CliProcessFixture::named("body-excerpt-child-link");

@@ -314,6 +314,60 @@ resolver as `code@darkmatter:classification`,
 `event_facts@darkmatter:user-event`, `user_event_cause@darkmatter:user-event`,
 and `user_event@darkmatter:user-event`.
 
+### Which producers keep the source
+
+A message can show the authored lines only when the code that found the
+problem kept them (see [The source excerpt](#write-the-body)). The rule is: a
+producer that reports a line, and holds the text that line is in, keeps the
+site. One test per crate checks that rule, so it is not a matter of opinion
+which producers must do so.
+
+The test reads the crate's production source and finds every place that
+builds a position with a line (a "located diagnostic"). Each place must be
+accounted for in a table beside the test, in one of two ways:
+
+| Entry | Meaning |
+| --- | --- |
+| `Captures` or `CapturedBy` | the site is kept, here or by the named function that attaches it |
+| `NoSite` | a named exception: no site is kept, for the one reason the entry gives |
+
+A place on the exception list is accepted behavior, not a defect: its entry
+shows a location link and no excerpt. Typical reasons are that the value was
+supplied by a caller and not written in a document, that the text may have
+been rewritten after `initialize`, that the producer is handed a position and
+no text, or that the code's template places no `::code`. A `LinkOnly` entry
+names an accepted producer that reports a file and no line.
+
+```mermaid
+flowchart TD
+    N[New code builds a position with a line] --> Q{Does it hold the authored text?}
+    Q -- yes --> C[Keep the site, add a Captures entry]
+    Q -- no --> X[Add a NoSite entry with the reason]
+    C --> T[Guard test passes]
+    X --> T
+    N -. neither .-> F[Guard test fails and prints both ways out]
+```
+
+For example, a producer that reports a line of a trigger file it never loaded
+is listed like this:
+
+```rust
+Entry::NoSite {
+    path: "commands/trigger_findings.rs",
+    item: "finding_diagnostic",
+    count: 1,
+    reason: "the position is in a trigger file, whose text the finding does not carry",
+},
+```
+
+The tables live in `tests/l1/located_diagnostic_guard.rs` of `darkmatter/lib`,
+`darkmatter/cli`, `darkmatter/dmls`, `claudine/lib`, and `claudine/cli`; the
+scan they share is `darkmatter/cli/tests/common/located_diagnostic_guard.rs`.
+Run one with `just test-slice 'test(/located_diagnostic_guard/)'` from
+`darkmatter/` or `claudine/`. The test fails when a new located diagnostic is
+in neither column, when an item's count changes, and when an entry no longer
+matches the code, and it names the file and line.
+
 
 ## Prepare an embedded message
 
@@ -484,10 +538,17 @@ cause. Capturing either event does not run another action or change cleanup.
 
 Claudine's `CompositionError::user_event_occurrence()` reuses the selected
 finding of a collected check and the Darkmatter occurrence of a document
-wrapper. Each discarded optional input retains its original validation problem,
-with `severity: warn` and `detail.consequence: dropped`; when the refused part
-lies inside the value, `detail.pointer` is its JSON pointer (`/config/size`)
-and `detail.validator_message` holds only the validator's words. A predicted preflight
+wrapper. Each discarded optional input keeps its validation problem's code and
+typed operands, with `severity: warn` and `detail.consequence: dropped`.
+`detail.property` is the top-level property the run discarded. When the
+refused part lies inside that value, `detail.pointer` is its JSON pointer: the
+refused member (`/config/size`), or the undeclared, removed, or missing key
+itself (`/settings/keeep`). An undeclared key adds `offending_properties` and,
+when one declared key is close, `suggestions`; a removed key adds the schema
+author's `replacement`; a wrong type or broken rule adds `keyword` or
+`validator_message`, which holds only the validator's words. The template
+names the member in the title and message and says which optional value was
+discarded. A predicted preflight
 problem carries `detail.certain: false` independently of severity.
 
 Provider signals are captured at observation in `ObservedSignal` and shared
@@ -536,7 +597,7 @@ handler never has to read the message.
 | `shell/not-approved/rejected` | `denied`, `blacklisted` | `command`, `property`, `via` |
 | `shell/not-approved/non-interactive` | `approval_required`, `skipped_in_dry_run`, `approval_changed` | `command`, `property`, `via`, `suggested_rules[].rules`, `save_target`, `exclusion.{entry,file,revision}`, and for `approval_changed`: `approved`, `resolved`, `changed[]` |
 | `shell/allowlist/malformed` | `empty_shell_rule`, `invalid_shell_rule`, `no_command`, `schema_violation`, `unknown_setting`, `unknown_nested_setting` | `property`, `value`, `name`, `target`, `revision`, `validator_message`, and for `invalid_shell_rule`: `failure` (`unknown_form`, `template_shape`), `shape_failure`, `grammar`, `character`, `placeholder_type` |
-| `system/file/not-readable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `git_error`, `reference`, `construct`, `failure`, `consequence`, `via`, `property`, `name`, `revision`, `target`, `directive`, `validation_problems[]` |
+| `system/file/not-readable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `git_error`, `reference`, `construct`, `failure`, `consequence`, `stage`, `pointer`, `via`, `property`, `name`, `revision`, `target`, `directive`, `validation_problems[]` |
 | `system/file/not-writable` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path` or `stream`, `io_kind`, `os_error`, `save_failure`, `write_failure` |
 | `system/file/not-allowed` | listed by producer [below](#reason-tokens-of-the-file-codes) | `operation`, `path`, `root`, `io_kind`, `os_error` |
 | `system/network/error-response` | `http_status`, `redirect_blocked`, `invalid_header`; from a provider signal: `provider_overloaded`, `retries_exhausted` | `url`, `host`, `status_code`, `redirect_location`, `header`, `operation`, `construct`, `attempts` |
@@ -766,7 +827,11 @@ words), `provider_message` (what the agent CLI reported), `validator_message`
 (a schema rule with no typed operand), or `description`. An empty body and an
 unchanged body are separate codes, `output/empty` and `output/unchanged`, and a
 completion-schema failure lists its problems in order under `problems[]`, each
-with its `property`, `kind` (`missing` or `invalid`), and problem `reason`.
+with its `property`, `kind` (`missing` or `invalid`), and problem `reason`. A
+key the schema does not declare or has removed is named by its own dotted path
+(`settings.keeep`, never the object that holds it) and carries `suggestions`
+(the declared key it most likely meant) or `replacement` (the schema author's
+`removed(…)` text).
 
 For example, a document can stop quietly when the agent leaves its body as it
 was, and name each property a completion schema still needs:

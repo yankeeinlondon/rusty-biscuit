@@ -1,5 +1,5 @@
 ---
-title: 'Missing Parameter{{ err.detail.name ? ": " + err.detail.name : err.detail.property ? ": " + err.detail.property : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Missing Parameter{{ err.detail.name ? ": " + err.detail.name : err.detail.consequence == "dropped" && err.detail.pointer ? ": " + err.detail.pointer : err.detail.property ? ": " + err.detail.property : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 detail-usage:
     certain: lifecycle
@@ -40,7 +40,7 @@ $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(missing_required, missing_input, prompt_missing, shell_value_missing, missing_argument, missing_option_value; required) -> what was wrong, as a token a lifecycle handler can match
-        property: string -> the missing property, as a JSON pointer or a frontmatter name
+        property: string -> the missing property, as a JSON pointer or a frontmatter name; for a discarded optional value, that value's property
         via: string -> where the value was expected from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
         supplier_action: string -> the lifecycle action whose `with:` supplied the value
@@ -49,6 +49,7 @@ $schema:
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
         stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
+        pointer: string -> for a discarded optional value, the JSON pointer of the required key it lacks
         expected_type: string -> the declared type of the missing input
         description: string -> the declaration's own description of the input
         name: string -> the placeholder a shell command fills
@@ -100,7 +101,7 @@ example:
 ---
 
 ::block when="err.detail.reason == 'missing_required'"
-The schema requires `{{ err.detail.property ? err.detail.property : "/" }}`, but no value was given for it. Supply a value, or give its declaration a default.
+The schema requires `{{ err.detail.consequence == "dropped" && err.detail.pointer ? err.detail.pointer : err.detail.property ? err.detail.property : "/" }}`, but no value was given for it. Supply a value, or give its declaration a default.
 ::end-block
 
 ::block when="err.detail.reason == 'missing_input'"
@@ -131,7 +132,11 @@ The provider's own message is shown above.
 `{{ err.detail.option }}` needs a value after it. Pass one, as in `{{ err.detail.option }} <value>`.
 ::end-block
 
-::block when="err.detail.consequence == 'dropped'"
+::block when="err.detail.consequence == 'dropped' && err.detail.pointer"
+The run discarded the optional `{{ err.detail.property }}` value that lacks it and goes on without it.
+::end-block
+
+::block when="err.detail.consequence == 'dropped' && !err.detail.pointer"
 The run discarded this optional value and goes on without it.
 ::end-block
 

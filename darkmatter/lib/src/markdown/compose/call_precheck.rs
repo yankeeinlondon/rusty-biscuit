@@ -419,6 +419,16 @@ impl<'m> Locator<'m> {
         };
         Located { position, line, suffix }
     }
+
+    /// The authored line at `position`, a position [`Self::locate`] proved in
+    /// the loaded text, retaining that text as its site.
+    fn excerpt(&self, position: Option<(usize, usize)>) -> Option<super::expression::DiagnosticExcerpt> {
+        let (line, column) = position?;
+        let text = &self.loaded.as_ref()?.content;
+        let source_line = text.lines().nth(line - 1)?;
+        let caret = source_line.char_indices().nth(column - 1).map(|(byte, _)| byte);
+        super::expression::DiagnosticExcerpt::anchored_line(self.document.clone(), text, line, Some(column), caret)
+    }
 }
 
 /// Each member advisory as a candidate warning, keyed by its site and its
@@ -432,12 +442,7 @@ fn member_candidates(locator: &Locator<'_>, members: Vec<MemberAdvisory>) -> Mem
         let located = locator.locate(member.leaf.as_ref(), member.key.as_deref(), &member.origin);
         let message = member.finding.message();
         let message = message.strip_suffix('.').unwrap_or(&message);
-        let excerpt = located.position.and_then(|(line, column)| {
-            let text = &locator.loaded.as_ref()?.content;
-            let source_line = text.lines().nth(line - 1)?;
-            let caret = source_line.char_indices().nth(column - 1).map(|(byte, _)| byte);
-            super::expression::DiagnosticExcerpt::anchored_line(locator.document.clone(), text, line, Some(column), caret)
-        });
+        let excerpt = locator.excerpt(located.position);
         let diagnostic = member.finding.diagnostic().at(locator.document.clone(), located.position).with_excerpt(excerpt.clone());
         let warning = ComposeWarning {
             source: Some(ComposeWarning::EXPRESSION_SOURCE.to_string()),
@@ -494,7 +499,8 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
             let function = &advisory.function;
             let detail = advisory.finding.message.strip_prefix(&format!("{function}: ")).unwrap_or(&advisory.finding.message);
             let message = format!("`{function}(…)`{location}: {}", Prose::escape_text(detail));
-            let diagnostic = advisory.finding.at(document.clone(), position);
+            let excerpt = locator.excerpt(position);
+            let diagnostic = advisory.finding.at(document.clone(), position).with_excerpt(excerpt.clone());
             let warning = ComposeWarning {
                 source: Some(ComposeWarning::EXPRESSION_SOURCE.to_string()),
                 code: Some(advisory.finding.code.to_string()),
@@ -510,7 +516,8 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
                 diagnostic: Some(Box::new(diagnostic)),
                 routine: advisory.routine,
                 ..ComposeWarning::new("interpolation", message)
-            };
+            }
+            .with_excerpt(excerpt);
             if let Some(check) = &advisory.check {
                 super::report_diagnostics::document_events::defer_call(&warning, check, &advisory.finding);
             }
@@ -518,12 +525,23 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
         })
         .collect();
     let recovered = recovered.into_iter().map(|(order, found)| {
-        let line = markdown.frontmatter_line_count() + body.get(..found.span.start).map_or(0, |before| before.matches('\n').count()) + 1;
+        // The source's position in the loaded text when the body's map
+        // proves it; otherwise its line counts the current body and no
+        // authored line is shown for it.
+        let position = locator.locate(None, None, &found.span).position;
+        let line = position.map(|(line, _)| line).unwrap_or_else(|| {
+            markdown.frontmatter_line_count() + body.get(..found.span.start).map_or(0, |before| before.matches('\n').count()) + 1
+        });
         let mut diagnostic = found.diagnostic;
         if let Some(source) = diagnostic.source.as_mut() {
             source.file = document.clone();
             source.line = Some(line);
+            if let Some((_, column)) = position {
+                source.column = Some(column);
+            }
         }
+        let diagnostic_excerpt = locator.excerpt(position);
+        let mut diagnostic = diagnostic.with_excerpt(diagnostic_excerpt.clone());
         let location = match display.as_deref() {
             Some(document) => format!(" at {document}:{line}"),
             None => format!(" at line {line}"),
@@ -546,7 +564,8 @@ fn advisory_warnings(markdown: &Markdown, options: &super::ComposeRequest, advis
             line_number: Some(line),
             diagnostic: Some(Box::new(diagnostic)),
             ..ComposeWarning::new("collection", format!("{}{location}", Prose::escape_text(&found_message(&found.reference, found.kind))))
-        };
+        }
+        .with_excerpt(diagnostic_excerpt);
         (order, warning)
     });
     let mut all: Vec<(Order, ComposeWarning)> = phrased.into_iter().chain(recovered).collect();

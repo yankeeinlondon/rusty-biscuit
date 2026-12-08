@@ -1,4 +1,4 @@
-//! Level-2 tests for darkmatter error rendering (OSC 8, gutter style, etc.).
+//! Level-2 tests for darkmatter error rendering (OSC 8, source excerpts, etc.).
 //!
 //! Uses a completion marker before capturing the pane so parallel tests
 //! leave WezTerm client slots available while their commands run.
@@ -7,7 +7,7 @@ use crate::common;
 
 use biscuit_test_harness::shared::SharedHarness;
 use biscuit_test_harness::wezterm::WezTermHarness;
-use biscuit_test_harness::{CapturedFrame, shell_path};
+use biscuit_test_harness::{CapturedFrame, shell_path, strip_ansi};
 use common::level2::{TTY_COLOR_ENV, md_shim_word, run_with_sentinel_env};
 use serial_test::serial;
 use std::fs;
@@ -184,8 +184,14 @@ fn row_has_sgr(row: &str, wanted: &str) -> bool {
     })
 }
 
+/// An excerpt has no line-number gutter: a line number survives only in the location link.
+fn assert_no_numbered_gutter(frame: &CapturedFrame) {
+    assert!(!frame.plain.contains('│'), "an excerpt must not draw a numbered gutter: {}", frame.plain);
+}
+
+/// The description must own its row: the excerpt can show the same words on the line that declares them.
 fn assert_styled_description(frame: &CapturedFrame, expected: &str) {
-    let row = frame.raw.lines().find(|line| line.contains(expected) && !line.contains('│'))
+    let row = frame.raw.lines().find(|line| strip_ansi(line).trim_start_matches('┃').trim() == expected)
         .unwrap_or_else(|| panic!("the description is missing: {expected}\nplain:\n{}", frame.plain));
     assert!(
         row_has_sgr(row, "2") && row_has_sgr(row, "3"),
@@ -216,27 +222,40 @@ fn level2_schema_validation_block_renders_styled_link_and_bullet() {
         "■ Error: Invalid Value for Parameter: /spec",
         "(parameters/invalid-value)",
         "is shorter than 1 character",
-        "4 │ spec:",
+        "┃     spec: 'string(min(1); required)'",
+        "┃ ▶ spec: \"\"",
+        "┃   description: Planner prompt schema",
+        "┃   ---",
     ] {
         assert!(frame.plain.contains(text), "missing {text:?}: {}", frame.plain);
     }
+    assert_no_numbered_gutter(&frame);
     assert_styled_description(&frame, "Planner prompt schema");
 }
 
 #[test]
 #[serial(level2_terminal)]
 fn level2_schema_validation_block_renders_per_problem_description() {
-    let Some((frame, _)) = run_md_compose_named("post-schema.md", MISSING_DESCRIBED_PROPERTY) else {
+    let Some((frame, canonical)) = run_md_compose_named("post-schema.md", MISSING_DESCRIBED_PROPERTY) else {
         return;
     };
 
-    assert!(frame.plain.contains("■ Error: Missing Parameter: /title (parameters/missing)"), "{}", frame.plain);
-    assert!(frame.plain.contains("\"title\" is a required property"), "{}", frame.plain);
+    assert_source_link(&frame, &canonical, "post-schema.md:3");
+    for text in [
+        "■ Error: Missing Parameter: /title (parameters/missing)",
+        "The schema requires /title, but no value was given for it.",
+        "┃   $schema:",
+        "┃ ▶   title: 'string(required) -> The headline shown in listing pages'",
+        "┃   ---",
+    ] {
+        assert!(frame.plain.contains(text), "missing {text:?}: {}", frame.plain);
+    }
+    assert_no_numbered_gutter(&frame);
     assert_styled_description(&frame, "The headline shown in listing pages");
 }
 
 // A missing reference in a frontmatter expression points back to the author's
-// receiving key without drawing unrelated frontmatter.
+// receiving key, marked among its neighboring frontmatter lines.
 const INVALID_FILE_REFERENCE: &str = "---\nagent: \"codex\"\nspec: \"does-not-exist-spec.md\"\niteration: \"{{ frontmatter(spec, 'review_iterations') ? frontmatter(spec, 'review_iterations') : 1 }}\"\n---\n# Body\n";
 
 // The receiving `iteration` expression still provides the source position
@@ -286,7 +305,7 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link() {
         return;
     };
 
-    assert_invalid_path_excerpt(&frame, &canonical, "invalid-ref.md:4:13", 4);
+    assert_invalid_path_excerpt(&frame, &canonical, "invalid-ref.md:4:13");
 }
 
 /// Level-2 capture proving a document with both a `$schema:` block and a
@@ -303,21 +322,27 @@ fn level2_invalid_file_reference_with_schema_reports_file_path() {
         return;
     };
 
-    assert_invalid_path_excerpt(&frame, &canonical, "schema-ref.md:7:13", 7);
-    assert!(!frame.plain.contains("$schema:"), "{}", frame.plain);
+    assert_invalid_path_excerpt(&frame, &canonical, "schema-ref.md:7:13");
+    // The excerpt may show schema lines as neighbors, so a competing schema
+    // error is recognized by its classification.
+    for family in ["(parameters/", "(schema/"] {
+        assert!(!frame.plain.contains(family), "unexpected {family:?}: {}", frame.plain);
+    }
 }
 
-fn assert_invalid_path_excerpt(frame: &CapturedFrame, canonical: &std::path::Path, location: &str, line: usize) {
+fn assert_invalid_path_excerpt(frame: &CapturedFrame, canonical: &std::path::Path, location: &str) {
     for expected in [
         "(transclude/missing-file)",
         "No file exists at",
         "does-not-exist-spec.md",
-        &format!("{line} │ iteration:"),
-        "│             ^",
+        "┃   spec: \"does-not-exist-spec.md\"",
+        "┃ ▶ iteration: \"{{ frontmatter(spec, 'review_iterations')",
+        "┃               ^",
+        "┃   ---",
     ] {
         assert!(frame.plain.contains(expected), "missing {expected:?}: {}", frame.plain);
     }
-    assert!(!frame.plain.contains("agent:"), "{}", frame.plain);
+    assert_no_numbered_gutter(frame);
     assert_source_link(frame, canonical, location);
 }
 
@@ -337,7 +362,7 @@ fn level2_invalid_file_reference_renders_did_you_mean_suggestion() {
     };
 
     assert!(frame.plain.contains("(transclude/missing-file)"), "{}", frame.plain);
-    assert!(frame.plain.contains("No file exists at `spec.md`"), "{}", frame.plain);
+    assert!(frame.plain.contains("No file exists at spec.md,"), "{}", frame.plain);
     assert!(frame.plain.contains(&format!("did you mean: {SIBLING_CANDIDATE_NAME}")), "{}", frame.plain);
 
     assert!(
@@ -381,17 +406,24 @@ fn level2_stale_directory_reference_renders_did_you_mean_suggestion() {
 
 #[test]
 #[serial(level2_terminal)]
-fn level2_error_excerpt_contains_gutter_and_dimming() {
+fn level2_error_excerpt_marks_authored_line_without_gutter() {
     let Some((frame, _)) = run_md_compose(UNTERMINATED_BLOCK) else {
         return;
     };
 
     assert!(frame.plain.contains("(directive/unclosed)"), "{}", frame.plain);
-    assert!(frame.plain.contains("┃ 1 │ ::block"), "{}", frame.plain);
-    assert!(frame.plain.contains("┃   │ ^"), "{}", frame.plain);
-    assert!(frame.plain.contains("add a matching `::end-block`"), "{}", frame.plain);
-    let gutter = frame.raw.lines().find_map(|line| {
-        line.split_once("::block").map(|(gutter, _)| gutter).filter(|gutter| gutter.contains('│'))
-    }).unwrap_or_else(|| panic!("missing authored source row: {}", frame.raw));
-    assert!(row_has_sgr(gutter, "2"), "expected a dim excerpt gutter: {gutter:?}");
+    for text in ["┃ ▶ ::block when=\"true\"", "┃   ^", "┃   body", "Add ::end-block where the block should end."] {
+        assert!(frame.plain.contains(text), "missing {text:?}: {}", frame.plain);
+    }
+    assert_no_numbered_gutter(&frame);
+
+    let raw_row = |needle: &str| {
+        frame.raw.lines().find(|line| line.contains(needle)).unwrap_or_else(|| panic!("missing {needle:?}: {}", frame.raw))
+    };
+    // The dimmed code span proves styling reached the pane, so the undimmed
+    // authored row is a rendering choice and not a colorless capture.
+    let remedy = raw_row("Add ");
+    assert!(row_has_sgr(remedy, "2"), "expected a dimmed code span in the message: {remedy:?}");
+    let marked = raw_row("▶");
+    assert!(!row_has_sgr(marked, "2"), "expected the authored line at full intensity: {marked:?}");
 }

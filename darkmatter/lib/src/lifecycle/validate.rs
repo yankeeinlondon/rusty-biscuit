@@ -224,7 +224,8 @@ pub fn lifecycle_call_checks_with_event_types(
 /// category 3 and always-false calls), in [`LifecycleSignal::ALL`] order and
 /// then authored order. Each carries its shared record
 /// ([`ComposeWarning::diagnostic`]), located in `authored` (the loaded
-/// document text) when given and the scalar still decodes to its surface.
+/// document text) when given and the scalar still decodes to its surface;
+/// a located record retains its authored line and the text around it.
 ///
 /// ## Errors
 ///
@@ -243,6 +244,15 @@ pub fn reject_incompatible_calls(
 ) -> Result<Vec<ComposeWarning>, LifecycleError> {
     let surfaces = lifecycle_call_checks(frontmatter, lifecycle, registry, schema);
     let mut warnings = Vec::new();
+    // `authored` is borrowed, so the text a site retains is copied once for
+    // the whole check, and only when a finding is located in it.
+    let retained = std::cell::OnceCell::new();
+    let excerpt = |position: Option<(usize, usize)>| {
+        let (line, column) = position?;
+        let text: &std::sync::Arc<str> = retained.get_or_init(|| authored.map(std::sync::Arc::from)).as_ref()?;
+        let caret = text.lines().nth(line - 1)?.char_indices().nth(column - 1).map(|(byte, _)| byte);
+        crate::markdown::compose::expression::DiagnosticExcerpt::anchored_line(Some(source_path.to_path_buf()), text, line, Some(column), caret)
+    };
     for surface in &surfaces {
         let rejected = surface
             .checks
@@ -250,15 +260,16 @@ pub fn reject_incompatible_calls(
             .filter_map(|found| found.check.rejection_diagnostic().map(|finding| (found, finding)))
             .min_by_key(|(_, finding)| finding.span.start);
         let Some((found, finding)) = rejected else {
-            warnings.extend(surface_warnings(surface, source_path, authored, usize::MAX));
+            warnings.extend(surface_warnings(surface, source_path, authored, usize::MAX, &excerpt));
             continue;
         };
-        warnings.extend(surface_warnings(surface, source_path, authored, finding.span.start));
+        warnings.extend(surface_warnings(surface, source_path, authored, finding.span.start, &excerpt));
+        let position = surface.position(&finding, authored);
         return Err(LifecycleError::LifecycleCallRejected {
             source_path: source_path.to_path_buf(),
             property: surface.property.to_string(),
             expression: found.expression.clone(),
-            diagnostic: Box::new(finding.at(Some(source_path.to_path_buf()), surface.position(&finding, authored))),
+            diagnostic: Box::new(finding.at(Some(source_path.to_path_buf()), position).with_excerpt(excerpt(position))),
             earlier: warnings,
             source: Box::new(ExpressionError::CallCheck(Box::new(found.check.clone()))),
         });
@@ -274,6 +285,7 @@ fn surface_warnings(
     source_path: &Path,
     authored: Option<&str>,
     before: usize,
+    excerpt: &dyn Fn(Option<(usize, usize)>) -> Option<crate::markdown::compose::expression::DiagnosticExcerpt>,
 ) -> Vec<ComposeWarning> {
     let mut findings: Vec<_> = surface
         .checks
@@ -297,7 +309,7 @@ fn surface_warnings(
                 code: Some(finding.code.to_string()),
                 path: Some(source_path.to_path_buf()),
                 line_number: position.map(|(line, _)| line),
-                diagnostic: Some(Box::new(finding.at(Some(source_path.to_path_buf()), position))),
+                diagnostic: Some(Box::new(finding.at(Some(source_path.to_path_buf()), position).with_excerpt(excerpt(position)))),
                 ..ComposeWarning::new(
                     "lifecycle",
                     format!("`{function}(…)` in lifecycle `{}`{location}: {detail}", surface.property),

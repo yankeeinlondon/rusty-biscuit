@@ -134,10 +134,29 @@ pub fn entries() -> Vec<(String, EventOccurrence)> {
 
     let mut dropped = facts("parameters/invalid-type", json!({
         "reason": "type_mismatch",
-        "property": "/retries", "expected_type": "number", "actual_type": "string", "via": "with", "consequence": "dropped", "certain": true
+        "property": "retries", "validator_message": "\"many\" is not of type \"number\"",
+        "consequence": "dropped", "stage": "pre_validation", "via": "frontmatter", "certain": true
     }), EventSeverity::Warn);
     dropped.severity_override = Some(EventSeverity::Warn);
     entries.push(("Execution group: dropped optional input continues as a warning".into(), EventOccurrence::new(dropped).unwrap()));
+
+    // A discarded value's `property` is the value; `pointer` is what failed inside it.
+    for (label, code, detail) in [
+        ("an undeclared nested key", "parameters/unknown", json!({
+            "reason": "unknown_key", "property": "settings", "pointer": "/settings/keeep",
+            "offending_properties": ["keeep"], "suggestions": ["keep"],
+            "consequence": "dropped", "stage": "pre_validation", "via": "frontmatter", "certain": true
+        })),
+        ("a removed nested key", "parameters/removed", json!({
+            "reason": "removed_key", "property": "settings", "pointer": "/settings/legacy",
+            "replacement": "use keep instead",
+            "consequence": "dropped", "stage": "composition", "via": "caller", "certain": true
+        })),
+    ] {
+        let mut nested = facts(code, detail, EventSeverity::Warn);
+        nested.severity_override = Some(EventSeverity::Warn);
+        entries.push((format!("Execution group: optional value discarded for {label}"), EventOccurrence::new(nested).unwrap()));
+    }
 
     let cause = EventOccurrence::new(facts("shell/failed", json!({
         "reason": "execution_failed", "command": "verify", "exit_code": 2

@@ -16,6 +16,9 @@ use std::path::Path;
 fn events(stderr: &str) -> Vec<&str> {
     stderr
         .lines()
+        // An excerpt quotes the authored `info: "event:…"` line; that is the
+        // document's text, not an event that ran.
+        .filter(|line| !line.contains("info: \"event:"))
         .filter_map(|line| line.split("event:").nth(1))
         .map(|rest| rest.split_whitespace().next().unwrap_or_default())
         .collect()

@@ -1,5 +1,5 @@
 ---
-title: 'Unknown Parameter{{ err.detail.property ? ": " + err.detail.property : "" }}'
+title: 'Unknown Parameter{{ err.detail.consequence == "dropped" && err.detail.pointer ? ": " + err.detail.pointer : err.detail.property ? ": " + err.detail.property : "" }}'
 severity: error
 detail-usage:
     certain: lifecycle
@@ -40,7 +40,7 @@ $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(unknown_key, near_miss_key; required) -> what was wrong, as a token a lifecycle handler can match
-        property: string -> the object holding the key, or the key itself
+        property: string -> the object holding the key, or the key itself; for a discarded optional value, that value's property
         via: string -> where the value came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
         supplier_action: string -> the lifecycle action whose `with:` supplied the value
@@ -49,6 +49,7 @@ $schema:
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
         stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
+        pointer: string -> for a discarded optional value, the JSON pointer of the first undeclared key inside it
         value: any -> the value as the caller wrote it
         offending_properties: string[] -> every undeclared key, in the validator's order
         suggestions: string[] -> the declared key the author most likely meant
@@ -94,7 +95,15 @@ example:
         certain: true
 ---
 
-::block when="err.detail.reason == 'unknown_key' && err.detail.offending_properties"
+::block when="err.detail.reason == 'unknown_key' && err.detail.offending_properties && err.detail.consequence == 'dropped' && err.detail.pointer"
+`{{ err.detail.pointer }}` is not a key the schema declares inside `{{ err.detail.property }}`. Remove it, or rename it to a key the schema declares.
+
+::block when="length(err.detail.offending_properties) > 1"
+The undeclared keys inside `{{ err.detail.property }}` are {{ as_csv(err.detail.offending_properties) }}.
+::end-block
+::end-block
+
+::block when="err.detail.reason == 'unknown_key' && err.detail.offending_properties && (err.detail.consequence != 'dropped' || !err.detail.pointer)"
 The schema does not declare {{ as_csv(err.detail.offending_properties) }} (at `{{ err.detail.property ? err.detail.property : "/" }}`). Remove each undeclared key, or rename it to a key the schema declares.
 ::end-block
 
@@ -114,7 +123,11 @@ Did you mean:
 ::end-map
 ::end-block
 
-::block when="err.detail.consequence == 'dropped'"
+::block when="err.detail.consequence == 'dropped' && err.detail.pointer"
+The run discarded the optional `{{ err.detail.property }}` value that holds it and goes on without it.
+::end-block
+
+::block when="err.detail.consequence == 'dropped' && !err.detail.pointer"
 The run discarded this optional value and goes on without it.
 ::end-block
 

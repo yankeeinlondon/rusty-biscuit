@@ -1277,9 +1277,16 @@ impl ComposeWarning {
 
     /// Near-miss key advice ([`simplified_schema::ValidationProblemCode::NearMissKey`])
     /// on `document`'s frontmatter: a warning that never fails the verdict,
-    /// with the same record DMLS reports.
-    pub(crate) fn schema_key_advice(problem: &simplified_schema::ValidationProblem, document: &std::path::Path) -> Self {
-        let diagnostic = crate::markdown::compose::report_diagnostics::key_advice_diagnostic(problem, document);
+    /// with the same record DMLS reports. `located_in` is the loaded text
+    /// that `problem`'s position counts, which its authored key is captured
+    /// from.
+    pub(crate) fn schema_key_advice(
+        problem: &simplified_schema::ValidationProblem,
+        document: &std::path::Path,
+        located_in: Option<&std::sync::Arc<str>>,
+    ) -> Self {
+        let diagnostic =
+            crate::markdown::compose::report_diagnostics::key_advice_diagnostic(problem, document, located_in);
         let message = match &problem.hint {
             Some(hint) => format!("{}; {hint}", problem.message),
             None => problem.message.clone(),

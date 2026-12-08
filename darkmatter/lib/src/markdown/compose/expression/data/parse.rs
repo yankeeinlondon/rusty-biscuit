@@ -143,6 +143,12 @@ impl LocalDataDocument {
         &self.text
     }
 
+    /// [`Self::text`] as the shared allocation, which [`Self::positions`]
+    /// count lines and columns of.
+    pub fn shared_text(&self) -> Arc<str> {
+        Arc::clone(&self.text)
+    }
+
     /// The 1-based line and character column at which the value at each of
     /// `paths` starts, in order; `None` where the format's locator cannot
     /// prove a position (a YAML layout the position map cannot match to the

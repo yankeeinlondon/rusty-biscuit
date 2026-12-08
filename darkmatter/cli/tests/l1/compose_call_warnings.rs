@@ -39,6 +39,15 @@ fn a_category_3_call_composes_with_one_warning_per_argument() {
     assert_eq!(stderr.lines().filter(|line| line.trim() == "┃ doc.md:10:13").count(), 1, "the body call's argument: {stderr}");
     assert_eq!(stderr.matches("(expression/arguments/invalid-type)").count(), 2, "one entry per argument: {stderr}");
     assert!(!stderr.contains("\\("), "prepared text must not retain legacy escaping: {stderr}");
+    // Each warning shows the authored line of its own call, inside the
+    // frontmatter or the body that wrote it.
+    let stderr = stderr.replace("\r\n", "\n");
+    let rows: Vec<&str> = stderr.lines().map(str::trim).collect();
+    let block = |expected: &[&str]| rows.windows(expected.len()).filter(|window| *window == expected).count();
+    let lifecycle =
+        ["┃ doc.md:6:15", "┃   label: \"7\"", "┃   composed:", "┃ ▶   - when: min(label, 5) > 100", "┃                 ^", "┃       then:", "┃         - stdout: never"];
+    assert_eq!(block(&lifecycle), 1, "{stderr}");
+    assert_eq!(block(&["┃ doc.md:10:13", "┃ ▶ Body {{ min(label, 5) }}", "┃               ^"]), 1, "{stderr}");
     let data = fixture.command().args(["compose", "--output", "json"]).arg(&document).output().unwrap();
     assert!(data.status.success(), "{}", String::from_utf8_lossy(&data.stdout));
     assert!(data.stderr.is_empty());
@@ -50,6 +59,8 @@ fn a_category_3_call_composes_with_one_warning_per_argument() {
         assert_eq!(warning["detail"]["name"], "min", "{warning:#}");
         assert_eq!(warning["detail"]["arguments"][0]["position"], 1, "{warning:#}");
         assert_eq!(warning["detail"]["arguments"][0]["parameter"], "a", "typed operands stay unescaped: {warning:#}");
+        let message = warning["message"].as_str().unwrap();
+        assert!(!message.contains("min(label, 5)") && !message.contains('▶'), "no excerpt in a machine message: {warning:#}");
     }
 }
 
@@ -64,6 +75,25 @@ fn a_category_5_call_fails_with_no_document() {
     assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
     assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
     assert!(stderr.contains("Wrong Argument Type: min") && stderr.contains("expects number but is boolean"), "{stderr}");
+}
+
+/// A rejected call in a lifecycle `when` is located in the frontmatter that
+/// wrote it, as the warning for the same position is.
+#[test]
+fn a_rejected_lifecycle_call_shows_its_authored_line_between_its_neighbors() {
+    let fixture = CliProcessFixture::named("compose_call_warnings_rejected_lifecycle");
+    let document = fixture.write_file("cwd/doc.md", &DOCUMENT.replace("when: min(label, 5) > 100", "when: min(true, 5) > 100"));
+
+    let output = fixture.command().arg("compose").arg(&document).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+
+    assert_ne!(output.status.code(), Some(0), "stderr: {stderr}");
+    assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
+    assert!(stderr.contains("■ Error") && stderr.contains("expects number but is boolean"), "{stderr}");
+    let rows: Vec<&str> = stderr.lines().map(str::trim).collect();
+    let expected =
+        ["┃ doc.md:6:15", "┃   label: \"7\"", "┃   composed:", "┃ ▶   - when: min(true, 5) > 100", "┃                 ^", "┃       then:", "┃         - stdout: never"];
+    assert_eq!(rows.windows(expected.len()).filter(|window| *window == expected).count(), 1, "{stderr}");
 }
 
 #[test]

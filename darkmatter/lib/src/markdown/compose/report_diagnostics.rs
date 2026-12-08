@@ -792,8 +792,16 @@ fn with_iteration_context(error: &MarkdownError, diagnostics: &mut [Diagnostic])
 }
 
 /// The warning record of one near-miss key advice on `path`'s frontmatter,
-/// located at the key as a failure's problem is.
-pub(crate) fn key_advice_diagnostic(problem: &simplified_schema::ValidationProblem, path: &Path) -> Diagnostic {
+/// located at the key as a failure's problem is. `text` is the loaded source
+/// the problem's position was drawn from; a problem with no position (a
+/// supplied value) captures nothing from it.
+pub(crate) fn key_advice_diagnostic(
+    problem: &simplified_schema::ValidationProblem,
+    path: &Path,
+    text: Option<&std::sync::Arc<str>>,
+) -> Diagnostic {
+    let captured =
+        problem.line.and_then(|_| authored_property_site(named(path), text, &property_pointer(problem)));
     let source = match problem.line {
         Some(line) => Some(DiagnosticSource {
             line: Some(line as usize),
@@ -806,7 +814,8 @@ pub(crate) fn key_advice_diagnostic(problem: &simplified_schema::ValidationProbl
         source,
         hint: problem.hint.clone(),
         ..unlocated(problem.code.diagnostic_code(), Severity::Warning, problem.message.clone())
-    };
+    }
+    .with_captured(captured);
     crate::user_events::document_schema::validation_problem(&mut record, problem, true);
     record
 }
@@ -1615,7 +1624,7 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
             }
         },
         MarkdownError::Collection(inner) => (inner.code(), proven(inner.site().map(|site| site.source.as_ref()))),
-        MarkdownError::ShellBlock(inner) => (SHELL_FAILURE_CODE, shell_block_source(inner, &mut span)),
+        MarkdownError::ShellBlock(inner) => (SHELL_FAILURE_CODE, shell_block_source(inner, &mut span, &mut excerpt)),
         MarkdownError::Reference(inner) => {
             (reference_error_code(inner), reference_error_source(inner, &mut span, &mut excerpt))
         }
@@ -1858,13 +1867,19 @@ fn shell_source(error: &ShellExpansionError, span: &mut Option<std::ops::Range<u
 
 /// A shell-block failure's file, at its command's authored line when
 /// composition placed the command ([`shell_source`]), or at the authored
-/// position a parse failure was placed at.
-fn shell_block_source(error: &ShellBlockError, span: &mut Option<std::ops::Range<usize>>) -> Option<DiagnosticSource> {
+/// position a parse failure was placed at, with that position's authored
+/// line as `excerpt`.
+fn shell_block_source(
+    error: &ShellBlockError,
+    span: &mut Option<std::ops::Range<usize>>,
+    excerpt: &mut Option<DiagnosticExcerpt>,
+) -> Option<DiagnosticSource> {
     let (file, command) = match error {
         ShellBlockError::Parse { source_file, authored: Some(at), .. }
         | ShellBlockError::Unterminated { source_file, authored: Some(at), .. } => {
             let file = source_file.as_deref().and_then(named)?;
             *span = Some(at.range());
+            *excerpt = at.excerpt(Some(file.clone()));
             return Some(DiagnosticSource::at(Some(file), at.line(), at.column()));
         }
         ShellBlockError::Parse { source_file, .. } | ShellBlockError::Unterminated { source_file, .. } => (source_file, None),

@@ -282,9 +282,17 @@ never Prose markup. The entry has no outer margins; the report indents it.
   (`source::excerpt` → `CapturedExcerpt { link_line, lines }`): the site a
   `DiagnosticExcerpt` retained (body expressions, substitutions, directive
   openers, inclusions, links, images, unknown directive options, the block
-  that emptied a body via `ExcludedBlock::excerpt`), or one captured at
-  schema-problem seams, transcluded children's own values, `md compose`
-  lifecycle refusals (`report_diagnostics::WithAuthoredSource`), and
+  that emptied a body via `ExcludedBlock::excerpt`, call advisories and a
+  recovered untyped `::map`/`::filter` source through
+  `call_precheck.rs::Locator::excerpt`, lifecycle call findings in
+  `lifecycle/validate.rs::reject_incompatible_calls`, a shell block's parse
+  failure in `shell_block_source`), or one captured at
+  schema-problem seams, near-miss key advice (`key_advice_diagnostic`, from
+  the text of the document being validated, so a transcluded child shows its
+  own), transcluded children's own values, `md compose`
+  lifecycle refusals (`report_diagnostics::WithAuthoredSource`), a style
+  key in the document or a `--style` file
+  (`cli/src/render_style.rs::CliStyleInputs::captured_of`), and
   Claudine single-property frontmatter refusals. See
   [user-events.md](./user-events.md) for the source types.
 - **Drawing rules.** Tabs expand to four-cell stops, control characters

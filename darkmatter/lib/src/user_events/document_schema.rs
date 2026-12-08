@@ -286,7 +286,10 @@ pub fn problem_reason(code: ValidationProblemCode) -> &'static str {
     }
 }
 
-pub(crate) fn property_pointer(problem: &ValidationProblem) -> String {
+/// The JSON pointer of what `problem` names. A missing, undeclared, or
+/// removed key is reported at the object that owns it, so its key is appended
+/// (`/settings/keeep`); any other problem's path is the value itself.
+pub fn property_pointer(problem: &ValidationProblem) -> String {
     let mut property = problem.path.clone();
     if let Some(name) = problem.property.as_ref().or(problem.offending_property.as_ref()) {
         property.push('/');

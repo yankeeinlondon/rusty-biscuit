@@ -550,6 +550,25 @@ mod nested_event_fields {
     }
 
     #[test]
+    fn a_discarded_optional_value_declares_the_member_that_failed() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        // A discarded optional value names the member that failed on every
+        // code that words a drop, beside the advice an unknown or removed key has.
+        for (index, (code, advice)) in [
+            ("parameters/unknown", "err.detail.suggestions == null && err.detail.offending_properties"), ("parameters/removed", "err.detail.replacement"),
+            ("parameters/missing", "err.detail.stage"), ("parameters/missing-file", "err.detail.reference"),
+            ("parameters/malformed-path", "err.detail.reference"), ("system/file/not-readable", "err.detail.reference"),
+        ].into_iter().enumerate() {
+            let text = handler(&format!("err.code == '{code}'"),
+                &format!("err.detail.consequence == 'dropped' && err.detail.pointer == null && {advice} == null && err.detail.pointer_typo == null"));
+            let (_, diagnostics) = session.open(&format!("dropped-member-{index}.md"), &text);
+            assert_eq!(ranges(&diagnostics, UNDECLARED), [range_of(&text, "pointer_typo")], "{code}: {diagnostics:#?}");
+        }
+        session.lsp.shutdown();
+    }
+
+    #[test]
     fn a_guarded_nested_number_uses_the_shared_passive_call_check() {
         let workspace = LspWorkspace::new();
         let mut session = Session::start(&workspace);

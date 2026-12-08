@@ -1,5 +1,5 @@
 ---
-title: 'Malformed Path for Parameter{{ err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : "" }}'
+title: 'Malformed Path for Parameter{{ err.detail.consequence == "dropped" && err.detail.pointer ? ": " + err.detail.pointer : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
 detail-usage:
     certain: lifecycle
@@ -54,6 +54,7 @@ $schema:
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
         stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
+        pointer: string -> for a discarded optional value, the JSON pointer of the member that names the file
         value: any -> the value as given
         expected_type: string -> the kind of path the setting takes
         event: string -> the lifecycle event holding the reference
@@ -101,7 +102,7 @@ example:
 ---
 
 ::block when="err.detail.reason == 'invalid_file_reference' && !err.detail.reference"
-`{{ err.detail.property ? err.detail.property : "/" }}` holds a value that cannot be used as a file. Name a local file the declaration accepts.
+`{{ err.detail.consequence == "dropped" && err.detail.pointer ? err.detail.pointer : err.detail.property ? err.detail.property : "/" }}` holds a value that cannot be used as a file. Name a local file the declaration accepts.
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_file_reference' && err.detail.validator_message"
@@ -109,7 +110,7 @@ The validator reported: `{{ err.detail.validator_message }}`
 ::end-block
 
 ::block when="err.detail.reason == 'invalid_file_reference' && err.detail.reference"
-`{{ err.detail.property ? err.detail.property : "/" }}` names `{{ err.detail.reference }}`, which cannot be used as a file: {{ err.detail.failure == "unsupported-remote" || err.detail.failure == "unsupported_remote" ? "it names a remote location, which is not supported here" : err.detail.failure == "missing-context" || err.detail.failure == "missing_context" ? "nothing gives it a base directory to resolve from" : "it is not a valid file reference" }}. Write a path to a local file.
+`{{ err.detail.consequence == "dropped" && err.detail.pointer ? err.detail.pointer : err.detail.property ? err.detail.property : "/" }}` names `{{ err.detail.reference }}`, which cannot be used as a file: {{ err.detail.failure == "unsupported-remote" || err.detail.failure == "unsupported_remote" ? "it names a remote location, which is not supported here" : err.detail.failure == "missing-context" || err.detail.failure == "missing_context" ? "nothing gives it a base directory to resolve from" : "it is not a valid file reference" }}. Write a path to a local file.
 ::end-block
 
 ::block when="err.detail.reason == 'effect_invalid_file_path'"
@@ -152,7 +153,11 @@ The sequence reference `{{ err.detail.reference }}` starts from the home directo
 The reference is in the `{{ err.detail.event }}` event.
 ::end-block
 
-::block when="err.detail.consequence == 'dropped'"
+::block when="err.detail.consequence == 'dropped' && err.detail.pointer"
+The run discarded the optional `{{ err.detail.property }}` value that holds it and goes on without it.
+::end-block
+
+::block when="err.detail.consequence == 'dropped' && !err.detail.pointer"
 The run discarded this optional value and goes on without it.
 ::end-block
 

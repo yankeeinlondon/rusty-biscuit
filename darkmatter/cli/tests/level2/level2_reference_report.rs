@@ -203,8 +203,11 @@ impl ReportPane {
         pane
     }
 
+    /// Runs `md` with color allowed again, on a terminal stated to be
+    /// truecolor: the pane's own `COLORTERM` is whatever its tmux server was
+    /// started with.
     fn md(&mut self, arguments: &str) -> Vec<ScreenRow> {
-        self.run(&format!("NO_COLOR='' {} {arguments}", md_shim_word()))
+        self.run(&format!("NO_COLOR='' COLORTERM=truecolor {} {arguments}", md_shim_word()))
     }
 
     /// The rows strictly between printed markers. The typed command never

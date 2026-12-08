@@ -390,9 +390,14 @@ fn key_advice_on_a_supplied_value_has_no_position() {
     let authored = records(&md, &base_request(repo.path()));
     let record = one(&authored, "dm.schema.near_miss_key", "authored");
     assert_eq!(record.source.as_ref().unwrap().line, Some(6), "{record:#?}");
+    let site = record.captured().unwrap_or_else(|| panic!("the authored key is captured: {record:#?}"));
+    assert_eq!(&site.source()[site.marked()], "promt: y", "{record:#?}");
+    assert_eq!(&**site.source(), text, "the site shares the loaded document");
     let supplied = base_request(repo.path()).map_options(|options| options.with_set_overrides(json!({ "promt": "z" })));
     let found = records(&md, &supplied);
-    assert_file_only(one(&found, "dm.schema.near_miss_key", "supplied"), "supplied advice");
+    let record = one(&found, "dm.schema.near_miss_key", "supplied");
+    assert_file_only(record, "supplied advice");
+    assert!(record.captured().is_none(), "a supplied value has no authored site: {record:#?}");
 }
 
 /// The schema document of the nested cases: line 7 writes `meta.label`, and

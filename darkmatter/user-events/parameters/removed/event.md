@@ -1,5 +1,5 @@
 ---
-title: 'Removed Parameter{{ err.detail.property ? ": " + err.detail.property : err.detail.option ? ": " + err.detail.option : "" }}'
+title: 'Removed Parameter{{ err.detail.consequence == "dropped" && err.detail.pointer ? ": " + err.detail.pointer : err.detail.property ? ": " + err.detail.property : err.detail.option ? ": " + err.detail.option : "" }}'
 severity: error
 detail-usage:
     certain: lifecycle
@@ -40,7 +40,7 @@ $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(removed_key, removed_validation_key, removed_option; required) -> what was wrong, as a token a lifecycle handler can match
-        property: string -> the removed key or option
+        property: string -> the removed key or option; for a discarded optional value, that value's property
         option: string -> the removed command-line option
         via: string -> where the value came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
@@ -50,6 +50,7 @@ $schema:
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
         stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
+        pointer: string -> for a discarded optional value, the JSON pointer of the removed key inside it
         value: any -> the value as the caller wrote it
         replacement: string -> the schema author's own words on what replaces the key
         certain: boolean -> whether the problem is proven rather than inferred
@@ -94,7 +95,7 @@ example:
 ---
 
 ::block when="err.detail.reason == 'removed_key'"
-`{{ err.detail.property ? err.detail.property : "/" }}` has been removed from this schema. Remove it from the document.
+`{{ err.detail.consequence == "dropped" && err.detail.pointer ? err.detail.pointer : err.detail.property ? err.detail.property : "/" }}` has been removed from this schema. Remove it from the document.
 
 ::block when="err.detail.replacement"
 The schema says to use instead: {{ err.detail.replacement }}
@@ -109,7 +110,11 @@ The schema says to use instead: {{ err.detail.replacement }}
 `{{ err.detail.option }}` has been removed. {{ err.detail.option == "--fail-fast" ? "Handle a failed sequence task with a failure lifecycle event; fail_fast is valid only on group objects." : err.detail.option == "--compose" ? "Run claudine compose with the provider switch and the file instead." : err.detail.option == "--frontmatter-prompt" ? "Run claudine inline-compose with the provider switch and the file instead." : err.detail.option == "--prompt-file" ? "Run the provider's own CLI directly; claudine compose has different semantics." : "Remove it from the command." }}
 ::end-block
 
-::block when="err.detail.consequence == 'dropped'"
+::block when="err.detail.consequence == 'dropped' && err.detail.pointer"
+The run discarded the optional `{{ err.detail.property }}` value that holds it and goes on without it.
+::end-block
+
+::block when="err.detail.consequence == 'dropped' && !err.detail.pointer"
 The run discarded this optional value and goes on without it.
 ::end-block
 

@@ -126,6 +126,14 @@ guide's "Author and verify a template"; internals:
       `claudine.report_diagnostics`, `claudine.cli_arguments`,
       `claudine.document_check`; proofs in
       `lib/tests/l1/user_event_parameters_producers.rs`
+        - A value a host discarded (`consequence: dropped`, Claudine's
+          `claudine.report_diagnostics`) sends the discarded top-level
+          property as `property` and the member that failed as `pointer`,
+          with that member's operands. Each template that words a drop
+          (`parameters/{unknown,removed,missing,missing-file,malformed-path}`,
+          `system/file/not-readable`) names `pointer` when both are present;
+          `darkmatter.validation_detail` sends the key's pointer as
+          `property` and no `pointer`.
     - `config/*`, `integration/*`: `darkmatter.config_problem`,
       `darkmatter.init_failure`, `darkmatter.link_normalization`,
       `darkmatter.registration`, `claudine.claudine_error`,
@@ -211,7 +219,10 @@ guide's "Author and verify a template"; internals:
       proofs in `lib/tests/l1/user_event_result_producers.rs`, `result_facts::tests`,
       Claudine `diagnostics::user_events::tests`, and `error_walker::tests`.
       Completion `problems[]` carry `property`, `kind`, a problem `reason`
-      token and constraint operands, never a generated `message`.
+      token and constraint operands, never a generated `message`. A key
+      problem is one row per key, named by the key's dotted path, with
+      `suggestions` or `replacement`
+      (`completion.rs::declaration_ordered_problems`).
     - `agent/*` and `session/*` (all but `session/interrupted`) producers sit
       under `// phase-5:claudine-agent-session`:
       `claudine.{signals,runtime_kinds,snapshots,claudine_error.agents,agent_facts,agent_advisory}`,
@@ -345,7 +356,14 @@ guide's "Author and verify a template"; internals:
    a hand-kept list per template that filters loose bags.
 4. **Source.** If the message should show the site, capture it where the
    producer already holds the text (`EventOccurrence::new_with_source`) and
-   place it with `::code {{ err.location }}`.
+   place it with `::code {{ err.location }}`. Every production construction
+   of a located position (`DiagnosticSource::at`, a `DiagnosticSource`,
+   `EventLocation`, or `WarningLocation` literal with a line, a
+   `source.line =` assignment) must be accounted for in the crate's
+   `tests/l1/located_diagnostic_guard.rs` table: `Captures`/`CapturedBy`, or
+   `NoSite` with the one reason no site is kept. That table, not a reviewer's
+   reading, defines which producers must capture; a listed exception is
+   accepted behavior.
 5. **Regenerate**, in this order: `just user-event-catalog --write` from
    `darkmatter/` (embedded inventory, classification partial, and the
    gallery `lib/tests/fixtures/user_event_gallery.md`), then

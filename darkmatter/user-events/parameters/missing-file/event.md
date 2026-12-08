@@ -1,5 +1,5 @@
 ---
-title: 'Missing File for Parameter{{ err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : "" }}'
+title: 'Missing File for Parameter{{ err.detail.consequence == "dropped" && err.detail.pointer ? ": " + err.detail.pointer : err.detail.property ? ": " + err.detail.property : err.detail.reference ? ": " + err.detail.reference : "" }}'
 severity: error
 detail-usage:
     certain: lifecycle
@@ -61,6 +61,7 @@ $schema:
         edit_path: string -> the property path an edit command was asked to set, when the edit was refused
         consequence: string -> what the run did with the value instead of failing
         stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
+        pointer: string -> for a discarded optional value, the JSON pointer of the member that names the file
         suggestions: string[] -> files nearby with a similar name
         payload: string -> the path an `@` reference names, without its sigil
         searched: "{ tier: enum(standard, configured; required), path: string(required) }[] -> the directories an `@` reference searched, in order; `configured` marks one this context adds to the standard `@` roots"
@@ -115,7 +116,7 @@ example:
 ---
 
 ::block when="err.detail.reason == 'invalid_file_reference'"
-`{{ err.detail.property ? err.detail.property : "/" }}` names `{{ err.detail.reference }}`, and no file exists there{{ err.detail.resolution.base_dir ? " (resolved from " + err.detail.resolution.base_dir + ")" : "" }}. Create the file, or correct the path.
+`{{ err.detail.consequence == "dropped" && err.detail.pointer ? err.detail.pointer : err.detail.property ? err.detail.property : "/" }}` names `{{ err.detail.reference }}`, and no file exists there{{ err.detail.resolution.base_dir ? " (resolved from " + err.detail.resolution.base_dir + ")" : "" }}. Create the file, or correct the path.
 ::end-block
 
 ::block when="err.detail.reason == 'missing_document'"
@@ -168,7 +169,11 @@ Files with a similar name:
 ::end-map
 ::end-block
 
-::block when="err.detail.consequence == 'dropped'"
+::block when="err.detail.consequence == 'dropped' && err.detail.pointer"
+The run discarded the optional `{{ err.detail.property }}` value that holds it and goes on without it.
+::end-block
+
+::block when="err.detail.consequence == 'dropped' && !err.detail.pointer"
 The run discarded this optional value and goes on without it.
 ::end-block
 

@@ -474,8 +474,50 @@ fn parser_only_defects_pass_schema_validation() {
     }
 }
 
+/// A document whose only control is `sequence` selects
+/// sequence-document.yaml and, because `sequence` identifies a Claudine
+/// document, composition.yaml too.
 #[test]
-fn sequence_documents_select_the_sequence_trigger_and_validate_through_the_cli() {
+fn a_sequence_document_selects_the_sequence_trigger() {
+    let process = CliProcessFixture::new();
+    // Read here rather than in a helper, so an edit to one of these files
+    // schedules this test alone.
+    let bundle = [
+        ("action.yaml", include_str!("../../../../claudine/registration/action.yaml")),
+        ("lifecycle-events.yaml", include_str!("../../../../claudine/registration/lifecycle-events.yaml")),
+        ("linking.yaml", include_str!("../../../../claudine/registration/linking.yaml")),
+        ("composition.yaml", include_str!("../../../../claudine/registration/composition.yaml")),
+        ("document.yaml", include_str!("../../../../claudine/registration/document.yaml")),
+        ("inline-composition.yaml", include_str!("../../../../claudine/registration/inline-composition.yaml")),
+        ("group.yaml", include_str!("../../../../claudine/registration/group.yaml")),
+        ("loop.yaml", include_str!("../../../../claudine/registration/loop.yaml")),
+        ("current.yaml", include_str!("../../../../claudine/registration/current.yaml")),
+        ("seq.yaml", include_str!("../../../../claudine/registration/seq.yaml")),
+        ("globals.lifecycle.json", include_str!("../../../../claudine/lib/generated/globals.lifecycle.json")),
+        ("sequence.yaml", include_str!("../../../../claudine/registration/sequence.yaml")),
+        ("sequence-document.yaml", include_str!("../../../../claudine/registration/sequence-document.yaml")),
+        ("markdown-sequence-state.yaml", include_str!("../../../../claudine/registration/markdown-sequence-state.yaml")),
+        ("formal-sequence-file.yaml", include_str!("../../../../claudine/registration/formal-sequence-file.yaml")),
+        ("shared.yaml", include_str!("../../../../claudine/registration/shared.yaml")),
+        ("content-policy.yaml", include_str!("../../../../claudine/registration/content-policy.yaml")),
+    ];
+    let documents =
+        repository(&process, &bundle, &[("markdown-states", "---\nsequence: [{name: draft, stage: review}]\n---\nReview.\n")]);
+
+    let output = process
+        .command()
+        .args(["schema", "triggers"])
+        .arg(&documents[0])
+        .output()
+        .expect("md runs");
+    assert!(output.status.success(), "{output:?}");
+    let trace = String::from_utf8_lossy(&output.stdout);
+    assert_trigger(&trace, "sequence-document.yaml", true);
+    assert_trigger(&trace, "composition.yaml", true);
+}
+
+#[test]
+fn sequence_documents_validate_through_the_cli() {
     let process = CliProcessFixture::new();
     // Read here rather than in a helper, so an edit to one of these files
     // schedules this test alone.
@@ -510,20 +552,6 @@ fn sequence_documents_select_the_sequence_trigger_and_validate_through_the_cli()
             ("sequence-mapping", include_str!("../../../../claudine/lib/tests/fixtures/sequence-schema/sequence-mapping.md")),
         ],
     );
-
-    // A document whose only control is `sequence` selects
-    // sequence-document.yaml and, because `sequence` identifies a Claudine
-    // document, composition.yaml too.
-    let output = process
-        .command()
-        .args(["schema", "triggers"])
-        .arg(&documents[0])
-        .output()
-        .expect("md runs");
-    assert!(output.status.success(), "{output:?}");
-    let trace = String::from_utf8_lossy(&output.stdout);
-    assert_trigger(&trace, "sequence-document.yaml", true);
-    assert_trigger(&trace, "composition.yaml", true);
 
     let (code, records) = validate(&process, &documents);
     assert_eq!(code, Some(1), "{records:?}");

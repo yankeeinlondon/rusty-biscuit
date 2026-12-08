@@ -657,7 +657,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         codes: &["command/invalid-value", "command/invalid-type", "output/invalid-value", "output/empty", "output/unchanged"],
         supplies: &["reason", "command", "kind", "key", "reference", "cause", "property", "form", "failure", "agent_edit",
             "parser_message", "problems[].property", "problems[].kind", "problems[].reason", "problems[].minimum",
-            "problems[].minimum_items", "problems[].pattern", "problems[].validator_message", "problems[].keyword.rule", "problems[].keyword.allowed", "problems[].keyword.expected", "problems[].keyword.found", "problems[].keyword.name", "problems[].keyword.arm", "problems[].keyword.actual_type", "problems[].keyword.grammar", "problems[].keyword.construct", "problems[].keyword.inner", "problems[].keyword.type_name", "problems[].keyword.option", "problems[].keyword.other", "problems[].keyword.count", "problems[].keyword.limit", "problems[].keyword.position", "certain"],
+            "problems[].minimum_items", "problems[].pattern", "problems[].suggestions", "problems[].replacement", "problems[].validator_message", "problems[].keyword.rule", "problems[].keyword.allowed", "problems[].keyword.expected", "problems[].keyword.found", "problems[].keyword.name", "problems[].keyword.arm", "problems[].keyword.actual_type", "problems[].keyword.grammar", "problems[].keyword.construct", "problems[].keyword.inner", "problems[].keyword.type_name", "problems[].keyword.option", "problems[].keyword.other", "problems[].keyword.count", "problems[].keyword.limit", "problems[].keyword.position", "certain"],
     },
     ProducerContract {
         id: "claudine.claudine_error.commands",
@@ -898,7 +898,7 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         id: "claudine.report_diagnostics.runtime",
         owner: "claudine/lib/src/composition/report_diagnostics/warning.rs::dropped_optional_diagnostic",
         codes: &["system/file/not-readable"],
-        supplies: &["reason", "property", "consequence", "stage", "via", "reference", "failure", "certain"],
+        supplies: &["reason", "property", "consequence", "stage", "via", "reference", "failure", "pointer", "certain"],
     },
     ProducerContract {
         id: "claudine_cli.runtime_inputs",

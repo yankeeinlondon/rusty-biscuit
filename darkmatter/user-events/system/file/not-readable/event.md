@@ -66,6 +66,7 @@ $schema:
         failure: string -> the resolver's class of failure
         consequence: enum(dropped) -> what the run did with the optional property that named the file
         stage: enum(pre_validation, composition, post_shell_expansion) -> the point in the run where the optional value was discarded
+        pointer: string -> for a discarded optional value, the JSON pointer of the member that names the file
         real_run: enum(refuses_permission, refuses_file) -> what a real run does about this refusal, reported by a dry run
         via: string -> where the reference came from
         setter_argument: string -> the `key=value` setter as written, when one supplied the value
@@ -113,7 +114,7 @@ The approval prompt could not read an answer from {{ err.detail.stream }}, so th
 ::end-block
 
 ::block when="!err.detail.stream && err.detail.reference"
-{{ err.detail.property ? "`" + err.detail.property + "` names" : err.detail.construct ? "The " + err.detail.construct + " reference names" : err.detail.reason == "manifest_unreadable" ? "A host registration names" : "A reference names" }} `{{ err.detail.reference }}`{{ err.detail.target ? " (`" + err.detail.target + "`)" : "" }}, which could not be read.
+{{ err.detail.consequence == "dropped" && err.detail.pointer ? "`" + err.detail.pointer + "` names" : err.detail.property ? "`" + err.detail.property + "` names" : err.detail.construct ? "The " + err.detail.construct + " reference names" : err.detail.reason == "manifest_unreadable" ? "A host registration names" : "A reference names" }} `{{ err.detail.reference }}`{{ err.detail.target ? " (`" + err.detail.target + "`)" : "" }}, which could not be read.
 ::end-block
 
 ::block when="!err.detail.stream && !err.detail.reference"
@@ -140,7 +141,11 @@ The repository configuration is read from the commit at `HEAD`, and {{ err.detai
 The manifest belongs to the host registration `{{ err.detail.name }}`, which was not loaded.
 ::end-block
 
-::block when="err.detail.consequence == 'dropped'"
+::block when="err.detail.consequence == 'dropped' && err.detail.pointer"
+`{{ err.detail.property }}`, the property that holds it, is optional, so it was left unset and the run continued.
+::end-block
+
+::block when="err.detail.consequence == 'dropped' && !err.detail.pointer"
 The property is optional, so it was left unset and the run continued.
 ::end-block
 

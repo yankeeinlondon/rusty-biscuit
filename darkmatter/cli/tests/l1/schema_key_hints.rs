@@ -9,6 +9,10 @@ use common::CliProcessFixture;
 use serde_json::Value;
 
 const DOCUMENT: &str = "---\n$schema:\n  name: string\n  setup: \"removed(use a preceding `side_effect:` task)\"\n  $constraints: { closed: true }\nnmae: x\nsetup: true\n---\nBody\n";
+/// The advice's placed site in [`ADVICE`]: its link, then the marked key
+/// between the frontmatter lines around it.
+const ADVICE_SITE: &str =
+    "┃ doc.md:6:1\n┃     \"<string>\": unknown\n┃     $advise-unknown-keys: [agent]\n┃ ▶ promt: x\n┃   agent: y\n┃   colour: blue\n";
 const ADVICE: &str = "---\n$schema:\n  prompt: string\n  \"<string>\": unknown\n  $advise-unknown-keys: [agent]\npromt: x\nagent: y\ncolour: blue\n---\nBody\n";
 
 #[test]
@@ -145,7 +149,12 @@ fn compose_reports_near_miss_advice_as_a_warning_and_still_succeeds() {
     assert_eq!(advice["severity"], "warn");
     assert_eq!(advice["detail"]["suggestions"], serde_json::json!(["prompt"]));
     assert_eq!(advice["detail"]["reason"], "near_miss_key");
-    assert_eq!(advice["location"]["line"], 6, "{advice:#}");
+    assert_eq!((&advice["location"]["line"], &advice["location"]["column"]), (&serde_json::json!(6), &serde_json::json!(1)), "{advice:#}");
+    // The authored line is placed by the terminal entry alone.
+    let message = advice["message"].as_str().unwrap_or_else(|| panic!("{advice:#}"));
+    for absent in ["promt: x", "agent: y", "::code", "▶"] {
+        assert!(!message.contains(absent), "{absent:?} in {message}");
+    }
 }
 
 #[test]
@@ -162,6 +171,7 @@ fn compose_near_miss_advice_shows_the_authored_key_and_edit_once() {
     assert_eq!(stderr.matches("┃ doc.md:6:1\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("┃ Did you mean:\n┃\n┃ - `prompt`\n").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("`prompt`").count(), 1, "{stderr}");
+    assert_eq!(stderr.replace("\r\n", "\n").matches(ADVICE_SITE).count(), 1, "{stderr}");
 }
 
 #[test]
@@ -180,4 +190,49 @@ fn denied_near_miss_advice_shows_the_authored_key_and_edit_once() {
     assert_eq!(stderr.matches("doc.md:6:1").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("Did you mean:- `prompt`").count(), 1, "{stderr}");
     assert_eq!(stderr.matches("`prompt`").count(), 1, "{stderr}");
+    let framed = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    assert_eq!(framed.matches(ADVICE_SITE).count(), 1, "the blocking warning keeps its authored key: {framed}");
+}
+
+/// The same key supplied by a setter was never written in the document: the
+/// advice names the setter and the file, and shows no line of it.
+#[test]
+fn near_miss_advice_on_a_setter_value_shows_no_authored_line() {
+    let fixture = CliProcessFixture::named("schema_key_hints_advice_setter");
+    let document = fixture.write_file("cwd/doc.md", &ADVICE.replace("promt: x\n", ""));
+    let output = fixture.command_builder().plain_terminal(80, 40).build()
+        .args(["compose", "--disable", "baseline-schema", "--set", r#"{"promt":"x"}"#]).arg(&document).output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    assert!(output.status.success(), "{stderr}");
+    assert_eq!(stderr.matches("`/promt` is not a declared key").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ The value comes from a setter.\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.lines().filter(|line| line.trim_end() == "┃ doc.md").count(), 1, "a file-only link: {stderr}");
+    for absent in ["doc.md:", "▶", "agent: y", "colour: blue"] {
+        assert!(!stderr.contains(absent), "{absent:?} in {stderr}");
+    }
+}
+
+/// Unknown and removed keys below a declared object keep their own marked
+/// line and its neighbors.
+#[test]
+fn nested_unknown_and_removed_keys_mark_their_own_lines() {
+    const NESTED: &str = "---\n$schema:\n  meta:\n    name: string\n    old: \"removed(use name)\"\n    $constraints: { closed: true }\nmeta:\n  nmae: x\n  old: 1\ntail: y\n---\nBody\n";
+    let fixture = CliProcessFixture::named("schema_key_hints_nested_sites");
+    let document = fixture.write_file("cwd/doc.md", NESTED);
+    let output = fixture.command_builder().plain_terminal(80, 60).build()
+        .args(["compose", "--disable", "baseline-schema"]).arg(&document).output().unwrap();
+
+    let stderr = String::from_utf8_lossy(&output.stderr).replace("\r\n", "\n");
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:8:3\n┃       $constraints: { closed: true }\n┃   meta:\n┃ ▶   nmae: x\n┃     old: 1\n┃   tail: y\n").count(), 1, "{stderr}");
+    assert_eq!(stderr.matches("┃ doc.md:9:3\n┃   meta:\n┃     nmae: x\n┃ ▶   old: 1\n┃   tail: y\n┃   ---\n").count(), 1, "{stderr}");
+    // Each record names the key itself with the schema's advice, never `meta`.
+    for kept in [
+        "■ Error: Removed Parameter: /meta/old (parameters/removed)\n", "┃ `/meta/old` has been removed from this schema.",
+        "┃ The schema says to use instead: use name\n", "/meta/nmae", "┃ - `name`\n",
+    ] {
+        assert!(stderr.contains(kept), "{kept:?} in {stderr}");
+    }
+    assert!(!stderr.contains("`/meta` has been removed") && !stderr.contains("`/meta` is not a key"), "{stderr}");
 }

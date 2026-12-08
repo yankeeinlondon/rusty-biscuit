@@ -16511,42 +16511,54 @@ The `err` view is the classified record shared by public handlers and machine re
 ### Terminal
 
 ````text
-■ Warning: Wrong Type for Parameter: /retries (parameters/invalid-type)  02:34:00 -07:00
-┃ `/retries` has the wrong type for its declaration. Change the value to the declared
+■ Warning: Wrong Type for Parameter: retries (parameters/invalid-type)   02:34:00 -07:00
+┃ `retries` has the wrong type for its declaration. Change the value to the declared
 ┃ type.
+┃
+┃ The validator reported: `"many" is not of type "number"`
 ┃
 ┃ The run discarded this optional value and goes on without it.
 ┃
-┃ The value comes from a task's with: values.
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
 ````
 
 ### HTML
 
 ````html
-<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
-<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>/retries</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The run discarded this optional value and goes on without it.</p><p>The value comes from a task's with: values.</p></blockquote></div>
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Wrong Type for Parameter: retries (parameters/invalid-type) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>retries</code> has the wrong type for its declaration. Change the value to the declared type.</p><p>The validator reported: <code>"many" is not of type "number"</code></p><p>The run discarded this optional value and goes on without it.</p><p>It was discarded when the launch checked the document against its schema.</p><p>The value comes from the document's frontmatter.</p></blockquote></div>
 ````
 
 ### Markdown
 
 ````markdown
-■ Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) 02:34:00 -07:00
-> `/retries` has the wrong type for its declaration. Change the value to the declared type.
+■ Warning: Wrong Type for Parameter: retries (parameters/invalid-type) 02:34:00 -07:00
+> `retries` has the wrong type for its declaration. Change the value to the declared type.
+>
+> The validator reported: `"many" is not of type "number"`
 >
 > The run discarded this optional value and goes on without it.
 >
-> The value comes from a task's with: values.
+> It was discarded when the launch checked the document against its schema.
+>
+> The value comes from the document's frontmatter.
 ````
 
 ### Plain hover
 
 ````text
-■ Warning: Wrong Type for Parameter: /retries (parameters/invalid-type) 02:34:00 -07:00
-┃ `/retries` has the wrong type for its declaration. Change the value to the declared type.
+■ Warning: Wrong Type for Parameter: retries (parameters/invalid-type) 02:34:00 -07:00
+┃ `retries` has the wrong type for its declaration. Change the value to the declared type.
+┃
+┃ The validator reported: `"many" is not of type "number"`
 ┃
 ┃ The run discarded this optional value and goes on without it.
 ┃
-┃ The value comes from a task's with: values.
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
 ````
 
 ### JSON
@@ -16565,15 +16577,15 @@ The `err` view is the classified record shared by public handlers and machine re
   "related": [],
   "detail": {
     "reason": "type_mismatch",
-    "property": "/retries",
-    "expected_type": "number",
-    "actual_type": "string",
-    "via": "with",
+    "property": "retries",
+    "validator_message": "\"many\" is not of type \"number\"",
     "consequence": "dropped",
+    "stage": "pre_validation",
+    "via": "frontmatter",
     "certain": true
   },
-  "title": "Wrong Type for Parameter: /retries",
-  "message": "`/retries` has the wrong type for its declaration. Change the value to the declared type.\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from a task's with: values."
+  "title": "Wrong Type for Parameter: retries",
+  "message": "`retries` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"many\" is not of type \"number\"`\n\nThe run discarded this optional value and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
 }
 ````
 
@@ -16594,15 +16606,260 @@ The `err` view is the classified record shared by public handlers and machine re
     "related": [],
     "detail": {
       "reason": "type_mismatch",
-      "property": "/retries",
-      "expected_type": "number",
-      "actual_type": "string",
-      "via": "with",
+      "property": "retries",
+      "validator_message": "\"many\" is not of type \"number\"",
       "consequence": "dropped",
+      "stage": "pre_validation",
+      "via": "frontmatter",
       "certain": true
     },
-    "title": "Wrong Type for Parameter: /retries",
-    "message": "`/retries` has the wrong type for its declaration. Change the value to the declared type.\n\nThe run discarded this optional value and goes on without it.\n\nThe value comes from a task's with: values."
+    "title": "Wrong Type for Parameter: retries",
+    "message": "`retries` has the wrong type for its declaration. Change the value to the declared type.\n\nThe validator reported: `\"many\" is not of type \"number\"`\n\nThe run discarded this optional value and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
+  }
+}
+````
+
+## Execution group: optional value discarded for an undeclared nested key
+
+### Terminal
+
+````text
+■ Warning: Unknown Parameter: /settings/keeep (parameters/unknown)       02:34:00 -07:00
+┃ `/settings/keeep` is not a key the schema declares inside `settings`. Remove it, or
+┃ rename it to a key the schema declares.
+┃
+┃ Did you mean:
+┃
+┃ - `keep`
+┃
+┃ The run discarded the optional `settings` value that holds it and goes on without it.
+┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Unknown Parameter: /settings/keeep (parameters/unknown) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>/settings/keeep</code> is not a key the schema declares inside <code>settings</code>. Remove it, or rename it to a key the schema declares.</p><p>Did you mean:</p><ul><li><code>keep</code></li></ul><p>The run discarded the optional <code>settings</code> value that holds it and goes on without it.</p><p>It was discarded when the launch checked the document against its schema.</p><p>The value comes from the document's frontmatter.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Unknown Parameter: /settings/keeep (parameters/unknown) 02:34:00 -07:00
+> `/settings/keeep` is not a key the schema declares inside `settings`. Remove it, or rename it to a key the schema declares.
+>
+> Did you mean:
+>
+> - `keep`
+>
+> The run discarded the optional `settings` value that holds it and goes on without it.
+>
+> It was discarded when the launch checked the document against its schema.
+>
+> The value comes from the document's frontmatter.
+````
+
+### Plain hover
+
+````text
+■ Warning: Unknown Parameter: /settings/keeep (parameters/unknown) 02:34:00 -07:00
+┃ `/settings/keeep` is not a key the schema declares inside `settings`. Remove it, or rename it to a key the schema declares.
+┃
+┃ Did you mean:
+┃
+┃ - `keep`
+┃
+┃ The run discarded the optional `settings` value that holds it and goes on without it.
+┃
+┃ It was discarded when the launch checked the document against its schema.
+┃
+┃ The value comes from the document's frontmatter.
+````
+
+### JSON
+
+````json
+{
+  "code": "parameters/unknown",
+  "type": "parameters",
+  "subtype": "unknown",
+  "severity": "warn",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "unknown_key",
+    "property": "settings",
+    "pointer": "/settings/keeep",
+    "offending_properties": [
+      "keeep"
+    ],
+    "suggestions": [
+      "keep"
+    ],
+    "consequence": "dropped",
+    "stage": "pre_validation",
+    "via": "frontmatter",
+    "certain": true
+  },
+  "title": "Unknown Parameter: /settings/keeep",
+  "message": "`/settings/keeep` is not a key the schema declares inside `settings`. Remove it, or rename it to a key the schema declares.\n\nDid you mean:\n\n- `keep`\n\nThe run discarded the optional `settings` value that holds it and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "parameters/unknown",
+    "type": "parameters",
+    "subtype": "unknown",
+    "severity": "warn",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "unknown_key",
+      "property": "settings",
+      "pointer": "/settings/keeep",
+      "offending_properties": [
+        "keeep"
+      ],
+      "suggestions": [
+        "keep"
+      ],
+      "consequence": "dropped",
+      "stage": "pre_validation",
+      "via": "frontmatter",
+      "certain": true
+    },
+    "title": "Unknown Parameter: /settings/keeep",
+    "message": "`/settings/keeep` is not a key the schema declares inside `settings`. Remove it, or rename it to a key the schema declares.\n\nDid you mean:\n\n- `keep`\n\nThe run discarded the optional `settings` value that holds it and goes on without it.\n\nIt was discarded when the launch checked the document against its schema.\n\nThe value comes from the document's frontmatter."
+  }
+}
+````
+
+## Execution group: optional value discarded for a removed nested key
+
+### Terminal
+
+````text
+■ Warning: Removed Parameter: /settings/legacy (parameters/removed)      02:34:00 -07:00
+┃ `/settings/legacy` has been removed from this schema. Remove it from the document.
+┃
+┃ The schema says to use instead: use keep instead
+┃
+┃ The run discarded the optional `settings` value that holds it and goes on without it.
+┃
+┃ It was discarded while the document was composed.
+┃
+┃ The value comes from the caller.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--warning" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(255, 105, 0)">■</span> Warning: Removed Parameter: /settings/legacy (parameters/removed) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(255, 105, 0)"><p><code>/settings/legacy</code> has been removed from this schema. Remove it from the document.</p><p>The schema says to use instead: use keep instead</p><p>The run discarded the optional <code>settings</code> value that holds it and goes on without it.</p><p>It was discarded while the document was composed.</p><p>The value comes from the caller.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Warning: Removed Parameter: /settings/legacy (parameters/removed) 02:34:00 -07:00
+> `/settings/legacy` has been removed from this schema. Remove it from the document.
+>
+> The schema says to use instead: use keep instead
+>
+> The run discarded the optional `settings` value that holds it and goes on without it.
+>
+> It was discarded while the document was composed.
+>
+> The value comes from the caller.
+````
+
+### Plain hover
+
+````text
+■ Warning: Removed Parameter: /settings/legacy (parameters/removed) 02:34:00 -07:00
+┃ `/settings/legacy` has been removed from this schema. Remove it from the document.
+┃
+┃ The schema says to use instead: use keep instead
+┃
+┃ The run discarded the optional `settings` value that holds it and goes on without it.
+┃
+┃ It was discarded while the document was composed.
+┃
+┃ The value comes from the caller.
+````
+
+### JSON
+
+````json
+{
+  "code": "parameters/removed",
+  "type": "parameters",
+  "subtype": "removed",
+  "severity": "warn",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "removed_key",
+    "property": "settings",
+    "pointer": "/settings/legacy",
+    "replacement": "use keep instead",
+    "consequence": "dropped",
+    "stage": "composition",
+    "via": "caller",
+    "certain": true
+  },
+  "title": "Removed Parameter: /settings/legacy",
+  "message": "`/settings/legacy` has been removed from this schema. Remove it from the document.\n\nThe schema says to use instead: use keep instead\n\nThe run discarded the optional `settings` value that holds it and goes on without it.\n\nIt was discarded while the document was composed.\n\nThe value comes from the caller."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "parameters/removed",
+    "type": "parameters",
+    "subtype": "removed",
+    "severity": "warn",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "removed_key",
+      "property": "settings",
+      "pointer": "/settings/legacy",
+      "replacement": "use keep instead",
+      "consequence": "dropped",
+      "stage": "composition",
+      "via": "caller",
+      "certain": true
+    },
+    "title": "Removed Parameter: /settings/legacy",
+    "message": "`/settings/legacy` has been removed from this schema. Remove it from the document.\n\nThe schema says to use instead: use keep instead\n\nThe run discarded the optional `settings` value that holds it and goes on without it.\n\nIt was discarded while the document was composed.\n\nThe value comes from the caller."
   }
 }
 ````

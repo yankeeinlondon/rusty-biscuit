@@ -34,6 +34,7 @@
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use biscuit_file::{DataFormat, FileReference, FileReferenceError, FileReferenceKind, FileResolutionContext, FileType};
 use color_eyre::eyre::{Report, Result, WrapErr, eyre};
@@ -45,6 +46,7 @@ use darkmatter::markdown::compose::report_diagnostics::INPUT_READ_CODE;
 use darkmatter::markdown::schemas::EffectiveSchema;
 use simplified_schema::triggers::InvalidTriggerFinding;
 use darkmatter::style::layer::{STYLE_INVALID_ROOT_CODE, STYLE_INVALID_SETTER_CODE};
+use darkmatter::user_events::source::CapturedSite;
 use darkmatter::style::{
     PreparedStyle, StyleDiagnostic, build_yaml_position_map, StyleLayer, StyleOrigin, StylePreparationError, StylePreparationPolicy, StyleSetter,
     StyleSourceKind, StyleSpan, prepare_style_layers,
@@ -138,6 +140,8 @@ pub struct LoadedStyleFile {
     pub layer: StyleLayer,
     /// The file the argument opened.
     pub path: PathBuf,
+    /// The file's text, which the layer's key positions count.
+    pub text: Arc<str>,
 }
 
 /// Classifies, opens, reads, and selects one `--style` argument.
@@ -198,7 +202,11 @@ pub fn load_style_file(argument: &OsStr, request: &MdRequest) -> Result<LoadedSt
 
     let positions = key_positions(&document, &steps, &value);
     let context = opened.document_context(request)?;
-    Ok(LoadedStyleFile { layer: StyleLayer::file(value, text, context, Some(positions.into_iter().collect())), path })
+    Ok(LoadedStyleFile {
+        layer: StyleLayer::file(value, text, context, Some(positions.into_iter().collect())),
+        path,
+        text: document.shared_text(),
+    })
 }
 
 /// The style setters as one layer in the launch context, each key parsed as
@@ -247,8 +255,12 @@ pub struct CliStyleInputs {
     pub trigger_findings: Vec<InvalidTriggerFinding>,
     /// The opened Markdown document, named by document-layer records.
     document: Option<PathBuf>,
-    /// Each `--style` argument's opened file, for its records' `source`.
-    files: HashMap<String, PathBuf>,
+    /// The document's loaded text, when its frontmatter was read from it:
+    /// what a document-layer record's authored key is cut from.
+    document_text: Option<Arc<str>>,
+    /// Each `--style` argument's opened file and its text, for its records'
+    /// `source` and authored line.
+    files: HashMap<String, (PathBuf, Arc<str>)>,
 }
 
 impl std::fmt::Debug for CliStyleInputs {
@@ -313,6 +325,7 @@ pub fn read_cli_style_inputs(
         layers: Vec::with_capacity(styles.len() + 1),
         trigger_findings,
         document: opened.map(|opened| opened.path().to_path_buf()),
+        document_text: document.shared_loaded_text().filter(|_| document.frontmatter().raw_source().is_some()),
         files: HashMap::new(),
     };
     let failed = |inputs, failure| ReadStyleInputs { inputs, failure: Some(failure) };
@@ -329,7 +342,7 @@ pub fn read_cli_style_inputs(
     for style in styles {
         match load_style_file(style, request) {
             Ok(loaded) => {
-                inputs.files.insert(loaded.layer.source().to_string(), loaded.path);
+                inputs.files.insert(loaded.layer.source().to_string(), (loaded.path, loaded.text));
                 inputs.layers.push(loaded.layer);
             }
             Err(error) => return failed(inputs, ClassifiedFailure::about_document(ClassifiedFailure::located_from(error))),
@@ -396,6 +409,7 @@ impl CliStyleInputs {
             .map(|problem| {
                 let mut record = output_diagnostic(problem.code, Severity::Error, &problem.to_string());
                 record.source = problem.origin.as_ref().and_then(|origin| self.source_of(origin));
+                let mut record = record.with_captured(problem.origin.as_ref().and_then(|origin| self.captured_of(origin)));
                 darkmatter::markdown::compose::report_diagnostics::document_events::style_problem(&mut record, problem, true);
                 record
             })
@@ -409,6 +423,7 @@ impl CliStyleInputs {
         let message = format!("{}{}", diagnostic.message()?, origin_suffix(&diagnostic.origin));
         let mut record = output_diagnostic(code, Severity::Warning, &message);
         record.source = self.source_of(&diagnostic.origin);
+        let mut record = record.with_captured(self.captured_of(&diagnostic.origin));
         darkmatter::markdown::compose::report_diagnostics::document_events::style_warning(&mut record, diagnostic, true);
         Some(record)
     }
@@ -418,7 +433,7 @@ impl CliStyleInputs {
     fn source_of(&self, origin: &StyleOrigin) -> Option<DiagnosticSource> {
         let file = match origin.kind {
             StyleSourceKind::Setters => return None,
-            StyleSourceKind::File => self.files.get(&origin.source)?,
+            StyleSourceKind::File => &self.files.get(&origin.source)?.0,
             StyleSourceKind::Document => self.document.as_ref()?,
         };
         let file = Some(PathBuf::from(biscuit_file::to_forward_slash_string(file)));
@@ -426,6 +441,43 @@ impl CliStyleInputs {
             Some(span) => DiagnosticSource::at(file, span.line as usize, span.column as usize),
             None => DiagnosticSource::file_only(file),
         })
+    }
+
+    /// The authored site at [`Self::source_of`]'s position, cut from the text
+    /// that position counts: the document's `style` property, marked through
+    /// its value, or the style file's line. `None` for a setter, a key with
+    /// no position, and a document property the loaded text does not show on
+    /// that line.
+    fn captured_of(&self, origin: &StyleOrigin) -> Option<Arc<CapturedSite>> {
+        let span = origin.span.as_ref()?;
+        let line = span.line as usize;
+        let site = match origin.kind {
+            StyleSourceKind::Setters => return None,
+            StyleSourceKind::Document => {
+                let file = PathBuf::from(biscuit_file::to_forward_slash_string(self.document.as_ref()?));
+                let path = PropertyPath::from_segments(std::iter::once("style").chain(origin.written.split('.'))).ok()?;
+                let site = CapturedSite::frontmatter_property(Some(file.clone()), Arc::clone(self.document_text.as_ref()?), &path)?;
+                site.proves(Some(&file), Some(line)).then_some(site)?
+            }
+            StyleSourceKind::File => {
+                let (file, text) = self.files.get(&origin.source)?;
+                let file = PathBuf::from(biscuit_file::to_forward_slash_string(file));
+                let start = match line {
+                    0 => return None,
+                    1 => 0,
+                    _ => text.match_indices('\n').nth(line - 2)?.0 + 1,
+                };
+                let end = text[start..].find('\n').map_or(text.len(), |at| start + at);
+                let end = if text[start..end].ends_with('\r') { end - 1 } else { end };
+                let caret = text[start..end].char_indices().nth((span.column as usize).saturating_sub(1)).map(|(byte, _)| start + byte);
+                let site = CapturedSite::data_text(Some(file), Arc::clone(text), start..end)?;
+                match caret {
+                    Some(caret) => site.with_caret(caret),
+                    None => site,
+                }
+            }
+        };
+        Some(Arc::new(site))
     }
 }
 

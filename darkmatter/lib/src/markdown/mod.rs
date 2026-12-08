@@ -416,6 +416,12 @@ impl Markdown {
         self.loaded.as_ref().map(|loaded| &*loaded.text)
     }
 
+    /// [`Self::loaded_text`] as the shared allocation, for a producer that
+    /// cuts an authored site from it without copying the document.
+    pub fn shared_loaded_text(&self) -> Option<std::sync::Arc<str>> {
+        self.loaded.as_ref().map(|loaded| std::sync::Arc::clone(&loaded.text))
+    }
+
     /// A [`SourceContext`](biscuit_terminal::errors::SourceContext) over the
     /// text this document was loaded from, for a file-backed document.
     ///

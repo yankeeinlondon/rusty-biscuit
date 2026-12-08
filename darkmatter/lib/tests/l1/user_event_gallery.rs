@@ -74,6 +74,8 @@ fn execution_gallery_preserves_retry_uncertainty_recovery_and_cause() {
     let dropped = find("Execution group: dropped");
     assert_eq!(dropped.facts().detail()["consequence"], "dropped");
     assert_eq!(dropped.severity(), darkmatter::user_events::EventSeverity::Warn);
+    // The producer names the discarded value without a leading slash.
+    assert_eq!(dropped.facts().detail()["property"], "retries");
     let failure = serde_json::to_value(find("Execution group: selected").as_ref()).unwrap();
     assert_eq!(failure["code"], "lifecycle/failed");
     assert_eq!(failure["cause"]["code"], "shell/failed");
@@ -90,5 +92,31 @@ fn runtime_preparation_matches_the_verified_catalog_for_every_gallery_occurrence
             Ok(expected) => assert_eq!(serde_json::to_value(event.as_ref()).unwrap(), serde_json::to_value(expected).unwrap(), "{label}"),
             Err(_) => assert_eq!(event.message(), "The message for this event could not be prepared.", "{label}"),
         }
+    }
+}
+
+/// A value discarded for one of its keys: the title and message name the key
+/// and the schema's advice, and say which optional value was discarded.
+#[test]
+fn a_discarded_value_names_the_nested_key_that_failed() {
+    let entries = example::entries();
+    let find = |label: &str| entries.iter().find(|(entry, _)| entry == label).unwrap().1.finished();
+    for (label, title, sentences, accusation) in [
+        ("Execution group: optional value discarded for an undeclared nested key", "Unknown Parameter: /settings/keeep",
+            ["`/settings/keeep` is not a key the schema declares inside `settings`.", "Did you mean:\n\n- `keep`"],
+            "`settings` is not a key"),
+        ("Execution group: optional value discarded for a removed nested key", "Removed Parameter: /settings/legacy",
+            ["`/settings/legacy` has been removed from this schema.", "The schema says to use instead: use keep instead"],
+            "`settings` has been removed"),
+    ] {
+        let event = find(label);
+        assert_eq!(event.title(), title);
+        assert_eq!(event.facts().detail()["property"], "settings");
+        let message = event.message();
+        for sentence in sentences {
+            assert!(message.contains(sentence), "`{sentence}` in {message}");
+        }
+        assert!(message.contains("The run discarded the optional `settings` value that holds it and goes on without it."), "{message}");
+        assert!(!message.contains(accusation), "{message}");
     }
 }

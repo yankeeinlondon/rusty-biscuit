@@ -47,8 +47,9 @@ fn shell_predicates_answer_from_the_request_login_shell() {
     );
 
     fixture
-        .command()
-        .env("SHELL", &shell)
+        .command_builder()
+        .application_input("SHELL", &shell)
+        .build()
         .arg("compose")
         .arg(&document)
         .assert()
@@ -70,8 +71,9 @@ fn can_execute_finds_a_binary_without_launching_the_shell() {
     let document = fixture.write_file("cwd/doc.md", "tool={{ can_execute(\"fixture-tool\") }}\n");
 
     fixture
-        .command()
-        .env("SHELL", &shell)
+        .command_builder()
+        .application_input("SHELL", &shell)
+        .build()
         .arg("compose")
         .arg(&document)
         .assert()
@@ -105,8 +107,8 @@ fn a_real_shell_never_executes_the_probed_name() {
     fixture
         .command_builder()
         .inherit_no_env()
+        .application_input("SHELL", bash)
         .build()
-        .env("SHELL", bash)
         .arg("compose")
         .arg(&document)
         .assert()
@@ -123,8 +125,7 @@ fn shell_predicates_without_a_login_shell_are_false() {
         "{{ has_alias(\"ll\") }} {{ has_user_function(\"mkcd\") }} {{ can_execute(\"nothing-here\") }}\n",
     );
 
-    let mut command = fixture.command_builder().fake_only_path().build();
-    command.env_remove("SHELL");
+    let mut command = fixture.command_builder().fake_only_path().application_input_removed("SHELL").build();
     // On Windows the absent `$SHELL` falls back to `pwsh`/`powershell`, which
     // the fake-only PATH does not contain.
     command

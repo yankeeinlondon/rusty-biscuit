@@ -756,9 +756,14 @@ pub(crate) fn run_with_registry(
     for advisory in &report.advisories {
         compose_report.add_schema_advisory(advisory, consumer);
     }
+    let located_in = located_text(markdown);
     for advice in &report.key_advice {
         let advice = attributed_to_supplier(advice.clone(), markdown, options);
-        compose_report.add_warning(crate::markdown::compose::ComposeWarning::schema_key_advice(&advice, &path));
+        compose_report.add_warning(crate::markdown::compose::ComposeWarning::schema_key_advice(
+            &advice,
+            &path,
+            located_in.as_ref(),
+        ));
     }
 
     // Defer only the problems on values a later stage resolves; `deferral`
@@ -1207,6 +1212,13 @@ pub(crate) fn validate_typed_shell_values(
     })
 }
 
+/// The loaded text that problem positions in `markdown`'s frontmatter count,
+/// shared, not copied. `None` for a frontmatter with no source of its own,
+/// which is located in a rendering of its values, not in the loaded text.
+fn located_text(markdown: &Markdown) -> Option<std::sync::Arc<str>> {
+    markdown.loaded_source().filter(|_| markdown.frontmatter().raw_source().is_some()).map(|loaded| loaded.text.clone())
+}
+
 /// The origins of problems located in `markdown`: expressions, winning
 /// suppliers, and the loaded text their positions were drawn from
 /// ([`positions_for`](crate::markdown::schemas::positions_for)).
@@ -1216,10 +1228,7 @@ fn problem_origins(
     options: &crate::markdown::compose::ComposeRequest,
     problems: &[ValidationProblem],
 ) -> Box<crate::markdown::ProblemOrigins> {
-    // A frontmatter with no source of its own is located in a rendering of
-    // its values, not in the loaded text.
-    let located_in =
-        markdown.loaded_source().filter(|_| markdown.frontmatter().raw_source().is_some()).map(|loaded| loaded.text.clone());
+    let located_in = located_text(markdown);
     let suppliers = problems.iter().filter_map(|problem| {
         let key = crate::user_events::document_schema::property_pointer(problem);
         let path = pointer_segments(&key);
