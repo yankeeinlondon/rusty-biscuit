@@ -877,8 +877,8 @@ fn md_compose_08_required_input_missing_json() {
             code: "parameters/missing",
             severity: "error",
             message: "The schema requires `/topic`, but no value was given for it. Supply a value, or give its declaration a default.\n\nThe value was expected from the document's frontmatter.",
-            line: 2,
-            column: Some(1),
+            line: 4,
+            column: None,
             hint: Some("Supply a value, or give its declaration a default."),
         }],
     );

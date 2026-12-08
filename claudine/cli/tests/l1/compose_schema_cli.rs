@@ -2503,7 +2503,10 @@ mod compose_contested_file_match_selects_and_rejects_union_arms {
         let (launched, stderr) = run(UNION, &["spec=fixes/x/spec.md"]);
         assert!(!launched, "undecided union, fixes path: must not launch; stderr:\n{stderr}");
         assert!(stderr.contains("severity"), "the fix arm applies; stderr:\n{stderr}");
-        assert!(!stderr.contains("match(**/"), "the feature arm is ruled out; stderr:\n{stderr}");
+        // The fix arm's own `spec` line is context beside its `severity`
+        // declaration; the feature arm's glob is what must stay out.
+        assert!(!stderr.contains("match(**/features/"), "the feature arm is ruled out; stderr:\n{stderr}");
+        assert!(stderr.contains("▶     severity: 'string(required)'"), "the fix arm's declaration is marked; stderr:\n{stderr}");
     }
 
     fn assert_row_launches(label: &str) {

@@ -9,7 +9,12 @@ doc.md
   ┃ `topic` (string) is required and has no value. A non-interactive run fails
   ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
-  ┃ doc.md
+  ┃ doc.md:4:3
+  ┃   agent: claude
+  ┃   $schema:
+  ┃ ▶   topic: string(required)
+  ┃     ^
+  ┃   ---
 
 doc.md uses Claude model default (provider default)
 

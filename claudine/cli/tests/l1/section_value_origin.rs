@@ -81,12 +81,15 @@ fn a_task_with_section_is_cited_at_its_supplier() {
     let row = dry_error(&fixture, &["sequence", "seq.yaml"]);
     assert_file_only(&row, "p.md", "with", "prologue");
     assert_live_refusal(&fixture, &["sequence", "seq.yaml"], &["./clip.md"]);
+}
 
-    // Without the `with:`, a missing target of the document's own is at its value.
+/// The control of [`a_task_with_section_is_cited_at_its_supplier`]: without
+/// the `with:`, a missing target of the document's own is at its value.
+#[test]
+fn a_task_section_without_a_supplier_is_cited_at_its_authored_value() {
     let own = "---\nagent: goose\nprologue: ./clip.md\n---\n\nTask body.\n";
-    fs::write(fixture.cwd().join("p.md"), own).unwrap();
     let plain = "kind: sequence\nagent: goose\nsequence:\n  - name: one\n    prompt: ./p.md\n";
-    fs::write(fixture.cwd().join("seq.yaml"), plain).unwrap();
+    let fixture = stage("section-origin-task-authored", &[("p.md", own), ("seq.yaml", plain)]);
     assert_authored(&dry_error(&fixture, &["sequence", "seq.yaml"]), "p.md");
 }
 

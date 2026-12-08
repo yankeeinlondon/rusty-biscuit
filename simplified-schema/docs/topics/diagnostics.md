@@ -378,6 +378,14 @@ For a near miss, `ValidationEvidence::NearMissKey { candidate }` gives the
 declared field the advice points to. For example, when `promt` gets a
 suggestion, `offending_property` is `promt` and `candidate` is `prompt`.
 
+A type mismatch whose value is `null` carries `ValidationEvidence::NullValue`.
+Read it, not the validator's `null is not of type …` sentence, to tell "the
+value is null" from any other wrong type:
+
+```rust
+let is_null = problem.evidence == Some(ValidationEvidence::NullValue);
+```
+
 Every suggestion comes from one ranker, `validation::suggest`: lengths under
 three never match, case and `-`/`_` variants always do, otherwise one edit
 (two for keys of five characters or more), where an adjacent transposition

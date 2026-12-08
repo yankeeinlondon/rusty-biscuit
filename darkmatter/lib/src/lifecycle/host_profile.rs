@@ -76,10 +76,7 @@ use super::registry::{
 };
 use crate::markdown::Frontmatter;
 use crate::markdown::compose::expression::host::FactsArtifact;
-use crate::markdown::compose::expression::host::artifact::{
-    ReasonSite, array, describe, nullable, object, parse_strict, reason_site, reject_unknown, required, required_in, sorted,
-    string,
-};
+use crate::markdown::compose::expression::host::artifact::{self, ReasonSite, describe, field_segments, sorted};
 use crate::markdown::compose::expression::{Availability, BindingView, ScopeId, UnavailabilityReason};
 use crate::markdown::schemas::catalog::{CatalogHandle, GlobalCatalog};
 
@@ -335,7 +332,7 @@ impl HostLifecycleProfile {
         artifact: FactsArtifact<'_>,
     ) -> Result<Self, (String, Option<ReasonSite>)> {
         let file = format!("the lifecycle artifact `{}`", artifact_path.display());
-        read(catalog.into(), catalog_hash, artifact).map_err(|reason| (format!("{file} {reason}"), reason_site(&reason)))
+        read(catalog.into(), catalog_hash, artifact).map_err(|refusal| (format!("{file} {}", refusal.reason), refusal.site))
     }
 }
 
@@ -371,43 +368,119 @@ pub fn undeclared_root(text: &str, catalog: &GlobalCatalog) -> Option<(Vec<Strin
 
 // ── reader ──────────────────────────────────────────────────────────────────
 
-fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> Result<HostLifecycleProfile, String> {
+/// Why the reader refuses the artifact. `reason` completes a sentence naming
+/// the file; `site` is the value it is about, recorded where it is judged, so
+/// nothing reads the reason back for it. `None` for a reason about no value
+/// of the artifact (a registration the registry refuses, an unreadable file).
+struct Refusal {
+    reason: String,
+    site: Option<ReasonSite>,
+}
+
+impl Refusal {
+    /// At `field`, the path the reader's reasons name it by
+    /// (`events[0].globals`); the empty path is the artifact's root.
+    fn at(field: &str, reason: impl Into<String>) -> Self {
+        Self { reason: reason.into(), site: Some(ReasonSite::Field(field_segments(field))) }
+    }
+
+    /// At the member `key` of the object at `owner`.
+    fn at_key(owner: &str, key: &str, reason: String) -> Self {
+        let mut segments = field_segments(owner);
+        segments.push(key.to_string());
+        Self { reason, site: Some(ReasonSite::Field(segments)) }
+    }
+
+    fn unsited(reason: String) -> Self {
+        Self { reason, site: None }
+    }
+}
+
+// The artifact module's strict field readers, each refusal sited: an absent
+// field at the object that lacks it, any other at the field.
+
+fn required<'v>(object: &'v Map<String, Value>, key: &str) -> Result<&'v Value, Refusal> {
+    artifact::required(object, key)
+        .map_err(|reason| if object.contains_key(key) { Refusal::at_key("", key, reason) } else { Refusal::at("", reason) })
+}
+
+fn required_in<'v>(object: &'v Map<String, Value>, key: &str, owner: &str) -> Result<&'v Value, Refusal> {
+    artifact::required_in(object, key, owner)
+        .map_err(|reason| if object.contains_key(key) { Refusal::at_key(owner, key, reason) } else { Refusal::at(owner, reason) })
+}
+
+fn nullable<'v>(object: &'v Map<String, Value>, key: &str) -> Result<Option<&'v Value>, Refusal> {
+    artifact::nullable(object, key).map_err(|reason| Refusal::at("", reason))
+}
+
+fn string<'v>(value: &'v Value, field: &str) -> Result<&'v str, Refusal> {
+    artifact::string(value, field).map_err(|reason| Refusal::at(field, reason))
+}
+
+fn array<'v>(value: &'v Value, field: &str) -> Result<&'v Vec<Value>, Refusal> {
+    artifact::array(value, field).map_err(|reason| Refusal::at(field, reason))
+}
+
+fn object<'v>(value: &'v Value, field: &str) -> Result<&'v Map<String, Value>, Refusal> {
+    artifact::object(value, field).map_err(|reason| Refusal::at(field, reason))
+}
+
+/// [`artifact::reject_unknown`] for the object at `owner` (the root when
+/// empty), sited at the unknown field.
+fn reject_unknown(object: &Map<String, Value>, known: &[&str], owner: &str) -> Result<(), Refusal> {
+    let Err(reason) = artifact::reject_unknown(object, known) else {
+        return Ok(());
+    };
+    let reason = if owner.is_empty() { reason } else { format!("`{owner}` {reason}") };
+    Err(match object.keys().find(|key| !known.contains(&key.as_str())) {
+        Some(key) => Refusal::at_key(owner, key, reason),
+        None => Refusal::at(owner, reason),
+    })
+}
+
+fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> Result<HostLifecycleProfile, Refusal> {
     let text = match artifact {
         FactsArtifact::Text(text) => text,
-        FactsArtifact::Absent => return Err("is absent".to_string()),
-        FactsArtifact::Unreadable(error) => return Err(format!("cannot be read: {error}")),
+        FactsArtifact::Absent => return Err(Refusal::at("", "is absent")),
+        FactsArtifact::Unreadable(error) => return Err(Refusal::unsited(format!("cannot be read: {error}"))),
     };
-    let root = parse_strict(text)?;
+    let root = artifact::parse_strict_sited(text).map_err(|(reason, site)| Refusal { reason, site })?;
     let Value::Object(root) = root else {
-        return Err(format!("is {} instead of an object", describe(&root)));
+        return Err(Refusal::at("", format!("is {} instead of an object", describe(&root))));
     };
-    reject_unknown(&root, TOP_FIELDS)?;
+    reject_unknown(&root, TOP_FIELDS, "")?;
     let version = required(&root, "format_version")?;
     match version.as_u64() {
         Some(LIFECYCLE_ARTIFACT_FORMAT_VERSION) => {}
         Some(other) => {
-            return Err(format!(
-                "has unknown `format_version` {other}; this reader understands {LIFECYCLE_ARTIFACT_FORMAT_VERSION}"
+            return Err(Refusal::at(
+                "format_version",
+                format!("has unknown `format_version` {other}; this reader understands {LIFECYCLE_ARTIFACT_FORMAT_VERSION}"),
             ));
         }
-        None => return Err(format!("has `format_version` {} instead of an integer", describe(version))),
+        None => {
+            return Err(Refusal::at("format_version", format!("has `format_version` {} instead of an integer", describe(version))));
+        }
     }
     let hash = string(required(&root, "catalog_hash")?, "catalog_hash")?;
     if hash != expected {
-        return Err(format!(
-            "records catalog hash `{hash}`, but the loaded catalog's hash is `{expected}`; regenerate the artifact"
+        return Err(Refusal::at(
+            "catalog_hash",
+            format!("records catalog hash `{hash}`, but the loaded catalog's hash is `{expected}`; regenerate the artifact"),
         ));
     }
     let host = string(required(&root, "host")?, "host")?;
     let mut registry = EventRegistry::new(host);
-    let refused = |error: super::registry::RegistrationError| format!("records a registration the registry refuses: {error}");
+    let refused = |error: super::registry::RegistrationError| {
+        Refusal::unsited(format!("records a registration the registry refuses: {error}"))
+    };
 
     let events = array(required(&root, "events")?, "events")?;
     let mut cores = BTreeSet::new();
     for (index, entry) in events.iter().enumerate() {
         let field = format!("events[{index}]");
         let entry = object(entry, &field)?;
-        reject_unknown(entry, EVENT_FIELDS).map_err(|error| format!("`{field}` {error}"))?;
+        reject_unknown(entry, EVENT_FIELDS, &field)?;
         let name = string(required_in(entry, "name", &field)?, &format!("{field}.name"))?;
         let actions = action_types(required_in(entry, "actions", &field)?, &format!("{field}.actions"))?;
         let view = Arc::new(binding_view(required_in(entry, "globals", &field)?, &format!("{field}.globals"))?);
@@ -417,13 +490,16 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
         match core {
             Some(core) => {
                 let Some(event) = CoreEvent::ALL.into_iter().find(|event| event.darkmatter_name() == core) else {
-                    return Err(format!("has `{field}.core` `{core}`, which is not a Darkmatter event"));
+                    return Err(Refusal::at(
+                        &format!("{field}.core"),
+                        format!("has `{field}.core` `{core}`, which is not a Darkmatter event"),
+                    ));
                 };
                 if !cores.insert(event) {
-                    return Err(format!("lists Darkmatter event `{core}` twice"));
+                    return Err(Refusal::at("events", format!("lists Darkmatter event `{core}` twice")));
                 }
                 if position.is_some() || role.is_some() {
-                    return Err(format!("gives Darkmatter event `{core}` a position or role at `{field}`"));
+                    return Err(Refusal::at(&field, format!("gives Darkmatter event `{core}` a position or role at `{field}`")));
                 }
                 if name != core {
                     registry.rename(event, name).map_err(refused)?;
@@ -433,13 +509,13 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
             }
             None => {
                 let position: Position = position
-                    .ok_or_else(|| format!("has no `{field}.position` for host event `{name}`"))?
+                    .ok_or_else(|| Refusal::at(&field, format!("has no `{field}.position` for host event `{name}`")))?
                     .parse()
-                    .map_err(|error| format!("has `{field}.position`: {error}"))?;
+                    .map_err(|error| Refusal::at(&format!("{field}.position"), format!("has `{field}.position`: {error}")))?;
                 let role: Role = role
-                    .ok_or_else(|| format!("has no `{field}.role` for host event `{name}`"))?
+                    .ok_or_else(|| Refusal::at(&field, format!("has no `{field}.role` for host event `{name}`")))?
                     .parse()
-                    .map_err(|error| format!("has `{field}.role`: {error}"))?;
+                    .map_err(|error| Refusal::at(&format!("{field}.role"), format!("has `{field}.role`: {error}")))?;
                 registry
                     .register(EventDescriptor::new(name, position, role, view).with_actions(actions))
                     .map_err(refused)?;
@@ -447,12 +523,12 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
         }
     }
     if cores.len() != CoreEvent::ALL.len() {
-        return Err("does not list every Darkmatter event".to_string());
+        return Err(Refusal::at("events", "does not list every Darkmatter event"));
     }
 
     if let Some(pair) = nullable(&root, "outcome_pair")? {
         let pair = object(pair, "outcome_pair")?;
-        reject_unknown(pair, PAIR_FIELDS).map_err(|error| format!("`outcome_pair` {error}"))?;
+        reject_unknown(pair, PAIR_FIELDS, "outcome_pair")?;
         let succeeded = string(required_in(pair, "succeeded", "outcome_pair")?, "outcome_pair.succeeded")?;
         let failed = string(required_in(pair, "failed", "outcome_pair")?, "outcome_pair.failed")?;
         let mut outcome = OutcomePair::new(succeeded, failed);
@@ -465,7 +541,7 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
                 [from, to] => {
                     outcome = outcome.downgrade(string(from, &format!("{field}[0]"))?, string(to, &format!("{field}[1]"))?);
                 }
-                other => return Err(format!("has `{field}` with {} items instead of two", other.len())),
+                other => return Err(Refusal::at(&field, format!("has `{field}` with {} items instead of two", other.len()))),
             }
         }
         registry.register_outcome_pair(outcome).map_err(refused)?;
@@ -473,13 +549,16 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
 
     let with_catalog = match required(&root, "global_catalog")? {
         Value::Bool(flag) => *flag,
-        other => return Err(format!("has `global_catalog` {} instead of a boolean", describe(other))),
+        other => {
+            return Err(Refusal::at("global_catalog", format!("has `global_catalog` {} instead of a boolean", describe(other))));
+        }
     };
     for (index, name) in array(required(&root, "host_globals")?, "host_globals")?.iter().enumerate() {
         let name = string(name, &format!("host_globals[{index}]"))?;
         if with_catalog && catalog.global(name).is_none() {
-            return Err(format!(
-                "binds host global `{name}` (`host_globals[{index}]`), which no namespace of the host's catalog declares"
+            return Err(Refusal::at(
+                &format!("host_globals[{index}]"),
+                format!("binds host global `{name}` (`host_globals[{index}]`), which no namespace of the host's catalog declares"),
             ));
         }
         registry.declare_host_global(name.to_string()).map_err(refused)?;
@@ -493,18 +572,18 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
         Value::String(policy) if policy == "reject" => UnknownVerbPolicy::Reject,
         Value::String(policy) if policy == "ignore" => UnknownVerbPolicy::Ignore,
         Value::Object(policy) => {
-            reject_unknown(policy, &["ignore_unprovided"]).map_err(|error| format!("`unknown_verbs` {error}"))?;
+            reject_unknown(policy, &["ignore_unprovided"], "unknown_verbs")?;
             let verbs = array(required_in(policy, "ignore_unprovided", "unknown_verbs")?, "unknown_verbs.ignore_unprovided")?
                 .iter()
                 .enumerate()
                 .map(|(index, verb)| string(verb, &format!("unknown_verbs.ignore_unprovided[{index}]")).map(str::to_string))
-                .collect::<Result<Vec<String>, String>>()?;
+                .collect::<Result<Vec<String>, Refusal>>()?;
             UnknownVerbPolicy::IgnoreUnprovided(verbs.into())
         }
         other => {
-            return Err(format!(
-                "has `unknown_verbs` {}; expected `reject`, `ignore`, or `{{ ignore_unprovided: [...] }}`",
-                describe(other)
+            return Err(Refusal::at(
+                "unknown_verbs",
+                format!("has `unknown_verbs` {}; expected `reject`, `ignore`, or `{{ ignore_unprovided: [...] }}`", describe(other)),
             ));
         }
     };
@@ -512,7 +591,7 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
         .iter()
         .enumerate()
         .map(|(index, name)| string(name, &format!("effects[{index}]")).map(effect_key))
-        .collect::<Result<_, _>>()?;
+        .collect::<Result<_, Refusal>>()?;
     let error_codes = error_codes(required(&root, "errors")?)?;
 
     Ok(HostLifecycleProfile {
@@ -525,9 +604,9 @@ fn read(catalog: CatalogHandle, expected: &str, artifact: FactsArtifact<'_>) -> 
 
 /// A field whose explicit `null` means "none" and whose other values are
 /// strings; absence is an error.
-fn optional_string<'v>(entry: &'v Map<String, Value>, key: &str, owner: &str) -> Result<Option<&'v str>, String> {
+fn optional_string<'v>(entry: &'v Map<String, Value>, key: &str, owner: &str) -> Result<Option<&'v str>, Refusal> {
     match entry.get(key) {
-        None => Err(format!("has no `{owner}.{key}` field (write `null` for none)")),
+        None => Err(Refusal::at(owner, format!("has no `{owner}.{key}` field (write `null` for none)"))),
         Some(Value::Null) => Ok(None),
         Some(value) => string(value, &format!("{owner}.{key}")).map(Some),
     }
@@ -535,16 +614,19 @@ fn optional_string<'v>(entry: &'v Map<String, Value>, key: &str, owner: &str) ->
 
 /// The `errors` list: each entry's code with its detail field names, codes
 /// nonempty, listed once, in sorted order.
-fn error_codes(value: &Value) -> Result<BTreeMap<String, Vec<String>>, String> {
+fn error_codes(value: &Value) -> Result<BTreeMap<String, Vec<String>>, Refusal> {
     let mut codes = BTreeMap::new();
     let mut previous: Option<&str> = None;
     for (index, entry) in array(value, "errors")?.iter().enumerate() {
         let field = format!("errors[{index}]");
         let entry = object(entry, &field)?;
-        reject_unknown(entry, ERROR_FIELDS).map_err(|error| format!("`{field}` {error}"))?;
+        reject_unknown(entry, ERROR_FIELDS, &field)?;
         let code = string(required_in(entry, "code", &field)?, &format!("{field}.code"))?;
         if code.is_empty() || previous.is_some_and(|previous| previous >= code) {
-            return Err(format!("has `{field}.code` `{code}`, which is empty or not after the previous code in sorted order"));
+            return Err(Refusal::at(
+                &format!("{field}.code"),
+                format!("has `{field}.code` `{code}`, which is empty or not after the previous code in sorted order"),
+            ));
         }
         previous = Some(code);
         let detail_field = format!("{field}.detail");
@@ -552,19 +634,20 @@ fn error_codes(value: &Value) -> Result<BTreeMap<String, Vec<String>>, String> {
             .iter()
             .enumerate()
             .map(|(at, name)| string(name, &format!("{detail_field}[{at}]")).map(str::to_string))
-            .collect::<Result<Vec<String>, String>>()?;
+            .collect::<Result<Vec<String>, Refusal>>()?;
         codes.insert(code.to_string(), detail);
     }
     Ok(codes)
 }
 
-fn action_types(value: &Value, field: &str) -> Result<ActionTypes, String> {
+fn action_types(value: &Value, field: &str) -> Result<ActionTypes, Refusal> {
     let mut types = Vec::new();
     for (index, item) in array(value, field)?.iter().enumerate() {
         let name = string(item, &format!("{field}[{index}]"))?;
         let Some((action, _)) = ACTION_TYPES.iter().find(|(_, spelling)| *spelling == name) else {
-            return Err(format!(
-                "has `{field}[{index}]` `{name}`; expected communicate, expression, flow, or shell"
+            return Err(Refusal::at(
+                &format!("{field}[{index}]"),
+                format!("has `{field}[{index}]` `{name}`; expected communicate, expression, flow, or shell"),
             ));
         };
         types.push(*action);
@@ -572,16 +655,16 @@ fn action_types(value: &Value, field: &str) -> Result<ActionTypes, String> {
     Ok(ActionTypes::of(types))
 }
 
-fn binding_view(value: &Value, field: &str) -> Result<BindingView, String> {
+fn binding_view(value: &Value, field: &str) -> Result<BindingView, Refusal> {
     let view = object(value, field)?;
-    reject_unknown(view, VIEW_FIELDS).map_err(|error| format!("`{field}` {error}"))?;
+    reject_unknown(view, VIEW_FIELDS, field)?;
     let scope = string(required_in(view, "scope", field)?, &format!("{field}.scope"))?;
     let mut builder = BindingView::builder(ScopeId::new(scope));
     let declarations_field = format!("{field}.declarations");
     for (index, declaration) in array(required_in(view, "declarations", field)?, &declarations_field)?.iter().enumerate() {
         let entry_field = format!("{declarations_field}[{index}]");
         let declaration = object(declaration, &entry_field)?;
-        reject_unknown(declaration, DECLARATION_FIELDS).map_err(|error| format!("`{entry_field}` {error}"))?;
+        reject_unknown(declaration, DECLARATION_FIELDS, &entry_field)?;
         let root = string(required_in(declaration, "root", &entry_field)?, &format!("{entry_field}.root"))?;
         let description =
             string(required_in(declaration, "description", &entry_field)?, &format!("{entry_field}.description"))?;
@@ -590,10 +673,10 @@ fn binding_view(value: &Value, field: &str) -> Result<BindingView, String> {
             Value::String(text) if text == "available" => Availability::Available,
             Value::String(text) if text == "execution-dependent" => Availability::ExecutionDependent,
             Value::Object(unavailable) => {
-                reject_unknown(unavailable, &["unavailable"]).map_err(|error| format!("`{availability_field}` {error}"))?;
+                reject_unknown(unavailable, &["unavailable"], &availability_field)?;
                 let reason_field = format!("{availability_field}.unavailable");
                 let reason = object(required_in(unavailable, "unavailable", &availability_field)?, &reason_field)?;
-                reject_unknown(reason, REASON_FIELDS).map_err(|error| format!("`{reason_field}` {error}"))?;
+                reject_unknown(reason, REASON_FIELDS, &reason_field)?;
                 let code = string(required_in(reason, "code", &reason_field)?, &format!("{reason_field}.code"))?;
                 let parameters = object(required_in(reason, "parameters", &reason_field)?, &format!("{reason_field}.parameters"))?;
                 let mut built = UnavailabilityReason::new(code);
@@ -603,15 +686,18 @@ fn binding_view(value: &Value, field: &str) -> Result<BindingView, String> {
                 Availability::Unavailable(built)
             }
             other => {
-                return Err(format!(
-                    "has `{availability_field}` {}; expected `available`, `execution-dependent`, or `{{ unavailable: … }}`",
-                    describe(other)
+                return Err(Refusal::at(
+                    &availability_field,
+                    format!(
+                        "has `{availability_field}` {}; expected `available`, `execution-dependent`, or `{{ unavailable: … }}`",
+                        describe(other)
+                    ),
                 ));
             }
         };
         builder = builder.declare(root, description, availability);
     }
-    builder.build().map_err(|error| format!("has `{field}` that does not build: {error}"))
+    builder.build().map_err(|error| Refusal::at(field, format!("has `{field}` that does not build: {error}")))
 }
 
 #[cfg(test)]

@@ -277,6 +277,78 @@ approvals and data locations in typed detail or display evidence. A wrapper
 must carry its typed cause rather than reconstruct it from prose. A supplied
 value without an authored position never borrows the displaced value's line.
 
+### Where a refusal is located
+
+This section covers the `location` an entry links (`seq.yaml:5:5`) and the
+lines shown under it, so you can predict where a report will point and read
+`err.location` in a handler. A location is `file`, then `line`, then `column`,
+and each part is present only when the program proved it from text it had
+already read. A real run and `--dry-run` name the same file and line for the
+same refusal.
+
+**A value that is wrong is located at the value.** The link names the value's
+first character, its line is marked `▶`, and a caret sits under that
+character:
+
+```text
+┃ seq.yaml:7:12
+┃       until: "true"
+┃ ▶     max: 0
+┃            ^
+┃     sequence:
+```
+
+**A mapping refused for a key it does not write is located at the property
+that holds it**, since the missing key has no text of its own and the
+mapping's first key is not at fault. A `loop:` with no `until` or `while`, and
+a `group:` with no `tasks`, are placed at the `loop` or `group` key:
+
+```yaml
+sequence:
+  - name: inner
+    loop:        # ← seq.yaml:5:5, the refusal's location
+      max: 2     #   not here: `max` is fine
+    sequence: [ … ]
+```
+
+**A missing declared input is located at its declaration.** When the document
+that needs the value declares it under an inline `$schema`, the location is
+that `$schema.<name>` line in that document. A real run names the line; the
+dry run, which indexes every key of the files it reads, adds the key's
+column. When the declaration lives in another file (`$schema: ./shape.yaml`,
+a trigger), the location is the document alone:
+
+```yaml
+---
+$schema:
+  topic: string(required)   # ← doc.md:3 when `topic` has no value
+---
+```
+
+**A column is never invented.** A location that proves only a line has no
+column and no caret; only a refusal whose character was found in the text
+has both. A value supplied from outside the document (a `key=value` setter, a
+task's `with:`, a lifecycle `set`) is not written in it, so its refusal names
+the file alone and shows none of the document's lines, which hold the value it
+replaced.
+
+```mermaid
+flowchart TD
+    A[Refusal] --> B{Value written in the document?}
+    B -- no, supplied --> F[file alone]
+    B -- yes --> C{Which text is at fault?}
+    C -- a value --> V[file:line:column at the value, caret]
+    C -- a key the mapping lacks --> K[file:line:column at the holding property, caret]
+    C -- an input with no value --> D{Declared inline in this document?}
+    D -- yes --> S[file:line at the $schema declaration]
+    D -- no --> F
+```
+
+A sequence `loop:` refusal stops a real run before its preflight report is
+built, so the run places it itself, from the document text it already read
+(`CompositionError::locate_loop_refusal`). Nothing reads the file again to
+draw an entry.
+
 An eager file refusal retains its validator problem through interactive
 preparation, so a missing supplied file remains `parameters/missing-file`.
 Dropped optional values keep their source, stage and dropped consequence.

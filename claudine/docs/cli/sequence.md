@@ -671,9 +671,13 @@ prints. Beside the `┃` bar come a message that names what failed and why,
 any evidence (the reference as written, `resolved to …`, `failure: <class>`,
 the sources a provider was looked for in), the place it was written when that
 is known, and a `hint:` with the next step, last. When the exact authored
-position is known, the location is followed by that numbered source line and
-a caret under the column; a value supplied from elsewhere, such as a task's
-`with:` or a `key=value` setter, shows its location alone. Entries under a
+position is known, the location is followed by that source line, marked,
+between its neighboring lines, with a caret under the column; a value
+supplied from elsewhere, such as a task's `with:` or a `key=value` setter,
+shows its location alone. A real run reports a refusal at the same location
+as the dry run; see
+[Where a refusal is located](../topics/error-architecture.md#where-a-refusal-is-located).
+Entries under a
 heading are separated by one blank line, and on a terminal the severity is
 colored (red error, orange warning, blue info). A check that could not run
 is a one-line `ℹ not checked` row after the entries that says what blocked

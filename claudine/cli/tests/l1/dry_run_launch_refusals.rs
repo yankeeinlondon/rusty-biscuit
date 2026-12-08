@@ -269,6 +269,39 @@ shell_rows! {
         document_start(ALLOWED), ["compose", "doc.md"], Expect::Clean(1);
 }
 
+/// A refused `::shell` that is indented, on line 8 at column 3.
+fn indented_body_shell() -> Vec<(&'static str, String)> {
+    vec![
+        ("seq.yaml", "kind: sequence\nsequence:\n  - name: child\n    prompt: child.md\n".to_string()),
+        ("child.md", format!("---\nagent: goose\n---\nDo it.\n\n- item\n\n  ::shell {BLACKLISTED}\n")),
+    ]
+}
+
+/// A refused body `::shell` is published at the directive's own column: an
+/// indented directive is not at column 1.
+#[test]
+fn an_indented_blacklisted_body_shell_line_is_located_at_its_directive_in_a_dry_run() {
+    let files = indented_body_shell();
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+    let fixture = staged("an_indented_blacklisted_body_shell_line_dry", &files);
+    let (status, errors, envelope) = dry_run(&fixture, &["sequence", "seq.yaml", "--yolo"]);
+    assert_eq!((status, errors.as_slice()), (Some(2), &[SHELL.to_string()][..]), "{envelope:#}");
+    let row = envelope["diagnostics"].as_array().unwrap().iter().find(|row| row["code"] == SHELL).unwrap();
+    assert_eq!((row["location"]["line"].as_u64(), row["location"]["column"].as_u64()), (Some(8), Some(3)), "{row:#}");
+}
+
+/// The real run's report names the same position.
+#[test]
+fn an_indented_blacklisted_body_shell_line_is_located_at_its_directive_in_a_live_run() {
+    let files = indented_body_shell();
+    let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
+    let fixture = staged("an_indented_blacklisted_body_shell_line_live", &files);
+    let output = command(&fixture).args(["sequence", "seq.yaml", "--yolo"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!((output.status.code(), launches(&fixture)), (Some(1), 0), "{stderr}");
+    assert!(stderr.lines().any(|line| line.trim_start_matches(['┃', ' ']).trim_end() == "child.md:8:3"), "{stderr}");
+}
+
 /// The root's `loop:`, which ends after two passes.
 const LOOP: &str = "loop:\n  max: 2\n  until: \"loop.count >= 2\"\n";
 

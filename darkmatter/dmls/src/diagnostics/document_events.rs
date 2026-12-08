@@ -58,8 +58,13 @@ pub(crate) fn project(ctx: &DocumentContext, mut diagnostic: Diagnostic, project
         Some(DiagnosticSeverity::WARNING) => Severity::Warning,
         _ => Severity::Info,
     };
-    let mut finding = Finding::projected(code, severity, diagnostic.message.clone(), None)
-        .with_source(DiagnosticSource::at(Some(ctx.path.to_path_buf()), range.start.line as usize + 1, column.unwrap_or(1)));
+    // A range start the source map cannot place proves a line and no column.
+    let line = range.start.line as usize + 1;
+    let source = match column {
+        Some(column) => DiagnosticSource::at(Some(ctx.path.to_path_buf()), line, column),
+        None => DiagnosticSource { line: Some(line), ..DiagnosticSource::file_only(Some(ctx.path.to_path_buf())) },
+    };
+    let mut finding = Finding::projected(code, severity, diagnostic.message.clone(), None).with_source(source);
     finding.display.excerpt = column.and_then(|column| ctx.excerpt_at(range, column));
     finding.related = diagnostic.related_information.iter().flatten().filter_map(|related| {
         let file = crate::workspace::uri_to_file_path(&related.location.uri)?;

@@ -266,8 +266,11 @@ pub struct RegisteredHostProfile {
     entries: Vec<Registration>,
     snapshot: Arc<VerifiedSnapshot>,
     triggers: Vec<RegisteredTrigger>,
-    kinds: Vec<RegisteredDefinition>,
-    lists: Vec<RegisteredList>,
+    /// Set when the profile is built, except by [`load_embedded_deferred`],
+    /// which leaves it to the first lookup.
+    kinds: OnceLock<DeferredKinds>,
+    /// `Some` for a profile of [`load_embedded_deferred`].
+    deferred: Option<Deferred>,
     libraries: Vec<String>,
     catalog: PreparedCatalog,
     lifecycle_path: PathBuf,
@@ -277,6 +280,39 @@ pub struct RegisteredHostProfile {
     /// The checked host layer of each matched set seen so far: the profile
     /// is one revision, so the sorted matched indices are the whole key.
     checked: std::sync::Mutex<Vec<(Vec<usize>, CheckedResult)>>,
+}
+
+/// A profile's prepared `kind: yaml-schema` members, in bundle-path order.
+#[derive(Debug, Default)]
+struct YamlKinds {
+    definitions: Vec<RegisteredDefinition>,
+    lists: Vec<RegisteredList>,
+}
+
+/// The YAML kinds of a profile, with the refusal of each member that did
+/// not prepare. A profile prepared eagerly exists only when `refused` is
+/// empty.
+#[derive(Debug, Default)]
+struct DeferredKinds {
+    kinds: YamlKinds,
+    /// Bundle path of the refused member, and its located refusal.
+    refused: Vec<(String, bundle::SnapshotRefusal)>,
+}
+
+/// What [`load_embedded_deferred`] left unprepared.
+struct Deferred {
+    sources: BundleSources,
+    /// The `kind: yaml-schema` members by bundle path, in that order, each
+    /// with its admitted `list-rendering`.
+    yaml: Vec<(String, Option<ListRendering>)>,
+    /// [`RegisteredHostProfile::deferred_refusals`], once asked.
+    refusals: OnceLock<Vec<bundle::SnapshotRefusal>>,
+}
+
+impl std::fmt::Debug for Deferred {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.debug_struct("Deferred").field("yaml", &self.yaml).field("refusals", &self.refusals).finish_non_exhaustive()
+    }
 }
 
 /// A memoized [`merge::check`] outcome.
@@ -349,16 +385,57 @@ impl RegisteredHostProfile {
 
     /// The `files` that are `kind: yaml-schema` definitions, prepared, in
     /// bundle-path order.
+    ///
+    /// ## Panics
+    ///
+    /// For a profile of [`load_embedded_deferred`], when a definition does
+    /// not prepare: the host vouched for a bundle the eager loader refuses.
     #[must_use]
     pub fn yaml_kinds(&self) -> &[RegisteredDefinition] {
-        &self.kinds
+        &self.prepared_kinds().definitions
     }
 
     /// The [`Self::yaml_kinds`] whose member declares `list-rendering`
     /// (format 4), in bundle-path order.
+    ///
+    /// ## Panics
+    ///
+    /// As [`Self::yaml_kinds`].
     #[must_use]
     pub fn list_kinds(&self) -> &[RegisteredList] {
-        &self.lists
+        &self.prepared_kinds().lists
+    }
+
+    fn deferred_kinds(&self) -> &DeferredKinds {
+        self.kinds.get_or_init(|| match &self.deferred {
+            Some(deferred) => prepare_deferred_kinds(&self.snapshot, deferred),
+            None => unreachable!("a profile that defers nothing has its YAML kinds"),
+        })
+    }
+
+    fn prepared_kinds(&self) -> &YamlKinds {
+        let prepared = self.deferred_kinds();
+        assert!(
+            prepared.refused.is_empty(),
+            "host `{}` loaded its embedded registration with `load_embedded_deferred`, but a YAML kind does not prepare: {:#?}",
+            self.host,
+            prepared.refused,
+        );
+        &prepared.kinds
+    }
+
+    /// Every refusal of the preparation [`load_embedded_deferred`] put off,
+    /// run now and once: each `kind: yaml-schema` member that does not
+    /// prepare, and each member's declared type that does not resolve. Empty
+    /// for a profile that defers nothing, and for a deferred one exactly
+    /// when [`load_embedded`] loads the same snapshot.
+    ///
+    /// A caller that publishes, lists, or reports on the bundle as a whole
+    /// asks this before trusting the profile.
+    #[must_use]
+    pub fn deferred_refusals(&self) -> &[bundle::SnapshotRefusal] {
+        let Some(deferred) = &self.deferred else { return &[] };
+        deferred.refusals.get_or_init(|| deferred_refusals(&self.snapshot, deferred, self.deferred_kinds()))
     }
 
     /// The bundle-relative paths of the `files` that are types-only
@@ -1530,10 +1607,58 @@ pub fn load_embedded(
     owned: &BTreeSet<String>,
     prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
 ) -> Result<RegisteredHostProfile, Vec<bundle::SnapshotRefusal>> {
-    let as_refusal = |Labeled { refusal, label }: Labeled| bundle::SnapshotRefusal {
-        label,
-        ..bundle::SnapshotRefusal::of(refusal, None, Vec::new(), Vec::new())
-    };
+    embedded_profile(snapshot, owned, prepared, Checks::Eager)
+}
+
+/// [`load_embedded`] for a bundle the host compiled in and whose eager load
+/// its own build or tests prove: the work that only confirms that proof is
+/// left out of the load, so a process that never asks for it never pays.
+///
+/// Two things are put off. Each `kind: yaml-schema` member is prepared at
+/// the first lookup of the profile's YAML kinds
+/// ([`RegisteredHostProfile::yaml_kinds`], [`RegisteredHostProfile::list_kinds`],
+/// and the [`RegisteredHosts`] index over them), all together. The check of
+/// every member's declared types, which prepares nothing a document uses,
+/// runs only in [`RegisteredHostProfile::deferred_refusals`]. Everything
+/// else, triggers, the global catalog, its `catalog_hash`, the lifecycle
+/// profile, and the function catalogs, is prepared and refused here exactly
+/// as by [`load_embedded`], so host selection and trigger matching do not
+/// differ.
+///
+/// The host must hold [`RegisteredHostProfile::deferred_refusals`] empty for
+/// the snapshot (a test of the compiled bundle), and asks it again wherever
+/// it reports on the bundle as a whole. An installed bundle has no such
+/// proof and is always loaded eagerly.
+///
+/// ## Errors
+///
+/// As [`load_embedded`], for everything not put off.
+pub fn load_embedded_deferred(
+    snapshot: VerifiedSnapshot,
+    owned: &BTreeSet<String>,
+    prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+) -> Result<RegisteredHostProfile, Vec<bundle::SnapshotRefusal>> {
+    embedded_profile(snapshot, owned, prepared, Checks::Deferred)
+}
+
+/// Whether a load prepares everything, or leaves what
+/// [`load_embedded_deferred`] names for later.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Checks {
+    Eager,
+    Deferred,
+}
+
+fn snapshot_refusal(Labeled { refusal, label }: Labeled) -> bundle::SnapshotRefusal {
+    bundle::SnapshotRefusal { label, ..bundle::SnapshotRefusal::of(refusal, None, Vec::new(), Vec::new()) }
+}
+
+fn embedded_profile(
+    snapshot: VerifiedSnapshot,
+    owned: &BTreeSet<String>,
+    prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+    checks: Checks,
+) -> Result<RegisteredHostProfile, Vec<bundle::SnapshotRefusal>> {
     if snapshot.embedded_bundle().is_none() {
         let refusal = Refusal {
             event: Default::default(),
@@ -1545,11 +1670,11 @@ pub fn load_embedded(
             reason: RegistrationReason::WrongLoader,
             related: Vec::new(),
         };
-        return Err(vec![as_refusal(Labeled { refusal, label: None })]);
+        return Err(vec![snapshot_refusal(Labeled { refusal, label: None })]);
     }
     let context = embedded_context(&snapshot);
-    profile_with(snapshot, &context, owned, prepared)
-        .map_err(|refused| refused.refusals.into_iter().map(as_refusal).collect())
+    profile_with(snapshot, &context, owned, prepared, checks)
+        .map_err(|refused| refused.refusals.into_iter().map(snapshot_refusal).collect())
 }
 
 /// The context an embedded bundle prepares in: detached at its virtual
@@ -1594,7 +1719,7 @@ pub fn prepare_embedded_payload(
 
 /// The profile of `snapshot`, prepared in `context`.
 fn profile_of(snapshot: VerifiedSnapshot, context: &FileResolutionContext, owned: &BTreeSet<String>) -> Result<RegisteredHostProfile, Refused> {
-    profile_with(snapshot, context, owned, &|_| None)
+    profile_with(snapshot, context, owned, &|_| None, Checks::Eager)
 }
 
 fn profile_with(
@@ -1602,11 +1727,12 @@ fn profile_with(
     context: &FileResolutionContext,
     owned: &BTreeSet<String>,
     prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+    checks: Checks,
 ) -> Result<RegisteredHostProfile, Refused> {
     let manifest_hash = snapshot.manifest_hash().to_string();
     let path = snapshot.manifest().to_path_buf();
     let snapshot = Arc::new(snapshot);
-    let members = prepare_members(&snapshot, context, owned, prepared);
+    let members = prepare_members(&snapshot, context, owned, prepared, checks);
     let mut candidates: Vec<PathBuf> = snapshot.candidates().to_vec();
     candidates.extend(members.missing.iter().cloned());
     let candidates = dedup(candidates);
@@ -1614,9 +1740,13 @@ fn profile_with(
         let refusals = members.refusals.into_iter().map(|refusal| related(&snapshot, refusal)).collect();
         return Err(Refused { refusals, watches: candidates });
     }
-    let Members { triggers, kinds, lists, libraries, catalog, lifecycle, functions, .. } = members;
+    let Members { triggers, kinds, lists, deferred, libraries, catalog, lifecycle, functions, .. } = members;
     let (Some(catalog), Some((lifecycle_path, lifecycle))) = (catalog, lifecycle) else {
         unreachable!("a preparation without refusals has a catalog and a lifecycle profile");
+    };
+    let kinds = match &deferred {
+        Some(_) => OnceLock::new(),
+        None => OnceLock::from(DeferredKinds { kinds: YamlKinds { definitions: kinds, lists }, refused: Vec::new() }),
     };
     Ok(RegisteredHostProfile {
         host: snapshot.host().to_string(),
@@ -1625,7 +1755,7 @@ fn profile_with(
         entries: Vec::new(),
         triggers,
         kinds,
-        lists,
+        deferred,
         libraries,
         catalog,
         lifecycle_path,
@@ -1654,6 +1784,8 @@ struct Members {
     triggers: Vec<RegisteredTrigger>,
     kinds: Vec<RegisteredDefinition>,
     lists: Vec<RegisteredList>,
+    /// Under [`Checks::Deferred`], what was left for later.
+    deferred: Option<Deferred>,
     libraries: Vec<String>,
     catalog: Option<PreparedCatalog>,
     lifecycle: Option<(PathBuf, HostLifecycleProfile)>,
@@ -1673,12 +1805,15 @@ struct Label {
 }
 
 /// Classifies and prepares every member of `snapshot` from its verified
-/// bytes alone.
+/// bytes alone. Under [`Checks::Deferred`] the `kind: yaml-schema` members
+/// are only recorded ([`prepare_deferred_kinds`]) and no declared type is
+/// checked ([`deferred_refusals`]).
 fn prepare_members(
     snapshot: &VerifiedSnapshot,
     context: &FileResolutionContext,
     owned: &BTreeSet<String>,
     prepared: &dyn Fn(&str) -> Option<ResolvedPayload>,
+    checks: Checks,
 ) -> Members {
     let mut members = Members::default();
     let embedded = snapshot.embedded_bundle();
@@ -1702,6 +1837,8 @@ fn prepare_members(
             return members;
         }
     };
+    let eager = checks == Checks::Eager;
+    let mut deferred_yaml: Vec<(String, Option<ListRendering>)> = Vec::new();
     let mut namespaces: Vec<&str> = Vec::new();
     // Set when a member that is or might be a namespace was refused: the
     // catalog would lack it, so no lifecycle artifact is checked against it.
@@ -1746,46 +1883,26 @@ fn prepare_members(
                 if let Some(name) = &name {
                     labels.push(label(name, member, text));
                 }
-                match loaded.and_then(|trigger| declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| trigger)) {
+                let loaded = if eager {
+                    loaded.and_then(|trigger| declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| trigger))
+                } else {
+                    loaded
+                };
+                match loaded {
                     Ok(trigger) => members.triggers.push(trigger),
                     Err(refusal) => members.refusals.push(refusal),
                 }
             }
+            Ok((MemberKind::YamlSchema, rendering)) if !eager => deferred_yaml.push((member.path.clone(), rendering)),
             Ok((MemberKind::YamlSchema, rendering)) => {
-                let (prepared, reads) = resolve_bundle::with(&sources, || {
-                    prepare_yaml_kind(&member.location, text, rendering.is_some(), &anchor)
-                });
-                members.missing.extend(reads.missing);
-                let source = RegisteredSource {
-                    host: snapshot.host().to_string(),
-                    path: member.path.clone(),
-                    file: member.location.clone(),
-                };
-                let sameness = format!("{}\0{}", snapshot.revision(), member.path);
-                match prepared.and_then(|resolved| RegisteredDefinition::new(source.clone(), text, resolved, sameness)) {
-                    Ok(definition) => {
-                        let list = rendering
-                            .map(|rendering| list_kind(&definition, source, rendering))
-                            .transpose()
-                            .map_err(|(segments, reason, message)| refuse(locate::field(text, &member.location, &segments), reason, message));
-                        match list.and_then(|list| {
-                            declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| list)
-                        }) {
-                            Ok(list) => {
-                                members.kinds.push(definition);
-                                members.lists.extend(list);
-                            }
-                            Err(refusal) => members.refusals.push(refusal),
-                        }
+                let (kind, missing) = yaml_kind(snapshot, &sources, member, text, rendering, &anchor, &texts);
+                members.missing.extend(missing);
+                match kind.and_then(|kind| declared_types(&sources, member, text, &anchor, &texts, &mut members.missing).map(|()| kind)) {
+                    Ok((definition, list)) => {
+                        members.kinds.push(definition);
+                        members.lists.extend(list);
                     }
-                    Err(error) => {
-                        let site = locate::schema_error(&error, &member.location, &texts);
-                        members.refusals.push(Refusal {
-                            file: site.file,
-                            at: site.at,
-                            ..refuse(None, RegistrationReason::YamlKindInvalid, format!("the YAML kind definition does not load: {error}"))
-                        }.with_error(&error));
-                    }
+                    Err(refusal) => members.refusals.push(refusal),
                 }
             }
             Ok((MemberKind::Namespace, _)) => namespaces.push(member.path.as_str()),
@@ -1795,7 +1912,8 @@ fn prepare_members(
                     if let Some(name) = name {
                         labels.push(label(&name, member, text));
                     }
-                    match declared_types(&sources, member, text, &anchor, &texts, &mut members.missing) {
+                    let checked = if eager { declared_types(&sources, member, text, &anchor, &texts, &mut members.missing) } else { Ok(()) };
+                    match checked {
                         Ok(()) => members.libraries.push(member.path.clone()),
                         Err(refusal) => members.refusals.push(refusal),
                     }
@@ -1819,7 +1937,7 @@ fn prepare_members(
             // prepared, and before the catalog or the lifecycle artifact
             // checked against it is used.
             let refused = members.refusals.len();
-            for member in snapshot.files().iter().filter(|member| namespaces.contains(&member.path.as_str())) {
+            for member in snapshot.files().iter().filter(|member| eager && namespaces.contains(&member.path.as_str())) {
                 let text = member_text(snapshot, member).unwrap_or_default();
                 let anchor = anchored_at(context, &member.location);
                 if let Err(refusal) = declared_types(&sources, member, text, &anchor, &texts, &mut members.missing) {
@@ -1874,7 +1992,115 @@ fn prepare_members(
     }
     members.refusals.extend(name_collisions(snapshot, &sets));
     members.functions = sets.into_iter().map(|(set, _)| set).collect();
+    if !eager {
+        members.deferred = Some(Deferred { sources, yaml: deferred_yaml, refusals: OnceLock::new() });
+    }
     members
+}
+
+/// A prepared `kind: yaml-schema` member, and its list kind when it
+/// declares `list-rendering`.
+type PreparedYamlKind = (RegisteredDefinition, Option<RegisteredList>);
+
+/// The `kind: yaml-schema` member `member` (its verified `text`, its
+/// admitted `rendering`) prepared inside `sources`, with its list kind when
+/// it declares one, and the unlisted locations its references resolved to.
+fn yaml_kind(
+    snapshot: &VerifiedSnapshot,
+    sources: &BundleSources,
+    member: &BundleMember,
+    text: &str,
+    rendering: Option<ListRendering>,
+    anchor: &FileResolutionContext,
+    texts: &locate::Texts<'_>,
+) -> (Result<PreparedYamlKind, Refusal>, Vec<PathBuf>) {
+    let refuse = |at: Option<SourcePosition>, reason: RegistrationReason, message: String| Refusal {
+        event: Default::default(),
+        code: HOST_REGISTRATION_CODE,
+        file: member.location.clone(),
+        at,
+        member: Some(member.field.clone()),
+        message,
+        reason,
+        related: Vec::new(),
+    };
+    let (prepared, reads) = resolve_bundle::with(sources, || prepare_yaml_kind(&member.location, text, rendering.is_some(), anchor));
+    let source = RegisteredSource { host: snapshot.host().to_string(), path: member.path.clone(), file: member.location.clone() };
+    let sameness = format!("{}\0{}", snapshot.revision(), member.path);
+    let kind = match prepared.and_then(|resolved| RegisteredDefinition::new(source.clone(), text, resolved, sameness)) {
+        Ok(definition) => rendering
+            .map(|rendering| list_kind(&definition, source, rendering))
+            .transpose()
+            .map_err(|(segments, reason, message)| refuse(locate::field(text, &member.location, &segments), reason, message))
+            .map(|list| (definition, list)),
+        Err(error) => {
+            let site = locate::schema_error(&error, &member.location, texts);
+            Err(Refusal {
+                file: site.file,
+                at: site.at,
+                ..refuse(None, RegistrationReason::YamlKindInvalid, format!("the YAML kind definition does not load: {error}"))
+            }
+            .with_error(&error))
+        }
+    };
+    (kind, reads.missing)
+}
+
+/// The members [`load_embedded_deferred`] recorded, prepared as
+/// [`prepare_members`] prepares them eagerly.
+fn prepare_deferred_kinds(snapshot: &VerifiedSnapshot, deferred: &Deferred) -> DeferredKinds {
+    let context = embedded_context(snapshot);
+    let texts = |location: &Path| verified_text(snapshot, location);
+    let mut prepared = DeferredKinds::default();
+    for (path, rendering) in &deferred.yaml {
+        let Some(member) = snapshot.files().iter().find(|member| member.path == *path) else { continue };
+        let text = member_text(snapshot, member).unwrap_or_default();
+        let anchor = anchored_at(&context, &member.location);
+        match yaml_kind(snapshot, &deferred.sources, member, text, rendering.clone(), &anchor, &texts).0 {
+            Ok((definition, list)) => {
+                prepared.kinds.definitions.push(definition);
+                prepared.kinds.lists.extend(list);
+            }
+            Err(refusal) => prepared.refused.push((path.clone(), snapshot_refusal(related(snapshot, refusal)))),
+        }
+    }
+    prepared
+}
+
+/// [`RegisteredHostProfile::deferred_refusals`]: `kinds`' refusals and each
+/// declared-type refusal [`prepare_members`] skipped, in its order (members
+/// by bundle path, a namespace's declarations after the others). A member
+/// whose kind did not prepare has its declarations left unchecked, as there.
+fn deferred_refusals(snapshot: &VerifiedSnapshot, deferred: &Deferred, kinds: &DeferredKinds) -> Vec<bundle::SnapshotRefusal> {
+    let context = embedded_context(snapshot);
+    let texts = |location: &Path| verified_text(snapshot, location);
+    let mut files: Vec<&BundleMember> = snapshot.files().iter().collect();
+    files.sort_by(|left, right| left.path.cmp(&right.path));
+    let mut refusals = Vec::new();
+    let mut namespaces: Vec<&str> = Vec::new();
+    let check = |member: &BundleMember, refusals: &mut Vec<bundle::SnapshotRefusal>| {
+        let text = member_text(snapshot, member).unwrap_or_default();
+        let anchor = anchored_at(&context, &member.location);
+        if let Err(refusal) = declared_types(&deferred.sources, member, text, &anchor, &texts, &mut Vec::new()) {
+            refusals.push(snapshot_refusal(related(snapshot, refusal)));
+        }
+    };
+    for member in files {
+        let Some(text) = member_text(snapshot, member) else { continue };
+        match member_kind(text, &member.location, snapshot.format_version()).map(|admitted| admitted.kind) {
+            Ok(MemberKind::Trigger | MemberKind::Library) => check(member, &mut refusals),
+            Ok(MemberKind::YamlSchema) => match kinds.refused.iter().find(|(path, _)| *path == member.path) {
+                Some((_, refusal)) => refusals.push(refusal.clone()),
+                None => check(member, &mut refusals),
+            },
+            Ok(MemberKind::Namespace) => namespaces.push(member.path.as_str()),
+            Ok(MemberKind::ExpressionSchema) | Err(_) => {}
+        }
+    }
+    for member in snapshot.files().iter().filter(|member| namespaces.contains(&member.path.as_str())) {
+        check(member, &mut refusals);
+    }
+    refusals
 }
 
 /// One name a host's catalogs claim: a canonical name, or an alias its facts

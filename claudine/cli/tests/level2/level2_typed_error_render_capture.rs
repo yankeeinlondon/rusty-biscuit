@@ -517,7 +517,7 @@ fn level2_initialize_proxy_renders_status_block_in_tmux() {
     capture.assert_contains("no/such/target.md", "the authored reference must be named");
     capture.assert_contains("initialize", "the authoring event must be named");
     capture.assert_contains("route.md", "the authoring document must be named");
-    capture.assert_contains("does not exist", "the resolution failure must be stated");
+    capture.assert_contains("no file exists there", "the resolution failure must be stated");
 
     // The pre-migration flattened report text must be gone.
     assert!(
@@ -597,7 +597,7 @@ fn level2_initialize_proxy_block_is_plain_under_no_color_in_tmux() {
     // Same information, none of the bytes.
     capture.assert_contains("no/such/target.md", "plain output lost the reference");
     capture.assert_contains("route.md", "plain output lost the document");
-    capture.assert_contains("does not exist", "plain output lost the failure");
+    capture.assert_contains("no file exists there", "plain output lost the failure");
     assert_eq!(capture.exit_code, 1, "NO_COLOR must not change the exit code");
     capture.assert_error_codes(&["sequence/missing-file"]);
 }
@@ -658,7 +658,7 @@ fn level2_initialize_proxy_block_auto_detects_tty_color_in_tmux() {
     // Same actionable content the forced-colour and plain cases pin: the
     // authored reference and the resolution-failure reason.
     capture.assert_contains("no/such/target.md", "the authored reference must be named");
-    capture.assert_contains("does not exist", "the resolution failure must be stated");
+    capture.assert_contains("no file exists there", "the resolution failure must be stated");
     capture.assert_error_codes(&["sequence/missing-file"]);
 }
 
@@ -695,7 +695,7 @@ fn level2_initialize_proxy_block_auto_detects_osc8_in_wezterm() {
         capture.frame.raw
     );
     capture.assert_contains("no/such/target.md", "the authored reference must be named");
-    capture.assert_contains("does not exist", "the resolution failure must be stated");
+    capture.assert_contains("no file exists there", "the resolution failure must be stated");
     capture.assert_error_codes(&["sequence/missing-file"]);
 }
 
@@ -805,7 +805,10 @@ fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
         );
         // The resolver reports the same failure before either route reads its target.
         assert!(
-            capture.frame.plain.contains("■ Error: Sequence Target Is Missing (sequence/missing-file)"),
+            capture.error_headings().iter().any(|heading| {
+                heading.starts_with("■ Error: Sequence Target Is Missing: no/such/target.md")
+                    && heading.contains("(sequence/missing-file)")
+            }),
             "proxy route `{name}` must fail AT resolution with the shared \
              classified missing-target headline.\nplain:\n{}",
             capture.frame.plain
@@ -826,15 +829,14 @@ fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
             capture.frame.plain
         );
         assert!(
-            capture.frame.plain.contains("does not exist"),
+            capture.frame.plain.contains("no file exists there"),
             "proxy route `{name}` must state the resolution failure.\nplain:\n{}",
             capture.frame.plain
         );
-        // Identical hint: the shared `PROXY_TARGET_HINT` (a distinctive early
-        // fragment that fits on one wrapped line at COLUMNS=100).
+        // Identical remedy: both routes select the same template.
         assert!(
-            capture.frame.plain.contains("must name an existing"),
-            "proxy route `{name}` must carry the shared proxy-target hint.\nplain:\n{}",
+            capture.frame.plain.contains("Create the file, or"),
+            "proxy route `{name}` must carry the shared missing-target remedy.\nplain:\n{}",
             capture.frame.plain
         );
     }
@@ -857,13 +859,13 @@ fn level2_proxy_routes_share_identity_across_routes_in_tmux() {
     let init_plain = normalize_wrapped_block(&init.frame.plain);
     let term_plain = normalize_wrapped_block(&term.frame.plain);
     assert!(
-        init_plain.contains("in the `initialize` event"),
+        init_plain.contains("in the initialize event"),
         "the initialize route must render its structured event label separately \
          from the property path.\nplain:\n{}",
         init.frame.plain
     );
     assert!(
-        term_plain.contains("in the `failure` event"),
+        term_plain.contains("in the failure event"),
         "the terminal route must render its structured event label separately \
          from the property path.\nplain:\n{}",
         term.frame.plain
@@ -912,7 +914,7 @@ fn level2_composition_source_lookup_renders_status_block_in_tmux() {
         "the entry states the resolution failure class",
     );
     capture.assert_contains(
-        "Correct the reference and try again.",
+        "Create the file, or correct the path.",
         "the entry gives a corrective action",
     );
     assert!(
@@ -999,9 +1001,9 @@ fn level2_transclusion_failure_renders_darkmatter_block_in_tmux() {
         capture.frame.plain
     );
 
-    // Darkmatter's own block, not a flattened `Display` line: it names the
-    // authored reference AND the path it resolved to, which the catch-all arm
-    // cannot produce.
+    // Darkmatter's own entry, not a flattened `Display` line: it names the
+    // authored reference and shows the directive in place beneath its location,
+    // which the catch-all arm cannot produce.
     capture.assert_contains("missing-chapter.md", "the authored reference must be named");
     capture.assert_contains(
         "or correct the",
@@ -1009,7 +1011,10 @@ fn level2_transclusion_failure_renders_darkmatter_block_in_tmux() {
     );
     capture.assert_contains("::file", "the hint names the directive that wrote the reference");
     capture.assert_contains("route.md:4:1", "the entry locates the directive");
-    capture.assert_contains("resolved to missing-chapter.md", "the entry retains the resolved path");
+    capture.assert_contains(
+        "▶ ::file ./missing-chapter.md",
+        "the excerpt marks the directive, whose `./` reference is relative to the located document",
+    );
     assert_eq!(
         capture.exit_code, 1,
         "a transclusion failure must exit 1.\nplain:\n{}",
@@ -1160,7 +1165,7 @@ fn level2_completion_schema_failure_renders_the_full_plain_status_report() {
     capture.assert_contains("Document Does Not Satisfy Its Schema", "the classified title must render");
     capture.assert_contains("prompt: string (valid)", "the satisfied input and type must render");
     capture.assert_contains("products: string (missing)", "the missing output and type must render");
-    capture.assert_error_body_contains("products is required but missing", "the specific problem must render");
+    capture.assert_error_body_contains("`products` is required but missing", "the specific problem must render");
     assert_eq!(capture.exit_code, 1, "{}", capture.frame.plain);
 }
 

@@ -325,7 +325,11 @@ fn run_sequence_inner(
     // judges it (and a root `when:`) first, with the loop parser's messages.
     let document_root: serde_json::Map<String, serde_json::Value> = source.markdown.frontmatter().as_map().iter()
         .map(|(key, value)| (key.clone(), value.clone())).collect();
-    composition::sequence::grammar::validate_sequence_root(&document_root, &source.resolved_path)?;
+    // This run stops here, before any report locates the refusal, so the
+    // text already read places a refused `loop` at its authored token.
+    let supplied = super::compose::prep::layered_keys(set_overrides.as_ref(), None);
+    composition::sequence::grammar::validate_sequence_root(&document_root, &source.resolved_path)
+        .map_err(|error| error.locate_loop_refusal(&source, &supplied, stderr_is_tty))?;
     let authored = serde_json::Value::Object(authored_values);
     let lifecycle = composition::lifecycle::parse_lifecycle_config(&authored, &source.resolved_path)?;
     composition::lifecycle::bindings::reject_removed_sequence_reads(
@@ -346,7 +350,8 @@ fn run_sequence_inner(
         expand_shell_source(command, source_file, &shell_options)
     };
 
-    let admitted = composition::sequence::admit_authored_sequence(&source)?;
+    let admitted = composition::sequence::admit_authored_sequence(&source)
+        .map_err(|error| error.locate_loop_refusal(&source, &supplied, stderr_is_tty))?;
     composition::sequence::formal::formal_keys(&document_root, &source.resolved_path)?;
     let sequence_id = composition::sequence::normalize::allocate_sequence_id(&source.resolved_path);
 

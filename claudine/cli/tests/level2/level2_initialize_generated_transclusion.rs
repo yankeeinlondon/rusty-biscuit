@@ -351,13 +351,17 @@ fn level2_sequence_preflight_note_renders_for_an_include_initialize_would_create
         .map(|offset| finding + offset)
         .unwrap_or_else(|| panic!("the finding is not located at target.md:7:1:\n{frame}"));
     assert!(
-        flat[finding..location].contains("::filegenerated/notes.md"),
-        "the finding quotes the authored reference:\n{frame}"
+        flat[finding..location].contains(&squash("No file exists at `generated/notes.md`, which `::file` names")),
+        "the finding names the authored reference and its directive:\n{frame}"
     );
     let stopped = flat
         .find(&squash("The run stopped at:"))
         .unwrap_or_else(|| panic!("the report omits the line naming the cause:\n{frame}"));
     assert!(location < stopped, "the stopping cause ends the report:\n{frame}");
+    assert!(
+        flat[location..stopped].contains(&squash("▶ ::file generated/notes.md")),
+        "the excerpt marks the authored directive beneath its location:\n{frame}"
+    );
     assert!(
         flat[stopped..].contains(&squash("File not found: generated/notes.md")),
         "the stopping line names the missing include:\n{frame}"

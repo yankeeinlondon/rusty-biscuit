@@ -197,15 +197,50 @@ fn automatic_help_that_cannot_be_sent_warns_once_before_the_unchanged_repetition
     assert_eq!(echoed, 29, "the tripping line is suppressed, as before: {}", describe(&output));
 }
 
+/// One test per spelling of "off", so each waits on a single Pi run, with
+/// the spellings listed for [`every_off_spelling_of_auto_steer_has_a_case`].
+macro_rules! auto_steer_off {
+    ($($name:ident: $value:literal;)+) => {
+        const AUTO_STEER_OFF_CASES: &[&str] = &[$($value),+];
+
+        mod automatic_help_turned_off_by_environment_prints_nothing_and_stops_the_same {
+            $(
+                #[test]
+                fn $name() {
+                    super::automatic_help_is_off_for($value);
+                }
+            )+
+        }
+    };
+}
+
+auto_steer_off! {
+    off: "off";
+    padded_upper_case_false: " FALSE ";
+    zero: "0";
+    no: "no";
+}
+
+fn automatic_help_is_off_for(value: &str) {
+    let rig = Rig::new("pi-rpc-auto-off");
+    let output = rig.run_with("repeat", &[("CLAUDINE_AUTO_STEER", value)]);
+    let stderr = flat(&output.stderr);
+    assert!(!output.status.success(), "{value:?}: {}", describe(&output));
+    assert!(!stderr.contains(UNAVAILABLE_NOTICE), "{value:?}: {stderr}");
+    assert!(repetition_stop(&stderr).is_some(), "{value:?}: the guard still stops the run: {stderr}");
+}
+
+/// The cases above cover every value `parse_auto_steer` reads as off, and
+/// only such values.
 #[test]
-fn automatic_help_turned_off_by_environment_prints_nothing_and_stops_the_same() {
-    for value in ["off", " FALSE ", "0", "no"] {
-        let rig = Rig::new("pi-rpc-auto-off");
-        let output = rig.run_with("repeat", &[("CLAUDINE_AUTO_STEER", value)]);
-        let stderr = flat(&output.stderr);
-        assert!(!output.status.success(), "{value:?}: {}", describe(&output));
-        assert!(!stderr.contains(UNAVAILABLE_NOTICE), "{value:?}: {stderr}");
-        assert!(repetition_stop(&stderr).is_some(), "{value:?}: the guard still stops the run: {stderr}");
+fn every_off_spelling_of_auto_steer_has_a_case() {
+    use claudine::steering::automatic::parse_auto_steer;
+
+    let mut covered: Vec<String> = AUTO_STEER_OFF_CASES.iter().map(|value| value.trim().to_ascii_lowercase()).collect();
+    covered.sort();
+    assert_eq!(covered, ["0", "false", "no", "off"]);
+    for value in AUTO_STEER_OFF_CASES {
+        assert!(!parse_auto_steer(std::ffi::OsStr::new(value)).unwrap(), "{value:?} must read as off");
     }
 }
 

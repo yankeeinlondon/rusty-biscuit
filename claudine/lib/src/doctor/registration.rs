@@ -379,7 +379,21 @@ fn past(operation: &str) -> &'static str {
 }
 
 pub(crate) fn repair_registration(pass: &Pass<'_>) -> RepairOutcome {
+    #[cfg(feature = "test-fixtures")]
+    let _deadline = test_lock_deadline();
     repair_registration_with(pass, Inventories::Compiled)
+}
+
+/// `test-fixtures` only: a CLI test of a repair blocked by another writer
+/// names this variable so its child gives up on Darkmatter's writer lock
+/// after that many milliseconds instead of the two-second
+/// `darkmatter::config::write::LOCK_DEADLINE`. The repair edits on the calling
+/// thread, which is the only one the hook reaches.
+#[cfg(feature = "test-fixtures")]
+fn test_lock_deadline() -> Option<darkmatter::config::write::test_hooks::HookGuard> {
+    const TEST_LOCK_DEADLINE_ENV: &str = "CLAUDINE_TEST_DOCTOR_LOCK_DEADLINE_MS";
+    let millis = std::env::var_os(TEST_LOCK_DEADLINE_ENV)?.to_str()?.parse().ok()?;
+    Some(darkmatter::config::write::test_hooks::lock_deadline(std::time::Duration::from_millis(millis)))
 }
 
 pub(crate) fn repair_registration_with<'a>(pass: &Pass<'_>, inventories: impl Into<Inventories<'a>>) -> RepairOutcome {

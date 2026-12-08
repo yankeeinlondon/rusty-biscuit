@@ -15,7 +15,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use biscuit_file::FileResolutionContext;
 use serde_json::Value;
@@ -94,6 +94,15 @@ impl Selected {
 pub struct RegisteredHosts {
     loaded: Arc<LoadedRegistrations>,
     claims: Vec<HostClaim>,
+    /// Built at the first YAML kind lookup, so a request that selects only
+    /// by trigger never prepares a profile's deferred YAML kinds
+    /// ([`load_embedded_deferred`](super::load_embedded_deferred)).
+    kinds: OnceLock<KindIndex>,
+}
+
+/// The claims' YAML kind definitions, indexed.
+#[derive(Debug)]
+struct KindIndex {
     kinds: RegisteredKinds,
     /// Each indexed definition's verified list metadata, by its source.
     lists: BTreeMap<RegisteredSource, super::RegisteredList>,
@@ -107,7 +116,15 @@ impl RegisteredHosts {
     /// Groups `loaded` for selection.
     #[must_use]
     pub fn new(loaded: Arc<LoadedRegistrations>) -> Self {
-        let claims = agreement(&loaded.profiles);
+        Self { claims: agreement(&loaded.profiles), loaded, kinds: OnceLock::new() }
+    }
+
+    fn kind_index(&self) -> &KindIndex {
+        self.kinds.get_or_init(|| self.index_kinds())
+    }
+
+    fn index_kinds(&self) -> KindIndex {
+        let claims = &self.claims;
         // A conflicting host's definitions stay indexed: its claims compete,
         // so a kind only it defines is a selection failure, never silently
         // one release's definition.
@@ -129,7 +146,7 @@ impl RegisteredHosts {
             .map(|list| (list.source.clone(), list))
             .collect();
         let list_kind_names = lists.values().map(|list| list.kind.clone()).collect();
-        Self { loaded, claims, kinds: RegisteredKinds::new(definitions), lists, list_kind_names }
+        KindIndex { kinds: RegisteredKinds::new(definitions), lists, list_kind_names }
     }
 
     /// Loads `snapshot`'s registrations in `context` ([`load_registrations`]
@@ -150,16 +167,16 @@ impl RegisteredHosts {
     /// selection
     /// ([`select_with_registered`](simplified_schema::yaml_documents::select_with_registered)).
     #[must_use]
-    pub const fn yaml_kinds(&self) -> &RegisteredKinds {
-        &self.kinds
+    pub fn yaml_kinds(&self) -> &RegisteredKinds {
+        &self.kind_index().kinds
     }
 
     /// The kinds a registered definition declares list metadata for. A
     /// document whose `kind` is not one of them (nor the built-in `list`)
     /// is never a registered list, so it needs no kind selection.
     #[must_use]
-    pub const fn list_kind_names(&self) -> &BTreeSet<String> {
-        &self.list_kind_names
+    pub fn list_kind_names(&self) -> &BTreeSet<String> {
+        &self.kind_index().list_kind_names
     }
 
     /// The verified list metadata of the registered definition `source`:
@@ -169,7 +186,7 @@ impl RegisteredHosts {
     /// ordinary data.
     #[must_use]
     pub fn list_kind(&self, source: &RegisteredSource) -> Option<&super::RegisteredList> {
-        self.lists.get(source)
+        self.kind_index().lists.get(source)
     }
 
     /// The per-host claims, in first-claim order.

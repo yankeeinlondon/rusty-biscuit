@@ -1858,21 +1858,24 @@ fn materialize_attempt_prompt_phase(
         // action failure: a target's parse error must present the same
         // `err.type`/`err.code` whether the target was invoked directly or
         // proxied to.
-        let err_info = materialization_err_info(&error);
+        let mut err_info = materialization_err_info(&error);
         // Attach the frontmatter excerpt the direct route attaches at its own
         // render boundary. Enrichment happens *after* `err_info` above because
         // it wraps the error, and the classification reads the unwrapped
-        // variant. The document is re-read from disk rather than carried,
-        // because a fresh read is exactly what this stage just composed.
+        // variant; the handlers then read the event the text located. The
+        // document is re-read from disk rather than carried, because a fresh
+        // read is exactly what this stage just composed.
         let error = match error.downcast::<claudine::composition::CompositionError>() {
             Ok(typed) => {
                 let stderr_is_tty = std::io::stderr().is_terminal()
                     || std::env::var_os("FORCE_COLOR").is_some();
                 let source_text =
                     std::fs::read_to_string(&prompt_state.source_path).unwrap_or_default();
-                color_eyre::Report::from(
-                    typed.enrich_supplied_frontmatter(&source_text, &supplied, stderr_is_tty),
-                )
+                let typed = typed.enrich_supplied_frontmatter(&source_text, &supplied, stderr_is_tty);
+                if let Some(located) = typed.located_user_event_occurrence() {
+                    err_info.event = located.into();
+                }
+                color_eyre::Report::from(typed)
             }
             Err(other) => other,
         };
@@ -2427,6 +2430,18 @@ fn classify_attempt_phase(
             _ => false,
         });
         if prefer_native { err_info.event = native.report.event.clone(); }
+        // The fallback occurrence is built from the failure message alone, so
+        // it has no run identity; the exit code would otherwise reach neither
+        // the entry nor a handler's `err.detail`.
+        if let Some(event) = err_info.event.occurrence()
+            && event.facts().classification.as_str() == "agent/exited"
+            && event.facts().detail().get("exit_code").is_none()
+        {
+            let mut run = serde_json::Map::new();
+            run.insert("provider".into(), provider.as_slug().into());
+            run.insert("exit_code".into(), outcome.exit_code.into());
+            err_info.event = event.with_detail_fields(run).into();
+        }
         if let Some(values) = &materialized.loop_values
             && let Some(event) = err_info.event.occurrence()
         {

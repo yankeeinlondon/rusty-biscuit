@@ -8,7 +8,10 @@ real entries:
 ┃ here. Pass `topic=<value>` after the file, or give it a default.
 ┃
 ┃ doc.md:4
+┃   agent: goose
+┃   $schema:
 ┃ ▶   topic: string(required)
+┃   ---
 
 dry report:
 Dry run of doc.md (no commands run)
@@ -18,7 +21,12 @@ doc.md
   ┃ `topic` (string) is required and has no value. A non-interactive run fails
   ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
-  ┃ doc.md
+  ┃ doc.md:4:3
+  ┃   agent: goose
+  ┃   $schema:
+  ┃ ▶   topic: string(required)
+  ┃     ^
+  ┃   ---
 
 doc.md uses Goose model default (provider default)
 
@@ -44,7 +52,9 @@ dry JSON:
       "origin": "author",
       "disposition": "correctable",
       "location": {
-        "file": "[ROOT]/cwd/doc.md"
+        "file": "[ROOT]/cwd/doc.md",
+        "line": 4,
+        "column": 3
       },
       "trail": [],
       "related": [],

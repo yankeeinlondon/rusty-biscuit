@@ -231,9 +231,17 @@ impl Check {
         let every_shape = rows.iter().all(|row| row.property.interactive_shape.is_some());
         let severity = missing_input_severity(interactive.allowed(), every_shape);
         for row in rows {
-            let record = claudine::composition::report_diagnostics::missing_property_diagnostic(
+            let mut record = claudine::composition::report_diagnostics::missing_property_diagnostic(
                 &row.property, severity, &row.declared_in, row.hint,
             );
+            // An absent input has no value to point at; its inline `$schema`
+            // declaration is the authored site, when this check holds the
+            // declaring document's text.
+            if let Some(declaration) = self.locate_held_path(&row.declared_in, &[
+                YamlPathSegment::Key("$schema".to_string()), YamlPathSegment::Key(row.property.name.clone()),
+            ]) {
+                record.set_location(Some(declaration));
+            }
             self.sink.push(row.subject, record.with_trail(row.trail));
         }
     }

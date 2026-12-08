@@ -4,11 +4,10 @@
 ┃
 ┃ The value was expected from the document's frontmatter.
 ┃
-┃ doc.md:2:1
-┃   ---
-┃ ▶ agent: goose
-┃   ^
+┃ doc.md:4
+┃   agent: goose
 ┃   $schema:
-┃     topic: string(required)
+┃ ▶   topic: string(required)
+┃   ---
 ┃
 ┃ property: topic

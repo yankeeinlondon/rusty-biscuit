@@ -118,10 +118,11 @@ fn capture_command(harness: &mut TmuxHarness, subcommand: &str, staged: &Staged)
         )
         .expect("send claudine command");
 
-    // The hint ends the entry, so it proves the source line reached the pane.
+    // The excerpt ends the entry, so its last neighboring line proves the
+    // whole entry reached the pane.
     wait_for_pane_marker(
         harness,
-        "use exactly three dashes",
+        "┃   prompt: Generate a replacement body",
         Duration::from_secs(15),
     );
     biscuit_test_harness::capture_settled(harness).expect("settled capture")
@@ -130,9 +131,11 @@ fn capture_command(harness: &mut TmuxHarness, subcommand: &str, staged: &Staged)
 fn assert_malformed_fence_diagnostic(frame: &CapturedFrame, subcommand: &str) {
     for needle in [
         "■ Error: Malformed Frontmatter (frontmatter/malformed)",
-        "1 │ ----",
-        "│ ^",
-        "use exactly three dashes (`---`)",
+        "malformed.md:1:1",
+        "┃ ▶ ----",
+        "┃   ^",
+        "a frontmatter fence must be exactly ---",
+        "Change the fence",
     ] {
         assert!(
             frame.plain.contains(needle),

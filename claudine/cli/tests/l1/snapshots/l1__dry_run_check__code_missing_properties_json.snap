@@ -16,7 +16,9 @@ expression: envelope
       "origin": "author",
       "disposition": "correctable",
       "location": {
-        "file": "/work/doc.md"
+        "file": "/work/doc.md",
+        "line": 4,
+        "column": 3
       },
       "trail": [],
       "related": [],

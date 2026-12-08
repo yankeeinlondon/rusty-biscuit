@@ -4978,6 +4978,37 @@ impl CompositionError {
         }
     }
 
+    /// Attach the authored site of a refused sequence `loop:` from the text
+    /// `source` already holds, so the real run names the token the dry run
+    /// names: the key of a `loop` with no condition and of an unknown key,
+    /// else the value of the property the refusal is about.
+    ///
+    /// Unchanged for any other failure, for a `loop` in another file, for a
+    /// property under a `supplied` top-level key (a setter's value has no
+    /// site in the document), and for a property the text does not write.
+    #[must_use]
+    pub fn locate_loop_refusal(
+        self,
+        source: &ResolvedCompositionSource,
+        supplied: &std::collections::BTreeSet<String>,
+        stderr_is_tty: bool,
+    ) -> Self {
+        if self.frontmatter_excerpt().is_some() {
+            return self;
+        }
+        let Self::LoopInvalid { source_path, property, fault, .. } = self.presented() else {
+            return self;
+        };
+        if source_path != &source.resolved_path || supplied.contains(top_level_key(property)) {
+            return self;
+        }
+        let at_key = matches!(fault.rule, LoopRule::ConditionMissing | LoopRule::UnknownKey);
+        match FrontmatterExcerpt::capture_token(&source.original_text, source_path, property, at_key, stderr_is_tty) {
+            Some(excerpt) => Self::WithFrontmatter { inner: Box::new(self), excerpt },
+            None => self,
+        }
+    }
+
     /// Attach a captured frontmatter excerpt from raw source text.
     ///
     /// This is used for source-load failures where parsing failed before a
@@ -5012,16 +5043,27 @@ impl CompositionError {
             FrontmatterHighlight::Property(property) => authored(&property)
                 .then(|| FrontmatterExcerpt::capture(source_text, &property, stderr_is_tty))
                 .flatten(),
-            FrontmatterHighlight::Properties(properties) => {
-                let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
-                FrontmatterExcerpt::capture_properties(source_text, &properties, stderr_is_tty)
-            }
+            // The document's line for a supplied anchor holds the value the
+            // run displaced, so the failure has no site in this document.
+            FrontmatterHighlight::Properties { properties, anchor } => authored(&anchor)
+                .then(|| {
+                    let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
+                    FrontmatterExcerpt::capture_properties(source_text, &properties, stderr_is_tty)
+                })
+                .flatten()
+                .map(|excerpt| excerpt.anchored_at(&anchor)),
             FrontmatterHighlight::SchemaProperties(properties) => {
                 let properties: Vec<_> = properties.into_iter().filter(|property| authored(property)).collect();
                 if let Self::SchemaValidation { violations, .. } = self.presented() {
                     FrontmatterExcerpt::capture_validation_properties(source_text, &properties, violations, supplied, stderr_is_tty)
                 } else {
-                    FrontmatterExcerpt::capture_schema_properties(source_text, &properties, stderr_is_tty)
+                    let excerpt = FrontmatterExcerpt::capture_schema_properties(source_text, &properties, stderr_is_tty);
+                    // A failure about one property is anchored at it; several
+                    // missing inputs each read their own site.
+                    match properties.as_slice() {
+                        [property] => excerpt.map(|excerpt| excerpt.anchored_at(property)),
+                        _ => excerpt,
+                    }
                 }
             }
             FrontmatterHighlight::SchemaSpan {
@@ -5213,10 +5255,12 @@ impl CompositionError {
                 key: Some(key),
                 ..
             }) => Some(FrontmatterHighlight::Property(key.clone())),
-            // Both keys are authored whenever this error fires.
-            CompositionError::InlineComposeSequenceMismatch { .. } => Some(
-                FrontmatterHighlight::Properties(vec!["prompt".to_string(), "sequence".to_string()]),
-            ),
+            // Both keys are authored whenever this error fires; `sequence`
+            // is the one that makes the document a sequence.
+            CompositionError::InlineComposeSequenceMismatch { .. } => Some(FrontmatterHighlight::Properties {
+                properties: vec!["prompt".to_string(), "sequence".to_string()],
+                anchor: "sequence".to_string(),
+            }),
             CompositionError::ShellExpansionFailed { error, .. } => match error.origin() {
                 Some(ShellCommandOrigin::Frontmatter { key, .. }) => {
                     Some(FrontmatterHighlight::Property(key.clone()))
@@ -5244,8 +5288,9 @@ fn top_level_key(property: &str) -> &str {
 enum FrontmatterHighlight {
     /// A dotted frontmatter property key.
     Property(String),
-    /// Several dotted frontmatter property keys, shown together.
-    Properties(Vec<String>),
+    /// Several dotted frontmatter property keys, shown together; `anchor`
+    /// is the one the failure is located at.
+    Properties { properties: Vec<String>, anchor: String },
     /// Properties a schema problem names: each at its frontmatter key, when
     /// the document sets one, and at its `$schema` declaration (in every arm
     /// of a union).

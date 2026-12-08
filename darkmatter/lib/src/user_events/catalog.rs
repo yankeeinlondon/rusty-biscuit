@@ -734,6 +734,10 @@ impl EventOccurrence {
     #[allow(missing_docs)]
     pub fn facts(&self) -> &EventFacts { &self.inner.facts }
 
+    /// The occurrence attached as this one's immediate cause, unfinished, so
+    /// a reader can select by its typed facts before placement is final.
+    pub fn cause(&self) -> Option<&EventOccurrence> { self.inner.cause.as_ref() }
+
     /// Resolve and evaluate at most once across every clone of this occurrence.
     pub fn finished(&self) -> Arc<UserEvent> {
         Arc::clone(self.inner.finished.get_or_init(|| {

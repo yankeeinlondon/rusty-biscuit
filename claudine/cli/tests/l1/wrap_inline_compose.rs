@@ -969,8 +969,11 @@ fn inline_compose_without_an_eager_prompt_fails_before_launch_naming_it() {
         .failure();
     let stderr = strip_ansi(&String::from_utf8_lossy(&assert.get_output().stderr));
     assert!(stderr.contains("prompt"), "must name the missing eager property: {stderr}");
+    // `products` is declared on the line after `prompt`, so it appears once,
+    // unmarked, as that declaration's context, and never as a finding.
+    assert_eq!(stderr.matches("(parameters/missing)").count(), 1, "one launch gap: {stderr}");
     assert!(
-        !stderr.contains("products"),
+        !stderr.contains("Missing Parameter: products") && !stderr.contains("`products`") && !stderr.contains("▶     products"),
         "a required-but-not-eager property is never a launch gap for inline-compose: {stderr}"
     );
     assert!(

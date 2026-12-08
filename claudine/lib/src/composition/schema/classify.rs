@@ -142,8 +142,9 @@ fn defaulted_properties(report: &ValidationReport) -> std::collections::BTreeSet
 /// is the interactive-collection path, not a wrong-type failure.
 ///
 /// `instance` is the judged effective frontmatter when the caller has it;
-/// the compose-time failure path has no instance and recognizes the null
-/// verdict from the validator's own `null is not of type …` message.
+/// the compose-time failure path has no instance and reads the validator's
+/// typed [`NullValue`](simplified_schema::ValidationEvidence::NullValue)
+/// evidence.
 pub(super) fn promote_null_required_to_missing(
     categorized: &mut CategorizedProblems,
     effective: Option<&EffectiveSchema>,
@@ -164,7 +165,7 @@ pub(super) fn promote_null_required_to_missing(
         };
         let is_null = match map {
             Some(map) => map.get(&name).is_some_and(serde_json::Value::is_null),
-            None => problem.message.starts_with("null is not of type"),
+            None => problem.evidence == Some(simplified_schema::ValidationEvidence::NullValue),
         };
         if !is_null || !is_required(Some(shape), &name) {
             return true;
@@ -244,7 +245,7 @@ pub(super) fn classify_unresolved_file_reference(
 ) -> Option<CompositionError> {
     let effective = effective?;
     for problem in problems {
-        if !problem.message.contains(supplied::NO_MATCH) {
+        if !matches!(problem.file_reference, Some(simplified_schema::FileReferenceDiagnostic::NoMatch { .. })) {
             continue;
         }
         let Some(name) = top_level_pointer_segment(&problem.path) else {

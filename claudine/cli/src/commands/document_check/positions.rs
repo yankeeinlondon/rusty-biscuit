@@ -263,7 +263,19 @@ impl Check {
         }
     }
 
-    /// Locate a decoded validator pointer without treating dots or brackets
+    /// The authored position of the key at `path` in `file`, only when this
+    /// check already holds the file's text (the root, a loaded prompt, or a
+    /// source a pass observed). It never reads the file to answer.
+    pub(super) fn locate_held_path(&self, file: &Path, path: &[YamlPathSegment]) -> Option<DiagnosticSource> {
+        let held = self.locations.0.borrow().get(file).is_some_and(Option::is_some)
+            || self.root.as_ref().is_some_and(|root| root.resolved_path == file)
+            || self.loaded.contains_key(file);
+        if !held {
+            return None;
+        }
+        Some(self.locate_path(file, path, false)).filter(|source| source.line.is_some())
+    }
+
     /// in mapping keys as separators. An index is numeric only in a sequence.
     pub(super) fn locate_schema_pointer(
         &self, file: &Path, segments: &[String], key: Option<&str>, value: bool,

@@ -444,8 +444,8 @@ fn verdicts(
         }
         let severity = if problem.code == ValidationProblemCode::NearMissKey { Severity::Warning } else { Severity::Error };
         let source = match (problem.line, problem.column) {
-            (Some(line), column) => DiagnosticSource::at(Some(file.to_path_buf()), line as usize, column.unwrap_or(1) as usize),
-            (None, _) => DiagnosticSource::file_only(Some(file.to_path_buf())),
+            (Some(line), Some(column)) => DiagnosticSource::at(Some(file.to_path_buf()), line as usize, column as usize),
+            (line, _) => DiagnosticSource { line: line.map(|line| line as usize), ..DiagnosticSource::file_only(Some(file.to_path_buf())) },
         };
         let owner = problem.instance_path.segments();
         let (prefix, depth, row) = selection.map_or(("", 0, None), |(_, property, depth, row)| (property, depth, Some(row)));

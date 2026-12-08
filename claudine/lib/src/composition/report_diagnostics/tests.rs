@@ -296,8 +296,15 @@ fn a_retained_schema_parse_line_is_shown_without_inventing_a_column() {
         span: Some(13..14),
     }.enrich_frontmatter_text(source, false);
     let records = failure_diagnostics(&error, &ReportContext::default());
-    assert_eq!(records[0].source, Some(DiagnosticSource { line: Some(3), ..DiagnosticSource::file_only(Some(path)) }));
+    assert_eq!(records[0].source, Some(DiagnosticSource { line: Some(3), ..DiagnosticSource::file_only(Some(path.clone())) }));
     assert_eq!(records[0].excerpt().map(DiagnosticExcerpt::text), Some("    spec: file(required, match(**/*spec*.md))"));
+    assert_eq!(shown(&records[0], &path), [
+        "  ---",
+        "  $schema:",
+        ">     spec: file(required, match(**/*spec*.md))",
+        "  spec: x",
+        "  ---",
+    ]);
 }
 
 #[test]
@@ -427,6 +434,9 @@ fn a_live_reference_failure_keeps_its_typed_document_remedy_and_resolution_evide
     assert_eq!(event.facts().detail()["event"], "initialize");
     assert!(record.display.notes.iter().all(|note| !note.contains("referenced by")), "{:?}", record.display.notes);
     assert!(record.display.notes.iter().any(|note| note == "failure: no-match"));
+    let tried: Vec<_> = record.display.notes.iter().filter(|note| note.starts_with("tried: ")).collect();
+    assert_eq!(tried, [&format!("tried: {}", biscuit_file::to_forward_slash_string(&path.with_file_name("nope.md")))],
+        "an explicit reference's one source-relative candidate is shown");
 
     let dry = typed_failure_diagnostic(&error, &ReportContext::default());
     assert!(dry.source.is_none(), "the passive caller still supplies its own located source");
@@ -580,4 +590,226 @@ fn a_supplied_value_captures_no_authored_site() {
     let context = ReportContext { supplied: Some(DiagnosticSource::file_only(Some(path.clone()))), ..ReportContext::for_document(Some(&path)) };
     let records = failure_diagnostics(&error, &context);
     assert!(records.iter().all(|record| record.display.captured.is_none()), "{records:#?}");
+}
+
+/// The lines the template's placed excerpt shows for `record`, the marked
+/// ones led by `>`: the site the occurrence itself carries, which names
+/// `file` and proves no column.
+fn shown(record: &darkmatter::findings::Diagnostic, file: &Path) -> Vec<String> {
+    use darkmatter::user_events::source::{ExcerptTarget, excerpt};
+    let site = record.event.occurrence().expect("a classified event").source_for(ExcerptTarget::Primary)
+        .unwrap_or_else(|| panic!("the occurrence carries its authored site: {record:#?}"));
+    assert_eq!(site.file(), Some(file));
+    assert_eq!(site.caret(), None, "no column is proven");
+    assert_eq!(record.source.as_ref().and_then(|source| source.line), Some(site.line()), "the link names the anchor's line");
+    excerpt(&site, 2).lines.iter().map(|line| format!("{} {}", if line.marked { ">" } else { " " }, line.text)).collect()
+}
+
+fn loaded(path: &Path, text: &str) -> crate::composition::ResolvedCompositionSource {
+    crate::composition::ResolvedCompositionSource {
+        original_ref: "doc.md".into(), resolved_path: path.to_path_buf(),
+        original_text: text.into(), markdown: text.to_string().into(),
+    }
+}
+
+fn violation(source_path: &Path, problems: Vec<ValidationProblem>) -> CompositionError {
+    CompositionError::SchemaValidation {
+        source_path: source_path.to_path_buf(), message: "invalid".into(),
+        problems: problems.iter().map(|problem| problem.path.clone()).collect(),
+        violations: problems, failures: Vec::new(),
+    }
+}
+
+fn wrong_type(segments: &[&str]) -> ValidationProblem {
+    let segments: Vec<String> = segments.iter().map(|segment| segment.to_string()).collect();
+    ValidationProblem { code: ValidationProblemCode::TypeMismatch, message: "must be a number".into(), ..locating_problem(&segments) }
+}
+
+#[test]
+fn an_authored_inline_sequence_mismatch_marks_the_sequence_key_with_its_context() {
+    let path = document();
+    let text = "---\n# note\nprompt: Do something\nsequence:\n  - name: Hello\n  - name: Bye\nother: x\n---\nbody\n";
+    let source = loaded(&path, text);
+    let mismatch = || CompositionError::InlineComposeSequenceMismatch { source_path: path.clone() };
+    let records = failure_diagnostics(&mismatch().enrich_frontmatter(&source, false), &ReportContext::default());
+    assert_eq!(records.len(), 1);
+    assert_eq!(shown(&records[0], &path), [
+        "  # note",
+        "  prompt: Do something",
+        "> sequence:",
+        ">   - name: Hello",
+        ">   - name: Bye",
+        "  other: x",
+        "  ---",
+    ]);
+    let message = records[0].user_event().unwrap().message().to_string();
+    assert!(!message.contains("name: Hello") && !message.contains("::code"), "the message carries no source: {message}");
+
+    // A supplied `sequence` displaced the document's line: no site, no line.
+    let supplied = std::collections::BTreeSet::from(["sequence".to_string()]);
+    let error = mismatch().enrich_supplied_frontmatter_from_source(&source, &supplied, false);
+    assert!(error.frontmatter_excerpt().is_none());
+    let records = failure_diagnostics(&error, &ReportContext::for_document(Some(&path)));
+    assert_eq!(records[0].source, Some(DiagnosticSource::file_only(Some(path.clone()))));
+    assert!(records[0].captured().is_none() && records[0].excerpt().is_none(), "{:#?}", records[0]);
+    assert!(records[0].event.occurrence().unwrap().source_for(darkmatter::user_events::source::ExcerptTarget::Primary).is_none());
+}
+
+#[test]
+fn a_missing_input_marks_its_declaration_with_the_neighboring_frontmatter() {
+    let path = document();
+    let text = "---\n$schema:\n    topic: string(required)\nother: neighbor\n---\nBody.\n";
+    let error = CompositionError::MissingProperties {
+        source_path: path.clone(), missing: vec![missing("topic", Some("string"))],
+        frontmatter_description: None, pointer_paths: Vec::new(),
+    }.enrich_frontmatter(&loaded(&path, text), false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records.len(), 1);
+    assert_eq!(shown(&records[0], &path), [
+        "  ---",
+        "  $schema:",
+        ">     topic: string(required)",
+        "  other: neighbor",
+        "  ---",
+    ]);
+}
+
+#[test]
+fn each_missing_input_keeps_its_own_declaration_line_and_site() {
+    let path = document();
+    let text = "---\n$schema:\n    topic: string(required)\n    count: number(required)\nother: neighbor\n---\nBody.\n";
+    let error = CompositionError::MissingProperties {
+        source_path: path.clone(), missing: vec![missing("topic", Some("string")), missing("count", Some("number"))],
+        frontmatter_description: None, pointer_paths: Vec::new(),
+    }.enrich_frontmatter(&loaded(&path, text), false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    let lines: Vec<_> = records.iter().map(|record| record.source.as_ref().and_then(|source| source.line)).collect();
+    assert_eq!(lines, [Some(3), Some(4)]);
+    assert_eq!(shown(&records[0], &path), [
+        "  ---",
+        "  $schema:",
+        ">     topic: string(required)",
+        "      count: number(required)",
+        "  other: neighbor",
+    ]);
+    assert_eq!(shown(&records[1], &path), [
+        "  $schema:",
+        "      topic: string(required)",
+        ">     count: number(required)",
+        "  other: neighbor",
+        "  ---",
+    ]);
+}
+
+#[test]
+fn a_wrong_typed_authored_value_is_marked_with_its_context_and_a_supplied_one_is_not() {
+    let path = document();
+    let text = "---\n$schema:\n    count: number(required)\ncount: nope\nother: neighbor\n---\nBody.\n";
+    let source = loaded(&path, text);
+    let error = violation(&path, vec![wrong_type(&["count"])]).enrich_frontmatter(&source, false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records.len(), 1);
+    assert_eq!(shown(&records[0], &path), [
+        "  $schema:",
+        "      count: number(required)",
+        "> count: nope",
+        "  other: neighbor",
+        "  ---",
+    ]);
+
+    let supplied = std::collections::BTreeSet::from(["count".to_string()]);
+    let error = violation(&path, vec![wrong_type(&["count"])]).enrich_supplied_frontmatter_from_source(&source, &supplied, false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert!(records[0].captured().is_none() && records[0].excerpt().is_none(), "{:#?}", records[0]);
+    assert_eq!(records[0].source.as_ref().and_then(|source| source.line), None);
+}
+
+#[test]
+fn a_key_holding_a_dot_is_anchored_as_one_key_with_its_context() {
+    let path = document();
+    let text = "---\n$schema:\n    \"a.b\": number(required)\na:\n    b: 7\nfirst: 1\na.b: nope\nother: neighbor\n---\nBody.\n";
+    let error = violation(&path, vec![wrong_type(&["a.b"])]).enrich_frontmatter(&loaded(&path, text), false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records.len(), 1);
+    assert_eq!(shown(&records[0], &path), [
+        "      b: 7",
+        "  first: 1",
+        "> a.b: nope",
+        "  other: neighbor",
+        "  ---",
+    ]);
+}
+
+#[test]
+fn an_unresolved_file_value_and_an_uncollectable_declaration_are_marked_with_context() {
+    let path = document();
+    let text = "---\n$schema:\n    spec: file(required, match(**/*spec*.md))\nfirst: 1\nspec: nope\nother: neighbor\n---\nBody.\n";
+    let error = CompositionError::UnresolvedFileReference {
+        source_path: path.clone(), property: "spec".into(), provided: "nope".into(),
+        alternatives: vec![vec![vec!["**/*spec*.md".into()]]], is_array: false,
+        reason: "no existing file matched reference `nope`".into(),
+        problem: Box::new(ValidationProblem { code: ValidationProblemCode::InvalidFileReference, ..locating_problem(&["spec".to_string()]) }),
+    }.enrich_frontmatter(&loaded(&path, text), false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records.len(), 1, "{records:#?}");
+    assert_eq!(shown(&records[0], &path), [
+        "      spec: file(required, match(**/*spec*.md))",
+        "  first: 1",
+        "> spec: nope",
+        "  other: neighbor",
+        "  ---",
+    ]);
+
+    let text = "---\n$schema:\n    shape: object\nother: neighbor\n---\nBody.\n";
+    let error = CompositionError::UnsupportedInteractiveSchema {
+        source_path: path.clone(), property: "shape".into(), shape: "object".into(),
+    }.enrich_frontmatter(&loaded(&path, text), false);
+    let records = failure_diagnostics(&error, &ReportContext::default());
+    assert_eq!(records.len(), 1, "{records:#?}");
+    assert_eq!(shown(&records[0], &path), [
+        "  ---",
+        "  $schema:",
+        ">     shape: object",
+        "  other: neighbor",
+        "  ---",
+    ]);
+}
+
+#[test]
+fn a_path_rooted_under_its_task_keeps_the_located_line_with_context() {
+    let path = document();
+    let text = "---\nsequence:\n  - name: first\n    initialize:\n      - shell: echo hi\n    prompt: go\n---\nbody\n";
+    let error = CompositionError::LifecycleActionPlacement {
+        source_path: path.clone(), property: "tasks[0].initialize[0].shell".into(),
+        action: "shell".into(), event: "initialize".into(),
+    }.enrich_frontmatter(&loaded(&path, text), false);
+    let records = failure_diagnostics(&error, &ReportContext::for_document(Some(&path)));
+    let record = records.iter().find(|record| record.captured().is_some()).unwrap_or_else(|| panic!("a captured record: {records:#?}"));
+    assert_eq!(shown(record, &path), [
+        "    - name: first",
+        "      initialize:",
+        ">       - shell: echo hi",
+        "      prompt: go",
+        "  ---",
+    ]);
+}
+
+#[test]
+fn a_line_located_frontmatter_failure_keeps_darkmatters_site_and_context() {
+    use darkmatter::user_events::source::{ExcerptTarget, excerpt};
+    // Darkmatter names the file only for an absolute path, and a rootless path is not absolute on Windows.
+    let path = if cfg!(windows) { PathBuf::from(r"C:\work\doc.md") } else { document() };
+    let text = "----\nname: cross-platform\ndescription: near-miss fence\n----\n# Body\n";
+    let ctx = biscuit_terminal::errors::SourceContext::new(path.clone(), path.clone(), text.to_string());
+    let error = CompositionError::FrontmatterParse(MarkdownError::FrontmatterFenceMismatch { ctx: Box::new(ctx), found: "----".into(), line: 1 })
+        .enrich_frontmatter_text(text, false);
+    let records = failure_diagnostics(&error, &ReportContext::for_document(Some(&path)));
+    let [record] = records.as_slice() else { panic!("one record: {records:#?}") };
+    let site = record.event.occurrence().expect("a classified event").source_for(ExcerptTarget::Primary)
+        .unwrap_or_else(|| panic!("the occurrence carries its authored site: {record:#?}"));
+    // Column 1 is the fence's own, proven by Darkmatter's record.
+    assert_eq!((site.file(), site.line(), site.caret()), (Some(path.as_path()), 1, Some(0)));
+    assert_eq!(record.source.as_ref().and_then(|source| source.line), Some(1));
+    let lines: Vec<_> = excerpt(&site, 2).lines.iter().map(|line| (line.marked, line.text.clone())).collect();
+    assert_eq!(lines, [(true, "----".to_string()), (false, "name: cross-platform".to_string()), (false, "description: near-miss fence".to_string())]);
 }

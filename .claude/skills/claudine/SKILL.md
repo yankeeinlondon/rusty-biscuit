@@ -287,7 +287,11 @@ conversion, created `~/.darkmatter.yaml`, or refresh (its `Commands` arm is
 errors) so a failed write is a top-level error, exit 1; report exit is 1 on
 any `error` row, else 0. Human output turns plain when stdout is not a
 terminal (`log::set_plain`). Tests: `cli/tests/l1/doctor.rs` (the held-lock
-repair case waits out Darkmatter's 2 s `LOCK_DEADLINE`; the `/dev/full`
+repair case shortens Darkmatter's 2 s `LOCK_DEADLINE` through the
+`test-fixtures` seam `CLAUDINE_TEST_DOCTOR_LOCK_DEADLINE_MS`, read in
+`doctor/registration.rs::test_lock_deadline`, which installs Darkmatter's
+writer hook: claudine lib's `test-fixtures` feature enables
+`darkmatter/effects-instrumentation` for it; the `/dev/full`
 write-error case is Linux-only; every spawned case but the healthy home sets
 the `test-fixtures` seam `CLAUDINE_TEST_DOCTOR_SKIP_SHELL_PROBES`, read in
 `doctor/path.rs`, so a Windows child starts no real shell); user docs
@@ -1181,8 +1185,33 @@ Provider/runtime, model-required and interactive-session controls,
 configuration, usage, approval, and standalone-wrapper failures keep their
 own blocks. Source-aware enrichment uses
 `CompositionError::enrich_supplied_frontmatter_from_source` (or
-`enrich_frontmatter`): `FrontmatterExcerpt` retains the document identity and
-per-property primary lines established during capture. Raw-text capture alone
+`enrich_frontmatter`): `FrontmatterExcerpt` retains the document identity,
+the source it read, and per property the primary line and the `CapturedSite`
+established during capture (`property_site`; `site_at_line` for a record
+that proved only a line), so `failure_diagnostics` hands the template the
+site with its neighboring lines and never one line cut from them. An authored
+inline-compose `sequence` conflict is anchored at `sequence`
+(`FrontmatterHighlight::Properties { anchor }`); a supplied one captures no
+site. A lifecycle `err.location` reads the same located record
+(`CompositionError::located_user_event_occurrence`, set in
+`staged_boot.rs::route_stabilized_failure` and `loop_control.rs`). Tests:
+`cli/tests/l1/authored_site_context.rs`. The dry run's locator
+(`document_check/mod.rs::task_error_source`) publishes a mapping refused
+for a key it lacks (`lacks_required_key`: a group with no `tasks`, a `loop`
+with no condition) at the property that holds it, any other located
+refusal at its value, and a missing input at its inline `$schema.<name>`
+declaration when the check holds that file's text (`locate_held_path`),
+else the file alone. A sequence `loop:` refusal stops the real run in
+`commands/sequence.rs` (and the root's cap template in
+`wrap/sequence::root_loop_frame`) before the preflight report, so those
+call sites place it with `CompositionError::locate_loop_refusal`
+(`FrontmatterExcerpt::capture_token`: the key for `ConditionMissing` and
+`UnknownKey`, else the value; a `CapturedSite::data_text` caret in a data
+file, `authored_text` in Markdown frontmatter; none under a setter-supplied
+top-level key). `failure_diagnostics` takes a column only from a site's
+caret. Tests: `cli/tests/l1/missing_key_sites.rs`,
+`loop_refusal_sites.rs` (one case per loop rule, live and dry). Raw-text
+capture alone
 cannot prove the document of a prompt-property error. Existing wrappers keep
 their original source when another document enriches the error. The mapper
 never attaches a wrapper's retained line to a different typed source file.
@@ -1847,7 +1876,15 @@ Darkmatter's docs tree. In process they are Claudine's registered host:
 `composition/schema/bundle.rs::claudine_hosts()` (one `OnceLock` per process)
 verifies the compiled format 4 inventory with Darkmatter's
 `VerifiedSnapshot::from_embedded` and loads it with
-`registration::load_embedded`, and `discover_schema_owner` passes it through
+`registration::load_embedded_deferred` (`bundle::compiled_profile`: the YAML
+kinds are prepared at their first lookup, which a whole-YAML validation such
+as a `kind: sequence` root makes and a Markdown composition does not, and the
+declared-type check is not run per process;
+`RegistrationInventory::claudine_lists()`, so publish, setup, doctor's repair
+and `claudine registrations`, runs both through
+`bundle::verified_compiled_profile`, and
+`claudine_schemas_embedded.rs::the_compiled_profile_defers_nothing_that_refuses`
+proves the compiled inventory against the eager load), and `discover_schema_owner` passes it through
 `with_claudine_registration` before root trigger discovery, so registered
 payloads (root unions included, `inline-composition.yaml`) form the lowest
 trigger layer and every schema-root trigger, a same-name disk copy included,

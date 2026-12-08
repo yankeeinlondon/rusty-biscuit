@@ -285,9 +285,9 @@ pub(super) fn file_reference_target(
 /// from the caller's own origin (R4).
 ///
 /// A late verdict can resolve a caller value in document context, so its
-/// message names the document's directory. For a `NoMatch` problem on a
-/// property with a caller record, the raw value the message names is resolved
-/// again against
+/// message names the document's directory. For a problem whose typed
+/// file-reference failure is `NoMatch`, on a property with a caller record
+/// that supplied the failure's raw value, that value is resolved again against
 /// [`CallerInputRecord::origin`](darkmatter::markdown::compose::CallerInputRecord::origin).
 /// When it is still unresolved, the message is rewritten to the one the early
 /// pass uses, naming the caller's base directory. A value that does resolve
@@ -299,47 +299,39 @@ pub(super) fn rebase_caller_file_problems(
     records: &CallerInputRecords,
 ) {
     for problem in problems {
-        if !problem.message.contains(NO_MATCH) {
+        let Some(simplified_schema::FileReferenceDiagnostic::NoMatch { raw, .. }) = &problem.file_reference else {
             continue;
-        }
+        };
         let Some(record) =
             top_level_pointer_segment(&problem.path).and_then(|name| records.get(&name))
         else {
             continue;
         };
-        let values: Vec<&str> = match record.raw() {
-            serde_json::Value::String(value) => vec![value.as_str()],
-            serde_json::Value::Array(values) => {
-                values.iter().filter_map(serde_json::Value::as_str).collect()
-            }
-            _ => continue,
+        let supplied = match record.raw() {
+            serde_json::Value::String(value) => value == raw,
+            serde_json::Value::Array(values) => values.iter().any(|value| value.as_str() == Some(raw.as_str())),
+            _ => false,
         };
-        let Some(provided) = values.into_iter().find(|provided| {
-            problem.message.contains(&format!("{NO_MATCH} `{provided}`"))
-                && matches!(
-                    FileReference::new(provided)
-                        .and_then(|reference| reference.resolve_in_context(record.origin())),
-                    Ok(None)
-                )
-        }) else {
+        if !supplied
+            || !matches!(
+                FileReference::new(raw).and_then(|reference| reference.resolve_in_context(record.origin())),
+                Ok(None)
+            )
+        {
             continue;
-        };
-        problem.message = caller_no_match_reason(provided, record.origin());
+        }
+        problem.message = caller_no_match_reason(raw, record.origin());
     }
 }
 
 /// The unresolved-reference text, naming the caller's base directory.
 fn caller_no_match_reason(provided: &str, origin: &FileResolutionContext) -> String {
     darkmatter::markdown::errors::with_glob_hint(
-        format!("{NO_MATCH} `{provided}` while resolving from `{}`", origin.cwd().display()),
+        format!("no existing file matched reference `{provided}` while resolving from `{}`", origin.cwd().display()),
         biscuit_file::ResolutionFailure::NoMatch,
         provided,
     )
 }
-
-/// Darkmatter's `NoMatch` text: a reference that failed existence resolution,
-/// as opposed to a parse or resolution error that a glob walk cannot rescue.
-pub(super) const NO_MATCH: &str = "no existing file matched reference";
 
 /// Whether every existing caller file this arm declares satisfies the arm's
 /// `match` rule: some file alternative the value could be judged by admits

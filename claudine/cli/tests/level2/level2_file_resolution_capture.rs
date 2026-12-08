@@ -225,7 +225,8 @@ fn run_in_pane(harness: &mut TmuxHarness, staged: &Staged) -> Capture {
 
 fn reports_missing_sequence_target(frame: &CapturedFrame) -> bool {
     frame.plain.lines().any(|line| {
-        line.trim_start().starts_with("■ Error: Sequence Target Is Missing (sequence/missing-file)")
+        // The title ends with the reference as written, then the code.
+        line.trim_start().starts_with("■ Error: Sequence Target Is Missing: ") && line.contains("(sequence/missing-file)")
     })
 }
 
@@ -292,16 +293,20 @@ fn level2_explicit_reference_stays_source_relative_and_fails_in_tmux() {
     // back to the repository root. The attempted path re-enters `prompts/`,
     // doubling the segment (the authored `./` segment is preserved verbatim in
     // the rendered candidate, so accept either the normalized or literal form).
+    let tried: Vec<_> = capture.frame.plain.lines()
+        .filter_map(|line| line.trim_start().strip_prefix("┃ tried: ")).collect();
+    let [candidate] = tried.as_slice() else {
+        panic!("an explicit reference has exactly one candidate, got {tried:?}:\n{}", capture.frame.plain);
+    };
     assert!(
-        capture.frame.plain.contains("prompts/./prompts")
-            || capture.frame.plain.contains("prompts/prompts"),
+        candidate.contains("prompts/./prompts") || candidate.contains("prompts/prompts"),
         "the explicit reference must resolve against the doubled source-relative \
          path, not the repository-root twin.\nplain:\n{}",
         capture.frame.plain
     );
     assert!(
-        capture.frame.plain.contains("does not exist"),
-        "the failure must state the missing source-relative candidate.\nplain:\n{}",
+        capture.frame.plain.contains("no file exists there"),
+        "the failure must state that the source-relative candidate is absent.\nplain:\n{}",
         capture.frame.plain
     );
     assert!(

@@ -222,17 +222,18 @@ fn steers(rig: &Rig) -> Vec<Value> {
 }
 
 #[test]
-fn automatic_help_follows_the_granted_version_and_keeps_the_stop_schedule() {
-    // An ungranted version: help is unavailable, said once, nothing sent.
+fn automatic_help_is_unavailable_at_an_ungranted_version_and_keeps_the_stop_schedule() {
     let rig = Rig::new("codex-app-server-auto-ungranted");
     let output = rig.run("repeat", &["--skip-git-repo-check"], &[("FAKE_CODEX_VERSION", "0.157.0")]);
     let stderr = flat(&output.stderr);
     assert!(!output.status.success(), "{}", describe(&output));
-    assert_eq!(stderr.matches(UNAVAILABLE_NOTICE).count(), 1, "{stderr}");
+    assert_eq!(stderr.matches(UNAVAILABLE_NOTICE).count(), 1, "said once: {stderr}");
     assert!(steers(&rig).is_empty(), "no automatic message without a grant");
     assert!(repetition_stop(&stderr).is_some(), "{stderr}");
+}
 
-    // The granted version.
+#[test]
+fn automatic_help_follows_the_granted_version_and_keeps_the_stop_schedule() {
     let rig = Rig::new("codex-app-server-auto-granted");
     let output = rig.run("repeat", &["--skip-git-repo-check"], &[]);
     let stderr = flat(&output.stderr);

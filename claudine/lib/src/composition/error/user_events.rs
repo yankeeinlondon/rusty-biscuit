@@ -48,6 +48,18 @@ impl CompositionError {
             .find_map(|record| record.event.occurrence().cloned())
     }
 
+    /// The occurrence of a failure enriched with its document's frontmatter,
+    /// at the location that retained text proves. [`Self::user_event_occurrence`]
+    /// answers from the failure as it was first captured, before any text
+    /// located it; a lifecycle handler reading `err.location` takes this
+    /// one, so it names the line the report shows. `None` without an excerpt.
+    pub fn located_user_event_occurrence(&self) -> Option<EventOccurrence> {
+        self.frontmatter_excerpt()?;
+        failure_diagnostics(self, &ReportContext::default()).into_iter()
+            .find_map(|record| record.event.occurrence().cloned())
+            .as_ref().map(crate::diagnostics::user_events::attributed)
+    }
+
     /// Attach a typed verdict after the report boundary proves its authored site.
     /// Claudine delivers the result, so the occurrence is attributed to it.
     pub fn attach_user_event(&self, record: &mut Record) {
@@ -275,7 +287,7 @@ impl CompositionError {
             Self::ShellCommandDenied { source_file, line, .. }
             | Self::ShellApprovalUnavailable { source_file, line, .. } if record.source.is_none() => {
                 record.source = Some(if *line == 0 { DiagnosticSource::file_only(Some(source_file.clone())) }
-                    else { DiagnosticSource::at(Some(source_file.clone()), *line, 1) });
+                    else { DiagnosticSource { line: Some(*line), ..DiagnosticSource::file_only(Some(source_file.clone())) } });
             }
             _ => {}
         }

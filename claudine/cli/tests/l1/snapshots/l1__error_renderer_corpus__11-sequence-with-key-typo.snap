@@ -10,7 +10,12 @@ task write (sequence[0])
   ┃ `topic` (string) is required and has no value. A non-interactive run fails
   ┃ here. Pass `topic=<value>` after the file, or give it a default.
   ┃
-  ┃ write.md
+  ┃ write.md:4:3
+  ┃   agent: goose
+  ┃   $schema:
+  ┃ ▶   topic: string(required)
+  ┃     ^
+  ┃   ---
 
 write uses Goose model default (provider default)
 
@@ -36,7 +41,9 @@ dry JSON:
       "origin": "author",
       "disposition": "correctable",
       "location": {
-        "file": "[ROOT]/cwd/write.md"
+        "file": "[ROOT]/cwd/write.md",
+        "line": 4,
+        "column": 3
       },
       "trail": [
         {

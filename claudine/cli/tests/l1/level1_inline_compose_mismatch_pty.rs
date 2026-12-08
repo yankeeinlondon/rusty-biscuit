@@ -1,8 +1,8 @@
 //! L1 PTY capture of inline-compose's sequence-mismatch entry.
 //!
 //! The real binary draws a styled entry and an OSC 8 document link on stderr.
-//! This conflict involves multiple properties and proves no primary line, so
-//! it shows the file without an authored excerpt or a full YAML appendix.
+//! The authored `sequence` key is marked, with its value, between the
+//! frontmatter lines beside it; there is no full YAML appendix.
 //! Unix-only `expectrl` supplies the PTY; `expect_level!` fails if it is absent.
 
 use expectrl::Session;
@@ -81,7 +81,7 @@ fn run_mismatch_under_pty() -> (String, std::path::PathBuf) {
 }
 
 #[test]
-fn level1_pty_mismatch_draws_an_entry_without_an_unproven_yaml_excerpt() {
+fn level1_pty_mismatch_marks_the_authored_sequence_key_between_its_neighbors() {
     expect_level!(Level::L1, pty_available(), "PTY (/dev/ptmx)");
     let (transcript, _doc) = run_mismatch_under_pty();
 
@@ -96,10 +96,15 @@ fn level1_pty_mismatch_draws_an_entry_without_an_unproven_yaml_excerpt() {
     let flat = plain.split_whitespace().filter(|word| *word != "┃").collect::<Vec<_>>().join(" ");
     assert!(flat.contains("cannot run this document: its sequence key makes it an inline sequence"), "{transcript:?}");
     assert!(flat.contains("Run it with claudine sequence instead"), "{transcript:?}");
-    assert!(!plain.contains('│'), "an anchored key with no proven line draws no excerpt: {transcript:?}");
-    for fragment in ["leading comment", "name: Hello", "name: Goodbye", "alias:"] {
-        assert!(!plain.contains(fragment), "the full YAML appendix is gone: {transcript:?}");
-    }
+    let rows: Vec<&str> =
+        plain.lines().filter_map(|line| line.strip_prefix('┃')).map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()).collect();
+    let link = rows.iter().position(|row| row.ends_with("doc.md:3")).unwrap_or_else(|| panic!("no location link: {transcript:?}"));
+    assert_eq!(
+        rows[link + 1..],
+        ["  ---", "  # leading comment", "▶ sequence: &seq", "▶   - name: Hello", "▶   - name: Goodbye", "  prompt: |-", "    multi"],
+        "the `sequence` key and its value are marked between their neighbors, with no caret: {transcript:?}"
+    );
+    assert!(!plain.contains("alias:"), "frontmatter outside the context is not shown: {transcript:?}");
 }
 
 #[test]

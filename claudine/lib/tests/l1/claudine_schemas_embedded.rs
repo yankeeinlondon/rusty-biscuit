@@ -213,6 +213,41 @@ fn embedded_files_are_the_repository_files_byte_for_byte() {
     assert_eq!(registered, expected, "the compiled profile registers exactly the trigger members");
 }
 
+/// The in-process profile puts off its YAML kinds and its declared-type
+/// check (`load_embedded_deferred`). This is the proof that lets it: for the
+/// compiled format 4 inventory nothing put off refuses, and the kinds it
+/// prepares at their first lookup are the eager load's, as is everything
+/// prepared at once.
+#[test]
+fn the_compiled_profile_defers_nothing_that_refuses() {
+    let deferred = claudine_profile();
+    assert!(deferred.deferred_refusals().is_empty(), "{:#?}", deferred.deferred_refusals());
+    let eager = bundle::profile_of_with(RegistrationInventory::claudine_lists(), &claudine::composition::schema::shipped::registered_payload)
+        .unwrap_or_else(|refusals| panic!("the compiled inventory loads eagerly: {refusals:#?}"));
+
+    let kinds = |profile: &darkmatter::config::registration::RegisteredHostProfile| -> Vec<(String, Vec<String>, serde_json::Value, String)> {
+        profile
+            .yaml_kinds()
+            .iter()
+            .map(|kind| {
+                let definition = kind.definition();
+                (kind.source().path.clone(), definition.kinds().to_vec(), definition.resolved().json_schema.clone(), kind.sameness().to_string())
+            })
+            .collect()
+    };
+    assert!(!kinds(&eager).is_empty());
+    assert_eq!(kinds(deferred), kinds(&eager));
+    assert_eq!(deferred.list_kinds(), eager.list_kinds());
+
+    let triggers = |profile: &darkmatter::config::registration::RegisteredHostProfile| -> Vec<(String, Arc<serde_json::Value>)> {
+        profile.triggers().iter().map(|trigger| (trigger.bundle_path.clone(), Arc::clone(&trigger.payload.json_schema))).collect()
+    };
+    assert_eq!(triggers(deferred), triggers(&eager));
+    assert_eq!(deferred.catalog_hash(), eager.catalog_hash());
+    assert_eq!(deferred.libraries(), eager.libraries());
+    assert_eq!(deferred.revision(), eager.revision());
+}
+
 /// One export's probes: its library, its name, and a value it accepts and one
 /// it rejects (as YAML flow text).
 type ExportProbe = (&'static str, &'static str, &'static str);

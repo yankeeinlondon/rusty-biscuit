@@ -173,6 +173,8 @@ pub enum ValidationEvidence {
     UnionTypeMismatch,
     /// Every type-compatible union arm fails solely because this key is absent.
     UnionMissingRequired(String),
+    /// The value is `null` where the declared type admits none.
+    NullValue,
     /// Default preparation stopped before it could produce effective values.
     DefaultPreparationFailed,
     /// A SimplifiedSchema keyword refused the value, for this reason.

@@ -380,7 +380,11 @@ pub(crate) fn execute_sequence(
         source_path: &source.resolved_path, repo_root: source_context.repository_root(), messaging: &messaging, settings: &settings };
     // A looping root allocates its loop before `initialize`, which already
     // reads the first pass's values.
-    let frame = root_loop_frame(source, &frontmatter, shared, &invocation, &file_resolution_context, &context)?;
+    let frame = root_loop_frame(source, &frontmatter, shared, &invocation, &file_resolution_context, &context)
+        .map_err(|error| {
+            let supplied = crate::commands::compose::prep::layered_keys(user_set_overrides.as_ref(), None);
+            error.locate_loop_refusal(&root_sequence.authored, &supplied, term.is_tty)
+        })?;
     if !lifecycle.stacks.initialize.is_empty() {
         let mut layers = composition::CallerInputLayers::from_caller_overrides(
             user_set_overrides.clone(), invocation.launch_file_resolution_context().clone(),

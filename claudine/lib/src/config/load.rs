@@ -498,9 +498,7 @@ fn failure_problems(failure: &ValidationFailure, problem: &Problem<'_>) -> Vec<C
                 } else {
                     found.offending_properties.iter().collect()
                 };
-                let is_unknown = found.code == ValidationProblemCode::UnknownKey
-                    || found.message.contains("Additional properties");
-                if is_unknown && !unknown.is_empty() {
+                if found.code == ValidationProblemCode::UnknownKey && !unknown.is_empty() {
                     for key in unknown {
                         let mut at = segments.clone();
                         at.push(key.clone());
@@ -524,9 +522,13 @@ fn failure_problems(failure: &ValidationFailure, problem: &Problem<'_>) -> Vec<C
     }
 }
 
-/// A validation message worded for a configuration reader.
+/// A validation message worded for a configuration reader. A value no form
+/// of a union admits is known by the failing `anyOf` keyword, which every
+/// such failure carries whether or not it has operand evidence.
 fn describe(problem: &ValidationProblem) -> String {
-    if problem.message.contains("is not valid under any of the schemas") {
+    let no_form_matches =
+        problem.schema_path.as_ref().and_then(|path| path.segments().last()).is_some_and(|keyword| keyword == "anyOf");
+    if no_form_matches {
         "the value matches none of the forms this setting accepts".to_string()
     } else {
         problem.message.clone()
@@ -574,8 +576,8 @@ impl Locator<'_> {
         ConfigProblem {
             file: Some(self.path.to_path_buf()),
             pointer: pointer_of(segments),
-            line: Some(at.map_or(1, |(line, _)| line)),
-            column: Some(at.map_or(1, |(_, column)| column)),
+            line: at.map(|(line, _)| line),
+            column: at.map(|(_, column)| column),
             message,
             kind,
             parser_message: None,
@@ -614,4 +616,54 @@ pub(crate) fn line_column(text: &str, offset: usize) -> (usize, usize) {
     let line_start = before.rfind('\n').map_or(0, |at| at + 1);
     let column = before[line_start..].trim_start_matches('\u{feff}').chars().count() + 1;
     (line, column)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn located(segments: &[String], kind: ConfigProblemKind, message: String) -> ConfigProblem {
+        let mut problem = ConfigProblem::whole(None, kind, message);
+        problem.pointer = pointer_of(segments);
+        problem
+    }
+
+    fn problems_of(found: ValidationProblem) -> Vec<ConfigProblem> {
+        failure_problems(&ValidationFailure::InvalidData { problems: vec![found] }, &located)
+    }
+
+    /// An undeclared key is the validator's typed code and key, whatever it
+    /// said; its sentence on another kind of failure names no key.
+    #[test]
+    fn an_unknown_key_is_classified_by_its_typed_code_never_by_wording() {
+        let mut typed = locating_problem(&["hooks".to_string()]);
+        typed.message = "the key is not declared".to_string();
+        typed.code = ValidationProblemCode::UnknownKey;
+        typed.offending_property = Some("bogus".to_string());
+        let [unknown] = problems_of(typed).try_into().expect("one problem");
+        assert_eq!((unknown.kind, unknown.pointer.as_str()), (ConfigProblemKind::UnknownKey, "/hooks/bogus"));
+
+        let mut worded = locating_problem(&["hooks".to_string()]);
+        worded.message = "Additional properties are not allowed ('bogus' was unexpected)".to_string();
+        worded.code = ValidationProblemCode::ConstraintViolation;
+        worded.offending_property = Some("bogus".to_string());
+        let [invalid] = problems_of(worded).try_into().expect("one problem");
+        assert_eq!((invalid.kind, invalid.pointer.as_str()), (ConfigProblemKind::InvalidSetting, "/hooks"));
+    }
+
+    /// A union no form of which admits the value is reworded by the failing
+    /// keyword, never by the validator's sentence.
+    #[test]
+    fn a_union_refusal_is_reworded_by_its_failing_keyword_never_by_wording() {
+        const REWORDED: &str = "the value matches none of the forms this setting accepts";
+        let mut typed = locating_problem(&["agent".to_string()]);
+        typed.message = "the value is refused".to_string();
+        typed.schema_path = Some(simplified_schema::JsonPointer::parse("/properties/agent/anyOf"));
+        assert_eq!(describe(&typed), REWORDED);
+
+        let mut worded = locating_problem(&["agent".to_string()]);
+        worded.message = "5 is not valid under any of the schemas listed in the 'anyOf' keyword".to_string();
+        worded.schema_path = Some(simplified_schema::JsonPointer::parse("/properties/agent/type"));
+        assert_eq!(describe(&worded), worded.message);
+    }
 }

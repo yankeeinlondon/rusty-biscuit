@@ -26,8 +26,10 @@ pub const MISSING_INPUT: &str = "composition.missing_properties";
 /// and a missing input are Claudine's records; any other failure Darkmatter
 /// types is reported by Darkmatter's records (a slot refusal by each slot's
 /// own); what remains is Claudine's typed record, or [`INTERNAL_BUG`]. A
-/// wrapper's retained authored line is attached only to that document's
-/// proven site; a sole captured focus supplies a line but never a column.
+/// wrapper's retained authored site is attached only to a record located in
+/// that document, at the line the site proves; it supplies a line, the
+/// site's own lines and their neighbors, and a column only for a site whose
+/// capture proved the byte (its caret).
 #[must_use]
 pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportContext<'_>) -> Vec<Diagnostic> {
     let mut context = context.clone();
@@ -156,37 +158,69 @@ pub fn failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportCon
             attach_events(error, &mut records);
             return records;
         }
+        // A problem about a value the document wrote. A default, a caller's
+        // file, and a supplied value have no site in this document.
+        let authored = |problem: &simplified_schema::ValidationProblem| {
+            problem.default.is_none() && problem.caller_file.is_none() && problem.supplier.is_none()
+        };
+        // One record per missing input, in the order the names are reported.
+        let missing_names: Vec<String> = match composition.presented() {
+            CompositionError::MissingProperties { missing, pointer_paths, .. } if missing.is_empty() => {
+                pointer_paths.iter().map(|pointer| crate::composition::error::pointer_to_dotted(pointer)).collect()
+            }
+            CompositionError::MissingProperties { missing, .. } => missing.iter().map(|property| property.name.clone()).collect(),
+            _ => Vec::new(),
+        };
+        let per_input = !missing_names.is_empty() && missing_names.len() == records.len();
         for (index, record) in records.iter_mut().enumerate() {
-            if record.excerpt().is_some() || context.supplied.is_some() {
+            if context.supplied.is_some() {
                 continue;
             }
+            let own_excerpt = record.excerpt().is_some();
             let Some(source) = record.source.as_mut().filter(|source| !source.inserted && source.file.as_deref() == document && document.is_some()) else { continue };
-            let fallback_line = match composition.presented() {
-                CompositionError::SchemaValidation { violations, .. } if !violations.is_empty() => violations.get(index)
-                    .filter(|problem| problem.default.is_none() && problem.caller_file.is_none())
-                    .and_then(|problem| excerpt.property_line(&problem.path)),
-                _ => excerpt.single_focus(),
+            // The record's own site and line: a schema problem's and a
+            // missing input's by its property, any other failure's by the
+            // capture's one anchor.
+            let (site, focus) = match composition.presented() {
+                CompositionError::SchemaValidation { violations, .. } if !violations.is_empty() => {
+                    let problem = violations.get(index).filter(|problem| authored(problem));
+                    (problem.and_then(|problem| excerpt.property_site(&problem.path)), problem.and_then(|problem| excerpt.property_line(&problem.path)))
+                }
+                CompositionError::MissingProperties { .. } if per_input => {
+                    (excerpt.property_site(&missing_names[index]), excerpt.property_line(&missing_names[index]))
+                }
+                _ => (excerpt.captured(), excerpt.single_focus()),
             };
-            let Some(line) = source.line.or(fallback_line) else { continue };
-            let Some(text) = excerpt.retained_line(line) else { continue };
-            source.line = Some(line);
-            record.display.excerpt = Some(darkmatter::findings::DiagnosticExcerpt::of_line(
-                source.file.clone(), text, line, source.column, source.column.map(|column| column.saturating_sub(1)),
-            ));
-        }
-        // The anchored property, kept only on a record its own document
-        // located at that property (a supplied value has no authored site).
-        if context.supplied.is_none() && let (Some(site), Some(file)) = (excerpt.captured(), document) {
+            let Some(line) = source.line.or(focus).or_else(|| site.map(|site| site.line())) else { continue };
+            if !own_excerpt && let Some(text) = excerpt.retained_line(line) {
+                source.line = Some(line);
+                record.display.excerpt = Some(darkmatter::findings::DiagnosticExcerpt::of_line(
+                    source.file.clone(), text, line, source.column, source.column.map(|column| column.saturating_sub(1)),
+                ));
+            }
+            if record.display.captured.is_some() {
+                continue;
+            }
+            // A record that brought its own line keeps that capture; one
+            // located only here takes the line whole when no property site
+            // resolves in the source.
+            let site = site.cloned().or_else(|| (!own_excerpt).then(|| excerpt.site_at_line(line)).flatten());
+            let Some(site) = site else { continue };
             // An excerpt captured without its file is this document's, as
             // the retained lines above are.
-            let site = if site.file().is_some() { std::sync::Arc::clone(site) } else {
-                std::sync::Arc::new(site.as_ref().clone().in_file(file.to_path_buf()))
+            let site = match (site.file(), document) {
+                (None, Some(file)) => std::sync::Arc::new(site.as_ref().clone().in_file(file.to_path_buf())),
+                _ => site,
             };
-            for record in records.iter_mut().filter(|record| record.display.captured.is_none()) {
-                let proven = record.source.as_ref().is_some_and(|source| {
-                    !source.inserted && document.is_some() && source.file.as_deref() == document && site.proves(document, source.line)
-                });
-                if proven { record.display.captured = Some(std::sync::Arc::clone(&site)); }
+            if site.proves(document, source.line) {
+                // A caret is a byte the capture proved, so it is the column.
+                if source.column.is_none()
+                    && let Some(caret) = site.caret()
+                    && let Some(before) = site.source().get(..caret)
+                {
+                    source.column = Some(before.rsplit('\n').next().unwrap_or_default().chars().count() + 1);
+                }
+                record.display.captured = Some(site);
             }
         }
     }
@@ -225,6 +259,8 @@ fn attach_events(error: &(dyn StdError + 'static), records: &mut [Diagnostic]) {
 }
 
 fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &ReportContext<'_>) -> Vec<Diagnostic> {
+    // The outer layer retains the document's text; the presented failure does not.
+    let retained = error.downcast_ref::<CompositionError>().and_then(CompositionError::frontmatter_excerpt);
     let error = presented(error);
     if let Some(composition) = error.downcast_ref::<CompositionError>() {
         let file_only = || DiagnosticSource::file_only(context.document.map(Path::to_path_buf));
@@ -244,7 +280,7 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
             let source = context.source.clone().unwrap_or_else(|| match (authored, *line) {
                 (Some(at), _) => DiagnosticSource::at(Some(source_file.clone()), at.line(), at.column()),
                 (None, 0) => DiagnosticSource::file_only(Some(source_file.clone())),
-                (None, line) => DiagnosticSource::at(Some(source_file.clone()), line, 1),
+                (None, line) => DiagnosticSource { line: Some(line), ..DiagnosticSource::file_only(Some(source_file.clone())) },
             });
             let excerpt = context.excerpt.clone().or_else(|| authored.as_ref()?.excerpt(Some(source_file.clone())));
             let record = blacklisted_shell_diagnostic(command, reason, source).with_excerpt(excerpt);
@@ -259,9 +295,24 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
         if let CompositionError::SchemaValidation { source_path, violations, .. } = composition
             && !violations.is_empty()
         {
+            // The retained frontmatter proves which problems are about a
+            // value the document wrote. A problem found in the parsed value
+            // carries no line, and without one the event would not say the
+            // value is the document's own, as the same failure does when
+            // Darkmatter validates the text (a proxied target).
+            let authored = retained
+                .filter(|excerpt| context.supplied.is_none() && excerpt.document().is_none_or(|file| file == source_path.as_path()));
             return violations
                 .iter()
                 .map(|problem| {
+                    let mut problem = problem.clone();
+                    if problem.line.is_none() && problem.default.is_none()
+                        && problem.caller_file.is_none() && problem.supplier.is_none()
+                    {
+                        problem.line = authored.and_then(|excerpt| excerpt.property_line(&problem.path))
+                            .and_then(|line| u32::try_from(line).ok());
+                    }
+                    let problem = &problem;
                     let mut record = Diagnostic::projected(
                         problem.code.diagnostic_code(),
                         Severity::Error,
@@ -304,11 +355,16 @@ fn project_failure_diagnostics(error: &(dyn StdError + 'static), context: &Repor
         if let Some(failure) = failure {
             record = record.with_display_note(format!("failure: {}", darkmatter::markdown::errors::resolution_failure_name(failure)));
         }
+        // The template names the reference as written; these rows are the
+        // only place the probed paths appear, so a single candidate (an
+        // explicit, source-relative reference) is listed too.
         let candidates = source.resolution_candidates();
-        if candidates.len() >= 2 {
-            for candidate in candidates {
-                record = record.with_display_note(format!("tried: {}", biscuit_file::to_forward_slash_string(candidate.candidate().path())));
-            }
+        let unprobed = match source {
+            crate::harness::HarnessError::PathResolutionFailed { resolved, .. } if candidates.is_empty() => resolved.as_deref(),
+            _ => None,
+        };
+        for path in candidates.iter().map(|candidate| candidate.candidate().path()).chain(unprobed) {
+            record = record.with_display_note(format!("tried: {}", biscuit_file::to_forward_slash_string(path)));
         }
     }
     if let Some(CompositionError::FileReferenceNoMatch { resolution, .. }) = error.downcast_ref::<CompositionError>() {

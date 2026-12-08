@@ -34,8 +34,9 @@ harness = false
 [features]
 # Process-level test seams, off in every default and installed build. Enabled
 # only through `claudine-cli`'s own `test-fixtures` feature, whose L1 tests
-# drive them from outside the process.
-test-fixtures = []
+# drive them from outside the process. Darkmatter's writer hooks back the seam
+# that shortens a `claudine doctor` child's lock wait.
+test-fixtures = ["darkmatter/effects-instrumentation"]
 # Opt-in tests of the repository's internal `prompts/`; run by
 # `just test-prompts`, never by CI.
 prompt-tests = []

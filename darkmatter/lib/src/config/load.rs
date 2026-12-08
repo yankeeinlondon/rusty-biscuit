@@ -1215,7 +1215,7 @@ fn segments(problem: &ValidationProblem) -> Vec<String> {
 /// validator said is sent only where no typed key identifies the problem.
 fn message(problem: &ValidationProblem) -> (ConfigReason, String) {
     match &problem.offending_property {
-        Some(key) if problem.message.contains("Additional properties") => {
+        Some(key) if problem.code == simplified_schema::ValidationProblemCode::UnknownKey => {
             (ConfigReason::UnknownNestedSetting { name: key.clone() }, format!("`{key}` is not a setting here"))
         }
         _ => (
@@ -1488,6 +1488,23 @@ mod tests {
         assert_eq!(at(2, 6, true), Some((2, 3)), "bytes: `🧪 ` is five");
         assert_eq!(at(2, 3, false), Some((2, 3)));
         assert_eq!(at(9, 1, false), None);
+    }
+
+    /// An undeclared nested setting is the validator's typed code and key,
+    /// whatever it said; its sentence on another failure names no setting.
+    #[test]
+    fn an_unknown_nested_setting_is_classified_by_its_typed_code_never_by_wording() {
+        let mut typed = locating_problem(&["permissions".to_string()]);
+        typed.message = "the key is not declared".to_string();
+        typed.code = simplified_schema::ValidationProblemCode::UnknownKey;
+        typed.offending_property = Some("netwrk".to_string());
+        assert!(matches!(message(&typed).0, ConfigReason::UnknownNestedSetting { name } if name == "netwrk"));
+
+        let mut worded = locating_problem(&["permissions".to_string()]);
+        worded.message = "Additional properties are not allowed ('netwrk' was unexpected)".to_string();
+        worded.code = simplified_schema::ValidationProblemCode::ConstraintViolation;
+        worded.offending_property = Some("netwrk".to_string());
+        assert!(matches!(message(&worded).0, ConfigReason::SchemaViolation { .. }));
     }
 
     #[test]

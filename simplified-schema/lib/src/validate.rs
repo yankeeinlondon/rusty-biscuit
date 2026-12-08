@@ -1211,6 +1211,7 @@ fn validation_evidence(err: &jsonschema::ValidationError<'_>) -> Option<Validati
             union_missing_required(context, err.instance_path().as_str())
                 .map(|property| ValidationEvidence::UnionMissingRequired(property.to_owned()))
         }
+        ValidationErrorKind::Type { .. } if err.instance().is_null() => Some(ValidationEvidence::NullValue),
         ValidationErrorKind::Custom { message, .. } => crate::format::raised(message).map(ValidationEvidence::Keyword),
         // The message of these two formats is this crate's own
         // (`datetime_format_message`), so the refusal is typed like a keyword's.
@@ -1545,7 +1546,7 @@ pub fn resolve_problem_description(
     // Decision #10: an `additionalProperties: false` failure points its path at
     // the *parent* object, but the offending key is undeclared — reusing the
     // parent's description would misidentify what the author must fix.
-    if problem.message.starts_with("Additional properties are not allowed") {
+    if problem.code == ValidationProblemCode::UnknownKey {
         return None;
     }
 
@@ -4094,8 +4095,14 @@ mod tests {
             }
         });
         let mut p = problem("/config", ValidationProblemKind::Invalid, None, None);
-        p.message = "Additional properties are not allowed ('bogus' was unexpected)".to_string();
+        p.code = ValidationProblemCode::UnknownKey;
         assert_eq!(resolve_problem_description(&root, &p, &Value::Null), None);
+
+        // The typed code decides, never the validator's sentence: the same
+        // words on another kind of failure keep the value's description.
+        let mut worded = problem("/config", ValidationProblemKind::Invalid, None, None);
+        worded.message = "Additional properties are not allowed ('bogus' was unexpected)".to_string();
+        assert_eq!(resolve_problem_description(&root, &worded, &Value::Null).as_deref(), Some("the config object"));
     }
 
     #[test]

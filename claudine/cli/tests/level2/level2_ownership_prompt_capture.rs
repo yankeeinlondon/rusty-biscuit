@@ -262,7 +262,11 @@ fn assert_chooser_decides_ownership(entrypoint: Entrypoint, choice: Answer) {
             assert_ne!(run.status, "0", "{case}: the refused launch exited 0:\n{}", run.frame);
             assert!(launches.is_empty(), "{case}: Codex must not be spawned: {launches:?}");
             let frame = flattened(&run.frame);
-            assert!(frame.contains("takes a value for Codex"), "{case}:\n{}", run.frame);
+            assert!(frame.contains("(agent/unsupported)"), "{case}:\n{}", run.frame);
+            assert!(
+                frame.contains("The forwarded argument -c") && frame.contains("does not fit codex: the switch takes a value"),
+                "{case}:\n{}", run.frame
+            );
         }
     }
     assert!(

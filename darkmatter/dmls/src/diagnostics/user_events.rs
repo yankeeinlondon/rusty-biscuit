@@ -33,10 +33,12 @@ pub(crate) fn attach(ctx: &DocumentContext, range: Range, mut diagnostic: Diagno
         Severity::Warning,
         diagnostic.message.clone(),
         "Check the name or declare the optional value in the document schema.",
-    ).with_source(DiagnosticSource::at(
-        Some(ctx.path.to_path_buf()), range.start.line as usize + 1,
-        location.column.map_or(1, NonZeroUsize::get),
-    )).with_excerpt(excerpt).with_event_occurrence(occurrence);
+    ).with_source(DiagnosticSource {
+        // A range start the source map cannot place proves no column.
+        line: Some(range.start.line as usize + 1),
+        column: location.column.map(NonZeroUsize::get),
+        ..DiagnosticSource::file_only(Some(ctx.path.to_path_buf()))
+    }).with_excerpt(excerpt).with_event_occurrence(occurrence);
     let data = diagnostic.data.get_or_insert_with(|| serde_json::json!({}));
     let event = record.user_event().expect("attached event");
     data.as_object_mut().expect("expression diagnostic data is an object")

@@ -190,10 +190,11 @@ impl RegistrationInventory {
     ///
     /// The verification prepares the profile that
     /// [`crate::composition::schema::bundle::claudine_hosts`] serves, so it
-    /// is done once whichever is asked first.
+    /// is done once whichever is asked first, and adds the YAML kind
+    /// preparation and declared-type check that profile puts off.
     #[must_use]
     pub fn claudine_lists() -> &'static Self {
-        crate::composition::schema::bundle::compiled_profile();
+        crate::composition::schema::bundle::verified_compiled_profile();
         Self::compiled_claudine_lists()
     }
 

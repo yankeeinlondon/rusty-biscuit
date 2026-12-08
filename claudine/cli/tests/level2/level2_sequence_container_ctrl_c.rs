@@ -81,7 +81,8 @@ sequence:
     pane.send_key("C-c").expect("terminal foreground-group interrupt");
     let (frame, status) = wait_for_exit_marker(&mut pane, "container_rc", Duration::from_secs(20));
     assert_eq!(status, "130", "{}", frame.plain);
-    assert!(frame.plain.contains("cannot recover a cancelled"), "{}", frame.plain);
+    assert!(frame.plain.contains("(lifecycle/invalid-value)"), "{}", frame.plain);
+    assert!(frame.plain.contains("The run was cancelled, and the `retry` action would start it again"), "{}", frame.plain);
     for pid in pids {
         // Signal zero observes termination without changing the process.
         assert_ne!(unsafe { libc::kill(pid, 0) }, 0, "descendant {pid} survived wrapper exit");

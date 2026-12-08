@@ -63,7 +63,10 @@ fn a_refusing_override_gives_its_own_verdict_and_no_override_gives_the_authored_
                 }
                 let (code, launched, text) = run(&format!("schema-override-refusing-{dry}"), &document, &args);
                 assert_eq!((code, launched), (Some(if dry { 2 } else { 1 }), false), "{text}");
-                assert!(text.contains("is not of type") && !text.contains("nosuchtype"), "{text}");
+                // The displaced authored declaration is never a finding. A live entry may show it
+                // only as an unmarked neighbor of the marked value.
+                assert!(text.contains("is not of type") && !text.contains("schema/unknown"), "{text}");
+                assert!(!text.lines().any(|line| line.contains('▶') && line.contains("nosuchtype")), "{text}");
             }
         });
         scope.spawn(|| {

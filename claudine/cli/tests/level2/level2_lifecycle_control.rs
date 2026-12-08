@@ -1265,16 +1265,21 @@ fn level2_lifecycle_retry_re_renders_sandbox_for_the_refreshed_provider() {
 /// The rendered selection diagnostic, workspace paths normalized so two runs in
 /// two temporary directories can be compared byte for byte.
 ///
-/// Starts at the typed identity header, which is what scopes the comparison to
+/// Starts at the entry's heading, which is what scopes the comparison to
 /// the diagnostic: everything a route renders before it (the execution header,
 /// the opening attempt's own output, the `failure` markers) is route-specific by
-/// design and is asserted separately.
+/// design and is asserted separately. The heading's observation time is cut
+/// off, since the two arms run at different moments.
 fn selection_diagnostic(pane: &str, staged: &Staged) -> Vec<String> {
+    const CODE: &str = "(agent/not-installed)";
     let workspace = staged.workspace.path().display().to_string();
     pane.lines()
-        .skip_while(|line| !line.contains("agent resolution failed"))
+        .skip_while(|line| !line.contains(CODE))
         .take_while(|line| !line.trim().starts_with("L2_CTL_EXIT"))
-        .map(|line| line.trim().replace(&workspace, "<WS>"))
+        .map(|line| match line.find(CODE) {
+            Some(at) => line[..at + CODE.len()].trim().to_string(),
+            None => line.trim().replace(&workspace, "<WS>"),
+        })
         .filter(|line| !line.is_empty())
         .collect()
 }
@@ -1287,12 +1292,11 @@ fn selection_diagnostic(pane: &str, staged: &Staged) -> Vec<String> {
 /// binary with the profile's bare executable name. A retry into a provider that
 /// is not on `PATH` therefore passed canonical preparation, fired `start`, and
 /// died at process spawn — while invoking the same document directly refused
-/// during selection with the typed `agent resolution failed` diagnostic.
+/// during selection with the typed `agent/not-installed` entry.
 ///
 /// Both arms run the **same document bytes**: the direct arm is staged from the
-/// file the retry arm's `failure` stack actually wrote, so the frontmatter
-/// excerpt each diagnostic carries is identical by construction and the two
-/// renderings are comparable in full.
+/// file the retry arm's `failure` stack actually wrote, so the two renderings
+/// are comparable in full.
 ///
 /// `PATH` is deliberately [`isolated_path`], not [`augmented_path`]: this is the
 /// one row whose contract is that `gemini` is *absent*, and the developer's own
@@ -1331,6 +1335,10 @@ fn level2_lifecycle_retry_to_an_unavailable_provider_matches_direct_selection() 
     );
 
     let direct_diagnostic = selection_diagnostic(&direct_pane, &direct);
+    assert!(
+        direct_diagnostic.iter().any(|line| line.contains("The `gemini` provider is not installed.")),
+        "fixture check: the direct arm must name the provider it refused; pane:\n{direct_pane}"
+    );
     assert!(
         direct_diagnostic.len() >= 2,
         "fixture check: the direct arm must render a header and a body — without \
@@ -3272,7 +3280,7 @@ Body
     );
     let lc = pane.to_lowercase();
     assert!(
-        lc.contains("defer") && lc.contains("not implemented"),
+        lc.contains("(lifecycle/not-allowed)") && lc.contains("`defer` cannot run yet") && lc.contains("is not available"),
         "the defer-not-implemented error must surface; pane:\n{pane}"
     );
 }
@@ -4127,9 +4135,11 @@ fn level2_lifecycle_initialize_proxy_cycle_guarded() {
     );
     assert!(
         pane.contains("(sequence/conflict)")
-            && pane.contains("hand-off to `@doc.md` forms a cycle")
-            && pane.contains("active chain:")
-            && pane.contains("hop limit (16)"),
+            && pane.contains("The `proxy` to `@doc.md` would re-enter a document that is still running")
+            && pane.contains("The active chain, in order:")
+            && pane.contains("/doc.md`")
+            && pane.contains("/target.md`")
+            && pane.contains("more than 16 hops"),
         "the typed cycle diagnostic must surface its reason, active chain, and bound; pane:\n{pane}"
     );
 }
@@ -4255,7 +4265,7 @@ fn level2_lifecycle_initialize_proxy_cycle_routes_source_blocked_finalize() {
 
     assert_ac29_source_catch(&lines, &pane);
     assert!(
-        pane.contains("cycle") || pane.contains("hop limit"),
+        pane.contains("(sequence/conflict)") && pane.contains("would re-enter a document that is still running"),
         "the LifecycleProxyCycle diagnostic must surface; pane:\n{pane}"
     );
 }
@@ -4331,7 +4341,7 @@ fn level2_lifecycle_initialize_proxy_hop_limit_routes_source_blocked_finalize() 
         "the over-limit target must never activate; got {lines:?}; pane:\n{pane}"
     );
     assert!(
-        pane.contains("cycle") || pane.contains("hop limit"),
+        pane.contains("(sequence/conflict)") && pane.contains("more than 16 hops"),
         "the hop-limit diagnostic must surface; pane:\n{pane}"
     );
 }
@@ -4409,7 +4419,7 @@ fn level2_lifecycle_proxy_target_harness_plan_failure_routes_blocked_finalize_wi
     // The target's finalize stack fired and its `when: "err"` guard was truthy,
     // so err.message reached the failed-finalize stack.
     assert!(
-        lines.iter().any(|l| l.starts_with("finalize-err-msg=") && l.contains("invalid timeout")),
+        lines.iter().any(|l| l.starts_with("finalize-err-msg=The timeout `not a duration`") && l.contains("is not a duration Claudine understands")),
         "finalize stack `when: err` must be truthy and observe a non-empty err.message; \
          got {lines:?}; pane:\n{pane}"
     );
@@ -4485,8 +4495,10 @@ fn level2_lifecycle_proxy_target_lifecycle_parse_failure_fires_no_catch_events()
          fact; got {lines:?}; pane:\n{pane}"
     );
     assert!(
-        pane.contains("stack"),
-        "the typed lifecycle-stack diagnostic must be rendered; pane:\n{pane}"
+        pane.contains("Invalid Lifecycle Shape: success[0] (lifecycle/invalid-type)")
+            && pane.contains("This `when` item guards nothing.")
+            && pane.contains("target.md:4"),
+        "the typed lifecycle-stack diagnostic must be rendered at the target's authored item; pane:\n{pane}"
     );
 }
 
@@ -4568,7 +4580,8 @@ Body
     let pos = |needle: &str| lines.iter().position(|l| l == needle);
     let start_pos = pos("start").expect("start marker");
     let failure_pos = pos("failure-code=config/malformed").expect("failure marker");
-    let message_pos = pos("finalize-msg=The configuration could not be parsed or admitted.")
+    let message_pos = lines.iter()
+        .position(|line| line.starts_with("finalize-msg=The pattern") && line.contains("is not a valid regular expression"))
         .unwrap_or_else(|| panic!("finalize must receive the rendered message: {lines:?}; pane:\n{pane}"));
     let finalize_pos = pos("finalize").expect("finalize marker");
     assert!(
@@ -8092,8 +8105,9 @@ fn assert_diagnostic_cell(
         );
     } else {
         assert!(
-            body.contains("::file _no_such_partial.md") && body.contains("failure: no-match"),
-            "{route:?}: the entry must retain the failed reference and its verdict; pane:\n{pane}"
+            body.contains("No file exists at `_no_such_partial.md`, which `::file` names")
+                && body.contains("▶ ::file _no_such_partial.md"),
+            "{route:?}: the entry must retain the failed reference, its verdict, and its authored line; pane:\n{pane}"
         );
     }
     assert!(
@@ -8177,12 +8191,12 @@ fn assert_route_equivalent_diagnostic(fixture: &DiagnosticFixture) {
             .cloned().collect::<Vec<_>>().join(" ");
         let (title, _) = heading.split_once(fixture.classification)
             .expect("captured classified heading");
-        let mut body = diagnostic_body(tail);
+        let mut body = diagnostic_body(tail).split_whitespace().collect::<Vec<_>>().join(" ");
         if !fixture.direct_setters.is_empty() {
             let supplier = if route.is_proxy() {
-                " (the value came from the `proxy` action's `with.count`)"
+                " The value comes from the `proxy` action's `with.count`."
             } else {
-                " (the value came from the command-line setter `count=not-a-number`)"
+                " The value comes from a setter. The setter was written as `count=not-a-number`."
             };
             let (before, after) = body.split_once(supplier)
                 .unwrap_or_else(|| panic!("{route:?}: expected supplier {supplier:?} in {body:?}"));

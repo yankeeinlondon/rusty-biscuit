@@ -59,7 +59,10 @@ fn three_failed_actions_send_three_causes_and_three_sentences() {
 
     let (command, _) = failed_start("lfc-command", "  - shell: \"claudine-no-such-program --x\"\n");
     assert!(command.contains("code=shell/failed reason=execution_failed"), "{command}");
-    assert!(command.contains("exit=127"), "{command}");
+    // The shell starts and the program does not: POSIX `sh` reports 127,
+    // `cmd.exe` reports 1.
+    let missing_program_status = if cfg!(windows) { "exit=1 " } else { "exit=127 " };
+    assert!(command.contains(missing_program_status), "{command}");
     assert!(command.contains("claudine-no-such-program --x"), "{command}");
 
     for line in [&escape, &reserved, &command] {

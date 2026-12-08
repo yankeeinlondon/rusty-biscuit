@@ -137,6 +137,8 @@ fn assert_family_report(
     let fixture = CliProcessFixture::named("report_families");
     fixture.write_file("cwd/cycle.md", "::file ./cycle.md\n");
     fixture.write_file("cwd/x.md", "# X\n");
+    fixture.write_file("cwd/shape.yaml", "$schema:\n  count: number(required)\n");
+    fixture.write_file("cwd/nested-shape.yaml", "$schema:\n  cfg:\n    size: number\n    name: string(required)\n");
     let document = fixture.write_file(format!("cwd/{name}"), content);
 
     let (status, report) = report(&fixture, &document);
@@ -177,6 +179,11 @@ mod other_families_report_their_positions_and_no_reference_details {
 
     family_tests! {
         schema_type: ("schema.md", "---\ncount: hello\n$schema:\n  count: number(required)\n---\nbody\n", "parameters/invalid-type", Some("schema.md"), Some(2), Some(8)),
+        // A missing value has no token: its declaration is its site, and a
+        // declaration this file does not hold leaves the file alone.
+        schema_missing_declared_here: ("missing.md", "---\nother: 1\n$schema:\n  count: number(required)\n---\nbody\n", "parameters/missing", Some("missing.md"), Some(4), None),
+        schema_missing_declared_elsewhere: ("undeclared.md", "---\nother: 1\n$schema: ./shape.yaml\n---\nbody\n", "parameters/missing", Some("undeclared.md"), None, None),
+        schema_missing_below_an_authored_mapping: ("nested.md", "---\n$schema: ./nested-shape.yaml\nother: 1\ncfg:\n  size: 1\n---\nbody\n", "parameters/missing", Some("nested.md"), Some(4), None),
         schema_prepare: ("prepare.md", "---\n$schema:\n  count: definitely_unknown_type\n---\nbody\n", "schema/unknown", Some("prepare.md"), None, None),
         expression: ("expression.md", "# Doc\n\n{{ 1 / 0 }}\n", "expression/arguments/invalid-value", Some("expression.md"), Some(3), Some(1)),
         file_condition: ("condition.md", "---\nmulti: \"a\\n\\nb\"\n---\n{{ multi }}\n\n::file ./x.md when=\"current.nosuch\"\n", "expression/unknown", Some("condition.md"), Some(6), Some(1)),
@@ -249,6 +256,8 @@ fn warnings_and_a_typeless_failure_name_the_document() {
 fn a_toc_or_file_links_failure_names_the_document_holding_it() {
     let fixture = CliProcessFixture::named("report_toc_file_links_document");
     fixture.write_file("cwd/x.md", "# X\n");
+    fixture.write_file("cwd/shape.yaml", "$schema:\n  count: number(required)\n");
+    fixture.write_file("cwd/nested-shape.yaml", "$schema:\n  cfg:\n    size: number\n    name: string(required)\n");
     // A child's `::file-links` parse failure is tolerated by the root's `::file`.
     for (case, directive, (status, severity)) in [
         ("toc", "::toc-linking ./x.md level=h9", (1, "error")),

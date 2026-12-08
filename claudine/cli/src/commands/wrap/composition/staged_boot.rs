@@ -478,18 +478,20 @@ pub(crate) fn route_stabilized_failure(
         .as_object()
         .unwrap_or(&empty);
     let error = error.capture_user_event();
-    let info = LifecycleErrorInfo::from_composition_error(&error);
+    let mut info = LifecycleErrorInfo::from_composition_error(&error);
+    let stderr_is_tty = std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
+    let text = std::fs::read_to_string(&document.bootstrap.resolved_path).unwrap_or_default();
+    let mut supplied = document.bootstrap.input_layers.supplied_keys();
+    supplied.extend(overlaid.iter().cloned());
+    // The record's classification reads the unwrapped variant, so the text
+    // is attached after it; the handlers still read the located event.
+    let error = error.enrich_supplied_frontmatter(&text, &supplied, stderr_is_tty);
+    if let Some(located) = error.located_user_event_occurrence() {
+        info.event = located.into();
+    }
     let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
     match document.catch_surface(&frontmatter_view).route_blocked(guard, info) {
         PreflightBlockedOutcome::EvaluationError(evaluation) => evaluation,
-        PreflightBlockedOutcome::Control(_) => {
-            let stderr_is_tty =
-                std::io::stderr().is_terminal() || std::env::var_os("FORCE_COLOR").is_some();
-            let text = std::fs::read_to_string(&document.bootstrap.resolved_path)
-                .unwrap_or_default();
-            let mut supplied = document.bootstrap.input_layers.supplied_keys();
-            supplied.extend(overlaid.iter().cloned());
-            error.enrich_supplied_frontmatter(&text, &supplied, stderr_is_tty)
-        }
+        PreflightBlockedOutcome::Control(_) => error,
     }
 }

@@ -144,6 +144,21 @@ fn a_dropped_override_is_not_blamed_on_the_documents_value() {
     assert_eq!(row["detail"]["via"], "frontmatter", "{row:#?}");
 }
 
+/// The document's own wrong value is the same failure whether the document is
+/// launched or reached through a `proxy`, so both entries say where it came from.
+#[test]
+fn a_documents_own_wrong_value_names_the_frontmatter_on_the_direct_and_proxied_routes() {
+    let router = "---\nagent: goose\ninitialize:\n  - proxy: ./typed.md\n---\n\nRoute.\n";
+    let fixture = stage("supplied-origin-authored-routes", &[
+        ("typed.md", &TYPED.replace("qty: 3", "qty: abc")), ("router.md", router),
+    ]);
+    for document in ["typed.md", "router.md"] {
+        let words = live_words(&fixture, &["compose", document]);
+        assert!(words.contains("(parameters/invalid-type)"), "{document}: {words}");
+        assert!(words.contains("The value comes from the document's frontmatter."), "{document}: {words}");
+    }
+}
+
 #[test]
 fn a_proxy_supplied_launch_setting_names_the_proxy() {
     let target = "---\nagent: goose\ninteractive: false\ntimeout: 5s\n---\n\nTarget body.\n";

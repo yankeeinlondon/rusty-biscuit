@@ -30,9 +30,8 @@ use common::{
 };
 
 // `iteration` evaluates `frontmatter(spec, …)` against a file that does not
-// exist; the present-but-unresolvable reference is authoring-fatal. `spec` is a
-// sibling key the expression references, so the focused excerpt surfaces both
-// `spec` and the receiving `iteration` key. `agent` is unrelated and excluded.
+// exist; the present-but-unresolvable reference is authoring-fatal. The excerpt
+// marks the receiving `iteration` line and shows its neighbors unmarked.
 // Top-level keys (not nested under `$schema`) are used because `$schema` values
 // are type specifications, not interpolation expressions.
 const INVALID_FILE_REFERENCE_DOC: &str = "\
@@ -96,9 +95,8 @@ const STALE_DIRECTORY_SUGGESTION: &str = "2026-06-28-real-errors/spec.md";
 // interpolation runs BEFORE schema validation in the compose pipeline, so the
 // top-level `iteration` reference fails with the file-reference error first — the
 // `$schema:` type specs never get a chance to raise a competing schema error.
-// Because the `$schema:` block is present in the source, the focused excerpt
-// unions the involved keys' `$schema`-nested paths and surfaces the `$schema`
-// structural parent alongside the top-level keys (real-errors spec, lines 54/172).
+// The excerpt stays the marked `iteration` line and its neighbors; the
+// `$schema:` key, more than two lines above, is not shown.
 const INVALID_FILE_REFERENCE_WITH_SCHEMA_DOC: &str = "\
 ---
 agent: \"codex\"
@@ -247,6 +245,20 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
     frame
 }
 
+/// The excerpt marks exactly the `iteration` line, puts its one caret under the
+/// proven column (the expression's `{{`), and carries no line-number gutter.
+fn assert_only_the_proven_line_is_marked(plain: &str) {
+    let body: Vec<&str> = plain.lines().filter_map(|line| line.trim_start().strip_prefix("┃")).collect();
+    let marked: Vec<&str> = body.iter().copied().filter(|line| line.trim_start().starts_with('▶')).collect();
+    let [marked] = marked.as_slice() else { panic!("exactly one marked line, got {marked:?}:\n{plain}") };
+    assert!(marked.trim_start().starts_with("▶ iteration:"), "the proven receiving line is the marked one:\n{plain}");
+    let carets: Vec<&str> = body.iter().copied().filter(|line| line.trim() == "^").collect();
+    let [caret] = carets.as_slice() else { panic!("exactly one caret, got {carets:?}:\n{plain}") };
+    let column = |line: &str, needle: &str| line.find(needle).map(|byte| line[..byte].chars().count());
+    assert_eq!(column(caret, "^"), column(marked, "{{"), "the caret sits under the proven column:\n{plain}");
+    assert!(!plain.contains('│'), "an excerpt has no line-number gutter:\n{plain}");
+}
+
 #[test]
 #[serial(level2_terminal)]
 fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux() {
@@ -272,10 +284,9 @@ fn level2_invalid_file_reference_renders_headline_excerpt_and_osc8_link_in_tmux(
     );
 
     assert!(frame.plain.contains("■ Error: Missing File for Transclusion: does-not-exist-spec.md (transclude/missing-file)"), "{}", frame.plain);
-    assert!(frame.plain.contains("4 │ iteration:"), "the proven receiving line: {}", frame.plain);
-    assert!(frame.plain.contains("│             ^"), "the proven expression column: {}", frame.plain);
-    assert!(!frame.plain.contains("3 │ spec:"), "one authored line: {}", frame.plain);
-    assert!(!frame.plain.contains("agent:"), "unrelated source stays hidden: {}", frame.plain);
+    assert!(frame.plain.contains("plan.md:4:13"), "the proven receiving line and column: {}", frame.plain);
+    assert_only_the_proven_line_is_marked(&frame.plain);
+    assert!(frame.plain.contains("┃   spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
 
     // OSC8 hyperlink to the prompt file. macOS aliases `/var` to `/private/var`;
     // the binary embeds whichever spelling reaches it, so accept either form.
@@ -391,12 +402,13 @@ fn level2_stale_directory_reference_renders_did_you_mean_in_tmux() {
     );
 }
 
-/// Level 2 capture proving the entry keeps the one proven receiving line
+/// Level 2 capture proving the entry marks only the proven receiving line
 /// when the document also declares a schema: drives
 /// `claudine compose` against a fixture whose top-level `iteration` interpolation
 /// fails (file reference) AND whose `$schema:` block types `spec`/`iteration`.
-/// Frontmatter interpolation fails before schema validation. The excerpt names
-/// the receiving expression and its caret.
+/// Frontmatter interpolation fails before schema validation. The excerpt marks
+/// the receiving expression with its caret and shows at most two neighbors on
+/// each side.
 #[test]
 #[serial(level2_terminal)]
 fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
@@ -419,9 +431,10 @@ fn level2_invalid_file_reference_excerpt_keeps_only_proven_line_in_tmux() {
         frame.plain
     );
 
-    assert!(frame.plain.contains("7 │ iteration:"), "{}", frame.plain);
-    assert!(frame.plain.contains("│             ^"), "{}", frame.plain);
-    assert!(!frame.plain.contains("$schema:"), "no multiline appendix: {}", frame.plain);
+    assert!(frame.plain.contains("plan.md:7:13"), "{}", frame.plain);
+    assert_only_the_proven_line_is_marked(&frame.plain);
+    assert!(frame.plain.contains("┃   spec: \"does-not-exist-spec.md\""), "the neighboring line is context: {}", frame.plain);
+    assert!(!frame.plain.contains("$schema:"), "no line beyond two neighbors, and no frontmatter appendix: {}", frame.plain);
 
     assert_row_is_styled(&frame.raw, "■ Error", "schema-parent report");
     assert!(

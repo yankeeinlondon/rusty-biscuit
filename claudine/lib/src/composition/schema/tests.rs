@@ -2915,3 +2915,113 @@ fn eager_file_refusal_retains_the_validator_problem_in_public_reporting() {
     assert_eq!(event.facts().classification.as_str(), "parameters/missing-file", "{error:?}; {records:?}");
     assert_eq!(event.facts().detail()["property"], "/review");
 }
+
+/// A problem at `property` with the wording `message` and nothing typed.
+fn worded_problem(property: &str, message: &str) -> ValidationProblem {
+    let mut problem = simplified_schema::yaml_documents::locating_problem(&[property.to_string()]);
+    problem.message = message.to_string();
+    problem
+}
+
+fn no_match(raw: &str) -> Option<simplified_schema::FileReferenceDiagnostic> {
+    Some(simplified_schema::FileReferenceDiagnostic::NoMatch { raw: raw.to_string(), resolved_from: None })
+}
+
+/// The unresolved-file-reference signal follows the problem's typed
+/// `NoMatch` failure: a reworded message still qualifies, and the no-match
+/// sentence without the typed failure does not.
+#[test]
+fn an_unresolved_file_reference_is_classified_by_its_typed_no_match_never_by_wording() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  spec: 'file(required;match(**/*spec*.md);eager)'\n---\nbody\n");
+    let instance = serde_json::json!({ "spec": "everywhere" });
+    let effective = load_effective_schema(
+        &source,
+        Some(&instance),
+        None,
+        &crate::test_support::context(),
+        &Default::default(),
+        &crate::composition::TriggerFindings::default(),
+        None,
+    )
+    .unwrap()
+    .expect("the document declares a schema");
+    let classify =
+        |problem: ValidationProblem| classify::classify_unresolved_file_reference(&source.resolved_path, &[problem], Some(&effective), &instance);
+
+    let mut typed = worded_problem("spec", "the reference names nothing");
+    typed.file_reference = no_match("everywhere");
+    assert!(
+        matches!(classify(typed), Some(CompositionError::UnresolvedFileReference { property, .. }) if property == "spec"),
+        "a typed no-match qualifies whatever its message says"
+    );
+
+    let worded = worded_problem("spec", "no existing file matched reference `everywhere`");
+    assert!(classify(worded).is_none(), "the sentence alone is no file-reference verdict");
+}
+
+/// A caller value's late no-match verdict is rebased by the typed failure
+/// and its raw value: the message is never searched for either.
+#[test]
+fn a_caller_no_match_is_rebased_by_its_typed_failure_never_by_wording() {
+    let origin = crate::test_support::context();
+    let records: darkmatter::markdown::compose::CallerInputRecords = [(
+        "spec".to_string(),
+        darkmatter::markdown::compose::CallerInputRecord::new(serde_json::json!(["./absent-one.md", "./absent-two.md"]), origin.clone()),
+    )]
+    .into();
+    let rebased = |problem: ValidationProblem| {
+        let mut problems = [problem];
+        supplied::rebase_caller_file_problems(&mut problems, &records);
+        let [problem] = problems;
+        problem.message
+    };
+
+    let mut typed = worded_problem("spec", "the reference names nothing");
+    typed.file_reference = no_match("./absent-two.md");
+    let message = rebased(typed);
+    assert!(message.contains("`./absent-two.md`"), "the typed raw value selects the supplied value: {message}");
+    assert!(message.contains(&origin.cwd().display().to_string()), "rebased on the caller's directory: {message}");
+
+    let worded = "no existing file matched reference `./absent-two.md` while resolving from `/elsewhere`";
+    assert_eq!(rebased(worded_problem("spec", worded)), worded, "the sentence alone rebases nothing");
+
+    let mut foreign = worded_problem("spec", worded);
+    foreign.file_reference = no_match("./not-supplied.md");
+    assert_eq!(rebased(foreign), worded, "a failure about a value the caller did not supply is left alone");
+}
+
+/// Without the judged instance, a required property's null verdict is the
+/// validator's typed `NullValue` evidence, not its `null is not of type`
+/// sentence.
+#[test]
+fn a_null_required_value_is_promoted_by_typed_evidence_never_by_wording() {
+    let dir = TempDir::new().unwrap();
+    let source = make_source(&dir, "---\n$schema:\n  design: 'string(required)'\n---\nbody\n");
+    let effective = load_effective_schema(
+        &source,
+        None,
+        None,
+        &crate::test_support::context(),
+        &Default::default(),
+        &crate::composition::TriggerFindings::default(),
+        None,
+    )
+    .unwrap()
+    .expect("the document declares a schema");
+    let promoted = |problem: ValidationProblem| {
+        let mut categorized = classify::categorize_problems(&[problem], Some(&effective), None);
+        assert_eq!(categorized.invalid_required.len(), 1, "a wrong-type required value");
+        classify::promote_null_required_to_missing(&mut categorized, Some(&effective), None);
+        categorized.invalid_required.is_empty()
+    };
+
+    let mut typed = worded_problem("design", "the value is the wrong type");
+    typed.code = simplified_schema::ValidationProblemCode::TypeMismatch;
+    typed.evidence = Some(simplified_schema::ValidationEvidence::NullValue);
+    assert!(promoted(typed), "typed null evidence promotes whatever the message says");
+
+    let mut worded = worded_problem("design", "null is not of type \"string\"");
+    worded.code = simplified_schema::ValidationProblemCode::TypeMismatch;
+    assert!(!promoted(worded), "the validator's sentence alone promotes nothing");
+}

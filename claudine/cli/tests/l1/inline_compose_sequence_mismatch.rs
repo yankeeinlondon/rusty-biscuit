@@ -4,9 +4,9 @@
 //! `inline-compose`.
 //!
 //! Piped stderr keeps the entry plain, names the `sequence` key and the
-//! `claudine sequence` remedy, and omits the legacy YAML appendix. The companion L1 PTY module
-//! proves styling and the document link. Source excerpts require a proven
-//! primary position on either stream.
+//! `claudine sequence` remedy, and shows the authored `sequence` key marked
+//! between its neighboring frontmatter lines, never the whole block. The
+//! companion L1 PTY module proves styling and the document link.
 
 use std::fs;
 use crate::common;
@@ -184,13 +184,15 @@ fn rejects_mapping_prompt_with_sequence() {
 // ============================================================================
 
 #[test]
-fn piped_entry_keeps_guidance_without_the_yaml_appendix() {
-    // Unrelated frontmatter stays out of the diagnostic on either stream.
+fn piped_entry_marks_the_sequence_key_and_keeps_distant_frontmatter_out() {
+    // The entry shows the `sequence` key and the two lines on each side of
+    // it. Frontmatter further away stays out on either stream, and no
+    // appendix repeats the block.
     let fixture = CliProcessFixture::named("inline-compose-mismatch");
     let md_file = fixture.cwd().join("doc.md");
     fs::write(
         &md_file,
-        "---\n# secret-frontmatter-token\nprompt: Do something\nsequence: []\n---\nbody\n",
+        "---\n# secret-frontmatter-token\ntitle: Plan\nowner: me\nprompt: Do something\nsequence:\n  - name: Hello\nafter: 1\nlater: 2\ntrailing: secret-trailing-token\n---\nbody\n",
     )
     .unwrap();
 
@@ -206,16 +208,28 @@ fn piped_entry_keeps_guidance_without_the_yaml_appendix() {
         String::from_utf8_lossy(&raw)
     );
 
-    let plain = normalize_ws(&String::from_utf8_lossy(&raw));
+    let stderr = String::from_utf8_lossy(&raw);
+    let plain = normalize_ws(&stderr);
     assert_is_mismatch_diagnostic(&plain);
     assert!(
         !plain.contains("sections"),
         "the speculative `sections` advice is gone; stderr:\n{plain}"
     );
-    assert!(
-        !plain.contains("secret-frontmatter-token"),
-        "the authored YAML must not leak under non-TTY; stderr:\n{plain}"
+    let rows: Vec<&str> = stderr
+        .lines()
+        .filter_map(|line| line.trim_start().strip_prefix('┃'))
+        .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end())
+        .collect();
+    let link = rows.iter().position(|row| *row == "doc.md:6").unwrap_or_else(|| panic!("no location link:\n{stderr}"));
+    assert_eq!(
+        rows[link + 1..],
+        ["  owner: me", "  prompt: Do something", "▶ sequence:", "▶   - name: Hello", "  after: 1", "  later: 2"],
+        "the marked key, its value, and two lines on each side, with no caret:\n{stderr}"
     );
+    for distant in ["secret-frontmatter-token", "title: Plan", "secret-trailing-token"] {
+        assert!(!plain.contains(distant), "frontmatter outside the context stays out (`{distant}`):\n{plain}");
+    }
+    assert_eq!(plain.matches("prompt: Do something").count(), 1, "no appendix repeats the block:\n{plain}");
 }
 
 // ============================================================================

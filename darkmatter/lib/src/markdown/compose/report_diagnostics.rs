@@ -879,10 +879,24 @@ fn failure_diagnostics(leaf: &MarkdownError) -> Vec<Diagnostic> {
                     let supplier = expression_origins.suppliers.get(&property_pointer(problem));
                     // A supplied value was never written here: only a problem
                     // located in this text captures its authored property.
-                    let captured = (supplier.is_none() && (authored.is_some() || problem.line.is_some()))
-                        .then(|| authored_property_site(named(path), expression_origins.located_in.as_ref(), &property_pointer(problem)))
-                        .flatten();
+                    // A missing property has no token of its own, and the
+                    // validator's position for it is the mapping that lacks
+                    // it: at the root, the frontmatter's first line, which
+                    // says nothing about the property.
+                    let missing = (problem.code == simplified_schema::ValidationProblemCode::MissingRequired
+                        && authored.is_none() && supplier.is_none())
+                        .then(|| missing_property_site(named(path), expression_origins.located_in.as_ref(), problem));
+                    let captured = match &missing {
+                        Some(site) => site.clone(),
+                        None => (supplier.is_none() && (authored.is_some() || problem.line.is_some()))
+                            .then(|| authored_property_site(named(path), expression_origins.located_in.as_ref(), &property_pointer(problem)))
+                            .flatten(),
+                    };
                     let source = match (authored, problem.line) {
+                        (None, _) if missing.is_some() => match &captured {
+                            Some(site) => Some(DiagnosticSource { line: Some(site.line()), ..DiagnosticSource::file_only(named(path)) }),
+                            None => file_only(named(path)),
+                        },
                         (Some(span), _) => {
                             excerpt = expression_origins.located_in.as_ref().and_then(|text| {
                                 DiagnosticExcerpt::anchored(named(path), text, span.range(), span.line(), span.column())
@@ -1514,8 +1528,20 @@ fn leaf_diagnostic(error: &MarkdownError) -> Diagnostic {
             },
         ),
         MarkdownError::FrontmatterFenceMismatch { ctx, line, .. } => {
-            excerpt = line_excerpt(ctx, *line, Some((1, 0)));
-            (FRONTMATTER_PARSE_CODE, Some(DiagnosticSource::at(context_file(ctx), *line, 1)))
+            // A near-miss fence may be indented: its column is where its
+            // dashes start, and a line this text does not hold proves none.
+            let start = biscuit_file::SourcePositions::new(&*ctx.content).line(*line).map(|text| {
+                let fence = text.trim_start_matches('\u{feff}');
+                let indent = fence.len() - fence.trim_start().len();
+                let caret = if indent == 0 { 0 } else { text.len() - fence.len() + indent };
+                (fence[..indent].chars().count() + 1, caret)
+            });
+            excerpt = line_excerpt(ctx, *line, start);
+            let source = match start {
+                Some((column, _)) => DiagnosticSource::at(context_file(ctx), *line, column),
+                None => DiagnosticSource { line: Some(*line), ..DiagnosticSource::file_only(context_file(ctx)) },
+            };
+            (FRONTMATTER_PARSE_CODE, Some(source))
         }
         MarkdownError::SchemaValidationFailed { path, .. } => (simplified_schema::SCHEMA_PREPARE_CODE, file_only(named(path))),
         MarkdownError::FileLoad(_) | MarkdownError::UrlFetch(_) => (INPUT_READ_CODE, None),
@@ -2189,8 +2215,20 @@ fn frontmatter_file_line(ctx: &SourceContext, yaml_line: usize) -> usize {
     }
 }
 
-/// `path`, unless it is a placeholder for input with no named origin
-/// (`unknown`, `<stdin>`, `<transient>`).
+/// Where a missing required property is anchored in `text`, the document's
+/// loaded source: the declaration the document's own inline `$schema` gives
+/// it, else the authored property whose mapping lacks it. `None` when the
+/// text proves neither (a root property declared in another file or a
+/// trigger), which leaves the record at its file with no line.
+fn missing_property_site(
+    file: Option<PathBuf>,
+    text: Option<&std::sync::Arc<str>>,
+    problem: &simplified_schema::ValidationProblem,
+) -> Option<std::sync::Arc<crate::user_events::source::CapturedSite>> {
+    authored_property_site(file.clone(), text, &format!("/$schema{}", property_pointer(problem)))
+        .or_else(|| (!problem.path.is_empty()).then(|| authored_property_site(file, text, &problem.path)).flatten())
+}
+
 /// The frontmatter property at the RFC 6901 `pointer`, cut from `text`, the
 /// document's loaded source; `None` when no text was loaded or the pointer
 /// names nothing authored there.
@@ -2204,6 +2242,8 @@ pub(crate) fn authored_property_site(
     crate::user_events::source::CapturedSite::frontmatter_property(file, std::sync::Arc::clone(text?), &path).map(std::sync::Arc::new)
 }
 
+/// `path`, unless it is a placeholder for input with no named origin
+/// (`unknown`, `<stdin>`, `<transient>`).
 fn named(path: &Path) -> Option<PathBuf> {
     let placeholder = path == Path::new("unknown") || path.to_str().is_some_and(|text| text.starts_with('<'));
     (!placeholder).then(|| path.to_path_buf())

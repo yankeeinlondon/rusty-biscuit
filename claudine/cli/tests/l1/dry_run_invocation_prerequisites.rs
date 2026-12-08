@@ -237,6 +237,28 @@ claudine_reference_cells! {
     duplicate_key: "permissions:\n  network: allow\n  network: deny\n", 3, 3, "config/malformed";
 }
 
+/// A configuration whose root is not a mapping has no one token at fault:
+/// its row names the file alone, never line 1, column 1, and the human
+/// report draws no caret. The list starts on line 3, so a `1:1` could only
+/// be invented.
+#[test]
+fn a_configuration_problem_with_no_position_names_its_file_alone() {
+    let fixture = fixture("{}\n");
+    fs::create_dir_all(fixture.home().join(".claudine")).unwrap();
+    fs::write(fixture.home().join(".claudine/config.yaml"), "# settings\n\n- logging\n").unwrap();
+    let (exit, envelope) = dry_run(&fixture, "compose", "p.md");
+    assert_eq!(exit, Some(2), "{envelope:#}");
+    let rows = config_rows(&envelope);
+    let [row] = rows.as_slice() else { panic!("{envelope:#}") };
+    assert_eq!(code(row), "config/malformed", "{row:#}");
+    assert_eq!(located(row), ("config.yaml".to_string(), None, None), "{row:#}");
+
+    let output = fixture.command().args(["compose", "p.md", "--dry-run"]).output().unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("config.yaml") && !stderr.contains("config.yaml:"), "no coordinate: {stderr}");
+    assert!(!stderr.lines().any(|line| line.trim_start_matches(['┃', ' ']).starts_with('^')), "no caret: {stderr}");
+}
+
 // ---- R2-F4.5: a remote read under an invalid setting ----
 
 /// The read is refused with no request sent, and its refusal relates to the
@@ -253,7 +275,31 @@ fn a_remote_read_under_an_invalid_setting_is_refused_and_relates_to_the_configur
     let refusal: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "transclude/not-readable").collect();
     assert_eq!(refusal.len(), 1, "{envelope:#}");
     assert_eq!(located(&refusal[0]), ("r.md".to_string(), Some(6), Some(1)));
+    assert_eq!(refusal[0]["detail"]["remote_failure"], "invalid_configuration", "{envelope:#}");
+    assert_eq!(refusal[0]["cause"]["code"], "config/invalid-value", "{envelope:#}");
     assert_eq!(source_location(&refusal[0]["related"][0]), (".darkmatter.yaml".to_string(), Some(2), Some(12)), "{envelope:#}");
+}
+
+/// Two invalid settings are two rows; the refused read's cause is the first
+/// of them, whatever its classification, and it relates to that row alone.
+#[test]
+fn a_remote_read_under_two_invalid_settings_relates_to_the_first_configuration_finding() {
+    let server = Responder::start();
+    let fixture = fixture("permissions:\n  shell-commands: 5\n  network: aswk\n");
+    fs::write(fixture.cwd().join("r.md"), format!("---\nagent: claude\n---\nLocal.\n\n::file {}\n", server.url("/child.md")))
+        .unwrap();
+    let (exit, envelope) = dry_run(&fixture, "compose", "r.md");
+    let config: Vec<_> = rows(&envelope).into_iter().filter(|row| located(row).0 == ".darkmatter.yaml").collect();
+    assert_eq!((exit, config.len()), (Some(2), 2), "{envelope:#}");
+    assert_eq!(server.requests(), 0, "{envelope:#}");
+    let refusal: Vec<_> = rows(&envelope).into_iter().filter(|row| code(row) == "transclude/not-readable").collect();
+    assert_eq!(refusal.len(), 1, "{envelope:#}");
+    assert_eq!(refusal[0]["detail"]["remote_failure"], "invalid_configuration", "{envelope:#}");
+    assert_eq!(refusal[0]["cause"]["code"], config[0]["code"], "{envelope:#}");
+    assert_eq!(refusal[0]["cause"]["location"], config[0]["location"], "{envelope:#}");
+    let related = refusal[0]["related"].as_array().expect("related sites");
+    assert_eq!(related.len(), 1, "{envelope:#}");
+    assert_eq!(source_location(&related[0]), located(&config[0]), "{envelope:#}");
 }
 
 // ---- R2-F4.7: skipped schema triggers ----

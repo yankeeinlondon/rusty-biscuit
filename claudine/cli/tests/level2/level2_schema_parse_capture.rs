@@ -3,8 +3,9 @@
 //! Drives `claudine compose` through a real tmux pane against a prompt whose
 //! inline `$schema` mapping has a grammar error (a `,` constraint separator
 //! where `;` is required) and asserts the user-visible diagnostic — the
-//! coded entry, its retained authored line, and the prompt location —
-//! reaches the rendered terminal surface with styling.
+//! coded entry, its marked declaration between the neighboring frontmatter
+//! lines, and the prompt location — reaches the rendered terminal surface
+//! with styling.
 
 #[allow(deprecated)]
 use assert_cmd::cargo::cargo_bin;
@@ -121,7 +122,7 @@ fn capture_command(harness: &mut TmuxHarness, staged: &Staged) -> CapturedFrame 
         )
         .expect("send claudine command");
 
-    let frame = wait_for_pane_marker(harness, "3 │     spec: file(required, match(**/*spec*.md))", Duration::from_secs(15));
+    let frame = wait_for_pane_marker(harness, "▶     spec: file(required, match(**/*spec*.md))", Duration::from_secs(15));
     let _ = biscuit_test_harness::wait_for_prompt(harness);
     frame
 }
@@ -136,9 +137,12 @@ fn level2_schema_parse_renders_authored_line_in_tmux() {
     let frame = capture_command(&mut harness, &staged);
 
     for needle in [
-        "expected `;` or `)` between",
+        "is not what the grammar takes at that place",
+        "┃ - ;",
+        "┃ - )",
+        "constraint list",
         "spec",
-        "spec: file(required, match(**/*spec*.md))",
+        "plan.md:3",
     ] {
         assert!(
             frame.plain.contains(needle),
@@ -148,8 +152,18 @@ fn level2_schema_parse_renders_authored_line_in_tmux() {
     }
 
     assert!(frame.plain.contains("■ Error: Malformed Schema: spec (schema/malformed)"), "{}", frame.plain);
-    assert!(frame.plain.contains("3 │     spec: file(required, match(**/*spec*.md))"), "{}", frame.plain);
-    assert!(!frame.plain.contains("4 │ spec:"), "one authored line: {}", frame.plain);
+    let marked: Vec<&str> = frame.plain.lines().map(str::trim_start).filter(|line| line.starts_with("┃ ▶")).collect();
+    assert_eq!(marked, ["┃ ▶     spec: file(required, match(**/*spec*.md))"], "only the authored line is marked: {}", frame.plain);
+    let rows: Vec<&str> = frame.plain.lines().filter_map(|line| line.trim_start().strip_prefix('┃'))
+        .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()).collect();
+    let link = rows.iter().position(|row| row.ends_with("plan.md:3")).unwrap_or_else(|| panic!("no location link: {}", frame.plain));
+    assert_eq!(
+        rows[link + 1..],
+        ["  ---", "  $schema:", "▶     spec: file(required, match(**/*spec*.md))", "  spec: \"x\"", "  ---"],
+        "the declaration sits between the frontmatter lines beside it: {}", frame.plain
+    );
+    assert!(!frame.plain.lines().any(|line| line.trim_start().trim_start_matches('┃').trim() == "^"),
+        "no column is proven, so no caret: {}", frame.plain);
     assert_row_is_styled(&frame.raw, "■ Error", "schema-parse marker");
     assert!(
         !staged.launch_count.exists(),

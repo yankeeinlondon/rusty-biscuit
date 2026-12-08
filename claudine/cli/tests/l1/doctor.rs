@@ -55,6 +55,9 @@ fn install_claudine_on_path(fixture: &CliProcessFixture) {
 /// The `test-fixtures` seam that keeps a child from probing the host's
 /// Windows shells; it changes nothing on other OSes.
 const SKIP_SHELL_PROBES: &str = "CLAUDINE_TEST_DOCTOR_SKIP_SHELL_PROBES";
+/// The `test-fixtures` seam that replaces Darkmatter's 2 s writer-lock
+/// deadline in a doctor child. 400 ms is twenty of the writer's 20 ms polls.
+const LOCK_DEADLINE_MS: &str = "CLAUDINE_TEST_DOCTOR_LOCK_DEADLINE_MS";
 
 struct Run {
     code: Option<i32>,
@@ -754,9 +757,9 @@ fn a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing() {
 
 /// Starts doctor with `args` without waiting for it, so two runs can wait
 /// out the same held lock together.
-fn start_doctor(fixture: &CliProcessFixture, args: &[&str]) -> std::process::Child {
+fn start_doctor(fixture: &CliProcessFixture, args: &[&str], env: &[(&str, &str)]) -> std::process::Child {
     let mut command = fixture.command_std();
-    command.env(SKIP_SHELL_PROBES, "1").env("COLUMNS", "300").arg("doctor").args(args);
+    command.env(SKIP_SHELL_PROBES, "1").env("COLUMNS", "300").envs(env.iter().copied()).arg("doctor").args(args);
     command.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     command.spawn().expect("claudine starts")
 }
@@ -788,14 +791,18 @@ fn locked_home(prefix: &str) -> (CliProcessFixture, PathBuf, std::fs::File) {
 
 #[test]
 fn a_repair_blocked_by_a_held_lock_fails_in_both_formats_keeps_every_file_and_a_retry_repairs_it() {
-    // One home per format, so the two runs wait out Darkmatter's 2 s lock
+    // One home per format, so the two runs wait out Darkmatter's lock
     // deadline at the same time instead of queueing on Claudine's publisher
-    // lock.
+    // lock. Both homes stay locked until the children exit, so the shortened
+    // deadline can only end the wait the way the 2 s one does.
     let (json_home, _, json_lock) = locked_home("doctor-repair-locked-json");
     let (human_home, darkmatter, human_lock) = locked_home("doctor-repair-locked-human");
     let (json_before, human_before) = (tree(json_home.home()), tree(human_home.home()));
 
-    let (json, human) = (start_doctor(&json_home, &["--fix", "--json"]), start_doctor(&human_home, &["--fix"]));
+    let (json, human) = (
+        start_doctor(&json_home, &["--fix", "--json"], &[(LOCK_DEADLINE_MS, "400")]),
+        start_doctor(&human_home, &["--fix"], &[(LOCK_DEADLINE_MS, "400")]),
+    );
     let (json, human) = (finish(json), finish(human));
     for lock in [json_lock, human_lock] {
         lock.unlock().unwrap();

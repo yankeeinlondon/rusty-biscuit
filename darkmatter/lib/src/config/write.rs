@@ -837,3 +837,21 @@ pub mod test_hooks {
         HookGuard(|| FAIL_REPLACEMENT.with(|cell| cell.set(None)))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_writer_with_no_test_hook_waits_two_seconds_for_a_lock() {
+        assert_eq!(lock_deadline(), Duration::from_secs(2));
+
+        #[cfg(feature = "effects-instrumentation")]
+        {
+            let shortened = test_hooks::lock_deadline(Duration::from_millis(60));
+            assert_eq!(lock_deadline(), Duration::from_millis(60));
+            drop(shortened);
+            assert_eq!(lock_deadline(), Duration::from_secs(2));
+        }
+    }
+}

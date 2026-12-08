@@ -1419,6 +1419,38 @@ let profile = load_embedded(snapshot, md_owned_names(), &|_path| None)?;
   other: its matched triggers are checked as one host layer, root unions
   allowed, below every schema-root trigger.
 
+#### Leaving out work the host's build already proved
+
+`load_embedded` prepares and checks every member each time it is called, so
+a short-lived host process pays for all of it on every run. A host whose own
+tests prove that its compiled bundle loads can call `load_embedded_deferred`
+instead, which puts two things off:
+
+| Put off | Runs |
+| --- | --- |
+| Preparing each `kind: yaml-schema` member | Together, the first time anything asks for the profile's YAML kinds: `yaml_kinds()`, `list_kinds()`, or `RegisteredHosts`' `yaml_kinds()`, `list_kind_names()`, `list_kind()` |
+| Checking every member's declared types against the bundle boundary | Only in `RegisteredHostProfile::deferred_refusals()` |
+
+Triggers, the global catalog and its `catalog_hash`, the lifecycle profile,
+and the function catalogs are prepared, and refused, exactly as by
+`load_embedded`, so host selection and trigger matching are the same. A
+process that composes a Markdown document and never validates a whole YAML
+document prepares no YAML kind at all.
+
+```rust,ignore
+let profile = load_embedded_deferred(snapshot, md_owned_names(), &|_path| None)?;
+// In the host's test of its compiled bundle, and wherever it publishes,
+// lists, or reports on the bundle as a whole:
+assert!(profile.deferred_refusals().is_empty());
+```
+
+The host takes on one duty: `deferred_refusals()` must be empty for the bytes
+it compiled in. It holds every refusal `load_embedded` would have reported
+for the work put off, and is empty exactly when `load_embedded` loads the
+same snapshot. If a YAML kind does not prepare after all, the first lookup
+of the profile's kinds panics instead of serving a profile without it. An
+installed bundle has no such proof, so it is always loaded eagerly.
+
 ## Layering
 
 For a document a registered host identifies, the schema layers are, from

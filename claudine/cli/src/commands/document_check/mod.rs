@@ -523,9 +523,9 @@ struct Check {
     /// problem in one of them (a `permissions` reference to Claudine's file)
     /// is the Claudine finding's cause, judged by the same schema.
     claudine_config_files: std::collections::HashSet<biscuit_file::PathIdentity>,
-    /// The captured permission verdict's error and its finding, when the
-    /// verdict is invalid: a refusal that error caused relates to it.
-    permission_error: Option<(String, FindingId)>,
+    /// The invalid permission verdict's finding: a refusal that verdict
+    /// caused relates to it.
+    permission_error: Option<FindingId>,
     /// The invocation's observations of external sources: every pass's
     /// session ([`Self::session`]) shares them, so a file or URL the input
     /// check, the reference walk, the preview, its retry, and every task
@@ -1149,19 +1149,22 @@ impl Check {
             source_file,
             line,
             property,
+            authored,
             failure: claudine::composition::ShellApprovalFailure::Blacklisted(reason),
             ..
         }) = error.downcast_ref::<CompositionError>()
         {
             // The live message names the document by its absolute path; the
             // row's source already says where, so the record says what.
-            let source = match property {
-                _ if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), *line, 1),
+            let source = match (authored, property) {
+                (Some(at), _) if *line > 0 => DiagnosticSource::at(Some(source_file.clone()), at.line(), at.column()),
+                // The refusal proves the command's line and no column.
+                (None, _) if *line > 0 => DiagnosticSource { line: Some(*line), ..DiagnosticSource::file_only(Some(source_file.clone())) },
                 // A supplied value has no line in the document.
-                Some(property) if self.supplied_value_source(source_file, property, None).is_some() => {
+                (_, Some(property)) if self.supplied_value_source(source_file, property, None).is_some() => {
                     DiagnosticSource::file_only(Some(source_file.clone()))
                 }
-                Some(property) => {
+                (_, Some(property)) => {
                     let (file, field) = tasks::authored_task_path(source_file, property, task);
                     if field.is_empty() {
                         DiagnosticSource::file_only(Some(file.to_path_buf()))
@@ -1169,7 +1172,7 @@ impl Check {
                         self.locate_path(file, &field, true)
                     }
                 }
-                None => DiagnosticSource::file_only(Some(source_file.clone())),
+                (_, None) => DiagnosticSource::file_only(Some(source_file.clone())),
             };
             let mut diagnostic = report_diagnostics::blacklisted_shell_diagnostic(command, reason, source);
             error.downcast_ref::<CompositionError>().expect("typed shell refusal").attach_user_event(&mut diagnostic);
@@ -1327,8 +1330,24 @@ impl Check {
         }
     }
 
+    /// Whether `error` refuses the mapping at `path` for a key it does not
+    /// write (a group with no `tasks`, a `loop` with no condition). The
+    /// mapping's own position is its first key, which is not at fault.
+    fn lacks_required_key(error: &CompositionError, path: &[YamlPathSegment]) -> bool {
+        use claudine::composition::{LoopRule, SequenceRule};
+        match error.presented() {
+            CompositionError::SequenceGroupInvalid { fault, .. } => {
+                fault.rule == SequenceRule::GroupTasksEmpty
+                    && !matches!(path.last(), Some(YamlPathSegment::Key(key)) if key == "tasks")
+            }
+            CompositionError::LoopInvalid { fault, .. } => fault.rule == LoopRule::ConditionMissing,
+            _ => false,
+        }
+    }
+
     /// A parser's proven position, the authored field's token, or the file
-    /// alone when neither position can be established.
+    /// alone when neither position can be established. A mapping refused for
+    /// a key it lacks is published at the property that holds it.
     fn task_error_source(&self, error: &CompositionError, task: Option<&composition::CheckedTask>) -> Option<DiagnosticSource> {
         if let Some(site) = error.sequence_site()
             && let Some((line, column)) = site.position
@@ -1338,6 +1357,9 @@ impl Check {
         if let Some((file, path, value)) = Self::task_error_address(error, task) {
             if path.is_empty() {
                 return Some(DiagnosticSource::file_only(Some(file.to_path_buf())));
+            }
+            if Self::lacks_required_key(error, &path) {
+                return Some(self.locate_path(file, &path, false));
             }
             let located = self.locate_path(file, &path, value);
             if located.line.is_none() && matches!(error.presented(), CompositionError::SequenceSourceShape { .. }) {
@@ -1627,7 +1649,7 @@ impl Check {
                 first = first.or(id);
             }
             if verdict && let Some(id) = first {
-                self.permission_error = Some((error.to_string(), id));
+                self.permission_error = Some(id);
             }
         }
         if self.purpose == Purpose::DryRun
@@ -1673,20 +1695,38 @@ impl Check {
             return None;
         }
         let source = diagnostic.source.as_ref()?;
-        if source.file.as_deref().is_some_and(|file| self.is_claudine_config(file)) {
-            return self.config_rows.first().map(|(_, id)| *id);
-        }
-        let location = (source.file.clone(), source.line, source.column);
-        self.config_rows.iter().find(|(held, _)| *held == location).map(|(_, id)| *id)
+        self.config_row_at(source.file.as_deref()?, source.line, source.column)
     }
 
-    /// `diagnostic`, relating it to the invalid permission verdict's finding
-    /// when it is a refusal that verdict caused: Darkmatter words every such
-    /// refusal with the configuration error it holds.
+    /// The configuration finding reported at this location, or the first
+    /// one when `file` is a Claudine configuration file its load reported.
+    fn config_row_at(&self, file: &Path, line: Option<usize>, column: Option<usize>) -> Option<FindingId> {
+        if self.is_claudine_config(file) {
+            return self.config_rows.first().map(|(_, id)| *id);
+        }
+        self.config_rows
+            .iter()
+            .find(|((held, held_line, held_column), _)| held.as_deref() == Some(file) && (*held_line, *held_column) == (line, column))
+            .map(|(_, id)| *id)
+    }
+
+    /// `diagnostic`, related to the configuration finding that refused it.
+    /// A read is such a refusal by its typed `remote_failure` token, never
+    /// its message; it relates to the finding at its cause's location, or to
+    /// the invalid verdict's first finding when that location holds none
+    /// (a problem Claudine's own load already reported elsewhere).
     fn relate_to_permissions(&self, mut diagnostic: Diagnostic) -> Diagnostic {
-        if let Some((error, id)) = &self.permission_error
-            && diagnostic.message.contains(error.as_str())
-            && let Some(held) = self.sink.get(*id)
+        let Some(verdict) = self.permission_error else { return diagnostic };
+        let Some(event) = diagnostic.event.occurrence() else { return diagnostic };
+        let refused = darkmatter::markdown::compose::expression::RemoteCause::InvalidConfiguration.token();
+        if event.facts().detail().get("remote_failure").and_then(Value::as_str) != refused {
+            return diagnostic;
+        }
+        let cause = event.cause().and_then(|cause| cause.facts().location.as_ref()).and_then(|location| {
+            let position = |value: Option<std::num::NonZeroUsize>| value.map(std::num::NonZeroUsize::get);
+            self.config_row_at(Path::new(&location.file), position(location.line), position(location.column))
+        });
+        if let Some(held) = self.sink.get(cause.unwrap_or(verdict))
             && let Some(source) = held.source.clone()
             && !diagnostic.related.iter().any(|related| related.source == source)
         {
@@ -1824,9 +1864,9 @@ fn config_source(error: &claudine::error::ClaudineError) -> DiagnosticSource {
     match error {
         ClaudineError::ConfigInvalid { problems } | ClaudineError::ConfigConversion { problems } => {
             match problems.first() {
-                Some(problem) => match problem.line {
-                    Some(line) => DiagnosticSource::at(problem.file.clone(), line, problem.column.unwrap_or(1)),
-                    None => DiagnosticSource::file_only(problem.file.clone()),
+                Some(problem) => match (problem.line, problem.column) {
+                    (Some(line), Some(column)) => DiagnosticSource::at(problem.file.clone(), line, column),
+                    (line, _) => DiagnosticSource { line, ..DiagnosticSource::file_only(problem.file.clone()) },
                 },
                 None => DiagnosticSource::file_only(None),
             }

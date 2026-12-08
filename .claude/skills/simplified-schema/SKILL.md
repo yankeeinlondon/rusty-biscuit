@@ -259,6 +259,11 @@ expected type, numeric minimum, or string pattern when these rules explain
 all the errors at that value. Keep the arm boundaries and operand values so
 consumers can distinguish equivalent verdicts from stronger rules.
 
+`ValidationEvidence::NullValue` marks a type mismatch whose value is `null`
+(`validate.rs::validation_evidence`), so a consumer never reads the
+validator's `null is not of type` sentence; an undeclared key is
+`ValidationProblemCode::UnknownKey`, never the `Additional properties` words.
+
 `ValidationEvidence::Keyword(KeywordFault)` is the typed reason one of the
 crate's own keywords (`x-darkmatter-integer`, `-url-scheme`, `-match`,
 `-type-definition`, `-schema`) refused a value; `message` stays the native

@@ -374,6 +374,18 @@ fn frontmatter_failures_quote_only_the_yaml_parser() {
     assert_eq!(occurrence.facts().detail()["value"], "----");
 }
 
+/// A near-miss fence is published where its dashes start, never at an
+/// assumed column 1.
+#[test]
+fn an_indented_near_miss_fence_is_located_at_its_dashes() {
+    for (text, column) in [("----\ntitle: x\n----\nbody\n", 1), ("  ----\ntitle: x\n  ----\nbody\n", 3)] {
+        let error = compose_error(&[("doc.md", text)]);
+        let records = error_diagnostics(&error);
+        let source = records[0].source.as_ref().unwrap_or_else(|| panic!("{records:#?}"));
+        assert_eq!((source.line, source.column), (Some(1), Some(column)), "{text:?}: {records:#?}");
+    }
+}
+
 #[test]
 fn an_indented_frontmatter_root_names_its_indent_and_the_clean_command() {
     use darkmatter::markdown::MdHashOptions;

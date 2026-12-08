@@ -379,6 +379,24 @@ broken `::code` target on line 9, and `types.md` pulled it in on line 8:
 | `detail.reference`, `detail.construct`, `detail.failure` | Resolver evidence for a reference problem or file-reading expression: the reference as written, the construct that wrote it, and the [failure class](./file-reference-failures.md), each where available. A missing file also carries `detail.base`, `detail.resolved`, `detail.searched`, and `detail.suggestions` when the resolver established them. For a missing file read by `frontmatter()`, the code is `transclude/missing-file`, `detail.name` is `frontmatter`, and the failure class is `no-match`. |
 | `trail` | Ordered context from the outside in. An inclusion frame can carry the including `file` and its authored `line`. A repeated body adds an iteration frame with its collection and original item label. |
 
+A required property that has no value (`parameters/missing`) has no text of its
+own to point at, so it is placed at what the document did write about it. When
+the document's inline `$schema` declares the property, that declaration is the
+location, with a line and no column:
+
+```yaml
+---
+agent: goose
+$schema:
+  topic: string(required)   # ← doc.md:4
+---
+```
+
+When the schema is declared in another file (`$schema: ./shape.yaml`, or a
+trigger) and the property belongs inside a mapping the document wrote, the
+location is that mapping's key (`cfg:` for a missing `cfg.name`). Otherwise
+`location` names the file alone. It is never the first line of the frontmatter.
+
 When a problem's position cannot be proven, `location` still names the file, when known and omits unproven coordinates. A line counted in text a stage rewrote is never published as
 authored. A command `md compose` refuses before anything runs (its pre-flight approval
 check) is placed like any other problem: a `::shell` line at the directive's

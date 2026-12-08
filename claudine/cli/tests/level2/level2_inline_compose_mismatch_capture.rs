@@ -15,9 +15,9 @@
 //!   (OSC 8 + cyan-SGR fidelity for this error is asserted by the L1 PTY test,
 //!   which reads the full raw transcript.)
 //!
-//! The conflict involves two properties and proves no primary line, so the
-//! entry names the document without an authored excerpt; the former full YAML
-//! appendix is gone, as the L1 PTY test also asserts.
+//! The authored `sequence` key is what makes the document a sequence, so the
+//! entry marks it, with its value, between the frontmatter lines beside it;
+//! the former full YAML appendix is gone, as the L1 PTY test also asserts.
 //!
 //! Skip-clean via `Harness::available()`; `BISCUIT_TEST_LEVEL_REQUIRED=2`
 //! turns a missing backend into a hard failure. Run via `just test-l2`.
@@ -83,7 +83,8 @@ fn wait_for_pane_marker(harness: &mut TmuxHarness, marker: &str, deadline: Durat
 }
 
 /// The mismatch diagnostic, rendered through a real terminal emulator, shows
-/// the styled classified entry and the linked document, and no YAML appendix.
+/// the styled classified entry, the linked document, and the authored
+/// `sequence` key marked between its neighbors, and no YAML appendix.
 #[test]
 #[serial(level2_terminal)]
 fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
@@ -149,10 +150,22 @@ fn level2_tmux_mismatch_renders_styled_diagnostic_with_yaml() {
         "the linked document name must be visible.\nplain:\n{}",
         frame.plain,
     );
-    for fragment in ["# leading comment", "sequence: &seq", "prompt: |-", "alias: *seq"] {
+    // The authored `sequence` key and its value are marked, with the two
+    // frontmatter lines on each side and the line link; nothing proves a
+    // column, so there is no caret, and the rest of the block stays out.
+    let rows: Vec<&str> = frame.plain.lines().filter_map(|line| line.trim_start().strip_prefix('┃'))
+        .map(|row| row.strip_prefix(' ').unwrap_or(row).trim_end()).collect();
+    let link = rows.iter().position(|row| row.ends_with("doc.md:3")).unwrap_or_else(|| panic!("no location link.\nplain:\n{}", frame.plain));
+    assert_eq!(
+        rows[link + 1..],
+        ["  ---", "  # leading comment", "▶ sequence: &seq", "▶   - name: Hello", "▶   - name: Goodbye", "  prompt: |-", "    multi"],
+        "the authored `sequence` excerpt.\nplain:\n{}",
+        frame.plain,
+    );
+    for fragment in ["line", "alias: *seq"] {
         assert!(
-            !frame.plain.contains(fragment),
-            "no primary line is proven, so no YAML fragment (`{fragment}`) is shown.\nplain:\n{}",
+            !rows[link + 1..].iter().any(|row| row.trim() == fragment),
+            "frontmatter outside the context (`{fragment}`) is not shown.\nplain:\n{}",
             frame.plain,
         );
     }
@@ -209,8 +222,9 @@ fn level2_wezterm_mismatch_renders_yaml_codeblock() {
 
     let frame = harness.capture().expect("capture failed");
 
-    // Visible-text contract: the classified entry and its guidance reach the
-    // re-rendered pane, and no YAML appendix follows it.
+    // Visible-text contract: the classified entry, its guidance, and the
+    // marked `sequence` key reach the re-rendered pane, and no YAML appendix
+    // follows it.
     assert!(
         frame.plain.contains("(command/invalid-value)"),
         "the entry header must carry its classification.\nplain:\n{}",
@@ -222,8 +236,14 @@ fn level2_wezterm_mismatch_renders_yaml_codeblock() {
         frame.plain,
     );
     assert!(
-        !frame.plain.contains("prompt: Do something"),
-        "no primary line is proven, so the authored YAML is not shown.\nplain:\n{}",
+        frame.plain.contains("▶ sequence: []"),
+        "the authored `sequence` key is marked.\nplain:\n{}",
+        frame.plain,
+    );
+    assert_eq!(
+        frame.plain.matches("prompt: Do something").count(),
+        1,
+        "the neighboring line is context, shown once with no appendix.\nplain:\n{}",
         frame.plain,
     );
 

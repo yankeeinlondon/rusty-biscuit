@@ -444,7 +444,8 @@ fn level2_lifecycle_dry_run_fires_no_lifecycle_events_and_no_proxy_traversal() {
     // first prove the check ran to its end and previewed the router's body.
     assert!(
         pane.contains("Dry run found 1 error and 0 warnings")
-            && pane.contains("refused by the built-in")
+            && pane.contains("(shell/not-approved/rejected)")
+            && pane.contains("is on the built-in list of")
             && pane.contains("ROUTER-BODY"),
         "the dry run must have reported only the blacklisted `start` command \
          and previewed the router's body (otherwise the no-side-effect \
@@ -567,7 +568,7 @@ fn level2_lifecycle_success_stack_error_downgrades_keeps_success_comm() {
 fn level2_lifecycle_failure_stack_observes_err_payload() {
     require_level!(Level::L2, TmuxHarness::available(), Backend::Tmux);
 
-    let failure = err_marker("failure", &["type", "code", "message", "detail.reason"]);
+    let failure = err_marker("failure", &["type", "code", "message", "detail.reason", "detail.exit_code"]);
     let doc = format!(
         "---\ntitle: lifecycle failure err payload\n\
          {init}{start}{success}{blocked}{failure}{finalize}---\nBody\n",
@@ -578,7 +579,7 @@ fn level2_lifecycle_failure_stack_observes_err_payload() {
         failure = failure,
         finalize = marker("finalize"),
     );
-    // Provider exits 99 → AgentFailure → `from_action_failure("agent_failure", msg)`.
+    // Provider exits 99 → AgentFailure: `agent/exited` with the run's exit code.
     let staged = stage(&doc, 99);
     let pane = run_compose_in_tmux(&staged, "finalize");
 
@@ -586,8 +587,10 @@ fn level2_lifecycle_failure_stack_observes_err_payload() {
     for expected in [
         "err-type=agent",
         "err-code=agent/exited",
-        "err-message=The agent process ended with an unsuccessful exit status.",
-        "err-detail.reason=agent exited with error code 99",
+        "err-message=goose exited unsuccessfully before finishing its work.",
+        "Its exit code was 99.",
+        "err-detail.reason=agent_failure",
+        "err-detail.exit_code=99",
     ] {
         assert!(
             lines.iter().any(|line| line == expected),
@@ -716,12 +719,12 @@ fn level2_lifecycle_finalize_stack_observes_err_after_failure() {
 
     let lines = event_lines(&staged);
     let start = lines.iter().position(|line| {
-        line == "finalize-err-message=The agent process ended with an unsuccessful exit status."
+        line == "finalize-err-message=goose exited unsuccessfully before finishing its work."
     }).unwrap_or_else(|| panic!("the guarded finalize action did not read err.message: {lines:?}; pane:\n{pane}"));
     let end = lines.iter().position(|line| line == "finalize")
         .unwrap_or_else(|| panic!("finalize did not reach its last action: {lines:?}; pane:\n{pane}"));
     assert!(
-        start < end && lines[start + 1..end].iter().any(|line| line == "agent exited with error code 99"),
+        start < end && lines[start + 1..end].iter().any(|line| line == "Its exit code was 99."),
         "the complete message must retain the provider exit reason: {lines:?}; pane:\n{pane}"
     );
     // The failure event fired (otherwise finalize would carry no `err`).

@@ -263,35 +263,38 @@ matrix! {
     sequence_prologue_without_initialize: Sequence, None, Prologue, false;
 }
 
+/// A sequence whose required `topic` only an `initialize` branch under
+/// `condition` assigns.
+fn branch_assigned_topic(condition: &str) -> String {
+    format!(
+        "---\nagent: goose\n$schema:\n  topic: string(required)\ninitialize:\n  - when: \"{condition}\"\n    then:\n      - set: {{topic: a}}\nsequence:\n  - name: body\n---\nRead {{{{ topic }}}}.\n"
+    )
+}
+
 /// A real sequence that stops at preflight reports what the check finds in
 /// the state the run stopped in: its `initialize` has run, so an input that
 /// stack would assign under a branch it did not take is missing, not left
-/// for launch. The control takes the branch and launches.
+/// for launch.
 #[test]
 fn a_real_preflight_report_judges_the_inputs_initialize_left() {
-    let document = |condition: &str| {
-        format!(
-            "---\nagent: goose\n$schema:\n  topic: string(required)\ninitialize:\n  - when: \"{condition}\"\n    then:\n      - set: {{topic: a}}\nsequence:\n  - name: body\n---\nRead {{{{ topic }}}}.\n"
-        )
-    };
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            let fixture = staged("init-report-skipped-branch", &document("false"), Present::Old);
-            let output = fixture.command().env("PROVIDER_MARKER", marker(&fixture)).args(["sequence", "doc.md"]).output().unwrap();
-            let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-            assert_eq!(output.status.code(), Some(1), "{stderr}");
-            assert!(!marker(&fixture).exists(), "{stderr}");
-            assert!(stderr.contains("Sequence preflight found 1 error"), "{stderr}");
-            assert!(stderr.contains("`topic` (string) is required and has no value"), "{stderr}");
-        });
-        scope.spawn(|| {
-            let fixture = staged("init-report-taken-branch", &document("true"), Present::Old);
-            let output = fixture.command().env("PROVIDER_MARKER", marker(&fixture)).args(["sequence", "doc.md"]).output().unwrap();
-            let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-            assert_eq!(output.status.code(), Some(0), "{stderr}");
-            assert!(marker(&fixture).exists(), "{stderr}");
-        });
-    });
+    let fixture = staged("init-report-skipped-branch", &branch_assigned_topic("false"), Present::Old);
+    let output = fixture.command().env("PROVIDER_MARKER", marker(&fixture)).args(["sequence", "doc.md"]).output().unwrap();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(1), "{stderr}");
+    assert!(!marker(&fixture).exists(), "{stderr}");
+    assert!(stderr.contains("Sequence preflight found 1 error"), "{stderr}");
+    assert!(stderr.contains("`topic` (string) is required and has no value"), "{stderr}");
+}
+
+/// The control for the report above: the same sequence launches when
+/// `initialize` takes the branch that assigns the input.
+#[test]
+fn a_real_sequence_launches_when_initialize_assigns_the_required_input() {
+    let fixture = staged("init-report-taken-branch", &branch_assigned_topic("true"), Present::Old);
+    let output = fixture.command().env("PROVIDER_MARKER", marker(&fixture)).args(["sequence", "doc.md"]).output().unwrap();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(marker(&fixture).exists(), "{stderr}");
 }
 
 /// `(name, frontmatter, body, command, extra argument, real run launches)`.

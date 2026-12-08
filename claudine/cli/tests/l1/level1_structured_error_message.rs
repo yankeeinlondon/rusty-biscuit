@@ -92,3 +92,44 @@ exit 1
         assert!(!message.contains("agent exited with error code"), "the exit-code fallback must not replace structured evidence: {log}");
     }
 }
+
+/// A provider that exits non-zero without a structured stream error has only
+/// its exit code to report. The failure handler must reach it as a typed fact
+/// and the prepared message must state it.
+#[test]
+fn an_unstructured_provider_exit_keeps_its_exit_code_for_the_failure_handler() {
+    let fixture = CliProcessFixture::named("level1-unstructured-exit-code");
+    fixture.seed_user_config();
+    fixture.initialize_repository();
+
+    let md_file = fixture.cwd().join("doc.md");
+    fs::write(
+        &md_file,
+        r#"---
+title: unstructured provider exit
+failure:
+  - {append_line: ["events.log", "{{ 'code=' + err.code + ' reason=' + err.detail.reason + ' provider=' + err.detail.provider + ' exit=' + err.detail.exit_code }}"]}
+  - {append_line: ["events.log", "{{ 'message=' + err.message }}"]}
+---
+Exit code probe.
+"#,
+    )
+    .unwrap();
+
+    write_executable(
+        &fixture.bin_dir().join("opencode"),
+        "#!/bin/sh\nif [ \"$1\" = \"models\" ]; then\n  printf '%s\\n' '[\"test-model\"]'\n  exit 0\nfi\ncat > /dev/null\nexit 99\n",
+    );
+
+    fixture
+        .command()
+        .env("OPENCODE_MODEL", "test-model")
+        .args(["compose", "--opencode", md_file.to_str().unwrap()])
+        .timeout(Duration::from_secs(30))
+        .assert()
+        .failure();
+
+    let log = fs::read_to_string(fixture.cwd().join("events.log")).expect("the failure handler ran").replace("\r\n", "\n");
+    assert!(log.starts_with("code=agent/exited reason=agent_failure provider=opencode exit=99\n"), "{log}");
+    assert!(log.contains("Its exit code was 99."), "the message states the exit code: {log}");
+}
