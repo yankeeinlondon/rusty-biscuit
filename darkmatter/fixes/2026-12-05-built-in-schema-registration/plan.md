@@ -50,10 +50,39 @@ commit; never use `git stash`; stay in this worktree; the session is
 non-interactive (repeat that in any sub-agent brief); use `just test`,
 `just test-slice`, and `just lint`; write US English; open no terminal or
 browser window from tests. Record every departure from the spec in
-`implementation-log.md` beside this plan.
+`implementation-log.md` beside this plan. New production code that builds a
+located position (`DiagnosticSource::at`, or a `DiagnosticSource`,
+`EventLocation`, or `WarningLocation` literal with a line) is listed in that
+crate's `tests/l1/located_diagnostic_guard.rs` table in the same task, and an
+entry whose item this plan moves or removes is updated with it.
 
 File and line positions named below were read on 2026-12-05 while the
 dependency fix was still in progress. Locate code by symbol name.
+
+### Refreshed on 2026-12-08 after event-templates closed
+
+`2026-12-05-event-templates-own-their-messages` is finished: its `spec.md`
+says `implemented: true` and `LEGACY_DETAIL_USAGE` is gone from
+`darkmatter/lib/src/`, so both R1 checks pass in this tree. Every file and
+symbol this plan cites was checked again. The relocation half (R2 to R8,
+Phases 2 and 3) is unchanged: `catalog.rs`, `embedded.rs`, and `shipped.rs`
+under `markdown/schemas/` have not changed since 2026-12-03. What the refresh
+changed:
+
+| Change in the tree | Effect on this plan |
+| --- | --- |
+| `user_events::catalog::embedded_detail(Classification) -> Option<&'static DetailDeclaration>` exists (commit `8b74cae6d`). It selects the longest-prefix template, prepares its `$schema.detail` alone, and caches one cell per embedded template. `host_profile::builtin_error_codes` and DMLS `error_codes.rs::template_detail` already read it | R13's classified entries, R19, and R21 use it. No second declaration-only reader or per-template cache is added |
+| DMLS adds `list_codes()` only to the external and open catalogs; `KnownCodes::from_metadata` leaves the `dm.list.*` codes out of a built-in host's closed surface, which carries the classified `list/*` codes | R13 keeps the `dm.list.*` codes on the external and open catalogs instead of adding them to `EventTypeCatalog::builtin` |
+| No template declares `delay_ms` or `elapsed_ms` any longer, and the dependency added numeric detail members that R18's list never saw | R18 names them and applies its own producer test to each |
+| Claudine's fact producers also live under `claudine/lib/src/composition/error/user_events/` | R18's evidence names that directory |
+| SimplifiedSchema's custom keywords raise their refusals through `format::raise` with a typed `KeywordFault`, `ValidationProblem` gained `validator_words_end` and `supplier`, and event templates declare closed `reason` enums and `validation_problems[]` members | R12 says how the new keyword and the check's problems fit those types |
+| `darkmatter/{lib,cli,dmls}` and `claudine/{lib,cli}` each have a `tests/l1/located_diagnostic_guard.rs` table that must list every production construction of a located position | Added to the standing constraints |
+| `GlobalCatalog::from_text` is `pub(crate)` and `GlobalCatalog::load` is private | R6 says their visibility is kept, not that all four are public |
+| Three Phase 6 doc paths did not exist as written | The Phase 6 lists name `docs/functions/try.md`, `claudine/docs/cli/setup.md`, `claudine/docs/topics/state-management/`, and the `simplified-schema/docs/topics/` pages |
+
+`2026-12-04-dmls-hot-paths` is implemented before this fix and plans to
+change `embedded_detail`'s return type and to cache `KnownCodes` per built-in
+host. Use those symbols as they stand when work starts.
 
 ## Input Robustness Matrix
 
@@ -178,7 +207,8 @@ Evidence: `catalog.rs::{CatalogError, CatalogErrorReason, GlobalRequirement}`.
 primitive carrying the description, so `GlobalDeclaration::shape()` stays
 `None` and no consumer changes. The old aggregate reader
 (`GlobalCatalog::{from_documents, from_file, from_text, load}`) is unchanged
-and stays public. Evidence: `catalog.rs::check_kind` rejects an empty inline
+and keeps its visibility: `from_documents` and `from_file` are public,
+`from_text` is `pub(crate)`, and `load` is private. Evidence: `catalog.rs::check_kind` rejects an empty inline
 object today.
 
 **R7. Artifact identity and provenance.** Replace `DARKMATTER_CATALOG_PATH`
@@ -255,6 +285,15 @@ completion probes) treat the keyword as an annotation. The cache key includes
 the check's identity. Any other value of the constraint is a parse error
 through the existing unknown-constraint-value path. Darkmatter installs its
 check on the cache every `DarkmatterSchemas` and `rewrite.rs` validation uses.
+The keyword's own failure is raised through `format::raise` with a new
+`KeywordFault` variant, as every other custom keyword is, so no untyped
+`ValidationError::custom` is added. Each problem the check returns sets a
+`ValidationProblemCode`, typed `ValidationEvidence` where it has one, and
+`None` for `validator_words_end` and `supplier`. A code or keyword fact that
+the templates reporting schema validation do not declare (their `reason`
+enums, `validation_problems[]`, and `keyword` members) is added to those
+declarations and to the producer's `PRODUCER_CONTRACTS` entry in the same
+task.
 `classified` reports only what the structural schema cannot: inactive code,
 segment mismatch, facet pairing, detail contract, and explicit nulls; it
 reports nothing for a field the structural schema already rejects. `public`
@@ -265,21 +304,26 @@ Evidence: `validate.rs::build_validator_with` registers keywords;
 
 **R13. Contract index.** Extend
 `user_events::inspection::EventTypeCatalog`; add no second list of codes or
-fields. Entry kinds: classified (lazy, declaration-only template selected by
-longest prefix through `PreparedTemplate::parse_declaration`, memoized per
-template), cancellation (shape read from `cancellation_error`), and names-only.
+fields. Entry kinds: classified (the detail declaration returned by
+`user_events::catalog::embedded_detail`, which already selects the template by
+longest prefix, prepares its declaration alone, and caches it per template),
+cancellation (shape read from `cancellation_error`), and names-only.
 `EventTypeCatalog::builtin(host) -> Option<&'static Self>` serves `md` and
 `claudine`; membership is `ACTIVE_CLASSIFICATIONS` filtered exactly as
 `host_profile::builtin_error_codes` filters it, plus `composition.cancelled`
-for `claudine`, plus the `dm.list.*` codes DMLS's `list_codes` adds today (as
-names-only entries, moved into the library). External hosts use
+for `claudine`. The `dm.list.*` codes DMLS's `list_codes` adds today move into
+the library as names-only entries on the catalogs that carry them today: the
+external and the open one. `KnownCodes::from_metadata` leaves them out of a
+built-in host's closed surface, and the built-in index does the same. External
+hosts use
 `EventTypeCatalog::external(published)`: an empty inventory is open; a
 published inventory closes `err.code` to those codes, leaves `type`, `subtype`,
 and `kind` as strings, and exposes detail names without types. Artifact format
 and `builtin_error_codes` output are unchanged. The index never calls
 `PreparedCatalog::parse` or template rendering. Evidence:
 `inspection.rs::EventTypeCatalog`; `host_profile.rs::builtin_error_codes`;
-`dmls/src/overlay/error_codes.rs::KnownCodes`.
+`dmls/src/overlay/error_codes.rs::{KnownCodes, template_detail}`;
+`user_events/catalog.rs::embedded_detail`.
 
 **R14. Guarded selection.** Record boundaries are `err`, `err.cause`, and every
 `err[.cause]` followed by one or more `.detail.cause` steps under the
@@ -328,14 +372,27 @@ every active code, so guarded cause reads type the same way there.
 stay as declared: their shared declarations carry schema bounds, author-written
 values, or producers whose integer type is not established. Add no new minimum
 constraints. Parents and children change together so `check_inherits` holds.
+On 2026-12-08 no template declares `delay_ms` or `elapsed_ms`; they stay in the
+list and match nothing. The dependency added these `number` detail members
+after the list was read: `action`, `action_index`, `total_actions`,
+`iteration`, `step`, `item`, `position`, `level`, `previous_level`,
+`root_level`, `expected_count`, `count_before`, `count_after`, `children`,
+`fields`, `names`, and `observed`. Apply the rule's own test to each: change it
+to `number(integer)` where every producer of that member supplies a Rust
+integer, leave it as declared otherwise, and record each decision with its
+producer in `implementation-log.md`.
 Evidence: producers in `user_events/{document_schema,execution}.rs`
 (`status.as_u16()`, `u64::try_from(timeout.as_millis())`,
-`MinimumNumber(limit)`) and `claudine/lib/src/diagnostics/user_events.rs`
-(integer millisecond, attempt, and volume facts).
+`MinimumNumber(limit)`), `claudine/lib/src/diagnostics/user_events.rs`, and
+`claudine/lib/src/composition/error/user_events/` (integer millisecond,
+attempt, index, and volume facts).
 
 **R19. Contract completeness.** Darkmatter's payload preparation
-(`shipped.rs::prepare_payload`) verifies that every active code selects a
-template whose declaration parses; a failure fails generation naming the code.
+(`shipped.rs::prepare_payload`) verifies, through `embedded_detail`, that
+every active code selects a template whose declaration parses; a failure fails
+generation naming the code. Today only `builtin_error_codes`' `expect` and the
+test `the_detail_only_reading_equals_each_prepared_templates_detail` cover
+this.
 No prepared event type is stored.
 
 **R20. Cancellation and stored snapshots.** No change to
@@ -346,7 +403,8 @@ failure adapters attach a classified occurrence
 (`composition/lifecycle/context.rs`).
 
 **R21. Reuse measurement.** Add `Work::EventContractPreparation`, counted once
-per template declaration the index prepares. No performance spike.
+per template declaration prepared for the index, where `embedded_detail` fills
+a template's cell. No performance spike.
 
 **R22. Permission comparison.** The agent cannot create commits, so the
 equality proof is a unit test in `darkmatter/lib/src/config/widening.rs`: Phase
@@ -696,7 +754,7 @@ reports only documentation lines scheduled for Phase 6; `just test` and
       `darkmatter/docs/topics/{host-registration,configuration,permissions,host-functions,darkmatter-expressions,expression-engine}.md`,
       `topics/schemas/{authoring-schemas,definition,dmls-schema-support,schema-discovery}.md`,
       `topics/state-management/context-variables.md`,
-      `docs/{cli/schema,functions/load-data,try,rendering/style,schemas/darkmatter-schema}.md`,
+      `docs/{cli/schema,functions/load-data,functions/try,rendering/style,schemas/darkmatter-schema}.md`,
       and the area README where it shows the layout. Explain `registration/`
       versus `schemas/`.
     - `docs/topics/lifecycle/error-handling.md` and
@@ -706,11 +764,13 @@ reports only documentation lines scheduled for Phase 6; `just test` and
       repository.
 
 - [ ] Neighbor docs
-    - `claudine/docs` (`cli/doctor.md`, `setup.md`,
-      `topics/{configuration,schemas}.md`, `state-management/*.md`, and the
-      lifecycle error page covering `composition.cancelled`).
-    - `simplified-schema/docs` (`objects-and-named-types`, `schema-documents`,
-      `shipped-artifacts`), documenting the `error-record` constraint as
+    - `claudine/docs` (`cli/{doctor,setup}.md`,
+      `topics/{configuration,schemas}.md`, `topics/state-management/*.md`, and
+      `topics/error-architecture.md`, the page covering
+      `composition.cancelled`).
+    - `simplified-schema/docs/topics`
+      (`language/{objects-and-named-types,schema-documents}.md`,
+      `shipped-artifacts.md`), documenting the `error-record` constraint as
       reserved for error record declarations.
     - `content-policy/docs`, `docs/topics/ci-cd.md`, `docs/cicd/evidence.md`,
       and `docs/dependencies.md` files only where they name a moved path.
