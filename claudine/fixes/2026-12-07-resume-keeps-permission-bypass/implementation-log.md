@@ -127,6 +127,7 @@ decisions-for-review:
     - |-
         The test waiter for recovery waits is installed per thread (`#[cfg(test)]`) and per process (`CLAUDINE_TEST_RECOVERY_WAITS`, behind the `test-fixtures` feature and read from the request snapshot). `dispatch_terminal_control` keeps its signature. The alternative, a waiter argument, would have changed about 30 call sites. Switching means threading a waiter through `dispatch_terminal_control` and its callers.
 source_files_during_phase_3:
+    - claudine/docs/providers/dispatch-inventory.json
     - claudine/cli/src/commands/compose/loop_run.rs
     - claudine/cli/src/commands/compose/prep.rs
     - claudine/cli/src/commands/wrap/composition/mod.rs
@@ -205,6 +206,14 @@ docs_created_during_phase_3: []
 skills_files_updated_during_phase_3:
     - .claude/skills/claudine/architecture.md
     - .claude/skills/darkmatter/lifecycle.md
+message-to-agent: |-
+    Phase 3 is complete: resume settings, task causes, overload classification, DMLS recovery checks, and cancellable resume waits are all in, and they pass on Linux, macOS, Windows, and WSL2. Phase 4 needs to know:
+    - Docs touched in Phase 3 were narrow: `claudine/docs/topics/{error-architecture.md,non-interactive-sessions.md,testing.md,flow-control/lifecycle.md}`, `darkmatter/dmls/docs/diagnostics.md`, `darkmatter/docs/lsp/features.md`, and two repo skills. The "Align public guidance" pages (flow-control.md, flow-control-reference.md, sequences.md, composition.md, darkmatter error docs, the caller skill) are untouched. They need the per-provider replay, the `lifecycle/not-allowed/resume-setting` refusal, resume `delay`/`backoff` and the wait-then-cancel order, and `err.cause` on `agent/exited`.
+    - Write delays as `"2 min"` or `"2m"` in examples. `"2 mins"` is refused (it is the spec's malformed example), so the plan's "2-minute base wait" must not be spelled `2 mins`.
+    - Codex's universal `--sandbox` now injects `--sandbox workspace-write`; before, it injected a bare `--sandbox`, which was a bug.
+    - `claudine/docs/providers/dispatch-inventory.json` was regenerated. If later code adds dispatch sites, rerun `CLAUDINE_UPDATE_INVENTORY=1 just test-slice 'test(/^dispatch_inventory::/)'` in `claudine/`.
+    - Test seams: `crate::common::fake_claude::FakeClaude` (a compiled fake `claude` that streams `launch-<n>.jsonl`) and `CLAUDINE_TEST_RECOVERY_WAITS` (`test-fixtures` only; records requested waits without sleeping).
+    - A `session/timed-out/wall-clock` cause carries no `session_id`, even after the session header. This predates the fix.
 ---
 
 # Implementation Log for 2026-12-07-resume-keeps-permission-bypass (4 phases)
@@ -522,3 +531,23 @@ tests.
 - Test seams: a per-thread `test_waiter` (`#[cfg(test)]`), and the process-level `CLAUDINE_TEST_RECOVERY_WAITS` (gated by `test-fixtures` and read from the request snapshot, so no context-guard entry was needed). The waiter records the requested duration and returns immediately, so no test sleeps through a real wait.
 - Tests: `loop_control::tests::recovery_wait::*` (omitted delay never waits; fixed 2/2/2; exponential 2/4/8 for one session; a retry resets the delay index but not the resume budget; exhaustion, missing session and unsupported provider return before the waiter; interrupt and parent-token cancellation; cancellation already requested on entry; wait entered from `finalize` runs `cancelled` once and no second `finalize`), `provider_overload_recovery::*` (a zero-exit overload resumes `session-1` after the recorded 120 s request, and the waiter's edit to `start` takes effect, proving wait-before-reread; an overload without a session dispatches a fresh retry; an interrupt during the wait exits 130 with one launch and events `start, failure, cancelled, finalize`; a malformed computed delay spends no budget on either verb; a malformed literal is refused before launch), and `lifecycle::run_guard::tests::a_recovery_cancellation_*` (3).
 - The overload handler in the end-to-end test uses `delay: "2 min"`. The plan's prose says `2 mins`, which the duration grammar refuses (it is the spec's own malformed example).
+
+### Gates and verification
+
+- **Bracket 1** (slices per changed module) ran inside each task; every slice passed (see the Wave 1 and Wave 2 entries).
+- **Bracket 2** (full packages, Linux):
+  - `just lint` was clean in `claudine/` and `darkmatter/`.
+  - `just test --no-fail-fast` in `claudine/`: 17,697 run, 17,696 passed, 1 failed. The failure was `dispatch_inventory::dispatch_inventory_matches_committed_file`: this phase's new dispatch sites drifted the generated `claudine/docs/providers/dispatch-inventory.json` (2,008 sites, now 2,047). It was regenerated with `CLAUDINE_UPDATE_INVENTORY=1 just test-slice 'test(/^dispatch_inventory::/)'`, and that slice then passed 12/12.
+  - `just test --no-fail-fast` in `darkmatter/` (darkmatter and darkmatter-lsp): 20,209 passed.
+  - No test reached 5 s on Linux.
+- **Bracket 3** was skipped. The exported changes are additive: a new `admit_recovery_cancellation` method on Darkmatter's run guard, plus Claudine types that only `claudine-cli` consumes. `claudine-cli` and `darkmatter-lsp`, the in-repo dependents that read the changed seams, ran in full above. No other package's public-surface test needed a new expected value.
+- **Cross-OS check.** It was required because this phase changes spawned provider argv and adds file-system I/O to the fake provider binary. All four packages were run on each rig with `just cross-check <pkg> --os <os>`, the three OSes concurrently:
+
+  | OS (rig) | claudine-cli | claudine | darkmatter | darkmatter-lsp |
+  | --- | --- | --- | --- | --- |
+  | macOS (bolt) | 9,162 passed | 8,213 passed | 14,381 passed | 2,477 passed |
+  | Windows (build-win) | 7,764 passed | 8,114 passed | 14,313 passed | 2,472 passed |
+  | WSL2 (build-wsl) | 9,163 passed | 8,213 passed | 14,380 passed | 2,476 passed |
+
+  No failures on any OS.
+- **Slow tests.** None on Linux or macOS. On the rigs: Windows 889 claudine-cli, 3 darkmatter, and 9 darkmatter-lsp tests were at or above 5 s; WSL had 1,207 claudine-cli and 8 claudine. The slowest were 11.0 s on Windows and 16.4 s on WSL, with each rig running four packages while all three ran at once. None of this phase's new or changed tests appear in either rig's slow record (checked against `slow-tests.jsonl` on each host for `resume_settings`, `sequence_task_causes`, `provider_overload_recovery`, `recovery_wait`, `resume_delivery`, `profile::tests::sandbox` and `wrap::resume::tests`). These are existing, load-dependent timings on the Windows and WSL rigs. They were not attempted in this phase and are reported here so they are not lost.

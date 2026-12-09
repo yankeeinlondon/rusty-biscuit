@@ -3,7 +3,7 @@ kind: plan
 total-phases: 4
 created: 2026-12-07
 status: planned
-phase: 3
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
@@ -95,6 +95,7 @@ docs_updated_during_phase_2: []
 docs_created_during_phase_2: []
 skills_files_updated_during_phase_2: []
 source_files_during_phase_3:
+    - claudine/docs/providers/dispatch-inventory.json
     - claudine/cli/src/commands/compose/loop_run.rs
     - claudine/cli/src/commands/compose/prep.rs
     - claudine/cli/src/commands/wrap/composition/mod.rs
