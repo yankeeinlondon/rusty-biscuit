@@ -83,7 +83,8 @@ fn a_task_with_agent_outranks_the_document_and_names_its_property() {
 }
 
 /// An invocation setter is the highest input, above the task's `with` and
-/// the document; a `null` setter names no value, so the `with` still decides.
+/// the document; a `null` setter clears the key, so neither decides and the
+/// task is missing a provider.
 #[test]
 fn a_caller_setter_outranks_task_with() {
     let dir = TempDir::new().unwrap();
@@ -96,7 +97,9 @@ fn a_caller_setter_outranks_task_with() {
     let graph = build(&path, json!({ "agent": "gemini" }));
     assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("gemini"), HintLayer::CallerSetter, "agent"));
     let graph = build(&path, json!({ "agent": null }));
-    assert_eq!(static_agent(&prediction(&graph, 0).agent), (&json!("codex"), HintLayer::With, "tasks[0].with.agent"));
+    let prediction = prediction(&graph, 0);
+    assert_eq!(static_agent(&prediction.agent), (&Value::Null, HintLayer::CallerSetter, "agent"));
+    assert_eq!(prediction.class(), TaskProviderClass::Missing);
 }
 
 #[test]
@@ -240,7 +243,9 @@ fn prediction_calls_the_evaluator_only_for_an_evaluable_template() {
             step_frontmatter: &Default::default(),
             step_authored: &empty,
             caller_setters: &empty,
+            caller_tiers: None,
             inherited: &empty,
+            inherited_sources: None,
             sequence_path: Path::new("/seq.yaml"),
         };
         let mut evaluate = |_: &Value, _: &serde_json::Map<String, Value>| -> Result<
@@ -455,11 +460,12 @@ fn an_empty_agent_hint_is_missing_a_provider_or_a_located_failure() {
             assert_eq!(static_agent(&task.agent).1, HintLayer::With, "with {flow}");
             assert!(task.failure().is_none(), "with {flow}");
         }
-        // A caller setter over the document: `[]` is no hint here.
+        // A caller setter over the document: `[]` is no hint here, and a
+        // `null` clears the document's `agent` as a `with` one does.
         let path = sequence(dir.path(), json!([{ "name": "a", "prompt": "named.md" }]), "agent: claude\n");
         let graph = build(&path, json!({ "agent": empty.clone() }));
         let task = prediction(&graph, 0);
-        let setter_expected = if empty_list { TaskProviderClass::Missing } else { TaskProviderClass::Predicted };
+        let setter_expected = if empty_list || empty.is_null() { TaskProviderClass::Missing } else { TaskProviderClass::Predicted };
         assert_eq!(task.class(), setter_expected, "setter {flow}: {task:?}");
         assert!(task.failure().is_none(), "{flow}");
     }
@@ -495,6 +501,109 @@ fn a_hint_reading_a_key_only_a_runtime_write_creates_is_decided_at_launch() {
     );
     let graph = build(&path, json!({}));
     assert!(!matches!(prediction(&graph, 0).agent, HintState::DecidedAtLaunch { .. }), "{:?}", prediction(&graph, 0));
+}
+
+/// The `model` prediction for a document authoring `document` (absent when
+/// `None`) beneath an inherited `model: parent-model`.
+fn model_under_inherited(document: Option<Value>) -> HintState {
+    let mut frontmatter = darkmatter::markdown::FrontmatterMap::new();
+    if let Some(value) = document {
+        frontmatter.insert("model".into(), value);
+    }
+    let empty = serde_json::Map::new();
+    let inherited = json!({ "model": "parent-model" });
+    let layers = super::HintLayers {
+        document: &frontmatter,
+        document_path: Path::new("/doc.md"),
+        with: &empty,
+        with_evaluated: &empty,
+        with_deferred: &[],
+        with_failed: &Default::default(),
+        with_origin: Path::new("/seq.yaml"),
+        task_property: "tasks[0]",
+        step_frontmatter: &Default::default(),
+        step_authored: &empty,
+        caller_setters: &empty,
+        caller_tiers: None,
+        inherited: inherited.as_object().unwrap(),
+        inherited_sources: None,
+        sequence_path: Path::new("/seq.yaml"),
+    };
+    let mut evaluate = |_: &Value, _: &serde_json::Map<String, Value>| -> Result<
+        Result<Option<Value>, crate::composition::lifecycle_context::LifecycleCause>,
+        crate::composition::CompositionError,
+    > { panic!("a literal is never evaluated") };
+    super::predict(&layers, &mut evaluate).unwrap().model
+}
+
+/// A document model that names no model still replaces the inherited one:
+/// the prediction keeps the document's own value, which launch reads as no
+/// model, and never reopens `parent-model`.
+macro_rules! empty_model_replaces_inherited {
+    ($($name:ident: $value:expr;)+) => {$(
+        #[test]
+        fn $name() {
+            let state = model_under_inherited(Some($value));
+            assert_eq!(static_agent(&state), (&$value, HintLayer::Document, "model"));
+        }
+    )+};
+}
+
+empty_model_replaces_inherited! {
+    an_empty_model_string_replaces_the_inherited_model: json!("");
+    an_empty_model_list_replaces_the_inherited_model: json!([]);
+    a_list_of_empty_models_replaces_the_inherited_model: json!([""]);
+    a_nonempty_model_replaces_the_inherited_model: json!("own-model");
+}
+
+/// Controls: `null` and absence yield to the inherited model.
+#[test]
+fn a_null_or_absent_model_takes_the_inherited_model() {
+    for document in [Some(Value::Null), None] {
+        let state = model_under_inherited(document);
+        assert_eq!(static_agent(&state), (&json!("parent-model"), HintLayer::Defined, "model"));
+    }
+}
+
+/// An inherited hint names the document that wrote it, not the nested
+/// sequence document the task sits in.
+#[test]
+fn an_inherited_agent_names_the_document_that_wrote_it() {
+    let dir = TempDir::new().unwrap();
+    write(dir.path(), "sub/target.md", "Target.\n");
+    write(dir.path(), "sub/inner.yaml", "kind: sequence\nsequence:\n  - { name: t, prompt: target.md }\n");
+    let path = sequence(dir.path(), json!([{ "name": "inner", "sequence": "sub/inner.yaml" }]), "agent: claude\n");
+    let graph = build(&path, json!({}));
+    let PreflightAction::Sequence(inner) = &graph.steps[0].task.as_ref().unwrap().action else { panic!("a nested sequence") };
+    let prediction = inner.steps[0].task.as_ref().unwrap().provider.as_ref().expect("a prompt task predicts");
+    let HintState::Static { value, source } = &prediction.agent else { panic!("{prediction:?}") };
+    assert_eq!((value, source.layer), (&json!("claude"), HintLayer::Defined));
+    assert_eq!(
+        biscuit_file::canonicalize_simplified(&source.source_path).unwrap(),
+        biscuit_file::canonicalize_simplified(Path::new(&path)).unwrap(),
+    );
+}
+
+/// The deferred-target advisory reads the sender's `agent` only where the
+/// sender does not isolate it: an isolated one leaves the target
+/// unverifiable.
+fn deferred_target_advisory(extra: &str) -> Option<super::AgentAdvisory> {
+    let dir = TempDir::new().unwrap();
+    let path = sequence(dir.path(), json!([{ "name": "run", "prompt": "{{ seq.outputs[0] }}" }]), extra);
+    build(&path, json!({})).steps[0].task.as_ref().unwrap().agent_advisory
+}
+
+#[test]
+fn a_sender_isolated_agent_leaves_a_deferred_target_unverifiable() {
+    assert_eq!(
+        deferred_target_advisory("$schema: { agent: 'string(isolated)' }\nagent: claude\n"),
+        Some(super::AgentAdvisory::UnverifiableTarget),
+    );
+}
+
+#[test]
+fn a_sender_agent_verifies_a_deferred_target() {
+    assert_eq!(deferred_target_advisory("agent: claude\n"), None);
 }
 
 mod literal_hints;

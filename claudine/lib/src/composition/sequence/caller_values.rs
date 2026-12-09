@@ -10,7 +10,7 @@ use biscuit_file::FileResolutionContext;
 use darkmatter::markdown::compose::{CallerInputRecord, CallerInputRecords};
 use serde_json::{Map, Value};
 
-use crate::composition::{CallInputs, CallerInputLayers, DocumentInputSnapshot, InvocationInputLayers};
+use crate::composition::{CallInputs, CallSender, CallerInputLayers, DocumentInputSnapshot, InvocationInputLayers};
 
 /// The step view's generated binding. It is the plan's, carried to a child
 /// through its own execution scope, and never part of the sender's document
@@ -52,6 +52,9 @@ pub(super) struct Sender<'a> {
     pub context: &'a FileResolutionContext,
     /// The layers the scope itself was handed.
     pub received: Option<&'a CallerInputLayers>,
+    /// The frontmatter the scope's own document wrote; `None` for a scope
+    /// with no document of its own.
+    pub authored: Option<&'a Map<String, Value>>,
 }
 
 impl Sender<'_> {
@@ -61,7 +64,19 @@ impl Sender<'_> {
             .filter(|(key, _)| key.as_str() != STEP_BINDING)
             .map(|(key, value)| (key.clone(), value.clone()))
             .collect();
-        DocumentInputSnapshot::of_state(values, self.context.clone(), self.received).with_isolation(Arc::clone(self.isolation))
+        DocumentInputSnapshot::of_state(values, self.context.clone(), self.received, self.authored).with_isolation(Arc::clone(self.isolation))
+    }
+
+    /// The scope as the sender of the `proxy` and `prep` calls its own
+    /// lifecycle makes, holding `values`: its state at the event.
+    pub(super) fn call_sender<'v>(&self, values: impl Iterator<Item = (&'v String, &'v Value)>) -> CallSender {
+        CallSender::new(self.snapshot(values), self.invocation())
+    }
+
+    /// The invocation's own inputs, as the layers the scope was handed
+    /// carry them.
+    pub(super) fn invocation(&self) -> InvocationInputLayers {
+        self.received.map_or_else(|| InvocationInputLayers::new(self.context.clone()), InvocationInputLayers::from_layers)
     }
 
     /// The layers the document a task of this scope calls receives: `with`
@@ -74,17 +89,6 @@ impl Sender<'_> {
         call: &FileResolutionContext,
     ) -> CallerInputLayers {
         self.build(snapshot, CallInputs::task(Some(with), call).with_defaults(call_defaults))
-    }
-
-    /// The layers the document this scope's container `proxy` hands off to
-    /// receives: `with` is the action's own, written in `call`.
-    pub(super) fn handoff(
-        &self,
-        snapshot: &DocumentInputSnapshot,
-        with: &Map<String, Value>,
-        call: &FileResolutionContext,
-    ) -> CallerInputLayers {
-        self.build(snapshot, CallInputs::lifecycle("proxy", Some(with), call))
     }
 
     fn build(&self, snapshot: &DocumentInputSnapshot, call: CallInputs<'_>) -> CallerInputLayers {
@@ -125,12 +129,7 @@ pub(super) fn whole_reference_layers(
         None => received.map_or_else(|| authored.clone(), |layers| layers.folded_values(Some(&authored))),
     };
     let isolation = Arc::new(super::source::caller_isolated_keys(&referrer.resolved_path, context));
-    let sender = Sender { isolation: &isolation, context, received };
-    let mut snapshot = sender.snapshot(values.iter());
-    for key in snapshot.taken_fallbacks() {
-        if authored.get(&key).is_some_and(|value| !value.is_null()) {
-            snapshot = snapshot.owning(&key);
-        }
-    }
+    let sender = Sender { isolation: &isolation, context, received, authored: Some(&authored) };
+    let snapshot = sender.snapshot(values.iter());
     Ok(sender.call(&snapshot, &Map::new(), &CallerInputRecords::default(), context))
 }

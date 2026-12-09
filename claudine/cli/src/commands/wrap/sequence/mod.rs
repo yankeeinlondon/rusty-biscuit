@@ -461,10 +461,12 @@ pub(crate) fn execute_sequence(
         // stopped in, and changes nothing the lifecycle below reads.
         let outcome = match outcome {
             Err(error) if !root.started => {
-                let values = preflight_values(root.collected_overrides.clone().flatten().or_else(|| user_set_overrides.clone()), &runtime);
+                let caller = root.collected_overrides.clone().flatten().or_else(|| user_set_overrides.clone());
+                let values = preflight_values(caller.clone(), &runtime);
                 Err(with_preflight_report(error, &crate::commands::document_check::RunState {
                     authored_root: &root_sequence.authored, root_yaml: root_sequence.yaml.as_ref(),
-                    invocation: &invocation, shared, values, assigned: runtime.mutation_keys(),
+                    invocation: &invocation, shared, caller: caller_values(caller),
+                    values, assigned: runtime.mutation_keys(),
                 }))
             }
             other => other,
@@ -499,12 +501,17 @@ pub(crate) fn execute_sequence(
 /// The values a real run's passive report reads: the caller's (and those
 /// collected for it), then every runtime write so far.
 fn preflight_values(overrides: Option<serde_json::Value>, runtime: &composition::RuntimeState) -> serde_json::Map<String, serde_json::Value> {
-    let mut values = match overrides {
-        Some(serde_json::Value::Object(values)) => values,
-        _ => serde_json::Map::new(),
-    };
+    let mut values = caller_values(overrides);
     values.extend(runtime.mutations());
     values
+}
+
+/// The caller's values (and those collected for it) alone.
+fn caller_values(overrides: Option<serde_json::Value>) -> serde_json::Map<String, serde_json::Value> {
+    match overrides {
+        Some(serde_json::Value::Object(values)) => values,
+        _ => serde_json::Map::new(),
+    }
 }
 
 /// `error` with the passive check's report of every problem observable
@@ -872,8 +879,9 @@ fn execute_sequence_inner(
     // Each provider-launching task is classified from its own `agent`:
     // predicted (resolved now; one that cannot resolve fails the run before
     // any task starts, even behind a false `when:`), decided at launch, or
-    // missing a provider, which takes the nearest enclosing sequence
-    // document's `agent`. Only a task still missing one gates the run: a
+    // missing a provider: the prediction already folded what the task
+    // inherits and its declared fallbacks, so no enclosing document's own
+    // `agent` is read again. Only a task still missing one gates the run: a
     // terminal reviews it, and anything else fails with
     // `AgentResolutionFailed`. A graph of only shell and side-effect tasks
     // has no site and needs no provider.
@@ -951,8 +959,7 @@ fn execute_sequence_inner(
         // The state-specific pre-prompt message (a styled `Invalid Agent:`
         // line, the zero-installed-list breakdown) shares its source of truth
         // with the no-TTY abort body.
-        let root_state = claudine::composition::classify_agent_resolution(&raw_hints, snapshot);
-        if let Some(markup) = super::composition::agent_prompt_message(&root_state, &source.resolved_path) {
+        if let Some(markup) = review::review_message(&selections) {
             log::message(&claudine::composition::agent_message_prose(markup).render(&log::terminal()));
         }
         if !review::review_selections(&mut selections, |drafts| {
@@ -1085,6 +1092,7 @@ fn execute_sequence_inner(
             root_yaml: root_sequence.yaml.as_ref(),
             invocation: &prep_context.invocation,
             shared,
+            caller: caller_values(validated.resolved_overrides.clone()),
             values: preflight_values(validated.resolved_overrides.clone(), &root.runtime),
             assigned: root.runtime.mutation_keys(),
         };

@@ -201,7 +201,6 @@ pub(super) fn run_step_task(
         stack: &stack,
         state: &state,
         owning_inputs: None,
-        handoff: false,
         runtime: Some(runtime_state),
         user_setters: run.user_set_overrides.as_ref(),
         overlay: Some(overlay),
@@ -256,11 +255,14 @@ pub(super) fn run_step_task(
     }
 }
 
-/// Evaluate a root step's `when:` guard at its turn, before the step composes.
+/// Evaluate a root step's `when:` guard at its turn.
 ///
-/// The guard reads the document's authored frontmatter under the step's
+/// The guard reads `authored` under `overrides`, the runtime cell's `seq`,
+/// and the enclosing loop's `loop` values. A row of the invoked document's
+/// own list passes that document's authored frontmatter under the step's
 /// override layers (caller setters, runtime writes, the reserved overlay),
-/// the runtime cell's `seq`, and the enclosing loop's `loop` values.
+/// before the step composes; a row of a document a root `sequence:`
+/// reference names passes that document's prepared values and no overrides.
 #[allow(clippy::result_large_err)]
 pub(super) fn root_step_guard<'a>(
     run: &SequenceRunContext<'_>,
@@ -723,7 +725,7 @@ impl<'a> WrapperPromptRunner<'a> {
     ///   from a list; otherwise the hint decides it by the canonical
     ///   non-interactive rule, so a document an earlier task rewrote launches
     ///   on its fresh `agent`;
-    /// - an enclosing or reviewed model stays while the provider does and
+    /// - an inherited or reviewed model stays while the provider does and
     ///   the hints name no `model`; a document-owned prediction is re-resolved
     ///   so removing that document's model also removes its selected value.
     ///

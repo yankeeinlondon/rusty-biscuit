@@ -254,6 +254,7 @@ impl StagedDocument<'_> {
             current: self.current.clone(),
             frontmatter,
             document_start: self.document_start,
+            sender: Some(claudine::composition::CallSender::from_bootstrap(self.bootstrap)),
         }
     }
 }
@@ -380,7 +381,8 @@ pub(crate) fn cancel_staged_before_start(
         None,
         Instant::now(),
     );
-    let context = StackExecutionContext { sender: None,
+    let sender = claudine::composition::CallSender::from_bootstrap(document.bootstrap);
+    let context = StackExecutionContext { sender: Some(&sender),
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,

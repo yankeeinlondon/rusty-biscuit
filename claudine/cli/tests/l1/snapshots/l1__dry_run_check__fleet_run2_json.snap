@@ -108,16 +108,12 @@ expression: envelope
           {
             "source": "enclosing frontmatter agent",
             "state": "not_set"
-          },
-          {
-            "source": "_fleet.yaml agent",
-            "state": "not_set"
           }
         ],
         "certain": false
       },
       "title": "Agent Selection Is Missing",
-      "message": "Nothing selects a provider here.\n\nThe step's own `agent:` is not read by the prompt it runs.\n\nSet `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`.\n\nThe places read for a provider, in order:\n\n- agent= setter: not given\n- with.agent: not set, see \\`agent:\\` above\n- \\_find.md frontmatter agent: not set\n- enclosing frontmatter agent: not set\n- \\_fleet.yaml agent: not set\n\nA non-interactive run fails here."
+      "message": "Nothing selects a provider here.\n\nThe step's own `agent:` is not read by the prompt it runs.\n\nSet `agent:` to an installed provider in the task's `with:`, or run with `--provider <provider>`.\n\nThe places read for a provider, in order:\n\n- agent= setter: not given\n- with.agent: not set, see \\`agent:\\` above\n- \\_find.md frontmatter agent: not set\n- enclosing frontmatter agent: not set\n\nA non-interactive run fails here."
     },
     {
       "code": "dm.check.not_checked",

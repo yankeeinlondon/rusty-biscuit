@@ -1058,6 +1058,18 @@ Without an invocation model, a task's `with.model` is Tier 1 for that task,
 and `with: {model: null}` clears the document's model, its own and the
 inherited one, so resolution continues at the environment tiers.
 
+An empty `model` (`''`, `[]`, or a list holding only empty strings) is a
+value like any other: written in the document, it replaces the inherited
+model at Tier 4 but names no model, so resolution continues with the later
+tiers. The caller's model is never used in its place; only `model: null` or
+no `model` at all lets the inherited one through.
+
+```yaml
+# seq.yaml: model: big            # task.md: model: ''
+# the task launches with no `--model big`; MODEL, the provider's
+# configured default, or no model at all decides
+```
+
 An invocation model used to yield to a task's `with.model`; it no longer
 does. To give individual tasks different models, leave the model off the
 command line, or use a data sequence's `--model` fallback, and set the model

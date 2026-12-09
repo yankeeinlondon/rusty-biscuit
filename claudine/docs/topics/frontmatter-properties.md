@@ -40,6 +40,44 @@ this order: the call's own `default-values`, the caller's, the fallbacks
 the caller received (nearest first), the called document's own, then
 schema defaults. An entry whose value is `null` supplies no fallback.
 
+The same shape rule holds on every document: omit `default-values` or
+write a mapping (`{}` supplies nothing). A whole `null`, a list, or a
+scalar is refused as `sequence/invalid-type`, and an entry named after a
+key sequences reserve (`seq`, `group`, `loop`, a generated step field, or a
+sequence declaration such as `template`) as `sequence/not-allowed`, before
+the document launches, whether it is composed directly, called by a
+sequence task, or reached through `proxy` or `prep`.
+
+A list or scalar can surface under a second code. The document's own
+schema also types `default-values` as a mapping (it admits `null`), so
+where that schema check runs before the declaration check, a list or
+scalar is refused as `parameters/invalid-type` at `/default-values`
+instead. Composing a prompt directly with `default-values: [west]` reports
+`parameters/invalid-type`, and a sequence's pre-flight reports both codes
+for a list or scalar written on a task row. A `null` passes the schema, so
+it is always `sequence/invalid-type`:
+
+```yaml
+default-values: null        # sequence/invalid-type
+default-values: [west]      # sequence/invalid-type, or parameters/invalid-type at /default-values
+default-values: { seq: 1 }  # sequence/not-allowed
+default-values: { region: null }  # valid: no fallback for `region`
+```
+
+A handler tells them apart with `err.code` and `err.detail.reason`
+(`default_values_not_mapping`, `default_values_reserved_key`, and
+`type_mismatch` for the schema refusal, whose `err.detail.property` is
+`/default-values`). To catch every malformed declaration, match both
+codes:
+
+```yaml
+failure:
+  - when: "err.code == 'sequence/invalid-type' && err.detail.reason == 'default_values_not_mapping'"
+    say: "default-values must be a mapping."
+  - when: "err.code == 'parameters/invalid-type' && err.detail.property == '/default-values'"
+    say: "default-values must be a mapping."
+```
+
 A called document, whether a sequence task, a `proxy` target, or a `prep`
 target, starts with its authored values and fills the keys it leaves unset
 from its caller's live state: what the caller authored, inherited, and wrote

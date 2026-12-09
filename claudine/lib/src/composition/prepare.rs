@@ -514,12 +514,19 @@ fn is_loop_document(source: &ResolvedCompositionSource) -> bool {
 /// iteration) all build their options here. They used to build them
 /// separately, and the copies disagreed — the audit discovered commands
 /// against one option set while the compose that executed them used another.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceDefaultValuesInvalid`] when the document's own
+/// `default-values` is not a mapping or names a reserved key: every
+/// preparation stage refuses it before anything composes.
 fn canonical_compose_options(
     source: &ResolvedCompositionSource,
     ctx: &ComposeContext,
     options: &PrepareOptions,
     schema_phase: Option<SchemaPhase>,
-) -> ComposeOptions {
+) -> Result<ComposeOptions, CompositionError> {
+    let local = admitted_default_values(source)?;
     // A transcluded source may name a group the root did not. The snapshot
     // grows from the evidence that produced it: the invocation's launch
     // evidence for a prepared snapshot, host discovery for the ambient fallback
@@ -597,8 +604,7 @@ fn canonical_compose_options(
         );
     }
     let mut defaults = options.data_defaults.clone();
-    let local = source.markdown.frontmatter().as_map().get("default-values").and_then(serde_json::Value::as_object);
-    for (key, value) in local.into_iter().flatten().filter(|(_, value)| !value.is_null()) {
+    for (key, value) in local.iter().flat_map(|local| local.iter()).filter(|(_, value)| !value.is_null()) {
         defaults.entry(key.clone()).or_insert_with(|| darkmatter::markdown::compose::CallerInputRecord::new(
             value.clone(), options.file_resolution_context.for_source(&source.resolved_path),
         ));
@@ -624,14 +630,48 @@ fn canonical_compose_options(
     if options.allow_missing_transclusions {
         compose_opts = compose_opts.with_allow_missing_transclusions(true);
     }
-    compose_opts
+    Ok(compose_opts
         .with_deferred_shell_roots(options.deferred_shell_roots.clone())
         .with_deferred_shell_value_validation(options.validate_deferred_shell_values)
         .with_deferred_schema_verdict(options.defer_schema_verdict)
         .with_schema_phase(schema_phase)
         // `prepare_*_with_schema` re-validates the post-shell frontmatter and
         // drops invalid optional values rather than failing on them.
-        .with_caller_owned_post_shell_verdict(true)
+        .with_caller_owned_post_shell_verdict(true))
+}
+
+/// The document's own `default-values` as admitted by the shared declaration
+/// check ([`super::sequence::grammar::validate_default_values`]): `None` when
+/// absent, else the mapping.
+///
+/// A sequence document's declaration is the sequence grammar's to refuse,
+/// which every sequence route runs before this preparation (and a dry run
+/// reports once, as the root's or the referencing task's failure); here it
+/// is only read.
+///
+/// ## Errors
+///
+/// [`CompositionError::SequenceDefaultValuesInvalid`] at `default-values`,
+/// or at the reserved key inside it.
+fn admitted_default_values(
+    source: &ResolvedCompositionSource,
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, CompositionError> {
+    use super::DocumentClass;
+    let declared = source.markdown.frontmatter().as_map().get("default-values").cloned();
+    let sequence = matches!(
+        super::classify_document(&source.resolved_path, Some(source.markdown.frontmatter())),
+        Some(DocumentClass::ComposeSequence | DocumentClass::InlineSequence | DocumentClass::DataSequence),
+    );
+    if !sequence {
+        super::sequence::grammar::validate_default_values(declared.as_ref(), &source.resolved_path, "default-values")
+            // The entry places the site itself; the TTY-gated appendix is
+            // never drawn for it.
+            .map_err(|error| error.locate_sequence_refusal(source, &std::collections::BTreeSet::new(), false))?;
+    }
+    Ok(declared.and_then(|declared| match declared {
+        serde_json::Value::Object(map) => Some(map),
+        _ => None,
+    }))
 }
 
 /// `compose_opts` prepared against the options' file-resolution context.
@@ -847,7 +887,7 @@ pub fn approve_document_shell(
     };
     let ctx = derive_compose_context(source, options);
     let compose_request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode)),
+        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?,
         options,
     )?;
     super::preflight::resolve_document_shell_approvals(
@@ -901,7 +941,7 @@ pub fn document_shell_blacklist(
     };
     let ctx = derive_compose_context(source, options);
     let request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode)).with_deferred_schema_verdict(true),
+        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?.with_deferred_schema_verdict(true),
         options,
     )?;
     let prompt = PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text);
@@ -959,7 +999,7 @@ pub fn unresolved_inclusions(
         ),
     };
     let ctx = derive_compose_context(source, options);
-    let request = prepared_request(canonical_compose_options(source, &ctx, options, schema_phase_for(mode)), options)?
+    let request = prepared_request(canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?, options)?
         .map_options(|compose_opts| {
             compose_opts
                 .for_reference_check()
@@ -1741,7 +1781,7 @@ pub fn read_selection_hints(
         CompositionMode::ChainedDocument => None,
         CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
     };
-    let compose_opts = canonical_compose_options(source, &ctx, options, schema_phase)
+    let compose_opts = canonical_compose_options(source, &ctx, options, schema_phase).ok()?
         .with_deferred_schema_verdict(true)
         .only_frontmatter_surface()
         .disable(darkmatter::markdown::compose::ComposeOperation::FrontmatterShellExpansion)
@@ -1792,7 +1832,7 @@ pub(super) fn prepare_values_on(
         CompositionMode::ChainedDocument => None,
         CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
     };
-    let compose_opts = canonical_compose_options(source, &ctx, &options, schema_phase)
+    let compose_opts = canonical_compose_options(source, &ctx, &options, schema_phase)?
         .only_frontmatter_surface()
         .disable(darkmatter::markdown::compose::ComposeOperation::FrontmatterShellExpansion)
         .with_pre_approved_commands(
@@ -1908,7 +1948,7 @@ fn prepare_direct_on(
     }
     let compose_request = prepared_request(
         body_commands
-            .apply(canonical_compose_options(source, &ctx, &options, None))
+            .apply(canonical_compose_options(source, &ctx, &options, None)?)
             .with_deferred_schema_verdict(options.defer_schema_verdict || skip_launch_verdict),
         &options,
     )?;
@@ -2078,7 +2118,7 @@ fn prepare_inline_on(
     // an early-binding lookup over the same `ctx.*`/`env.*` state main compose saw.
     let compose_request = prepared_request(
         body_commands
-            .apply(canonical_compose_options(source, &ctx, &options, Some(SchemaPhase::Launch)))
+            .apply(canonical_compose_options(source, &ctx, &options, Some(SchemaPhase::Launch))?)
             .with_deferred_schema_verdict(options.defer_schema_verdict || skip_launch_verdict),
         &options,
     )?;
@@ -2245,12 +2285,8 @@ fn apply_model_input(
         hints.model_input = ModelInput::Default;
         return Ok(());
     }
-    // An empty hint names no model, so the inherited one still applies.
-    if hints.model.is_none()
-        && let Some(inherited) = options.inherited.as_ref().and_then(|inherited| inherited.values.get("model")).filter(set)
-    {
-        hints.model = parse_model_hint(inherited)?;
-    }
+    // A defined but empty winner (`''`, `[]`) names no model; it still
+    // replaced the inherited one, so the ordinary fallback tiers decide.
     Ok(())
 }
 
@@ -2379,7 +2415,7 @@ fn bootstrap_compose_options(
         CompositionMode::InlineFrontmatterPrompt => Some(SchemaPhase::Launch),
     };
     let compose_opts =
-        canonical_compose_options(source, &ctx, options, schema_phase)
+        canonical_compose_options(source, &ctx, options, schema_phase)?
             .with_deferred_schema_verdict(true)
             .only_frontmatter_surface()
             .with_pre_approved_commands(
@@ -2584,7 +2620,7 @@ pub fn validate_document_shell_late_values(
     observe_prepared_context(options, crate::invocation_context::PreparedContextConsumer::Preflight);
     let ctx = derive_compose_context(source, options);
     let request = prepared_request(
-        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))
+        canonical_compose_options(source, &ctx, options, schema_phase_for(mode))?
             .with_deferred_shell_value_validation(true),
         options,
     )?;

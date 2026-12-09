@@ -1144,7 +1144,7 @@ fn emit_preflight_blocked_and_finalize_runs_every_item_for_both_events() {
     );
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, Path::new("/tmp/test.md"), None, None, None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, Path::new("/tmp/test.md"), None, None, None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     assert!(
         matches!(outcome, PreflightBlockedOutcome::Control(None)),
         "no evaluation error and no flow-control action → Control(None); got {outcome:?}"
@@ -1255,6 +1255,7 @@ fn preflight_blocked_and_finalize_stacks_reuse_prepared_file_resolution() {
         &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()),
         std::time::Instant::now(),
         LifecycleErrorInfo::from_action_failure("preflight", "blocked".to_string()),
+        None,
     );
 
     assert!(matches!(outcome, PreflightBlockedOutcome::Control(None)));
@@ -1308,7 +1309,7 @@ fn emit_preflight_blocked_and_finalize_propagates_err_msg_into_blocked_stack() {
     let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, Path::new("/tmp/test.md"), None, None, None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), LifecycleErrorInfo::from_action_failure(
             "shell_approval",
             "shell command 'rm' is blacklisted".to_string(),
-        ));
+        ), None);
     assert!(
         matches!(outcome, PreflightBlockedOutcome::Control(None)),
         "no evaluation error and no flow-control action → Control(None); got {outcome:?}"
@@ -1385,7 +1386,7 @@ fn emit_preflight_blocked_and_finalize_surfaces_blocked_evaluation_error() {
     );
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     let ce = match outcome {
@@ -1486,7 +1487,7 @@ fn emit_preflight_blocked_and_finalize_blocked_raise_then_finalize_raise_surface
     );
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     let ce = match outcome {
@@ -1560,7 +1561,7 @@ fn emit_preflight_blocked_and_finalize_surfaces_finalize_evaluation_error_withou
         LifecycleErrorInfo::from_action_failure("harness_plan", "preflight-failure".to_string());
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     let ce = match outcome {
@@ -1628,7 +1629,7 @@ fn emit_preflight_blocked_and_finalize_returns_control_when_no_evaluation_error(
         LifecycleErrorInfo::from_action_failure("harness_plan", "preflight-failure".to_string());
 
     let mut guard = LifecycleRunGuard::new(&config, &ctx, &emitter);
-    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info);
+    let outcome = emit_preflight_blocked_and_finalize(&mut guard, &effect_engine, &emitter, &settings, &messaging, &term, &source_path, Some(dir.path()), Some(dir.path()), None, None, crate::request::test_context_ref(), None, None, &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone()), std::time::Instant::now(), err_info, None);
     drop(guard);
 
     assert!(

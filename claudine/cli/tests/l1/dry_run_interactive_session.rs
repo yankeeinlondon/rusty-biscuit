@@ -280,9 +280,20 @@ mod model_presence {
         forwarded_model_after_literal_provider_boundary:
             OPENCODE, ["compose", "doc.md", "--", "--", "--model=opencode/model"], [], Expect::Refused(MODEL);
         attached_short_forwarded_model: OPENCODE, ["compose", "doc.md", "--", "-mopencode/model"], [], Expect::Clean;
-        a_task_with_an_empty_hint_can_use_its_enclosing_model:
+        // An empty winning model names no model and replaces the enclosing
+        // one, so the ordinary fallback (none here) decides.
+        a_task_with_an_empty_hint_replaces_its_enclosing_model:
             &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: ''\n---\nDo it.\n")],
-            ["sequence", "seq.yaml"], [], Expect::Clean;
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
+        a_task_with_an_empty_hint_list_replaces_its_enclosing_model:
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: []\n---\nDo it.\n")],
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
+        a_task_with_a_list_of_empty_hints_replaces_its_enclosing_model:
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: ['']\n---\nDo it.\n")],
+            ["sequence", "seq.yaml"], [], Expect::Refused(MODEL);
+        a_task_with_an_empty_hint_uses_the_environment_model:
+            &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "---\nmodel: ''\n---\nDo it.\n")],
+            ["sequence", "seq.yaml"], ["MODEL" => "opencode/other"], Expect::Clean;
         a_task_without_a_hint_can_use_its_enclosing_model:
             &[("seq.yaml", ENCLOSING_MODEL), ("child.md", "Do it.\n")],
             ["sequence", "seq.yaml"], [], Expect::Clean;

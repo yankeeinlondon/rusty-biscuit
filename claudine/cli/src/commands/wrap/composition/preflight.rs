@@ -98,17 +98,21 @@ pub(super) fn emit_preflight_blocked_and_finalize(
     frontmatter: &darkmatter::markdown::compose::SharedFrontmatter,
     document_start: std::time::Instant,
     err_info: LifecycleErrorInfo,
+    sender: Option<&claudine::composition::CallSender>,
 ) -> PreflightBlockedOutcome {
     let timing = LifecycleTiming::from_instants(document_start, None, std::time::Instant::now());
 
-    let blocked_ctx = StackExecutionContext { sender: None,
+    // Records which document made each `set`, so a `prep` the event makes
+    // hands a value rewritten unchanged on as this document's.
+    let writes = claudine::composition::RuntimeState::new();
+    let blocked_ctx = StackExecutionContext { sender,
         seq: None,
         signal: LifecycleSignal::Blocked,
         scope: None,
         frontmatter,
         // Single pre-flight `blocked` event — no later event shares this state.
         live_frontmatter: None,
-        runtime_state: None,
+        runtime_state: Some(&writes),
         err: Some(&err_info),
         timing: Some(&timing),
         current: current.as_ref().map(darkmatter::markdown::compose::CurrentAuthority::memoized),

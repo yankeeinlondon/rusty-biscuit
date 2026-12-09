@@ -535,16 +535,17 @@ fn task_with(map: &serde_json::Map<String, Value>, origin: &std::path::Path, pro
     Ok(())
 }
 
-/// Check the authored `default-values:` mapping for reserved
-/// sequence key (a generated step field, `seq`/`group`/`loop`, or a sequence
+/// Check an authored `default-values:` declaration, of a sequence, a task,
+/// or a prompt document: absent, or a mapping naming no reserved sequence
+/// key (a generated step field, `seq`/`group`/`loop`, or a sequence
 /// declaration, through a dotted or indexed path too). A null entry inside
-/// the mapping supplies no fallback for that key.
+/// the mapping supplies no fallback for that key; a whole `null` is refused.
 ///
 /// ## Errors
 ///
 /// [`CompositionError::SequenceDefaultValuesInvalid`] at the option, or at
 /// the reserved key inside it.
-fn validate_default_values(value: Option<&Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
+pub(crate) fn validate_default_values(value: Option<&Value>, origin: &std::path::Path, property: &str) -> Result<(), CompositionError> {
     match value {
         None => Ok(()),
         Some(Value::Object(values)) => match values.keys().find(|key| reserved_value_key(key)) {

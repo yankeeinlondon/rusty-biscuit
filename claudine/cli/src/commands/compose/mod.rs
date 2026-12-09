@@ -748,9 +748,9 @@ pub fn run_inline_compose(
 mod tests;
 
 /// The caller-input records of `set_overrides`: each value's record from the
-/// launch context `launch`, unless the inputs `shared` was handed
-/// ([`SharedComposeArgs::handed`]) carry the record it was authored with and
-/// the value is still the one that record holds.
+/// launch context `launch`, unless `shared` was handed inputs
+/// ([`SharedComposeArgs::handed`]), whose overrides `set_overrides` then
+/// holds: a handed value keeps the record it was authored with.
 pub(crate) fn caller_input_records(
     shared: &SharedComposeArgs,
     set_overrides: Option<serde_json::Value>,
@@ -758,11 +758,33 @@ pub(crate) fn caller_input_records(
 ) -> darkmatter::markdown::compose::CallerInputRecords {
     let mut records =
         claudine::composition::CallerInputLayers::from_caller_overrides(set_overrides, launch).caller_input_records;
-    for (key, record) in &mut records {
-        if let Some(authored) = shared.handed.as_ref().and_then(|handed| handed.caller_input_records.get(key))
-            && authored.raw() == record.raw()
-        {
-            *record = authored.clone();
+    if let Some(handed) = shared.handed.as_ref() {
+        for (key, record) in &mut records {
+            if let Some(authored) = handed.caller_input_records.get(key) {
+                *record = authored.clone();
+            }
+        }
+    }
+    records
+}
+
+/// `records` after pre-validation turned `before` into `after`: a dropped
+/// value loses its record, and a value collection supplied (absent or `null`
+/// before) is recorded from `launch`, where it was typed, even when it
+/// repeats a handed value's text. A value pre-validation left as it was keeps
+/// its record.
+pub(crate) fn records_after_collection(
+    mut records: darkmatter::markdown::compose::CallerInputRecords,
+    before: Option<&serde_json::Value>,
+    after: Option<&serde_json::Value>,
+    launch: &biscuit_file::FileResolutionContext,
+) -> darkmatter::markdown::compose::CallerInputRecords {
+    let after = after.and_then(serde_json::Value::as_object);
+    records.retain(|key, _| after.is_some_and(|after| after.contains_key(key)));
+    for (key, value) in after.into_iter().flatten() {
+        let supplied = before.and_then(|before| before.get(key)).is_none_or(serde_json::Value::is_null);
+        if supplied || records.get(key).is_none_or(|record| record.raw() != value) {
+            records.insert(key.clone(), darkmatter::markdown::compose::CallerInputRecord::new(value.clone(), launch.clone()).explicit());
         }
     }
     records

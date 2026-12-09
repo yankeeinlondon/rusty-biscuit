@@ -37,15 +37,10 @@ pub fn root_call_sender(
 ) -> crate::composition::CallSender {
     let context = resolution.for_source(&source.resolved_path);
     let isolation = super::source::caller_isolated_keys(&source.resolved_path, &context);
-    let sender = super::caller_values::Sender { isolation: &isolation, context: &context, received: Some(received) };
-    let mut snapshot = sender.snapshot(values.iter());
-    let authored = source.markdown.frontmatter().as_map();
-    for key in snapshot.taken_fallbacks() {
-        if authored.get(&key).is_some_and(|value| !value.is_null()) {
-            snapshot = snapshot.owning(&key);
-        }
-    }
-    crate::composition::CallSender::new(snapshot, crate::composition::InvocationInputLayers::from_layers(received))
+    let authored: Map<String, Value> = source.markdown.frontmatter().as_map().iter()
+        .map(|(key, value)| (key.clone(), value.clone())).collect();
+    super::caller_values::Sender { isolation: &isolation, context: &context, received: Some(received), authored: Some(&authored) }
+        .call_sender(values.iter())
 }
 
 /// The whole sequence document that declared a plan's step list.

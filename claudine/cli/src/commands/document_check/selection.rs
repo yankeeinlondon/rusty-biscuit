@@ -28,13 +28,9 @@ pub(super) enum TaskHints {
     /// `compose`/`inline-compose`: the document's frontmatter under the
     /// caller's setters.
     Document,
-    /// A sequence `prompt:` task: the walk's prediction, the enclosing
-    /// sequence documents' hints that name an `agent`, and every enclosing
-    /// sequence document, nearest first.
+    /// A sequence `prompt:` task: the walk's prediction.
     Task {
         prediction: Option<Box<ProviderPrediction>>,
-        enclosing: Vec<(PathBuf, EffectiveSelectionHints)>,
-        consulted: Vec<PathBuf>,
     },
     /// A body step's sequence-scoped launch hints.
     Body(Box<OwnHints>),
@@ -192,10 +188,6 @@ impl Check {
             TaskHints::Body(own) => own.as_ref().clone(),
             TaskHints::Document => unreachable!("a document has no sequence site"),
         };
-        let (enclosing, consulted) = match &task.selection {
-            TaskHints::Task { enclosing, consulted, .. } => (enclosing.clone(), consulted.clone()),
-            _ => (Vec::new(), Vec::new()),
-        };
         let site = SelectionSite {
             identity: TaskIdentity::default(),
             step: 0,
@@ -205,8 +197,6 @@ impl Check {
             prompt: Some(task.prompt.resolved_path.clone()),
             containers: Vec::new(),
             own,
-            enclosing,
-            consulted,
         };
         let environment = self.environment();
         self.selection_env();
@@ -312,7 +302,7 @@ impl Check {
         match layer {
             Some(HintLayer::With) => self.with_field_source(task, property.rsplit('.').next()?, true)
                 .or_else(|| Some(DiagnosticSource::file_only(Some(file.to_path_buf())))),
-            Some(HintLayer::CallerSetter) => None,
+            Some(HintLayer::CallerSetter | HintLayer::CallInput) => None,
             _ => Some(self.locate_in(file, property, None, true)),
         }
     }
@@ -324,7 +314,7 @@ impl Check {
             if target.model.is_none()
                 && launch_reason(task, "model").is_none()
                 && ["$schema", "default-values"].iter().any(|key| task.prompt.markdown.frontmatter().as_map().contains_key(*key))
-                && let Some(options) = self.passive_prepare_options(task, self.session(), false)
+                && let Some(options) = self.passive_prepare_options(task, self.task_session(task), false)
                 && let Some(hints) = composition::read_selection_hints(task.prompt, &options, task.mode)
             {
                 let env = self.selection_env.as_ref().expect("provider was selected");

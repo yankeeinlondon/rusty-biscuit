@@ -496,3 +496,22 @@ document_input_sites! {
     } => "lifecycle_set", Author;
     document_event_retains_proxy_with_site: crate::test_support::call_inputs([("count", json!("wrong"))]).layered_overrides() => "lifecycle_action", Author;
 }
+
+/// After a hand-off the target owns only what it writes itself; a write of
+/// the very value the source handed on is the target's, from the target's
+/// document.
+#[test]
+fn a_write_after_a_hand_off_is_the_writers_even_at_the_handed_value() {
+    let state = RuntimeState::new();
+    let engine = engine();
+    let mut updates = IndexMap::new();
+    updates.insert("spec".to_string(), json!("./spec.md"));
+    state.set_batch_from(&engine, &updates, &base(), Path::new("/source/doc.md")).unwrap();
+    state.hand_off();
+    assert!(state.own_snapshot().mutations.is_empty(), "the source's write is the target's inherited state");
+
+    state.set_batch_from(&engine, &updates, &base(), Path::new("/target/doc.md")).unwrap();
+    let (writes, sources) = state.own_mutations_with_sources();
+    assert_eq!(writes.get("spec"), Some(&json!("./spec.md")));
+    assert_eq!(sources.get("spec").map(PathBuf::as_path), Some(Path::new("/target/doc.md")));
+}

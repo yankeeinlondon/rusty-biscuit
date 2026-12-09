@@ -491,7 +491,6 @@ impl Fixture {
             settings: &self.settings,
         };
         TaskExecution {
-            handoff: false,
             task: self.task_at(index),
             graph: &self.graph,
             stack: &stack,

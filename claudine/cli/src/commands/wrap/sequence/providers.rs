@@ -7,8 +7,11 @@
 //! - **own** — the task's static `agent` (or `--<provider>`), resolved now
 //!   by the canonical non-interactive rule; a hint it cannot resolve fails
 //!   the run before any task starts;
-//! - **fallback** — the graph resolves inherited values and defaults. The
-//!   review screen can supply a choice when no authored hint resolves;
+//! - **fallback** — the review screen's choice for a task whose folded
+//!   inputs (its own values, the state it inherits, and its declared
+//!   fallbacks, all already in the prediction) name no provider. A value
+//!   a call masked (`with: { agent: null }`) or a sender isolated is never
+//!   read back from an enclosing document;
 //! - **at launch** — an `agent` only the task's turn can evaluate; it is
 //!   resolved from the document's evaluated frontmatter before its body
 //!   renders.
@@ -61,10 +64,6 @@ pub(crate) struct SelectionSite {
     /// The enclosing containers, outermost first.
     pub(crate) containers: Vec<String>,
     pub(crate) own: OwnHints,
-    /// Fallback hints for tasks in a whole executable wrapper, nearest first.
-    pub(crate) enclosing: Vec<(PathBuf, EffectiveSelectionHints)>,
-    /// Enclosing sequence documents consulted by the selection trace.
-    pub(crate) consulted: Vec<PathBuf>,
 }
 
 /// Where a site's own `agent` comes from.
@@ -103,11 +102,12 @@ impl OwnHints {
 pub(crate) enum TaskTarget {
     /// The provider selected from the task's effective hint.
     Own(ResolvedExecutionTarget),
-    /// No provider of its own: an enclosing document's, or the review choice.
-    /// The task's composed `agent`, if one appears at launch, still wins.
+    /// No provider of its own: the review choice. The task's composed
+    /// `agent`, if one appears at launch, still wins.
     Fallback(ResolvedExecutionTarget),
     /// The task's own `agent` is evaluated when the task is prepared; the
     /// fallback applies only if the composed document then names none.
+    /// Selection plans none: the folded inputs are the composition's.
     AtLaunch(Option<ResolvedExecutionTarget>),
     /// Missing a provider, or an ambiguous list: a terminal reviews it, and
     /// anything else fails before any task starts.
@@ -219,7 +219,8 @@ pub(crate) struct SelectionInputs<'a> {
 }
 
 /// Every provider-launching site of `graph`, in launch order. `root_hints`
-/// are the sequence document's hints with the caller's `--set` applied;
+/// are the sequence document's hints with the caller's `--set` applied,
+/// which only the root's own body steps read (the root has no sender);
 /// `caller_sets_agent` is whether that `--set` names `agent`.
 pub(crate) fn collect_sites(
     graph: &PreflightGraph,
@@ -241,14 +242,8 @@ pub(crate) fn collect_sites(
                 prompt: None,
                 containers: Vec::new(),
                 own: OwnHints::Body(root_document.clone()),
-                enclosing: Vec::new(),
-                consulted: Vec::new(),
             }),
-            Some(task) => {
-                let root = [root_path.to_path_buf()];
-                let wrapper = plan.document_scope.as_deref().is_some_and(|owner| owner.declaring_path != root_path);
-                visit(task, index, &step.name, &[], (root_document.as_slice(), &root), (caller_sets_agent, wrapper), &mut sites);
-            }
+            Some(task) => visit(task, index, &step.name, &[], root_document.as_slice(), caller_sets_agent, &mut sites),
         }
     }
     sites
@@ -256,24 +251,26 @@ pub(crate) fn collect_sites(
 
 pub(super) fn collect_deferred_sites(task: &PreflightTask) -> Vec<SelectionSite> {
     let mut sites = Vec::new();
-    visit(task, 0, &task.label, &[], (&[], &[]), (false, false), &mut sites);
+    visit(task, 0, &task.label, &[], &[], false, &mut sites);
     sites
 }
 
 /// `step_name` names a task that sits directly in a sequence step; a group
 /// leg is named by its own `name:`. `outer` is the enclosing documents'
-/// hints that name an `agent`, and every enclosing document, nearest first.
+/// hints that name an `agent`, nearest first, which only a body step with
+/// no prediction of its own reads: one of an inline list, which composes a
+/// document of its own lexical scope. A `prompt:` task, and a body step of
+/// a called document, read only their prediction's folded inputs.
 fn visit(
     task: &PreflightTask,
     root_step: usize,
     step_name: &str,
     containers: &[String],
-    outer: (&[(PathBuf, EffectiveSelectionHints)], &[PathBuf]),
-    (caller_sets_agent, wrapper): (bool, bool),
+    outer: &[(PathBuf, EffectiveSelectionHints)],
+    caller_sets_agent: bool,
     sites: &mut Vec<SelectionSite>,
 ) {
     let name = task.name.clone().unwrap_or_else(|| step_name.to_string());
-    let (enclosing, consulted) = outer;
     match &task.action {
         PreflightAction::Prompt { path, .. } => {
             let Some(prediction) = &task.provider else { return };
@@ -286,8 +283,6 @@ fn visit(
                 prompt: Some(path.clone()),
                 containers: containers.to_vec(),
                 own: OwnHints::Task(prediction.clone()),
-                enclosing: if wrapper { enclosing.to_vec() } else { Vec::new() },
-                consulted: consulted.to_vec(),
             });
         }
         PreflightAction::Sequence(sequence) => {
@@ -300,17 +295,10 @@ fn visit(
                 .filter(EffectiveSelectionHints::names_agent)
                 .map(|hints| (sequence.origin_path.clone(), hints));
             let inner: Vec<(PathBuf, EffectiveSelectionHints)> =
-                own.into_iter().chain(enclosing.iter().cloned()).collect();
+                own.into_iter().chain(outer.iter().cloned()).collect();
             let body_hints = OwnHints::nested_body(
                 &sequence.origin_path, sequence.frontmatter.as_ref(), caller_sets_agent, inner.first().cloned(),
             );
-            let inner_consulted: Vec<PathBuf> = sequence
-                .frontmatter
-                .is_some()
-                .then(|| sequence.origin_path.clone())
-                .into_iter()
-                .chain(consulted.iter().cloned())
-                .collect();
             let mut nested = containers.to_vec();
             nested.push(format!("sequence `{name}`"));
             for (index, step) in sequence.steps.iter().enumerate() {
@@ -325,12 +313,8 @@ fn visit(
                         prompt: None,
                         containers: nested.clone(),
                         own: step.body_provider.clone().map_or_else(|| body_hints.clone(), OwnHints::Task),
-                        enclosing: Vec::new(),
-                        consulted: Vec::new(),
                     }),
-                    Some(child) => {
-                        visit(child, root_step, &step.name, &nested, (&inner, &inner_consulted), (caller_sets_agent, wrapper), sites);
-                    }
+                    Some(child) => visit(child, root_step, &step.name, &nested, &inner, caller_sets_agent, sites),
                 }
             }
         }
@@ -338,7 +322,7 @@ fn visit(
             let mut nested = containers.to_vec();
             nested.push(format!("group `{}`", group.name));
             for leg in &group.tasks {
-                visit(leg, root_step, &leg.label, &nested, outer, (caller_sets_agent, wrapper), sites);
+                visit(leg, root_step, &leg.label, &nested, outer, caller_sets_agent, sites);
             }
         }
         PreflightAction::Shell { .. } | PreflightAction::SideEffect { .. } | PreflightAction::Deferred(_) => {}
@@ -460,30 +444,23 @@ fn select_target(
                 installed: inputs.snapshot.runnable.clone(),
             }))
         }
+        // The prediction already folded the inherited state and the declared
+        // fallbacks beneath the task's own layers, so nothing outside it is
+        // read: an enclosing document's raw `agent`/`model` may be one a call
+        // masked or a sender isolated.
         TaskProviderClass::DecidedAtLaunch => {
             if let Some((source, value)) = decisive {
                 trace.push(source, LinkState::AtLaunch(selection_trace::hint_text(&value)));
             }
-            let fallback = enclosing_target(site, &own.hints, inputs, warned, trace);
-            Ok((TaskTarget::AtLaunch(fallback.map(|(target, _)| target)), own.hints))
+            Ok((TaskTarget::AtLaunch(None), own.hints))
         }
         TaskProviderClass::Missing => {
             if let Some((source, value)) = decisive {
                 trace.push(source, LinkState::Unusable { value: selection_trace::hint_text(&value), why: selection_trace::Unusable::NoProvider });
             }
-            match enclosing_target(site, &own.hints, inputs, warned, trace) {
-                Some((target, hints)) => Ok((TaskTarget::Fallback(target), hints)),
-                None => {
-                    let state = site
-                        .enclosing
-                        .first()
-                        .map_or(AgentResolutionState::NoAgent, |(_, hints)| {
-                            composition::classify_agent_resolution(hints, inputs.snapshot)
-                        });
-                    let plan = picker_plan(&state, &own.hints, inputs);
-                    Ok((TaskTarget::Unresolved { state, plan, own_hint: false }, own.hints))
-                }
-            }
+            let state = AgentResolutionState::NoAgent;
+            let plan = picker_plan(&state, &own.hints, inputs);
+            Ok((TaskTarget::Unresolved { state, plan, own_hint: false }, own.hints))
         }
     }
 }
@@ -507,16 +484,27 @@ fn trace_own_layers(site: &SelectionSite, trace: &mut SelectionTrace) -> Option<
             {
                 return Some((format!("{} default-values.agent", file(&source.source_path)), value));
             }
+            // An inherited value names the document that wrote it.
+            let inherited = match state_source(&prediction.agent) {
+                Some((source, _)) if source.layer == HintLayer::Defined => {
+                    format!("{} agent, inherited", file(&source.source_path))
+                }
+                _ => "enclosing frontmatter agent".to_string(),
+            };
             let prompt = site.prompt.as_deref().map_or_else(|| "prompt".to_string(), file);
             let layers = [
                 (HintLayer::CallerSetter, "agent= setter".to_string(), LinkState::NotGiven),
                 (HintLayer::With, "with.agent".to_string(), LinkState::NotSet),
                 (HintLayer::Document, format!("{prompt} frontmatter agent"), LinkState::NotSet),
-                (HintLayer::Defined, "enclosing frontmatter agent".to_string(), LinkState::NotSet),
+                (HintLayer::Defined, inherited, LinkState::NotSet),
             ];
             for (layer, source, unset) in layers {
                 match &winner {
-                    Some((chosen, value)) if *chosen == layer => return Some((source, value.clone())),
+                    // A called body document's call input is that call's
+                    // `with:`, though it ranks with the setters.
+                    Some((chosen, value)) if *chosen == layer || (*chosen == HintLayer::CallInput && layer == HintLayer::With) => {
+                        return Some((source, value.clone()));
+                    }
                     _ => trace.push(source, unset),
                 }
             }
@@ -640,7 +628,7 @@ fn own_hints(site: &SelectionSite) -> Result<OwnSelection, CompositionError> {
                 use providers::HintLayer;
                 hints.model_input = match source.layer {
                     HintLayer::With => ModelInput::With,
-                    HintLayer::CallerSetter => ModelInput::Caller,
+                    HintLayer::CallerSetter | HintLayer::CallInput => ModelInput::Caller,
                     _ if source.property == "default-values.model" => ModelInput::Default,
                     _ => ModelInput::Defined,
                 };
@@ -669,7 +657,7 @@ pub(super) fn check_early_agent(
         identity: task.site.identity.clone(), step: 0, name: task.site.name.clone(), label: task.site.name.clone(),
         task_path: file.to_path_buf(), prompt: task.prompt.clone(),
         containers: task.site.frames.iter().map(|frame| frame.name.clone()).collect(),
-        own: OwnHints::Task(prediction.clone()), enclosing: Vec::new(), consulted: Vec::new(),
+        own: OwnHints::Task(prediction.clone()),
     };
     let locate = |mut error| {
         if let CompositionError::SequenceTaskProviderSelection { site, .. } = &mut error {
@@ -715,6 +703,17 @@ fn state_location(state: &HintState) -> Option<(PathBuf, String)> {
     }
 }
 
+/// The document that owns `selection`'s folded `agent`: where its winning
+/// hint was written, the nearest sequence document naming one for a body
+/// step, else the document that authored the task.
+pub(crate) fn selection_document(selection: &TaskSelection) -> PathBuf {
+    match &selection.site.own {
+        OwnHints::Task(prediction) => hint_location(prediction, &selection.site).0,
+        OwnHints::Body(Some((path, _))) | OwnHints::BodyEmptyAgentList(path) => path.clone(),
+        OwnHints::Body(None) => selection.site.task_path.clone(),
+    }
+}
+
 /// The typed failure for a task whose `agent`, decided at launch, selects no
 /// provider when its document is prepared.
 pub(crate) fn launch_error(selection: &TaskSelection, problem: SequenceTaskProviderProblem) -> CompositionError {
@@ -739,38 +738,6 @@ fn task_error(site: &SelectionSite, hint_path: PathBuf, property: String, proble
         problem: Box::new(problem),
         site: Box::new(claudine::composition::SequenceSite::file(&site.task_path).in_task(site.label.clone())),
     }
-}
-
-/// The nearest enclosing sequence document whose `agent` resolves without a
-/// prompt, as the target and the hints its model is chosen from: the
-/// document's `agent`, and the task's own `model` above the document's.
-fn enclosing_target(
-    site: &SelectionSite,
-    own: &EffectiveSelectionHints,
-    inputs: &SelectionInputs<'_>,
-    warned: &mut BTreeSet<Provider>,
-    trace: &mut SelectionTrace,
-) -> Option<(ResolvedExecutionTarget, EffectiveSelectionHints)> {
-    site.consulted.iter().find_map(|path| {
-        let source = format!(
-            "{} agent",
-            path.file_name().map_or_else(|| biscuit_file::to_forward_slash_string(path), |name| name.to_string_lossy().into_owned())
-        );
-        let Some((_, document)) = site.enclosing.iter().find(|(written, _)| written == path) else {
-            trace.push(source, LinkState::NotSet);
-            return None;
-        };
-        let state = composition::classify_agent_resolution(document, inputs.snapshot);
-        trace.push(source, selection_trace::classified(&selection_trace::hints_agent_value(document), &state));
-        let provider = auto_selected(&state)?;
-        let hints = EffectiveSelectionHints {
-            model: own.model.clone().or_else(|| document.model.clone()),
-            model_input: if own.model.is_some() { own.model_input } else { document.model_input },
-            ..document.clone()
-        };
-        let target = target_for(provider, provider_reason(document), &hints, inputs, warned);
-        Some((target, hints))
-    })
 }
 
 /// The provider a classified state selects without prompting: only
@@ -825,12 +792,17 @@ fn picker_plan(
 }
 
 /// Parse a frontmatter-shaped mapping's selection hints.
+///
+/// Every caller hands a sequence document's frontmatter, whose
+/// `default-values` the sequence grammar admitted, or a prediction's static
+/// hints, which hold none; a null entry supplies no fallback.
 #[allow(clippy::result_large_err)]
 pub(crate) fn hints_from_map(map: &Map<String, Value>) -> Result<EffectiveSelectionHints, CompositionError> {
     let mut frontmatter = darkmatter::markdown::Frontmatter::new();
     let defaults = map.get("default-values").and_then(Value::as_object);
     for key in ["agent", "model"] {
-        if let Some(value) = map.get(key).filter(|value| !value.is_null()).or_else(|| defaults.and_then(|map| map.get(key))) {
+        let fallback = || defaults.and_then(|map| map.get(key)).filter(|value| !value.is_null());
+        if let Some(value) = map.get(key).filter(|value| !value.is_null()).or_else(fallback) {
             // A value the frontmatter cannot hold is a hint of the wrong type.
             frontmatter
                 .insert(key, value.clone())

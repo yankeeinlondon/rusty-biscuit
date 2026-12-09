@@ -47,6 +47,8 @@ pub(crate) struct LoopPassPreparation {
     /// The pass's last attempt: the gate and condition read its child as
     /// `current.agent_pid`.
     pub(crate) attempt_pid: claudine::invocation_context::AttemptPid,
+    /// The same materialization as the sender of the gate's calls.
+    pub(crate) sender: Option<claudine::composition::CallSender>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

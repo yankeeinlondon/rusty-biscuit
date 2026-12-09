@@ -51,7 +51,6 @@ task find (sequence[0])
   ┃ - with.agent: not set, see `agent:` above
   ┃ - _find.md frontmatter agent: not set
   ┃ - enclosing frontmatter agent: not set
-  ┃ - _fleet.yaml agent: not set
   ┃
   ┃ A non-interactive run fails here.
 

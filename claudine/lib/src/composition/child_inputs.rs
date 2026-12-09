@@ -158,51 +158,56 @@ impl DocumentInputSnapshot {
     /// The snapshot of a sender whose live state is `values`, taken where no
     /// preparation report is at hand: a sequence scope at one of its calls.
     ///
-    /// `received` is what the sender itself was handed. A value still equal
-    /// to one it was handed keeps that value's source: an input or setter its
-    /// supplier, an inherited value its original writer, and a value only a
-    /// received fallback supplies its fallback rank. Every other value is the
-    /// sender's own, written in `context`. The sender's `default-values`
-    /// entry is its own declaration.
-    ///
-    /// Equal values cannot show that a document wrote, itself, the value a
-    /// fallback also offers; a sender with authored frontmatter settles that
-    /// with [`Self::owning`].
+    /// `received` is what the sender itself was handed and `authored` the
+    /// frontmatter its own document wrote (`None` for a scope with no
+    /// document of its own, such as an inline list). Each value's source is
+    /// decided as the scope's preparation decided it, never by comparing
+    /// values: a setter or `with:` value its supplier, a value the document
+    /// wrote the document (in `context`), a value it left to its sender that
+    /// sender's recorded source, leaf by leaf inside a mapping both wrote, and
+    /// a value only a fallback supplied its fallback rank. A write made while
+    /// the scope ran is recorded afterwards with [`Self::with_runtime_write`].
     pub fn of_state(
         values: Map<String, Value>,
         context: FileResolutionContext,
         received: Option<&CallerInputLayers>,
+        authored: Option<&Map<String, Value>>,
     ) -> Self {
         let mut winners = ValueSources::new();
         let local_defaults = defaults_declared(values.get(DEFAULT_VALUES), &context);
-        if let Some(received) = received {
-            let overrides = received.layered_overrides();
-            for (key, value) in &values {
-                let path = vec![ValuePathSegment::Key(key.clone())];
-                if overrides.values().get(key) == Some(value) {
-                    let tier = received.value_tiers.get(key).copied().unwrap_or(match overrides.origin_of(key) {
-                        OverrideOrigin::Authored => SourceTier::Invocation,
-                        OverrideOrigin::Data => SourceTier::Input,
-                    });
-                    let written_in = received.caller_input_records.get(key)
-                        .map_or(&received.file_resolution_context, CallerInputRecord::origin);
-                    winners.record(path, ValueSource::new(tier, overrides.supplier_for(key, value), written_in.clone()));
-                } else if let Some(inherited) = received.inherited.as_ref().filter(|inherited| inherited.values.get(key) == Some(value)) {
-                    if let Some(source) = inherited.sources.source_at(&path) {
-                        winners.record(path.clone(), source.clone().at_tier(SourceTier::Inherited));
-                    }
-                    for (below, source) in inherited.sources.below(&path) {
-                        winners.record(below.to_vec(), source.clone().at_tier(SourceTier::Inherited));
-                    }
-                } else if let Some(fallback) = received.data_defaults.get(key).filter(|fallback| fallback.raw() == value) {
-                    winners.record(path, ValueSource::new(SourceTier::DataDefault, fallback_supplier(), fallback.origin().clone()));
-                }
+        let overrides = received.map(CallerInputLayers::layered_overrides);
+        for key in values.keys() {
+            let path = vec![ValuePathSegment::Key(key.clone())];
+            let supplied = overrides.as_ref().and_then(|overrides| overrides.values().get(key).map(|value| (overrides, value)));
+            if let (Some(received), Some((overrides, value))) = (received, supplied)
+                && !value.is_null()
+            {
+                let tier = received.value_tiers.get(key).copied().unwrap_or(match overrides.origin_of(key) {
+                    OverrideOrigin::Authored => SourceTier::Invocation,
+                    OverrideOrigin::Data => SourceTier::Input,
+                });
+                let written_in = received.caller_input_records.get(key)
+                    .map_or(&received.file_resolution_context, CallerInputRecord::origin);
+                winners.record(path, ValueSource::new(tier, overrides.supplier_for(key, value), written_in.clone()));
+                continue;
             }
-        }
-        for (key, fallback) in &local_defaults {
-            if winners.source_of(key).is_none() && values.get(key) == Some(fallback.raw()) {
-                let source = ValueSource::new(SourceTier::DataDefault, fallback_supplier(), fallback.origin().clone());
-                winners.record(vec![ValuePathSegment::Key(key.clone())], source);
+            // A `null` setter or `with:` value clears the key: only a
+            // fallback can fill it.
+            let cleared = supplied.is_some();
+            let own = authored.and_then(|authored| authored.get(key)).filter(|value| !cleared && !value.is_null());
+            let inherited = received
+                .and_then(|received| received.inherited.as_ref())
+                .and_then(|inherited| inherited.values.get(key).filter(|value| !cleared && !value.is_null()).map(|value| (inherited, value)));
+            match (own, inherited) {
+                (Some(own), Some((inherited, value))) => record_filled(own, value, &mut path.clone(), &inherited.sources, &mut winners),
+                (Some(_), None) => {}
+                (None, Some((inherited, _))) => record_inherited(&path, &inherited.sources, &mut winners),
+                (None, None) => {
+                    let fallback = received.and_then(|received| received.data_defaults.get(key)).or_else(|| local_defaults.get(key));
+                    if let Some(fallback) = fallback.filter(|fallback| !fallback.raw().is_null()) {
+                        winners.record(path, ValueSource::new(SourceTier::DataDefault, fallback_supplier(), fallback.origin().clone()));
+                    }
+                }
             }
         }
         let received_defaults = received.map(|received| received.data_defaults.clone()).unwrap_or_default();
@@ -210,39 +215,6 @@ impl DocumentInputSnapshot {
             .with_winners(Arc::new(winners))
             .with_local_defaults(local_defaults)
             .with_received_defaults(received_defaults)
-    }
-
-    /// The top-level keys whose value the sender only took from a fallback.
-    pub fn taken_fallbacks(&self) -> BTreeSet<String> {
-        self.values.keys().filter(|key| self.took_fallback(key)).cloned().collect()
-    }
-
-    /// This snapshot with top-level `key` held as the sender's own value: one
-    /// its document wrote, whatever a fallback also offers.
-    #[must_use]
-    pub fn owning(mut self, key: &str) -> Self {
-        if self.winners.source_of(key).is_some() {
-            let mut winners = ValueSources::new();
-            let path = [ValuePathSegment::Key(key.to_string())];
-            for (recorded, source) in self.winners.iter() {
-                if !recorded.starts_with(&path) {
-                    winners.record(recorded.to_vec(), source.clone());
-                }
-            }
-            self.winners = Arc::new(winners);
-        }
-        self
-    }
-
-    /// This snapshot with top-level `key` held only as a fallback the sender
-    /// took, as an earlier snapshot of the same sender recorded it.
-    #[must_use]
-    pub fn taking_fallback(mut self, key: &str) -> Self {
-        if self.values.contains_key(key) && !self.took_fallback(key) {
-            let source = ValueSource::new(SourceTier::DataDefault, fallback_supplier(), self.document.context().clone());
-            Arc::make_mut(&mut self.winners).record(vec![ValuePathSegment::Key(key.to_string())], source);
-        }
-        self
     }
 
     /// This snapshot with `winners` as the source of each value the sender
@@ -358,7 +330,9 @@ impl DocumentInputSnapshot {
 }
 
 /// The non-null entries of a `default-values` mapping, each written in
-/// `context`. The declaration's shape was admitted where it was parsed.
+/// `context`. Read only from a finished preparation, whose canonical options
+/// refused an authored declaration that is not a mapping or names a reserved
+/// key; anything else here supplies no fallback.
 fn defaults_declared(declaration: Option<&Value>, context: &FileResolutionContext) -> CallerInputRecords {
     declaration
         .and_then(Value::as_object)
@@ -367,6 +341,36 @@ fn defaults_declared(declaration: Option<&Value>, context: &FileResolutionContex
         .filter(|(_, value)| !value.is_null())
         .map(|(key, value)| (key.clone(), CallerInputRecord::new(value.clone(), context.clone())))
         .collect()
+}
+
+/// Records the sender's source of the inherited value at `path`, and every
+/// source recorded below it, as inherited.
+fn record_inherited(path: &[ValuePathSegment], sources: &ValueSources, winners: &mut ValueSources) {
+    if let Some(source) = sources.source_at(path) {
+        winners.record(path.to_vec(), source.clone().at_tier(SourceTier::Inherited));
+    }
+    for (below, source) in sources.below(path) {
+        winners.record(below.to_vec(), source.clone().at_tier(SourceTier::Inherited));
+    }
+}
+
+/// Records the inherited source of each leaf of `inherited` that the
+/// document's own `own` left absent or `null`, at every depth of a mapping
+/// both write: the leaves Darkmatter's `inherit_beneath` takes from the
+/// sender. The document's own leaves keep the document as their source.
+fn record_filled(own: &Value, inherited: &Value, path: &mut Vec<ValuePathSegment>, sources: &ValueSources, winners: &mut ValueSources) {
+    let (Value::Object(own), Value::Object(inherited)) = (own, inherited) else {
+        return;
+    };
+    for (key, value) in inherited {
+        path.push(ValuePathSegment::Key(key.clone()));
+        match own.get(key) {
+            None | Some(Value::Null) if !value.is_null() => record_inherited(path, sources, winners),
+            Some(own) => record_filled(own, value, path, sources, winners),
+            None => {}
+        }
+        path.pop();
+    }
 }
 
 /// Who supplies the values of one call's `with:`.
@@ -591,7 +595,8 @@ impl CallSender {
 ///
 /// From highest precedence to lowest, the child applies:
 ///
-/// 1. the `invocation`'s setters, a `null` one supplying nothing;
+/// 1. the `invocation`'s setters, a `null` one clearing the key as a `null`
+///    `with:` value does;
 /// 2. the `call`'s `with:` values, each replacing its whole top-level key, a
 ///    `null` clearing the key so only a fallback can fill it;
 /// 3. its own authored frontmatter;
@@ -640,11 +645,6 @@ pub fn build_child_inputs(
         layers.caller_input_records.insert(key.clone(), CallerInputRecord::new(value.clone(), call.context.clone()).explicit());
     }
     for (key, value) in invocation.overrides.values() {
-        // A `null` setter names no value for a called document: it neither
-        // supplies the key nor clears what the call or the child holds.
-        if value.is_null() {
-            continue;
-        }
         let origin = invocation.overrides.origin_of(key);
         match invocation.overrides.suppliers().get(key) {
             Some(supplier) => overrides.insert_supplied(origin, key.clone(), value.clone(), supplier.clone()),

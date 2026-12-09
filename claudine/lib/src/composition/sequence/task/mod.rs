@@ -462,9 +462,6 @@ pub struct TaskExecution<'a> {
     pub state: &'a EffectiveState,
     /// Caller input origins established by the running sequence container.
     pub owning_inputs: Option<&'a crate::composition::CallerInputLayers>,
-    /// Whether this execution enters the target of a container `proxy`: the
-    /// inputs it supplies are that action's `with:`, not a task's.
-    pub handoff: bool,
     /// The runtime cell this task accumulates mutations and outputs into.
     ///
     /// A sequence step uses its invocation cell; a concurrent group leg gets
@@ -1038,7 +1035,16 @@ impl TaskExecution<'_> {
 
     fn prompt_request_with(&self, path: &std::path::Path, reference: &str, with: Map<String, Value>) -> Result<PromptTaskRequest, CompositionError> {
         let layers = self.call_layers(&with, &self.task.isolated_call_keys)?;
-        Ok(PromptTaskRequest {
+        Ok(self.prompt_request_from(path, reference, with, layers))
+    }
+
+    /// The request that composes `path` under `layers`, already built for
+    /// this call; `with` is only recorded on the request.
+    fn prompt_request_from(
+        &self, path: &std::path::Path, reference: &str, with: Map<String, Value>,
+        layers: crate::composition::CallerInputLayers,
+    ) -> PromptTaskRequest {
+        PromptTaskRequest {
             body_only: false, authored_sequence: None, sequence_caller_inputs: Some(layers.caller_input_records.clone()),
             data_defaults: layers.data_defaults.clone(),
             inherited: layers.inherited.clone(),
@@ -1072,7 +1078,7 @@ impl TaskExecution<'_> {
             loop_values: self.stack.loop_values.cloned(),
             task_identity: self.task.identity.clone(),
             task_name: self.task.name.clone().unwrap_or_else(|| self.task.label.clone()),
-        })
+        }
     }
 
     fn run_prompt_request(&self, request: &PromptTaskRequest) -> PrimaryOutcome {
@@ -1601,6 +1607,30 @@ impl TaskExecution<'_> {
         writes: &darkmatter::markdown::FrontmatterMap,
         sources: &std::collections::BTreeMap<String, std::path::PathBuf>,
     ) -> Result<crate::composition::CallerInputLayers, CompositionError> {
+        self.with_scope_sender(isolated, writes, sources, |sender, snapshot, origin| {
+            sender.call(snapshot, with, &self.task.data_defaults, origin)
+        })
+    }
+
+    /// The scope this task runs in as the sender of the `proxy` and `prep`
+    /// calls its declaring document's lifecycle makes on the task's behalf
+    /// (a group's events and gate): the state and inputs a call this task
+    /// makes sends from.
+    fn scope_sender(&self) -> Result<crate::composition::CallSender, CompositionError> {
+        let (writes, sources) = self.runtime.map(|runtime| runtime.mutations_with_sources()).unwrap_or_default();
+        self.with_scope_sender(&self.task.caller_isolation, &writes, &sources, |sender, snapshot, _| {
+            crate::composition::CallSender::new(snapshot.clone(), sender.invocation())
+        })
+    }
+
+    /// Hand `finish` the scope this task runs in as a sender, its snapshot
+    /// with the scope's `writes`, and the task's authoring context.
+    fn with_scope_sender<R>(
+        &self, isolated: &std::collections::BTreeSet<String>,
+        writes: &darkmatter::markdown::FrontmatterMap,
+        sources: &std::collections::BTreeMap<String, std::path::PathBuf>,
+        finish: impl FnOnce(&super::caller_values::Sender<'_>, &crate::composition::DocumentInputSnapshot, &biscuit_file::FileResolutionContext) -> R,
+    ) -> Result<R, CompositionError> {
         let origin = self.authoring_context(&self.task.origin_path)?;
         let fallback = crate::composition::CallerInputLayers::from_caller_overrides(
             self.user_setters.cloned(), origin.as_ref().clone(),
@@ -1613,28 +1643,17 @@ impl TaskExecution<'_> {
         }
         let isolation = std::sync::Arc::new(isolated.clone());
         let sender_context = origin.for_source(&self.task.caller_owner);
-        let sender = super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: Some(received) };
+        let sender = super::caller_values::Sender {
+            isolation: &isolation, context: &sender_context, received: Some(received), authored: self.task.sender_authored.as_deref(),
+        };
         let mut snapshot = sender.snapshot(state.iter());
-        // The walk settled which values the scope only took from a fallback;
-        // equal values cannot show it here.
-        for key in snapshot.taken_fallbacks() {
-            if !self.task.sender_fallbacks.contains(&key) {
-                snapshot = snapshot.owning(&key);
-            }
-        }
-        for key in &self.task.sender_fallbacks {
-            snapshot = snapshot.taking_fallback(key);
-        }
         // A write the scope made while it ran is its live state from then on,
         // resolved from the document that wrote it.
         for (key, value) in writes {
             let written_in = sources.get(key).map_or_else(|| sender_context.clone(), |path| origin.for_source(path));
             snapshot = snapshot.with_runtime_write(key, value.clone(), crate::composition::runtime_set_supplier(), written_in);
         }
-        Ok(match self.handoff {
-            true => sender.handoff(&snapshot, with, &origin),
-            false => sender.call(&snapshot, with, &self.task.data_defaults, &origin),
-        })
+        Ok(finish(&sender, &snapshot, &origin))
     }
 
     fn with_lexical_binding(&self, layers: LayeredOverrides) -> LayeredOverrides {

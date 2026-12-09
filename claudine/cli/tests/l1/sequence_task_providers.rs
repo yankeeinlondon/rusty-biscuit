@@ -474,14 +474,17 @@ macro_rules! selection_cells {
     };
 }
 
-// A missing or cleared defined agent can use the sequence's fallback.
+// A missing or cleared defined agent can use the sequence's fallback, and a
+// `null` caller setter clears the task's `with:` and document agents alike.
 // An empty string remains an invalid name, and an empty list supplied by a
 // caller setter contributes no provider.
 selection_cells! {
     empty_hint_frontmatter_null_inherits: "agent: null\n", "", &[] => Expect::Launches(&["claude"]);
     empty_hint_with_null_inherits: "agent: gemini\n", "{ agent: null }", &[] => Expect::Launches(&["claude"]);
-    empty_hint_setter_null_leaves_the_documents_agent: "agent: goose\n", "", &["agent=null"]
-        => Expect::Launches(&["goose"]);
+    empty_hint_setter_null_clears_the_documents_agent_to_the_fallback: "agent: goose\n", "", &["agent=null"]
+        => Expect::Launches(&["claude"]);
+    empty_hint_setter_null_outranks_with: "agent: goose\n", "{ agent: goose }", &["agent=null"]
+        => Expect::Launches(&["claude"]);
     empty_hint_setter_list_uses_the_missing_provider_gate: "agent: goose\n", "", &["agent=[]"]
         => Expect::FailsBeforeLaunch("it names no provider");
     empty_hint_absent_inherits: "", "", &[] => Expect::Launches(&["claude"]);
@@ -491,6 +494,24 @@ selection_cells! {
     nonempty_hint_scalar_launches_its_provider: "", "{ agent: goose }", &[] => Expect::Launches(&["goose"]);
     nonempty_hint_list_launches_its_one_installed_member: "", "{ agent: [gemini, goose] }", &[]
         => Expect::Launches(&["goose"]);
+}
+
+/// With no declared fallback, a `null` caller setter leaves the task with no
+/// provider: preflight refuses it and nothing launches.
+#[test]
+fn empty_hint_setter_null_without_a_fallback_is_missing_a_provider() {
+    let (fixture, record) = stage(
+        "seq-task-providers-setter-null-no-fallback",
+        &[
+            ("task.md", "---\ntitle: t\nagent: goose\n---\nToken TASK.\n"),
+            ("seq.yaml", "kind: sequence\nsequence:\n  - name: only\n    prompt: task.md\n    with: { agent: goose }\n"),
+        ],
+        &["claude", "goose"],
+    );
+    let run = run(&fixture, &record, &["agent=null"]);
+    assert_eq!(run.code, Some(1), "stderr:\n{}", run.stderr);
+    assert!(run.launches.is_empty(), "a task launched: {:?}", run.launches);
+    assert!(run.stderr.contains("(agent/missing)") && run.stderr.contains("agent= setter: names no provider (null)"), "stderr:\n{}", run.stderr);
 }
 
 /// A static `agent: []` in a later task's prompt frontmatter or `with` breaks
@@ -1547,4 +1568,45 @@ mod preview_and_launch {
         let sequence = "kind: sequence\nagent: claude\ndefault-values: { model: root-model }\nsequence:\n  - name: outer\n    default-values: { model: null }\n    sequence:\n      - { name: one, prompt: plain.md }\n";
         assert_selected("inline-container-null-fallback", &[PLAIN, ("seq.yaml", sequence)], &[], &["claude|root-model"]);
     }
+}
+
+/// A caller setter is every task's winning `agent`, above a runtime write of
+/// `agent` by the root's or the task document's `initialize`. An empty one
+/// (`agent=[]`, `agent=null`) names no provider, so no `set` can supply one:
+/// the run refuses before launching, and the dry run predicts the same
+/// missing provider, never an agent decided at launch. A named one is the
+/// provider both runs choose.
+macro_rules! setter_over_a_runtime_agent {
+    ($($name:ident: $setter:literal, $seq:expr, $task:expr => $launched:expr;)+) => {$(
+        #[test]
+        fn $name() {
+            let files = [("task.md", $task), ("seq.yaml", $seq)];
+            let (fixture, record) = stage(stringify!($name), &files, &["claude", "goose"]);
+            let live = run(&fixture, &record, &[$setter]);
+            let launched: &[&str] = $launched;
+            assert_eq!((live.code, binaries(&live)), (Some(if launched.is_empty() { 1 } else { 0 }), launched.to_vec()), "stderr:\n{}", live.stderr);
+            let output = fixture.command().args(["sequence", "seq.yaml", "--yolo", "--dry-run", "--json", $setter]).output().unwrap();
+            let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+            let rows = envelope["diagnostics"].as_array().unwrap();
+            let codes: Vec<&str> = rows.iter().filter(|row| row["severity"] == "error").filter_map(|row| row["code"].as_str()).collect();
+            assert_eq!(codes.contains(&"agent/missing"), launched.is_empty(), "{envelope:#}");
+            assert!(
+                !rows.iter().any(|row| row["message"].as_str().is_some_and(|message| message.starts_with("not checked: provider"))),
+                "the prediction deferred the provider: {envelope:#}"
+            );
+            assert!(launch_recorder::launches(&record).len() == launched.len(), "a dry run launched");
+        }
+    )+};
+}
+
+const ROOT_SETS_AGENT: &str = "kind: sequence\ninitialize:\n  - set: { agent: goose }\nsequence:\n  - name: only\n    prompt: task.md\n";
+const PLAIN_SEQUENCE: &str = "kind: sequence\nsequence:\n  - name: only\n    prompt: task.md\n";
+const TASK_SETS_AGENT: &str = "---\ninitialize:\n  - set: { agent: goose }\n---\nToken TASK.\n";
+
+setter_over_a_runtime_agent! {
+    empty_hint_setter_list_over_a_root_initialize_agent: "agent=[]", ROOT_SETS_AGENT, "Token TASK.\n" => &[];
+    empty_hint_setter_list_over_a_task_initialize_agent: "agent=[]", PLAIN_SEQUENCE, TASK_SETS_AGENT => &[];
+    empty_hint_setter_null_over_a_root_initialize_agent: "agent=null", ROOT_SETS_AGENT, "Token TASK.\n" => &[];
+    empty_hint_setter_null_over_a_task_initialize_agent: "agent=null", PLAIN_SEQUENCE, TASK_SETS_AGENT => &[];
+    nonempty_hint_setter_over_a_root_initialize_agent: "agent=claude", ROOT_SETS_AGENT, "Token TASK.\n" => &["claude"];
 }

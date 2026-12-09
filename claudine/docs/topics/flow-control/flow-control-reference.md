@@ -29,6 +29,14 @@ The `loop:` iteration condition (`while`/`until`) is a separate mechanism. It do
 
 Whenever one document runs another, the document making the call (the **sender**) passes its state to the document it calls (the **child**). That covers a sequence task (`prompt:`, `compose:`, `inline-compose:`, `sequence:`), a `proxy`, and a `prep`. One rule decides every value, whatever the kind of call. A sequence list moved out of a document into its own file receives exactly what it received inline.
 
+The sender of a lifecycle call is the scope whose event makes it, wherever that event runs:
+
+- a document's events send the document; its loop gate sends the pass that just ran, as that pass was prepared;
+- a nested sequence's events, loop gate, and children send the nested sequence: its own document's values over the inputs it was called with;
+- a group has no document, so its events, loop gate, and legs send the scope that declared the group.
+
+For example, when `root.yaml` writes `brief: ./spec.md` and calls `sub/child.yaml`, a `prep: ./leaf.md` in `child.yaml`'s `success` (or in a group inside it) hands `leaf.md` the root's `brief`, which still names the root's `spec.md`, and `topic=null` on the command line still clears `leaf.md`'s own `topic`.
+
 The rule in one sentence: the child starts with its own frontmatter, fills its gaps from the sender's live state, and only the command line or the call itself can override what the child wrote.
 
 ### Precedence
@@ -57,7 +65,7 @@ flowchart TD
 | Explicit inputs | The `with:` of the `proxy`, `prep`, or sequence task that makes this call. A `with:` entry replaces the whole value at its top-level key. | `with: { topic: search }` |
 | The child's frontmatter | What the child authored. | `topic: billing` in `target.md` |
 | The sender's live state | Everything the sender holds when the call fires: what it authored, what it inherited, a `with:` it was itself given, and what it wrote with `set`. | `topic: auth` in `router.md` |
-| Fallbacks | `default-values` declarations, nearest first, then schema defaults. A `null` entry in a declaration supplies nothing. | `default-values: { topic: general }` |
+| Fallbacks | `default-values` declarations, nearest first, then schema defaults. A `null` entry in a declaration supplies nothing; a declaration that is not a mapping, or names a reserved key, refuses the document before it launches. | `default-values: { topic: general }` |
 
 A schema still judges the child under its own rules, so an inherited value can satisfy a `required` property or fail a type check there.
 
@@ -90,8 +98,9 @@ Review {{ topic }}.
 | `topic: billing` | `with: { topic: search }` | nothing | `search`: an explicit input beats the child |
 | `topic: billing` | `with: { topic: search }` | `topic=cli` | `cli`: an invocation setter beats everything |
 | `topic: billing` | `with: { topic: null }` | nothing | `null`, unless a fallback fills it |
+| `topic: billing` | `with: { topic: search }` | `topic=null` | `null`, unless a fallback fills it: a `null` setter clears for every document |
 
-The last row is the **clear** operation. A `null` in `with:` masks both the child's authored value and the sender's inherited one, and the key reads as `null` in the child. The ordinary fallbacks still apply, so a `default-values.topic` or a schema default can fill it. The sender's `auth` never comes back.
+The last two rows are the **clear** operation. A `null` in `with:`, or a `null` setter, masks both the child's authored value and the sender's inherited one, and the key reads as `null` in the child. The ordinary fallbacks still apply, so a `default-values.topic` or a schema default can fill it. The sender's `auth` never comes back.
 
 An omitted `with:` and `with: {}` mean the same thing: no explicit inputs, so the child keeps its own values and inherits where it leaves a gap. To make the router's values beat the target's own, name them in `with:`:
 
@@ -104,7 +113,7 @@ initialize:
               model: "{{ model }}"
 ```
 
-A `null` invocation setter, such as `agent=null`, names no value. It does not clear anything: each document keeps its own `agent`, and a `with:` for that key still applies.
+A `null` invocation setter, such as `topic=null`, is the clear operation for the whole run. It outranks `with:` like any setter, so in every document the run reaches it masks the call's `with:` value, the document's own value, and the sender's, and the document's fallbacks (`default-values`, then a schema default) can still fill the key. In the example above, `claudine compose ./router.md topic=null` gives `target.md` its own `default-values.topic` if it declares one, and `null` otherwise.
 
 ### Mappings merge, lists and scalars replace
 
@@ -364,7 +373,7 @@ success:
 - **Forwarding keeps identity.** `{{ plan }}` that copies a value the router's own schema already resolved passes that resolved path on. A relative string a document passes on without having resolved it (its schema typed it as a string) resolves from that document, the one whose `with:` names it.
 - **`retry` resolves from the same document**, since the document retrying is the one that wrote it. **`prep`** resolves from the calling document.
 - **Caller values keep their own origin.** A `key=value` or `--set` value still resolves from the directory the command was launched in, and still outranks `with:`.
-- **Inherited values keep their supplier.** A value the target inherits from its source, rather than receiving in `with:`, resolves beside the file that supplied it, through any number of calls. A value the source wrote with `set` resolves beside the source, the writer. Where the target and its source both contribute leaves to one mapping, each leaf resolves beside its own supplier: a source in `router/` passing `inputs.spec: ./spec.md` and a target in `tasks/` authoring `inputs.notes: ./notes.md` read `router/spec.md` and `tasks/notes.md`. A missing inherited file is reported naming that supplier.
+- **Inherited values keep their supplier.** A value the target inherits from its source, rather than receiving in `with:`, resolves beside the file that supplied it, through any number of calls. A value the source wrote with `set` resolves beside the source, the writer. Where the target and its source both contribute leaves to one mapping, each leaf resolves beside its own supplier: a source in `router/` passing `inputs.spec: ./spec.md` and a target in `tasks/` authoring `inputs.notes: ./notes.md` read `router/spec.md` and `tasks/notes.md`. The same holds when a sequence passes its state on: a root, a referenced or nested sequence, and a group leg each keep every leaf's supplier. A value a document writes itself, in its frontmatter, with `set`, or with a loop `action`, resolves beside that document even when its text equals the value it received: a root and a child sequence that both write `brief: ./spec.md` hand the child's `spec.md` to the prompt the child calls. A missing inherited file is reported naming that supplier.
 - **Sequence rows follow the file they are written in.** A row in a list file, or selected with `-> items`, resolves its explicit `./` and `../` paths beside that file, wherever the referencing document lives. An implicit relative path (`child.yaml`) or a repository-rooted one (`&`, `^`) is not pinned to that folder. See [Sequences — Data selections are not documents](sequences.md#data-selections-are-not-documents).
 
 This is a change: a `proxy.with` path used to resolve as if the target had written it (and a `prep.with` path from the launch directory). A `with:` that relied on that must be rewritten relative to the document that holds it.

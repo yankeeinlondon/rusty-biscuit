@@ -195,7 +195,8 @@ sequence:
 - For a child sequence call, `template:` reads the folded child inputs from
   its authored values, the caller values the caller's schema does not
   isolate, and explicit `with:`. A root `sequence: child.yaml` roster uses its own
-  authored values, invocation setters, and root `initialize` writes. To
+  authored values under invocation setters, and inherits the root's
+  `initialize` writes only for keys it leaves unset. To
   parameterize a root roster, write the value in `initialize`
   (`- set: { research_prompt: … }`) or supply a setter for a dry run.
 - A referenced sequence document's events and steps read its prepared

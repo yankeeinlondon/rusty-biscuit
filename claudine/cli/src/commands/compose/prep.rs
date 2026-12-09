@@ -408,8 +408,9 @@ pub(crate) fn run_composition_inner(
         // invalid optional; the caller records must carry the same values,
         // each still anchored where it was authored (a `prep` overlay value
         // at its `prep`'s document, every other value at the launch origin).
-        caller_input_records =
-            super::caller_input_records(&shared, pre.set_overrides.clone(), provisional_context.clone());
+        caller_input_records = super::records_after_collection(
+            caller_input_records, set_overrides.as_ref(), pre.set_overrides.as_ref(), &provisional_context,
+        );
         (pre.source, pre.set_overrides)
     };
     // The inline `prompt` verdict comes after eager collection so a collected
@@ -1502,6 +1503,7 @@ fn build_and_run_loop(
             let local_preparation = (
                 Some(prepared.compose_context.clone()),
                 prepared.effective_frontmatter.as_object().cloned(),
+                Some(claudine::composition::CallSender::from_prepared(&prepared)),
             );
             let pass_epoch = prepared.document_epoch.clone();
 
@@ -1538,7 +1540,7 @@ fn build_and_run_loop(
             {
                 let mut output =
                     downgraded_loop_iteration_output(ctx.iteration, &source.resolved_path, downgrade);
-                (output.context, output.frontmatter) = local_preparation;
+                (output.context, output.frontmatter, output.sender) = local_preparation;
                 output.attempt_pid = pass_attempt;
                 return Ok(output);
             }
@@ -1579,14 +1581,14 @@ fn build_and_run_loop(
             // The gate reads the preparation the pass actually ran with: the
             // harness's last installed one (a recovery attempt's, when one
             // replaced it), else the one prepared above.
-            let (pass_context, pass_frontmatter, pass_attempt) = match outcome.pass_preparation.take() {
+            let (pass_context, pass_frontmatter, pass_sender, pass_attempt) = match outcome.pass_preparation.take() {
                 Some(preparation) => {
                     if let Some(epoch) = preparation.document_epoch.as_ref() {
                         epoch.record_prepared_context_consumer(
                             claudine::invocation_context::PreparedContextConsumer::LoopCondition,
                         );
                     }
-                    (Some(preparation.context), Some(preparation.frontmatter), Some(preparation.attempt_pid))
+                    (Some(preparation.context), Some(preparation.frontmatter), preparation.sender, Some(preparation.attempt_pid))
                 }
                 None => {
                     if let Some(epoch) = pass_epoch.as_ref() {
@@ -1594,7 +1596,7 @@ fn build_and_run_loop(
                             claudine::invocation_context::PreparedContextConsumer::LoopCondition,
                         );
                     }
-                    (local_preparation.0, local_preparation.1, pass_attempt)
+                    (local_preparation.0, local_preparation.1, local_preparation.2, pass_attempt)
                 }
             };
 
@@ -1602,6 +1604,7 @@ fn build_and_run_loop(
                 build_loop_iteration_output(ctx.iteration, &source.resolved_path, outcome);
             output.context = pass_context;
             output.frontmatter = pass_frontmatter;
+            output.sender = pass_sender;
             // The gate and condition read the child of the pass's last
             // attempt (a recovery attempt's, when one replaced the first).
             output.attempt_pid = pass_attempt;

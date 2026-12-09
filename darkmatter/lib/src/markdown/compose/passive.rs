@@ -403,6 +403,22 @@ impl PassiveSession {
         Self { inner: Arc::clone(&self.inner), observations: self.observations.clone(), created: Arc::new(Mutex::new(declared)) }
     }
 
+    /// A session with this one's declared values, absent values, written
+    /// values less `names`, observations, and file writes, recording
+    /// deferrals of its own: a pass in which a host knows `names` although
+    /// the rest of its run does not (a called document that decides a value
+    /// its caller writes).
+    #[must_use]
+    pub fn lifting_written<S: AsRef<str>>(&self, names: &[S]) -> Self {
+        let state = self.lock();
+        let mut written = state.written.clone();
+        for name in names {
+            written.remove(name.as_ref());
+        }
+        let lifted = State { values: state.values.clone(), absent: state.absent.clone(), written, ..State::default() };
+        Self { inner: Arc::new(Mutex::new(lifted)), observations: self.observations.clone(), created: Arc::clone(&self.created) }
+    }
+
     /// The sources this session's dry run has read.
     #[must_use]
     pub fn observations(&self) -> &PassiveObservations {

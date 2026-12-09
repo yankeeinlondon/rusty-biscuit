@@ -78,10 +78,20 @@ pub struct RuntimeSnapshot {
     pub proxy_chain: Vec<std::path::PathBuf>,
 }
 
-pub(crate) struct IsolatedMutations<'a> {
+/// A caller's writes set aside while a called document runs in the same
+/// cell ([`RuntimeState::isolate_mutations`]). Dropping it lays the called
+/// document's writes back over them, so they publish upward.
+pub struct IsolatedMutations<'a> {
     runtime: &'a RuntimeState,
     pub(crate) withheld: FrontmatterMap,
     pub(crate) sources: BTreeMap<String, PathBuf>,
+}
+
+impl IsolatedMutations<'_> {
+    /// The caller's writes, which the called document inherits.
+    pub fn withheld(&self) -> &FrontmatterMap {
+        &self.withheld
+    }
 }
 
 impl Drop for IsolatedMutations<'_> {
@@ -111,9 +121,9 @@ impl Drop for IsolatedMutations<'_> {
 #[derive(Debug, Default)]
 pub struct RuntimeState {
     inner: Mutex<RuntimeSnapshot>,
-    /// The writes documents made before they handed this run off
-    /// ([`Self::hand_off`]).
-    handed_off: Mutex<FrontmatterMap>,
+    /// The keys documents wrote before they handed this run off
+    /// ([`Self::hand_off`]) and nothing has written since.
+    handed_off: Mutex<BTreeSet<String>>,
     /// Whether this cell belongs to a sequence execution, where a write to a
     /// sequence declaration is refused. An ordinary document run's cell keeps
     /// accepting a root `template` or `$state` as plain data.
@@ -164,10 +174,11 @@ impl RuntimeState {
     /// they are the source's state, which it inherits beneath its own
     /// frontmatter, so [`Self::own_snapshot`] and
     /// [`Self::own_mutations_with_sources`] stop reporting each one until it
-    /// is written again with another value.
+    /// is written again, even with the value it already holds: the new
+    /// writer is then its supplier.
     pub fn hand_off(&self) {
-        let mutations = self.mutations();
-        *self.handed_off.lock().expect(POISONED) = mutations;
+        let keys = self.mutation_keys();
+        *self.handed_off.lock().expect(POISONED) = keys.into_iter().collect();
     }
 
     /// [`Self::snapshot`] with only the writes the document now running in
@@ -176,7 +187,7 @@ impl RuntimeState {
         let mut snapshot = self.snapshot();
         let handed_off = self.handed_off.lock().expect(POISONED);
         if !handed_off.is_empty() {
-            snapshot.mutations.retain(|key, value| handed_off.get(key) != Some(&*value));
+            snapshot.mutations.retain(|key, _| !handed_off.contains(key));
             snapshot.mutation_sources.retain(|key, _| snapshot.mutations.contains_key(key));
         }
         snapshot
@@ -221,7 +232,7 @@ impl RuntimeState {
     /// The caller's writes enter a sequence through its folded inputs. Track
     /// the child's own writes separately so a reread can filter caller values
     /// without hiding a write the child made to the same key.
-    pub(crate) fn isolate_mutations(&self) -> IsolatedMutations<'_> {
+    pub fn isolate_mutations(&self) -> IsolatedMutations<'_> {
         let mut inner = self.inner.lock().expect(POISONED);
         IsolatedMutations {
             runtime: self,
@@ -427,6 +438,11 @@ impl RuntimeState {
             }
         }
         inner.mutations = next;
+        drop(inner);
+        let mut handed_off = self.handed_off.lock().expect(POISONED);
+        for key in updates.keys() {
+            handed_off.remove(key);
+        }
         Ok(prior)
     }
 

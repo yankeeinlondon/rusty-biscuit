@@ -283,6 +283,7 @@ where
     }
 
     let mut frontmatter = initial_frontmatter;
+    let produced: std::collections::BTreeSet<String> = super::config::extract_control_variables(config).into_iter().collect();
     let mut last_output = String::new();
     // The prepared snapshot of the most recent iteration's run; the loop's
     // starting snapshot until an iteration reports its own.
@@ -294,6 +295,7 @@ where
             iteration,
             frontmatter: frontmatter.clone(),
             ambient: frame.ambient(),
+            produced: produced.clone(),
         };
 
         // The executor is responsible for emitting start, the terminal event,
@@ -407,6 +409,11 @@ where
         let state = darkmatter::markdown::compose::SharedFrontmatter::from(state);
         let ambient = frame.ambient();
         let timing = capture_loop_lifecycle_timing(loop_start);
+        // The gate sends as the pass's preparation recorded it: the control
+        // state was one of that preparation's layers and no action has
+        // staged since, so only runtime and stack writes, which the call
+        // capture layers itself, are newer.
+        let gate_sender = output.sender.as_ref().or(sender);
         let mut gate_ctx = build_loop_stack_context(
             LifecycleSignal::Loop,
             &state,
@@ -421,6 +428,7 @@ where
             Some(&ambient),
         );
         gate_ctx.runtime_state = runtime_state;
+        gate_ctx.sender = gate_sender;
         if let LoopGateOutcome::Fail(error) = run_loop_gate(&mut guard, &gate_ctx, prompt_path, iteration) {
             return Ok(LoopExecutionResult::failure(
                 frontmatter,

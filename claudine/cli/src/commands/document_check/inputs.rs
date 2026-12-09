@@ -163,9 +163,10 @@ impl Check {
     /// under the root, a referenced document's under the task that
     /// references it.
     ///
-    /// A real run discovers inputs after the root's `initialize` fires and
-    /// reads its writes as setters for every owner, so an input that stack
-    /// may write is `not checked` rather than missing.
+    /// A real run discovers inputs after the root's `initialize` fires: the
+    /// root reads its writes over its own values, and every document it
+    /// references inherits them for a key it leaves unset, so an input that
+    /// stack may write is `not checked` rather than missing.
     pub(super) fn owner_inputs(&mut self, check: &SequenceCheck, rows: &mut Vec<MissingRow>) {
         if self.purpose == Purpose::Advisory {
             return;

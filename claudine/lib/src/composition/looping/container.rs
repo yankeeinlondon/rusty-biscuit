@@ -89,12 +89,13 @@ pub fn finish_container_pass(
         LoopDecision::Continue => {
             let staged = frame.stage_actions(frontmatter, &lookup)?;
             crate::note_work!(ContainerStateNodes, crate::work_counters::value_nodes(staged.owned()));
-            // The keys the action wrote, in document order.
+            // The keys the action wrote, in document order. A write of the
+            // value a key already held is a write all the same: the container
+            // becomes the value's supplier.
+            let written: std::collections::BTreeSet<&str> = frame.config().actions.iter().map(crate::composition::LoopAction::property).collect();
             let changed: IndexMap<String, Value> = staged
                 .iter()
-                .filter(|(key, value)| {
-                    staged.owned().any(|(owned, _)| owned == *key) && frontmatter.get(key) != Some(*value)
-                })
+                .filter(|(key, _)| written.contains(key.as_str()))
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect();
             if !changed.is_empty() {

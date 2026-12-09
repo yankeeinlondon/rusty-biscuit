@@ -21,6 +21,12 @@ repository defects.
   you compare (see `launched_spelling` in
   `claudine/cli/tests/l1/ctx_launch_anchor.rs`). This is the macOS form of the
   Windows short-name trap ([windows-paths.md](windows-paths.md)).
+- **Reproduce the `/var` split on Linux** by pointing `TMPDIR` at a symlink:
+  `mkdir -p /tmp/real && ln -sfn /tmp/real /tmp/link && TMPDIR=/tmp/link just
+  test-slice '…'`. Fixtures then spell paths `/tmp/link/…` while the CLI
+  resolves `/tmp/real/…`, and a lexical path comparison fails exactly as on
+  macOS (the Claudine dry-run check's "root wrote this inherited value" test
+  reproduced all three of its macOS failures this way).
 - **The `/var/…` spelling is a substring of `/private/var/…`.** A helper that
   asks "which spelling does this message contain" and tries the raw one first
   always answers "raw" here, even when the message holds the canonical one.

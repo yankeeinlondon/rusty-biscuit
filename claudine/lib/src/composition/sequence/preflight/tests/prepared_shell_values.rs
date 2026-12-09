@@ -690,3 +690,64 @@ fn shell_schema_owner_exact_rules_never_cover_the_later_template() {
     assert_eq!(unavailable_command(error), INNER);
     assert!(launch.graph.approved_shell_commands().is_none_or(|approved| approved.is_empty()), "nothing is approved for the run");
 }
+
+/// The layers a root's plan is filled under once its `initialize` wrote
+/// `writes` (as the CLI's `RootPlanRequest::layers` builds them): the
+/// writes share the setters' overrides, as runtime data.
+fn layers_with_root_writes(
+    launch: &biscuit_file::FileResolutionContext, setters: serde_json::Value, writes: serde_json::Value,
+) -> crate::composition::CallerInputLayers {
+    use darkmatter::markdown::compose::SourceTier;
+    let mut layers = crate::composition::CallerInputLayers::from_caller_overrides(Some(setters.clone()), launch.clone());
+    layers.invocation = Some(crate::composition::InvocationInputLayers::from_layers(&layers));
+    let mut values = setters.as_object().cloned().unwrap_or_default();
+    layers.value_tiers.extend(values.keys().map(|key| (key.clone(), SourceTier::Invocation)));
+    for (key, value) in writes.as_object().unwrap() {
+        values.insert(key.clone(), value.clone());
+        layers.caller_input_records.remove(key);
+        layers.value_tiers.insert(key.clone(), SourceTier::Runtime);
+        layers.data_override_keys.insert(key.clone());
+        layers.value_suppliers.insert(key.clone(), crate::composition::runtime_set_supplier());
+    }
+    layers.set_overrides = Some(serde_json::Value::Object(values));
+    layers
+}
+
+/// The exact commands a root `sequence: child.yaml` approves when the root
+/// reaches pre-flight having written `writes`, with `setters` on the command.
+fn root_reference_commands(child: &str, setters: serde_json::Value, writes: serde_json::Value) -> Vec<String> {
+    let dir = TempDir::new().unwrap();
+    let path = Route::RootReference.write(dir.path(), child, "rank: 9\ninitialize: [{ set: { rank: 8, colour: red } }]\n");
+    let source = load(&path);
+    let invocation =
+        crate::invocation_context::InvocationContext::capture_at(&crate::test_support::snapshot(), dir.path()).unwrap();
+    let source_context = invocation.derive_source(&source.resolved_path).unwrap();
+    let context = ComposeContext::capture_for_content(dir.path(), "");
+    let resolution = source_context.file_resolution_context().clone();
+    let layers = layers_with_root_writes(&resolution, setters, writes);
+    let plan = crate::composition::sequence::resolve_sequence_plan_with(
+        &source, crate::composition::SequenceSourceOptions::new(&resolution).with_compose_context(&context).with_invocation(&invocation),
+    ).unwrap().unwrap();
+    let inventory = discover_sequence_inputs(
+        &source,
+        InputDiscoveryOptions::new(&resolution, &context).with_caller_layers(&layers).with_invocation(&invocation, &source_context),
+    ).unwrap();
+    let graph = build_preflight_graph_after_discovery(&plan, &source, context, &invocation, &source_context, Some(&layers), &inventory).unwrap();
+    graph.shell_commands.iter().map(|command| command.command.clone()).collect()
+}
+
+const RANKED_ROWS: &str = "kind: sequence\nrank: 1\nsequence:\n  - name: show\n    shell: \"echo {{ rank }} {{ colour }}\"\n";
+
+/// The root's `initialize` writes are the state a root-referenced document
+/// inherits: its own `rank` outranks the root's, and the `colour` it leaves
+/// unset is the root's.
+#[test]
+fn a_root_reference_binds_its_own_value_over_a_root_initialize_write() {
+    assert_eq!(root_reference_commands(RANKED_ROWS, json!({}), json!({ "rank": 8, "colour": "red" })), ["echo 1 red"]);
+}
+
+/// A command-line setter still outranks the referenced document's value.
+#[test]
+fn a_root_reference_binds_a_setter_over_its_own_value() {
+    assert_eq!(root_reference_commands(RANKED_ROWS, json!({ "rank": 3 }), json!({ "colour": "red" })), ["echo 3 red"]);
+}

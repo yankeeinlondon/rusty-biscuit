@@ -379,6 +379,11 @@ pub struct SequenceCheck {
     /// preview reads each as known only at launch. Empty when no task list
     /// was walked.
     pub runtime_written: Vec<String>,
+    /// [`Self::runtime_written`] less each key only the root's own
+    /// `initialize` or `start` writes, sorted. A document the root calls
+    /// inherits such a write beneath its own values, so whether its reads
+    /// wait for launch depends on what that document holds.
+    pub written_beyond_root_entry: Vec<String>,
     /// Each prompt document the walk loaded, by its resolved path, as it
     /// read it: every task composing that prompt is checked against this
     /// one read, never a reread of the file.
@@ -430,6 +435,10 @@ pub(super) struct CheckState {
     /// For the task at each index of [`Self::tasks`], the read closure of
     /// each evaluated `with:` value that reads the step's state.
     with_scopes: std::collections::HashMap<usize, Vec<(String, super::providers::DependencyScope)>>,
+    /// For the task at each index of [`Self::tasks`], the keys the root
+    /// writes on entry that the document its `with:` values read decides
+    /// itself (`Loader::root_writes_decided`).
+    root_writes_decided: std::collections::HashMap<usize, Arc<HashSet<String>>>,
     /// Failed `with:` entries awaiting the graph's runtime-written keys.
     defective_with: Vec<DefectiveWith>,
     /// The walk's session with every file the tasks and container events
@@ -513,6 +522,7 @@ impl CheckState {
             root_ordinals: Vec::new(),
             root_item_failures: Vec::new(),
             with_scopes: std::collections::HashMap::new(),
+            root_writes_decided: std::collections::HashMap::new(),
             defective_with: Vec::new(),
             turn: None,
             shell_judged: (0, 0),
@@ -747,6 +757,7 @@ impl Loader<'_> {
         check.tasks[slot].with_late = late;
         check.tasks[slot].reference = Some(reference.clone());
         check.with_scopes.insert(slot, scopes);
+        check.root_writes_decided.insert(slot, Arc::clone(&self.root_writes_decided));
     }
 
     pub(super) fn note_prompt_call_inputs(&mut self, call: super::PromptCallInputs) {
@@ -1320,6 +1331,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     }
     loader.caller_setters = setters;
     loader.caller_layers = caller_layers.cloned();
+    loader.root_initialize_writes = initialize_writes;
     loader.prompt_memo = Some(Arc::clone(&prompt_memo));
     state.root_ordinals = ordinals;
     state.root_item_failures = item_failures;
@@ -1343,7 +1355,21 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     // evaluated from such a key is the value before the write, so it is
     // known only at the task's turn, and the prompt's own reads of a written
     // key are the preview's to leave unchecked (`SequenceCheck::runtime_written`).
+    // A key only the root writes on entry is read as the document holds it
+    // where that document decides it (`Loader::root_writes_decided`).
+    let beyond_root_entry = loader.runtime_written_beyond_root_entry();
+    let decided = std::mem::take(&mut state.root_writes_decided);
+    let written_at = |decided: &std::collections::HashMap<usize, Arc<HashSet<String>>>, slot: usize| -> std::borrow::Cow<'_, HashSet<String>> {
+        match decided.get(&slot).filter(|decided| !decided.is_empty()) {
+            Some(decided) => std::borrow::Cow::Owned(written.iter()
+                .filter(|key| !decided.contains(*key) || beyond_root_entry.contains(*key))
+                .cloned()
+                .collect()),
+            None => std::borrow::Cow::Borrowed(&written),
+        }
+    };
     for (index, scopes) in std::mem::take(&mut state.with_scopes) {
+        let written = written_at(&decided, index);
         let task = &mut state.tasks[index];
         for (key, scope) in scopes {
             if scope.reaches(&written) && task.with_evaluated.remove(&key).is_some() {
@@ -1354,7 +1380,7 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
         task.with_late.dedup();
     }
     for defect in std::mem::take(&mut state.defective_with) {
-        if defect.scope.reaches(&written) {
+        if defect.scope.reaches(&written_at(&decided, defect.slot)) {
             continue;
         }
         let task = &mut state.tasks[defect.slot];
@@ -1391,6 +1417,9 @@ pub fn check_sequence_tree(request: SequenceCheckRequest<'_>) -> SequenceCheck {
     }
     let mut check = finish(state, list, inventory);
     check.runtime_written = runtime_written;
+    let mut written_beyond_root_entry: Vec<String> = beyond_root_entry.into_iter().collect();
+    written_beyond_root_entry.sort();
+    check.written_beyond_root_entry = written_beyond_root_entry;
     check.prompts = loader
         .graph
         .prompt_documents
@@ -1534,7 +1563,7 @@ fn finish(
     let mut check = SequenceCheck {
         list, root_failures: state.root_failures, tasks: state.tasks, inventory, files: state.files,
         documents: state.documents,
-        owner_failures: Vec::new(), runtime_written: Vec::new(), prompts: std::collections::HashMap::new(),
+        owner_failures: Vec::new(), runtime_written: Vec::new(), written_beyond_root_entry: Vec::new(), prompts: std::collections::HashMap::new(),
         #[cfg(test)]
         template_candidates: Vec::new(),
     };

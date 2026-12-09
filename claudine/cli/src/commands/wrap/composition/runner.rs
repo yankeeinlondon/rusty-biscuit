@@ -229,6 +229,7 @@ pub(super) fn run_composition_body(
                         "harness_plan",
                         &e,
                     ),
+                    Some(&claudine::composition::CallSender::from_prepared(&request.prepared)),
                 );
                 match preflight_outcome {
                     PreflightBlockedOutcome::EvaluationError(ce) => ce.into(),
@@ -302,6 +303,7 @@ pub(super) fn run_composition_body(
                     "shell_approval",
                     &e,
                 ),
+                Some(&claudine::composition::CallSender::from_prepared(&request.prepared)),
             );
             match preflight_outcome {
                 PreflightBlockedOutcome::EvaluationError(ce) => ce.into(),

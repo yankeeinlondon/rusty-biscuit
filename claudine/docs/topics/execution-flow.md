@@ -654,10 +654,10 @@ failing step so the user can fix the entire sequence in one edit pass.
 
 1. Detects installed providers and builds the snapshot; loads the selection config and model catalog
 2. Collects one site per provider-launching task from the preflight graph (`prompt:` tasks at any depth, and body steps), keyed by its graph identity (`tasks[2].group.tasks[1]`). `shell` and `side_effect` tasks have none, so a graph of only those needs no provider
-3. Classifies each site from preflight's read-only prediction of its own `agent` (prompt frontmatter < `with` < caller setters):
+3. Classifies each site from preflight's read-only prediction of its `agent`, made from the same folded inputs its composition reads (declared fallbacks < inherited state < prompt frontmatter < `with` < caller setters; a value the call masked with `null` or the sender isolated is not inherited):
     - **predicted** — resolved now by the canonical non-interactive rule; an unknown, uninstalled, wrong-typed, self-referential (`env.AGENT`; irrelevant when a higher-precedence value selects the provider, and a self-referential `model` under a higher selection tier), or failing-expression hint (including one that reads a failing `with` entry), or an `agent: []` in prompt frontmatter or `with` (the launch schema needs at least one entry), is `SequenceTaskProviderSelection`, naming the task, the property, and the enclosing containers, before any task starts (a false `when:` included). A body step composing a referenced sequence file whose `agent` is `[]` fails the same way unless a caller setter replaces it
     - **decided at launch** — the hint reads a later value; it is resolved at the task's turn, before its body renders (see below)
-    - **missing a provider** — no hint of its own (absent, or `null` in the deciding layer, or a caller setter's `[]`); the nearest enclosing sequence document's `agent` (nested file first, then outward) is its fallback
+    - **missing a provider** — no hint in any folded input (absent, or `null` in the deciding layer, or a caller setter's `[]`); no enclosing document's own `agent` or `model` is read again, so a terminal reviews the choice and anything else fails
 4. Resolves each target's model with the shared resolver, without refreshing any catalog
 
 **Phase 1c: Gate and review:**

@@ -1639,3 +1639,440 @@ mod row_paths {
         );
     }
 }
+
+// ============================================================================
+// A root's runtime writes are inherited by the document it references
+// ============================================================================
+//
+// A root `sequence: child.yaml` calls `child.yaml` like a nested task would.
+// What the root's `initialize` writes is the root's live state: the child
+// inherits it only for a key it leaves unset, and the child's own value wins
+// otherwise, in the command it runs, the command approved for it, and the
+// guard that decides whether a row runs. A write a child row makes stays the
+// child's own value for its later rows. A list with no document of its own
+// (inline, or an extracted plain list) is the root's own scope and reads the
+// root's write.
+
+mod root_runtime_writes {
+    use super::*;
+
+    const WRITING_ROOT: &str = "kind: sequence\nrank: 9\ninitialize: [{ set: { rank: 8, colour: red } }]\nsequence: ./sub/child.yaml\n";
+
+    /// Rows reading `rank` before and after the child's own write, a guard
+    /// on the child's value, and a key only the root writes.
+    const ROWS: &str = "- { name: observe, shell: \"echo RANK={{ rank }}\" }\n- { name: guarded, when: \"rank == 1\", shell: echo GUARDED }\n- { name: colour, shell: \"echo COLOUR={{ colour }}\" }\n- { name: write, side_effect: { set: { rank: 5 } } }\n- { name: after, shell: \"echo AFTER={{ rank }}\" }\n- { name: written, when: \"rank == 5\", shell: echo WRITTEN }\n";
+
+    fn indented(rows: &str, prefix: &str) -> String {
+        rows.lines().map(|line| format!("{prefix}{line}\n")).collect()
+    }
+
+    fn child() -> String {
+        format!("kind: sequence\n$schema:\n  rank: number(required)\nrank: 1\nsequence:\n{}", indented(ROWS, "  "))
+    }
+
+    /// The lines the rows printed, in order.
+    fn printed(stdout: &str) -> Vec<&str> {
+        stdout.lines().map(str::trim)
+            .filter(|line| ["RANK=", "GUARDED", "COLOUR=", "AFTER=", "WRITTEN"].iter().any(|start| line.starts_with(start)))
+            .collect()
+    }
+
+    #[test]
+    fn a_root_referenced_documents_rows_keep_its_value_over_a_root_initialize_write() {
+        let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", WRITING_ROOT), ("sub/child.yaml", &child())]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(printed(&stdout), ["RANK=1", "GUARDED", "COLOUR=red", "AFTER=5", "WRITTEN"], "{stdout}\n{stderr}");
+    }
+
+    #[test]
+    fn a_nested_documents_rows_keep_its_value_over_a_root_initialize_write() {
+        let root = WRITING_ROOT.replace("sequence: ./sub/child.yaml\n", "sequence:\n  - { name: nested, sequence: ./sub/child.yaml }\n");
+        let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", &root), ("sub/child.yaml", &child())]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(printed(&stdout), ["RANK=1", "GUARDED", "COLOUR=red", "AFTER=5", "WRITTEN"], "{stdout}\n{stderr}");
+    }
+
+    // The child's schema refuses the root's value; the child's own valid
+    // value is the one judged.
+    #[test]
+    fn a_root_referenced_document_is_judged_by_its_own_value_not_a_root_initialize_write() {
+        let root = WRITING_ROOT.replace("rank: 8", "rank: bad");
+        let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", &root), ("sub/child.yaml", &child())]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(printed(&stdout), ["RANK=1", "GUARDED", "COLOUR=red", "AFTER=5", "WRITTEN"], "{stdout}\n{stderr}");
+    }
+
+    /// The root's own rows, inline or in an extracted plain list, read the
+    /// root's write over its authored value.
+    fn assert_root_rows(extracted: bool) {
+        let rows = ROWS.replace("rank == 1", "rank == 8");
+        let list = match extracted {
+            true => " ./lists/rows.yaml\n".to_string(),
+            false => format!("\n{}", indented(&rows, "  ")),
+        };
+        let root = WRITING_ROOT.replace("sequence: ./sub/child.yaml\n", &format!("sequence:{list}"));
+        let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", &root), ("lists/rows.yaml", &rows)]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(printed(&stdout), ["RANK=8", "GUARDED", "COLOUR=red", "AFTER=5", "WRITTEN"], "{stdout}\n{stderr}");
+    }
+
+    /// Runs `root.yaml` with no provider flag, a fake `goose` installed and
+    /// no other provider, and returns the prompt the one launch received.
+    #[cfg(feature = "test-fixtures")]
+    fn launched_prompt(root: &str, child: &str) -> String {
+        launched_prompt_of(&[("root.yaml", root), ("sub/child.yaml", child), ("sub/p.md", "---
+$schema: { rank: number }
+---
+RANK={{ rank }} COLOUR={{ colour }}
+")])
+    }
+
+    /// [`launched_prompt`] over `files`.
+    #[cfg(feature = "test-fixtures")]
+    fn launched_prompt_of(files: &[(&str, &str)]) -> String {
+        let fixture = CliProcessFixture::named("sequence-root-writes-prompt");
+        fixture.install_fake_provider("goose");
+        for &(name, contents) in files {
+            let path = fixture.cwd().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        let output = fixture.command().env("FAKE_DIR", fixture.cwd().join("launches"))
+            .args(["sequence", "--yolo", "--silent"]).arg(fixture.cwd().join("root.yaml")).assert().get_output().clone();
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        let launches = fixture.cwd().join("launches");
+        assert!(!launches.join("launch-2.txt").exists());
+        fs::read_to_string(launches.join("launch-1.txt")).unwrap()
+    }
+
+    /// A prompt row's document inherits the referenced document's value,
+    /// and the provider that document names launches, not the one the root
+    /// wrote (`codex`, which is not installed).
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_root_referenced_documents_prompt_row_reads_its_value_and_agent_over_root_writes() {
+        let root = "kind: sequence
+rank: 9
+initialize: [{ set: { rank: bad, colour: red, agent: codex } }]
+sequence: ./sub/child.yaml
+";
+        let child = "kind: sequence
+$schema:
+  rank: number(required)
+rank: 1
+agent: goose
+sequence:
+  - { name: p, prompt: ./p.md }
+";
+        let prompt = launched_prompt(root, child);
+        assert!(prompt.contains("RANK=1 COLOUR=red"), "{prompt}");
+    }
+
+    // A run that stops before any row reports what the referenced document
+    // inherits from the root's write as that write, never as a setter.
+    #[test]
+    fn a_preflight_report_names_an_inherited_root_write_as_the_write() {
+        let root = WRITING_ROOT.replace("rank: 8", "rank: bad");
+        let child = child().replace("rank: 1\n", "");
+        let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", &root), ("sub/child.yaml", &child)]);
+        assert_ne!(code, 0, "{stderr}\n{stdout}");
+        assert!(printed(&stdout).is_empty(), "{stdout}");
+        assert!(stderr.contains("/rank") && stderr.contains("lifecycle `set`"), "{stderr}");
+        assert!(!stderr.contains("setter"), "{stderr}");
+    }
+
+    #[test]
+    fn a_roots_inline_rows_read_its_initialize_write() { assert_root_rows(false); }
+
+    #[test]
+    fn a_roots_extracted_rows_read_its_initialize_write() { assert_root_rows(true); }
+
+    /// Writes `files` and runs `args` on `root.yaml` with a fake `goose`
+    /// installed; returns stdout, ANSI-free stderr, and the exit code.
+    #[cfg(feature = "test-fixtures")]
+    fn run_with(files: &[(&str, &str)], args: &[&str]) -> (String, String, i32) {
+        let fixture = CliProcessFixture::named("sequence-root-writes-check");
+        fixture.install_fake_provider("goose");
+        for (name, contents) in files {
+            let path = fixture.cwd().join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        let output = fixture.command().env("FAKE_DIR", fixture.cwd().join("launches"))
+            .args(["sequence", "--goose"]).args(args).arg(fixture.cwd().join("root.yaml")).assert().get_output().clone();
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+        (strip_ansi(&String::from_utf8_lossy(&output.stdout)), flat, output.status.code().unwrap_or(-1))
+    }
+
+    /// A referenced document whose one row composes `sub/p.md`.
+    #[cfg(feature = "test-fixtures")]
+    const PROMPT_CHILD: &str = "kind: sequence\nrank: 1\nsequence:\n  - { name: p, prompt: ./p.md }\n";
+
+    #[cfg(feature = "test-fixtures")]
+    fn prompt_doc(schema: &str) -> String {
+        format!("---\n$schema: {{ rank: {schema} }}\n---\nRANK={{{{ rank }}}} COLOUR={{{{ colour }}}}\n")
+    }
+
+    // The referenced document decides `rank` whatever the root writes, so
+    // the dry run previews its value; `colour`, which only the root writes,
+    // stays known only at launch.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_previews_a_root_referenced_documents_own_value_over_a_root_initialize_write() {
+        let files = [("root.yaml", WRITING_ROOT), ("sub/child.yaml", PROMPT_CHILD), ("sub/p.md", &prompt_doc("number"))];
+        let (stdout, stderr, _) = run_with(&files, &["--dry-run"]);
+        assert!(stdout.contains("RANK=1 COLOUR={{ colour }}"), "{stdout}\n{stderr}");
+        assert!(!stderr.contains("reads `rank`") && stderr.contains("reads `colour`"), "{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_judges_a_root_referenced_documents_own_value_by_the_prompts_schema() {
+        let files = [("root.yaml", WRITING_ROOT), ("sub/child.yaml", PROMPT_CHILD), ("sub/p.md", &prompt_doc("number(max(0))"))];
+        let (stdout, stderr, code) = run_with(&files, &["--dry-run"]);
+        assert_eq!(code, 2, "{stdout}\n{stderr}");
+        assert!(stderr.contains("/rank") && !stderr.contains("reads `rank`"), "{stderr}");
+    }
+
+    // Control: a document that leaves `rank` unset inherits the root's
+    // write, which only the run knows.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_leaves_a_root_initialize_write_a_referenced_document_inherits_unchecked() {
+        let child = PROMPT_CHILD.replace("rank: 1\n", "");
+        let files = [("root.yaml", WRITING_ROOT), ("sub/child.yaml", child.as_str()), ("sub/p.md", &prompt_doc("number(max(0))"))];
+        let (stdout, stderr, code) = run_with(&files, &["--dry-run"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(stdout.contains("RANK={{ rank }}"), "{stdout}\n{stderr}");
+        assert!(stderr.contains("reads `rank`") && !stderr.contains("/rank"), "{stderr}");
+    }
+
+    // A prompt the root's own row calls decides `rank` with its own value;
+    // one that leaves it unset reads the write.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_previews_a_root_rows_prompt_value_over_a_root_initialize_write() {
+        let root = WRITING_ROOT.replace("sequence: ./sub/child.yaml\n", "sequence:\n  - { name: p, prompt: ./p.md }\n  - { name: q, prompt: ./q.md }\n");
+        let files = [("root.yaml", root.as_str()), ("p.md", "---\nrank: 1\n---\nP RANK={{ rank }}\n"), ("q.md", "Q RANK={{ rank }}\n")];
+        let (stdout, stderr, code) = run_with(&files, &["--dry-run"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(stdout.contains("P RANK=1") && stdout.contains("Q RANK={{ rank }}"), "{stdout}\n{stderr}");
+    }
+
+    /// A root that writes `rank` and whose first row calls `p.md`, which
+    /// authors `rank: 1` and accepts at most 2; `second` is the next row.
+    #[cfg(feature = "test-fixtures")]
+    fn setter_files(second: &str) -> Vec<(&'static str, String)> {
+        vec![
+            ("root.yaml", format!("kind: sequence\ninitialize: [{{ set: {{ rank: 8 }} }}]\nsequence:\n  - {{ name: p, prompt: ./p.md }}\n  - {{ name: q, prompt: {second} }}\n")),
+            ("p.md", "---\n$schema: { rank: number(max(2)) }\nrank: 1\n---\nP RANK={{ rank }}\n".to_string()),
+        ]
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    fn run_setter(second: &str) -> (String, String, i32) {
+        let files = setter_files(second);
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        run_with(&files, &["--yolo", "rank=3"])
+    }
+
+    // A called document takes a setter as the command captured it, over its
+    // own value, even where the root's write replaced that setter in the
+    // root's own view: the run refuses the setter's 3 at the row's turn.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_prompt_row_reads_a_setter_the_root_rewrote_as_captured() {
+        let (stdout, stderr, code) = run_setter("./p.md");
+        assert_ne!(code, 0, "{stdout}\n{stderr}");
+        assert!(stderr.contains("3 is greater than the maximum of 2") && stderr.contains("comes from a setter"), "{stderr}");
+    }
+
+    // The preflight report of a run that stops before any row reads the row's
+    // document as that run would: the captured setter, not the root's write.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_preflight_report_reads_a_setter_the_root_rewrote_as_captured() {
+        let (stdout, stderr, code) = run_setter("./nope.md");
+        assert_ne!(code, 0, "{stdout}\n{stderr}");
+        assert!(stderr.contains("nope.md"), "the run stops at preflight: {stderr}");
+        assert!(stderr.contains("3 is greater than the maximum of 2") && stderr.contains("comes from a setter"), "{stderr}");
+    }
+
+    /// A referenced document (`nested` reaches it through a root row) whose
+    /// one row calls `sub/p.md` with `with: { label: "r{{ rank }}" }`, and
+    /// which authors `rank: 1` when `authored`.
+    #[cfg(feature = "test-fixtures")]
+    fn with_files(nested: bool, authored: bool) -> Vec<(&'static str, String)> {
+        let root = if nested {
+            WRITING_ROOT.replace("sequence: ./sub/child.yaml\n", "sequence:\n  - { name: nested, sequence: ./sub/child.yaml }\n")
+        } else {
+            WRITING_ROOT.to_string()
+        };
+        let rank = if authored { "rank: 1\n" } else { "" };
+        vec![
+            ("root.yaml", root),
+            ("sub/child.yaml", format!("kind: sequence\n{rank}sequence:\n  - {{ name: p, prompt: ./p.md, with: {{ label: \"r{{{{ rank }}}}\" }} }}\n")),
+            ("sub/p.md", "---\n$schema: { label: string }\n---\nLABEL={{ label }}\n".to_string()),
+        ]
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    fn dry_run_with(nested: bool, authored: bool) -> (String, String, i32) {
+        let files = with_files(nested, authored);
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        run_with(&files, &["--dry-run"])
+    }
+
+    // A `with:` value the referenced document's row evaluates reads that
+    // document's own `rank`, not the root's write it would inherit.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_evaluates_a_referenced_rows_with_by_its_documents_own_value() {
+        let (stdout, stderr, code) = dry_run_with(false, true);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(stdout.contains("LABEL=r1"), "{stdout}\n{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_evaluates_a_nested_rows_with_by_its_documents_own_value() {
+        let (stdout, stderr, code) = dry_run_with(true, true);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(stdout.contains("LABEL=r1"), "{stdout}\n{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_referenced_rows_with_reads_its_documents_own_value_when_run() {
+        let mut files = with_files(false, true);
+        files[1].1 = files[1].1.replace("kind: sequence\n", "kind: sequence\nagent: goose\n");
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let prompt = launched_prompt_of(&files);
+        assert!(prompt.contains("LABEL=r1"), "{prompt}");
+    }
+
+    // Control: a document that leaves `rank` unset reads the root's write,
+    // so the value is known only at the task's turn.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_leaves_a_referenced_rows_with_reading_an_inherited_root_write_late() {
+        let (stdout, stderr, _) = dry_run_with(false, false);
+        assert!(!stdout.contains("LABEL=r"), "{stdout}\n{stderr}");
+        assert!(stdout.contains("LABEL={{ label }}"), "{stdout}\n{stderr}");
+    }
+
+    /// The root writes `rank` and `colour` in its `start` stack instead of
+    /// `initialize`.
+    fn start_root(root: &str) -> String {
+        root.replace("initialize: [{ set: { rank: 8, colour: red } }]", "start: [{ set: { rank: 8, colour: red } }]")
+    }
+
+    // A write the root's `start` makes reaches a referenced document the way
+    // an `initialize` one does: beneath that document's own value. (A shell
+    // row reading a key only `start` writes is refused at preflight, so the
+    // `colour` row is left out.)
+    #[test]
+    fn a_root_referenced_documents_rows_keep_its_value_over_a_root_start_write() {
+        let child = child().replace("  - { name: colour, shell: \"echo COLOUR={{ colour }}\" }\n", "");
+        let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", &start_root(WRITING_ROOT)), ("sub/child.yaml", &child)]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(printed(&stdout), ["RANK=1", "GUARDED", "AFTER=5", "WRITTEN"], "{stdout}\n{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_root_referenced_documents_prompt_row_reads_its_value_over_a_root_start_write() {
+        let prompt = launched_prompt(&start_root(WRITING_ROOT), &PROMPT_CHILD.replace("kind: sequence\n", "kind: sequence\nagent: goose\n"));
+        assert!(prompt.contains("RANK=1 COLOUR=red"), "{prompt}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_previews_a_root_referenced_documents_own_value_over_a_root_start_write() {
+        let root = start_root(WRITING_ROOT);
+        let files = [("root.yaml", root.as_str()), ("sub/child.yaml", PROMPT_CHILD), ("sub/p.md", &prompt_doc("number"))];
+        let (stdout, stderr, _) = run_with(&files, &["--dry-run"]);
+        assert!(stdout.contains("RANK=1 COLOUR={{ colour }}"), "{stdout}\n{stderr}");
+        assert!(!stderr.contains("reads `rank`") && stderr.contains("reads `colour`"), "{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_evaluates_a_referenced_rows_with_by_its_own_value_over_a_root_start_write() {
+        let mut files = with_files(false, true);
+        files[0].1 = start_root(&files[0].1);
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let (stdout, stderr, code) = run_with(&files, &["--dry-run"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(stdout.contains("LABEL=r1"), "{stdout}\n{stderr}");
+    }
+
+    // Control: unset in the referenced document, the root's `start` write is
+    // what it reads, known only at launch.
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_leaves_a_root_start_write_a_referenced_document_inherits_unchecked() {
+        let root = start_root(WRITING_ROOT);
+        let child = PROMPT_CHILD.replace("rank: 1\n", "");
+        let files = [("root.yaml", root.as_str()), ("sub/child.yaml", child.as_str()), ("sub/p.md", &prompt_doc("number(max(0))"))];
+        let (stdout, stderr, code) = run_with(&files, &["--dry-run"]);
+        assert_eq!(code, 0, "{stdout}\n{stderr}");
+        assert!(stdout.contains("RANK={{ rank }}"), "{stdout}\n{stderr}");
+        assert!(stderr.contains("reads `rank`") && !stderr.contains("/rank"), "{stderr}");
+    }
+
+    /// A root whose `start` writes `colour` and whose rows are `rows`.
+    fn start_colour_root(rows: &str) -> String {
+        format!("kind: sequence\nstart: [{{ set: {{ colour: red }} }}]\nsequence:{rows}")
+    }
+
+    const COLOUR_ROW: &str = "- { name: colour, shell: \"echo COLOUR={{ colour }}\" }\n";
+
+    fn colour_child() -> String {
+        format!("kind: sequence\nsequence:\n{}", indented(COLOUR_ROW, "  "))
+    }
+
+    /// Runs `root` beside the colour child, refused before any row runs as
+    /// a missing `colour`: a shell command reads its template values at
+    /// preflight, before the root's `start` fires, and a key only a runtime
+    /// `set` writes is not one of the late values (`seq.outputs`, `loop`,
+    /// `group`) left for the task's turn.
+    fn assert_start_only_read_refused(root: &str) {
+        let (stdout, stderr, code) = run_observed("root.yaml", &[("root.yaml", root), ("sub/child.yaml", &colour_child())]);
+        assert_ne!(code, 0, "{stderr}\n{stdout}");
+        assert!(printed(&stdout).is_empty(), "{stdout}");
+        assert!(stderr.contains("Sequence preflight") && stderr.contains("parameters/missing") && stderr.contains("`colour`"), "{stderr}");
+    }
+
+    #[test]
+    fn a_roots_inline_shell_row_reading_a_key_only_its_start_writes_is_refused_at_preflight() {
+        assert_start_only_read_refused(&start_colour_root(&format!("\n{}", indented(COLOUR_ROW, "  "))));
+    }
+
+    #[test]
+    fn a_referenced_documents_shell_row_reading_a_key_only_the_roots_start_writes_is_refused_at_preflight() {
+        assert_start_only_read_refused(&start_colour_root(" ./sub/child.yaml\n"));
+    }
+
+    /// The dry run reports the same refusal the run's preflight makes.
+    #[cfg(feature = "test-fixtures")]
+    fn assert_dry_run_refuses(root: &str) {
+        let (stdout, stderr, code) = run_with(&[("root.yaml", root), ("sub/child.yaml", &colour_child())], &["--dry-run"]);
+        assert_eq!(code, 2, "{stdout}\n{stderr}");
+        assert!(stderr.contains("parameters/missing") && stderr.contains("`colour`"), "{stderr}");
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_refuses_an_inline_shell_row_reading_a_key_only_the_roots_start_writes() {
+        assert_dry_run_refuses(&start_colour_root(&format!("\n{}", indented(COLOUR_ROW, "  "))));
+    }
+
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_dry_run_refuses_a_referenced_shell_row_reading_a_key_only_the_roots_start_writes() {
+        assert_dry_run_refuses(&start_colour_root(" ./sub/child.yaml\n"));
+    }
+}

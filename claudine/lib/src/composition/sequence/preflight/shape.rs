@@ -57,9 +57,10 @@ pub struct PreflightTask {
     /// The owning sequence's isolation, retained when a task is reread from
     /// another file or from an inline container in the same file.
     pub caller_isolation: std::sync::Arc<std::collections::BTreeSet<String>>,
-    /// The keys the calling scope held only as fallbacks it took, which stay
-    /// fallbacks when this task passes them on.
-    pub sender_fallbacks: std::collections::BTreeSet<String>,
+    /// The frontmatter the calling scope's own document wrote, which decides
+    /// the values the scope passes on as its own rather than as what it was
+    /// handed; `None` when the walk read no such document.
+    pub sender_authored: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>,
     /// The authored `timeout:` value, parsed as a duration at execution time.
     pub timeout: Option<Value>,
     /// The authored `when:` guard, already checked to parse as a condition.

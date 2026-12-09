@@ -162,7 +162,7 @@ pub use resolve::{
     with_prompt_magic_roots, without_formal_sequence_keys,
 };
 pub use runtime_state::{
-    LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
+    IsolatedMutations, LayeredOverrides, OUTPUTS_KEY, RuntimeMutationError, RuntimeSnapshot, RuntimeState,
     layered_set_overrides, runtime_set_supplier, setter_supplier, task_with_supplier, trim_transport_newline,
 };
 pub use schema::{

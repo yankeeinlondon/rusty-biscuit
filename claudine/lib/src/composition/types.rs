@@ -218,6 +218,16 @@ pub enum LoopAction {
     },
 }
 
+impl LoopAction {
+    /// The top-level property the action writes.
+    pub fn property(&self) -> &str {
+        match self {
+            Self::Increment(prop) | Self::Decrement(prop) => prop,
+            Self::Set { prop, .. } | Self::Append { prop, .. } | Self::Prepend { prop, .. } | Self::Merge { prop, .. } => prop,
+        }
+    }
+}
+
 /// The members of the `loop` global, the values each loop iteration exposes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AmbientVariable {

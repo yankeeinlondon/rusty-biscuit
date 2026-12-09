@@ -410,7 +410,8 @@ impl Check {
     }
 
     /// The root's selection hints under the caller's setters, as the real
-    /// run's `collect_sites` reads them, when they name an `agent`.
+    /// run's `collect_sites` reads them for a body step, when they name an
+    /// `agent`.
     fn root_hints(&self) -> Option<(PathBuf, claudine::composition::EffectiveSelectionHints)> {
         let root = self.root_ref();
         let mut frontmatter: Map<String, Value> =
@@ -419,19 +420,10 @@ impl Check {
         hints_of(&root.resolved_path, &frontmatter)
     }
 
-    /// A `prompt:` task's prediction and its enclosing sequence documents,
-    /// nearest first, ending with the root, as `collect_sites` gathers them.
-    fn task_hints(&self, task: &CheckedTask) -> selection::TaskHints {
-        let documents: Vec<_> = self.enclosing_sequence_documents(&task.site).collect();
-        let mut consulted: Vec<_> = documents.into_iter().map(|(path, _)| path.clone()).collect();
-        consulted.push(self.root_ref().resolved_path.clone());
-        let outer_file = task.site.frames.first().map_or(task.site.file.as_path(), |frame| frame.file.as_path());
-        let enclosing = if outer_file != self.root_ref().resolved_path {
-            self.root_hints().into_iter().collect()
-        } else {
-            Vec::new()
-        };
-        selection::TaskHints::Task { prediction: task.provider.clone().map(Box::new), enclosing, consulted }
+    /// A `prompt:` task's prediction, whose folded inputs are all the real
+    /// run's `collect_sites` reads for it.
+    fn task_hints(task: &CheckedTask) -> selection::TaskHints {
+        selection::TaskHints::Task { prediction: task.provider.clone().map(Box::new) }
     }
 
     fn enclosing_sequence_documents<'a>(&'a self, site: &'a TaskSite)
@@ -687,6 +679,7 @@ impl Check {
             Err(_) => Vec::new(),
         };
         self.runtime_written = check.runtime_written.clone();
+        self.written_beyond_root_entry = check.written_beyond_root_entry.clone();
         self.looping = check.tasks.iter()
             .filter(|task| self.in_loop(task, &check.tasks))
             .map(|task| task.site.identity.as_str().to_string())
@@ -1066,9 +1059,9 @@ impl Check {
                     ..Default::default()
                 };
             }
-            if self.root.as_ref().is_some_and(|root| root.resolved_path == document)
-                && self.assigned_at_run.contains(key)
-            {
+            // A write the root's `initialize` made is the root's own value
+            // and what every document it calls inherits.
+            if self.assigned_at_run.contains(key) {
                 let supplier = claudine::composition::runtime_set_supplier();
                 return ValidationProblemSite {
                     source: Some(file_only()), supply: Some(supplier.site()), origin: Some(supplier.origin()),
@@ -1348,7 +1341,7 @@ impl Check {
                     caller_inputs: task.reference.as_ref().and_then(|reference| reference.call.as_ref()),
                     step_agent,
                     referenced_prompt,
-                    selection: self.task_hints(task),
+                    selection: Self::task_hints(task),
                     label: site.name.clone(),
                     task_path: site.file.clone(),
                     written: self.written_before_called(task, &document),
@@ -1434,7 +1427,7 @@ impl Check {
         // first opened at its turn, after its container's entry events.
         let has_late_text = !root_step && {
             let path = &document.resolved_path;
-            let session = self.prompt_turn_session(path, task.turn_writes.as_ref());
+            let session = self.prompt_turn_session(path, task.turn_writes.as_ref(), None);
             ["prologue", "epilogue"].iter().any(|key| session.rewritten_field(path, key).is_some())
                 || session.appended_body(path).is_some()
         };
@@ -1774,13 +1767,18 @@ impl Check {
     /// calling scope writes, so the write never reaches it. A key the task's
     /// `with:` names stays, since that input replaces the authored value,
     /// and so does an authored mapping, which the written value still fills.
+    /// A key only the root's `initialize` or `start` writes stays only when
+    /// that write reaches the document ([`Check::root_write_reaches_call`]).
     fn written_before_called(&self, task: &CheckedTask, document: &ResolvedCompositionSource) -> Vec<String> {
         let authored = document.markdown.frontmatter().as_map();
+        let call = task.reference.as_ref().and_then(|reference| reference.call.as_ref());
         let mut written = self.written_before(task);
         written.retain(|key| {
-            authored.get(key).is_none_or(|value| value.is_null() || value.is_object())
+            let own = authored.get(key).is_none_or(|value| value.is_null() || value.is_object())
                 || task.with_evaluated.contains_key(key)
-                || task.with_late.contains(key)
+                || task.with_late.contains(key);
+            let root_entry_only = self.runtime_written.contains(key) && !self.written_beyond_root_entry.contains(key);
+            own && (!root_entry_only || self.root_write_reaches_call(document, &task.with_evaluated, &task.with_late, call, key))
         });
         written
     }

@@ -2127,8 +2127,8 @@ pub enum CompositionError {
         site: Box<SequenceSite>,
     },
 
-    /// A task's `default-values:` is not a mapping, or names a reserved
-    /// sequence key.
+    /// A sequence's, task's, or prompt document's `default-values:` is not
+    /// a mapping, or names a reserved sequence key.
     #[error("invalid `default-values`: {problem}")]
     SequenceDefaultValuesInvalid {
         /// What is wrong.

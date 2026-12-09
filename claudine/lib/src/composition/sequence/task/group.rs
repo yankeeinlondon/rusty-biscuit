@@ -82,7 +82,14 @@ impl TaskExecution<'_> {
             Ok(context) => context,
             Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
         };
+        // A group has no document: its events, gate, and legs send the state
+        // of the scope that declared it.
+        let sender = match self.scope_sender() {
+            Ok(sender) => sender,
+            Err(error) => return PrimaryOutcome::failed(TaskDiagnostic::from_composition(TaskStage::Primary, &error)),
+        };
         let private_stack = StackExecutionContext {
+            sender: Some(&sender),
             source_path: &group.origin_path,
             file_resolution_context: &own_context,
             ..self.stack.with_private_cells(&runtime, Some(&live))
@@ -351,7 +358,10 @@ impl TaskExecution<'_> {
                     };
                 }
                 Decision::Proxy { target, overlay } => {
-                    let result = execution.run_container_proxy(&target, overlay);
+                    // Captured from the event that fired the directive, as a
+                    // `prep` there is: the group's declaring scope is the sender.
+                    let inputs = stack.call_capture().child_inputs("proxy", &overlay, None);
+                    let result = execution.run_container_proxy(&target, overlay, &inputs);
                     if matches!(result.result, super::PrimaryResult::Succeeded)
                         && let Some(parent) = self.runtime
                         && let Err(failure) = parent.merge_mutations_from(self.stack.effect_engine, &runtime)

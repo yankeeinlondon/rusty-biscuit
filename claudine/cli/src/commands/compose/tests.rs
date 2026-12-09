@@ -618,3 +618,33 @@ fn sigint_during_prep_sets_interrupt_flag_and_renders_notice() {
     // Clean up so later tests in the same process see a clean flag.
     crate::output::clear_user_interrupt_for_tests();
 }
+
+// ── records_after_collection ────────────────────────────────────
+
+/// A value pre-validation left alone keeps the record it came with (a
+/// handed value's own origin); a value collection typed at launch is the
+/// launch's, even when its text equals a handed value; a dropped value
+/// loses its record.
+#[test]
+fn records_after_collection_follow_identity_not_text() {
+    use darkmatter::markdown::compose::{CallerInputRecord, CallerInputRecords};
+    let handed_dir = tempfile::tempdir().unwrap();
+    let launch_dir = tempfile::tempdir().unwrap();
+    let handed = crate::request::test_context_at(handed_dir.path());
+    let launch = crate::request::test_context_at(launch_dir.path());
+    let records: CallerInputRecords = [
+        ("kept", "./spec.md"),
+        ("dropped", "oops"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_string(), CallerInputRecord::new(json!(value), handed.clone()).explicit()))
+    .collect();
+    let before = json!({ "kept": "./spec.md", "dropped": "oops", "typed": null });
+    let after = json!({ "kept": "./spec.md", "typed": "./spec.md" });
+
+    let records = records_after_collection(records, Some(&before), Some(&after), &launch);
+
+    assert_eq!(records.keys().collect::<Vec<_>>(), ["kept", "typed"]);
+    assert_eq!(records["kept"].origin(), &handed);
+    assert_eq!(records["typed"].origin(), &launch, "collected at launch, whatever a handed value held");
+}

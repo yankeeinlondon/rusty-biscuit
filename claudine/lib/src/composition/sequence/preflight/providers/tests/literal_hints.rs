@@ -300,7 +300,9 @@ fn layers<'a>(
         step_frontmatter: &STEP,
         step_authored: &EMPTY,
         caller_setters: if setters.is_empty() { &EMPTY } else { setters },
+        caller_tiers: None,
         inherited: &EMPTY,
+        inherited_sources: None,
         sequence_path: Path::new("/seq.md"),
     }
 }

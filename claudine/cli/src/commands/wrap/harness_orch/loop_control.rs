@@ -979,6 +979,7 @@ fn publish_pass_preparation(
         frontmatter: materialized.frontmatter.as_object().cloned().unwrap_or_default(),
         document_epoch: materialized.document_epoch.clone(),
         attempt_pid: materialized.attempt_pid.clone(),
+        sender: materialized.sender.clone(),
     });
 }
 
@@ -987,12 +988,26 @@ fn publish_pass_preparation(
 /// preparation installed for this pass, which a recovery preflight may already
 /// have moved past, and the recovery attempt's own (still empty) cell, never
 /// the previous attempt's child.
+///
+/// A `proxy` or `prep` its stacks make still sends the document's state: its
+/// last read's sender and the invocation's runtime cell, so the target gets
+/// the invocation's setters and the source's live state. A proxy target not
+/// yet read sends only what the invocation supplies.
 fn recovery_failure_view(prompt_state: &HarnessPromptState) -> MaterializedHarnessPrompt {
+    let file_resolution_context = prompt_state.file_resolution_context().clone();
+    let sender = prompt_state.sender.clone().unwrap_or_else(|| {
+        claudine::composition::CallSender::new(
+            claudine::composition::DocumentInputSnapshot::new(serde_json::Map::new(), file_resolution_context.clone()),
+            claudine::composition::InvocationInputLayers::from_layers(&prompt_state.input_layers),
+        )
+    });
     let mut view = empty_materialized_prompt(
-        prompt_state.file_resolution_context().clone(),
+        file_resolution_context,
         prompt_state.input_layers.loop_values.clone(),
         prompt_state.attempt_pid.clone(),
     );
+    view.sender = Some(sender);
+    view.runtime_state = std::sync::Arc::clone(&prompt_state.runtime_state);
     view.document_epoch = prompt_state
         .pass_preparation
         .as_ref()

@@ -157,7 +157,7 @@ pub(super) enum StepOutcome {
         compose_perf: Option<darkmatter::markdown::compose::ComposePerfReport>,
         tasks: Vec<SequenceTaskResult>,
     },
-    /// The step's task had a false `when:` guard: nothing composed or ran.
+    /// The step's task had a false `when:` guard and did not run.
     Skipped,
 }
 
@@ -180,6 +180,11 @@ pub(super) fn run_sequence_steps(
 
 
     let mut interrupt_observed = false;
+    // A root `sequence: child.yaml` calls that document, as a nested task
+    // would: the root's writes so far are the state it inherits beneath its
+    // own values, and only the writes its rows make stay over them. Dropping
+    // the isolation after the last row publishes those writes to the root.
+    let entered = referenced_root_document(run, run.source).map(|_| runtime_state.isolate_mutations());
     for step_index in 0..total_steps {
         if run.interrupted.load(Ordering::SeqCst) {
             interrupt_observed = true;
@@ -213,7 +218,7 @@ pub(super) fn run_sequence_steps(
         }
 
         let start = std::time::Instant::now();
-        let outcome = run_one_step(run, step_index, runtime_state);
+        let outcome = run_one_step(run, step_index, runtime_state, entered.as_ref().map(|entered| entered.withheld()));
         let duration = start.elapsed();
         let interrupted_step = matches!(outcome, StepOutcome::Interrupted { .. });
         let skipped = matches!(outcome, StepOutcome::Skipped);
@@ -378,6 +383,9 @@ fn run_one_step(
     run: &SequenceRunContext<'_>,
     step_index: usize,
     runtime_state: &std::sync::Arc<RuntimeState>,
+    // The root's writes, set aside while the rows of the document a root
+    // `sequence:` reference names run; `None` for the root's own rows.
+    root_writes: Option<&darkmatter::markdown::FrontmatterMap>,
 ) -> StepOutcome {
     // The live re-read is the boundary the spec ratifies: everything an earlier
     // step wrote to this file is visible from here on.
@@ -386,7 +394,13 @@ fn run_one_step(
         Err(error) => return StepOutcome::failed(&error),
     };
 
-    let snapshot = runtime_state.snapshot();
+    let mut snapshot = runtime_state.snapshot();
+    // The root's own composition reads every write, its own and its rows'.
+    if let Some(root_writes) = root_writes {
+        let mut writes = root_writes.clone();
+        writes.extend(std::mem::take(&mut snapshot.mutations));
+        snapshot.mutations = writes;
+    }
     let mut set_overrides = jit::step_set_overrides(
         run.plan,
         step_index,
@@ -474,21 +488,12 @@ fn run_one_step(
     };
     let step_document = run.for_document(&step_prep_context, &step_compose);
     let run = &step_document;
-    // A guarded task is decided at its turn, before anything of it composes,
-    // against the values of the document that declares its row.
-    if let Some(task) = run.graph.steps.get(step_index).and_then(|s| s.task.as_ref()) {
-        let declaring = match referenced_root_document(run, &live) {
-            Some(path) => match run.graph.authored_document(path) {
-                Ok(values) => Some(values),
-                Err(error) => return StepOutcome::failed(&error),
-            },
-            None => None,
-        };
-        let guarded = match &declaring {
-            Some(values) => task_run::root_step_guard(run, task, values, &set_overrides, runtime_state),
-            None => task_run::root_step_guard(run, task, live.markdown.frontmatter().as_map().iter(), &set_overrides, runtime_state),
-        };
-        match guarded {
+    // A guarded task of the invoked document's own list is decided at its
+    // turn, before anything of it composes. A row of a referenced document
+    // is decided against that document's prepared values, below.
+    let task = run.graph.steps.get(step_index).and_then(|s| s.task.as_ref());
+    if let Some(task) = task.filter(|_| root_writes.is_none()) {
+        match task_run::root_step_guard(run, task, live.markdown.frontmatter().as_map().iter(), &set_overrides, runtime_state) {
             Ok(true) => {}
             Ok(false) => return StepOutcome::Skipped,
             Err(error) => return StepOutcome::failed(&error),
@@ -505,10 +510,17 @@ fn run_one_step(
         Ok(composed) => composed,
         Err(error) => return StepOutcome::failed(&error),
     };
-    let referenced_values = match judge_referenced_root_document(run, &live, &composed.prepared) {
+    let referenced_values = match judge_referenced_root_document(run, &live, &composed.prepared, step_index, runtime_state) {
         Ok(values) => values,
         Err(error) => return StepOutcome::failed(&error),
     };
+    if let (Some(task), Some(values)) = (task, &referenced_values) {
+        match task_run::root_step_guard(run, task, values, &composition::LayeredOverrides::new(), runtime_state) {
+            Ok(true) => {}
+            Ok(false) => return StepOutcome::Skipped,
+            Err(error) => return StepOutcome::failed(&error),
+        }
+    }
 
     // A step that declared an executable runs it *instead of* the document
     // body; the composition above still happened, because the task's `with`,
@@ -648,16 +660,23 @@ fn referenced_root_document<'p>(
 }
 
 /// Judge the whole document a root `sequence: child.yaml` names by its own
-/// schema, under the layers this step composed with (setters, runtime writes,
-/// its overlay) and over the invoking document's live state and fallbacks,
-/// as a directly run document is judged at each step, and return its
+/// schema, as a directly run document is judged at each step, and return its
 /// prepared values: the state the step's row runs in, as it would run in
-/// that document directly or nested.
+/// that document nested.
+///
+/// The reference is a call the invoking document makes with no `with:`: the
+/// document receives the inputs [`build_child_inputs`] builds from the step's
+/// preparation of the invoking document (setters over its own values over
+/// the invoker's live state, runtime writes included), and the writes its
+/// own rows made (`runtime_state`, which holds only those while its rows
+/// run) stay over its values.
 ///
 /// The step's own composition judged only the invoking document, which merely
 /// names the list. Nothing is done, and `None` returned, when the invoked
 /// document declares its own list, or when the list is a selection of a data
 /// file (no document scope).
+///
+/// [`build_child_inputs`]: claudine::composition::build_child_inputs
 ///
 /// ## Errors
 ///
@@ -669,18 +688,35 @@ fn judge_referenced_root_document(
     run: &SequenceRunContext<'_>,
     live: &ResolvedCompositionSource,
     prepared: &claudine::composition::PreparedComposition,
+    step_index: usize,
+    runtime_state: &RuntimeState,
 ) -> Result<Option<serde_json::Map<String, Value>>, CompositionError> {
+    use darkmatter::markdown::compose::SourceTier;
     let Some(declaring) = referenced_root_document(run, live) else { return Ok(None) };
-    // The reference is a call the invoking document makes with no `with:`.
     let sender = claudine::composition::CallSender::from_prepared(prepared);
     let called = claudine::composition::build_child_inputs(
         sender.snapshot(),
         claudine::composition::CallInputs::task(None, &prepared.input_layers.file_resolution_context),
         sender.invocation(),
     );
-    let mut layers = prepared.input_layers.clone();
-    layers.inherited = called.inherited;
-    layers.data_defaults = called.data_defaults;
+    let own_writes = runtime_state.snapshot();
+    let mut layers = prepared.input_layers.adopting(&called, prepared.input_layers.file_resolution_context.clone());
+    // The step is one iteration of the root's loop, never a fresh run.
+    layers.loop_values.clone_from(&prepared.input_layers.loop_values);
+    layers.set_layered_overrides(composition::layered_set_overrides(
+        called.layered_overrides(),
+        Some(&own_writes),
+        Some(&jit::reserved_overlay(run.plan, step_index)),
+    ));
+    // A write is data the run supplied, as in the root's own view.
+    for key in own_writes.mutations.keys() {
+        if key != "model" {
+            layers.caller_input_records.remove(key);
+        }
+        if !layers.caller_input_records.get(key).is_some_and(|record| record.is_explicit()) {
+            layers.value_tiers.insert(key.clone(), SourceTier::Runtime);
+        }
+    }
     let mut options = layers.apply_to(claudine::composition::PrepareOptions::new(
         layers.file_resolution_context.clone(),
     ));

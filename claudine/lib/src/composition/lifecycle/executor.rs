@@ -177,15 +177,18 @@ pub struct StackExecutionContext<'a> {
     pub scope: Option<LifecycleScope>,
     /// Composed frontmatter — the base namespace for expression evaluation.
     pub frontmatter: &'a SharedFrontmatter,
-    /// The stack's document as the sender of its `proxy` and `prep` calls:
-    /// its prepared state and the invocation's inputs.
+    /// The stack's scope as the sender of its `proxy` and `prep` calls: its
+    /// recorded state and the invocation's inputs.
     ///
-    /// Every production driver supplies one before it fires an event, because
-    /// only the document's preparation knows which keys its schemas isolate
-    /// and which values it took from a fallback. `None` is a context that
-    /// hands nothing on (an isolated unit context): a call from it sends
-    /// `frontmatter` as the document's own values under Darkmatter's baseline
-    /// isolation alone.
+    /// Every production context whose stacks can make a call supplies one,
+    /// because only the scope's own preparation knows each value's supplier,
+    /// which keys its schemas isolate, and which values it took from a
+    /// fallback: a document (its preparation, or a loop pass's), a sequence
+    /// container (its own document and the inputs it was called with), and a
+    /// group (the scope that declared it). `None` is a context whose stacks
+    /// make no call (a sequence task's own `side_effect:`, a passthrough
+    /// wrapper, a read-only guard) or a unit context; a call from it sends
+    /// `frontmatter` as the document's own values with no invocation setter.
     pub sender: Option<&'a crate::composition::CallSender>,
     /// Shared cross-event live document frontmatter for the current attempt.
     ///
@@ -314,6 +317,8 @@ impl CallCapture<'_> {
         let own = self.file_resolution_context.for_source(self.source_path);
         let (mut snapshot, invocation) = match self.sender {
             Some(sender) => (sender.snapshot().clone(), sender.invocation().clone()),
+            // Reached only by a context that cannot make a call in a run
+            // (see `StackExecutionContext::sender`).
             None => {
                 let values = self.frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
                 // No preparation recorded this document's schemas: the registered

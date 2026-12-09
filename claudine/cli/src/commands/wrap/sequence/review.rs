@@ -12,7 +12,7 @@ use std::io;
 use biscuit_tui::prelude::{ABORTED_KIND, CANCELLED_KIND};
 use claudine::composition::{ResolvedExecutionTarget, SequenceStepDraft};
 
-use super::providers::{TaskSelections, review_drafts};
+use super::providers::{TaskSelections, TaskTarget, review_drafts, selection_document};
 
 /// The submitted row count differed from the number of editable rows shown.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -28,6 +28,16 @@ pub(super) struct ReviewRowCountMismatch {
 /// a provider (or names an ambiguous list) and nothing else resolved it.
 pub(super) fn needs_review(is_tty: bool, selections: &TaskSelections) -> bool {
     is_tty && selections.first_unresolved().is_some()
+}
+
+/// The message shown before the review screen opens: the first unresolved
+/// site's own folded selection (never the root document's raw `agent`, which
+/// a call may have masked or a sender isolated), naming the document that
+/// owns it. `None` when that state needs no explanation.
+pub(super) fn review_message(selections: &TaskSelections) -> Option<String> {
+    let selection = selections.first_unresolved()?;
+    let TaskTarget::Unresolved { state, .. } = &selection.target else { return None };
+    super::super::composition::agent_prompt_message(state, &selection_document(selection))
 }
 
 /// Review `selections` and store each editable row's choice as its task's

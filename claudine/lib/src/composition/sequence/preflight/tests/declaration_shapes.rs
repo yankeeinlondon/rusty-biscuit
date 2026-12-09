@@ -314,9 +314,10 @@ fn preparation_refuses_a_null_action_with_at_the_option() {
 
 /// A prompt document's own `default-values`, written as `shape`, judged by
 /// that document's preparation: the fallback it fills `region` with, or the
-/// failure.
+/// failure. An empty `shape` writes no declaration.
 fn prepared_prompt_defaults(shape: &str) -> Result<Value, CompositionError> {
-    let prompt = format!("---\nagent: claude\ndefault-values: {shape}\n---\nRegion {{{{ region }}}}.\n");
+    let declaration = if shape.is_empty() { String::new() } else { format!("default-values: {shape}\n") };
+    let prompt = format!("---\nagent: claude\n{declaration}---\nRegion {{{{ region }}}}.\n");
     let dir = TempDir::new().unwrap();
     let path = dir.path().join("p.md");
     fs::write(&path, &prompt).unwrap();
@@ -338,22 +339,32 @@ fn preparation_fills_a_prompts_own_fallback() {
 }
 
 #[test]
-fn preparation_takes_no_fallback_from_an_empty_or_null_entry() {
+fn preparation_takes_no_fallback_from_an_absent_empty_or_null_entry() {
+    assert_eq!(prepared_prompt_defaults("").unwrap(), Value::Null);
     assert_eq!(prepared_prompt_defaults("{}").unwrap(), Value::Null);
     assert_eq!(prepared_prompt_defaults("{ region: null }").unwrap(), Value::Null);
 }
 
-/// Preparation alone judges none of these shapes: each prepares without a
-/// failure and supplies no fallback. The CLI's admission refuses the list and
-/// the scalar under the shared attribute contract (see
-/// `sequence_schema::declaration_shapes`).
-///
-/// Departs from the spec for the other two: a null `default-values` and a
-/// reserved key are refused on a sequence and accepted on a prompt document
-/// by every route.
-#[test]
-fn preparation_accepts_a_prompts_malformed_default_values() {
-    for shape in ["null", "[west]", "west", "{ seq: 1 }"] {
-        assert_eq!(prepared_prompt_defaults(shape).unwrap(), Value::Null, "`default-values: {shape}`");
-    }
+/// A malformed whole declaration is refused by the document's preparation,
+/// at the property that wrote it, as the sequence grammar refuses it.
+macro_rules! refused_prompt_defaults {
+    ($($name:ident: $shape:expr => ($code:expr, $reason:expr, $property:expr);)*) => {$(
+        #[test]
+        fn $name() {
+            let error = prepared_prompt_defaults($shape).expect_err("a refused declaration");
+            let expected: Finding = ("document".into(), $code.into(), $reason.into(), "p.md".into(), $property.into());
+            assert_eq!(finding("document", &error), expected);
+        }
+    )*};
+}
+
+refused_prompt_defaults! {
+    preparation_refuses_a_prompts_null_default_values: "null"
+        => ("sequence/invalid-type", "default_values_not_mapping", "default-values");
+    preparation_refuses_a_prompts_list_default_values: "[west]"
+        => ("sequence/invalid-type", "default_values_not_mapping", "default-values");
+    preparation_refuses_a_prompts_scalar_default_values: "west"
+        => ("sequence/invalid-type", "default_values_not_mapping", "default-values");
+    preparation_refuses_a_reserved_entry_in_a_prompts_default_values: "{ seq: 1 }"
+        => ("sequence/not-allowed", "default_values_reserved_key", "default-values.seq");
 }

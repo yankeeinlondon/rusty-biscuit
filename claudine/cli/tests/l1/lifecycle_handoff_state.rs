@@ -780,3 +780,87 @@ fn a_sequence_preview_names_the_provider_and_model_a_steps_target_launches_with(
     let run = run_unflagged(&files, &["sequence", "./seq.yaml"], OK);
     assert_launched(&run, &[on_codex("Review auth.")]);
 }
+
+/// A target whose winning `model` names no model (`''`, `[]`, `['']`): the
+/// value it authored still replaced the router's, so the router's model
+/// never reaches it and the ordinary fallback tiers decide.
+const EMPTY_MODEL_TARGET: &str = "---\nmodel: ''\n---\nReview {{ topic }}.\n";
+
+/// Every launch whose prompt is `target` (the target's), with the `--model`
+/// it was given (`""` when none).
+fn target_models<'a>(run: &'a Run, target: &str) -> Vec<(&'a str, &'a str)> {
+    assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
+    let targets: Vec<(&str, &str)> =
+        launched(run).into_iter().filter(|(_, _, prompt)| *prompt == target).map(|(agent, model, _)| (agent, model)).collect();
+    assert!(!targets.is_empty(), "the target launched: {:?}\nstderr:\n{}", run.launches, run.stderr);
+    targets
+}
+
+macro_rules! empty_model_launch {
+    ($($(#[$doc:meta])* $name:ident: $command:literal $entry:literal, [$(($file:literal, $text:expr)),+ $(,)?];)+) => {$(
+        $(#[$doc])*
+        #[test]
+        fn $name() {
+            let files = [$(($file, String::from($text))),+];
+            let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+            let run = run_unflagged(&files, &[$command, $entry], OK);
+            for (agent, model) in target_models(&run, "Review auth.") {
+                assert_eq!(agent, ON_CODEX.0, "stderr:\n{}", run.stderr);
+                assert_ne!(model, ON_CODEX.1, "the displaced router model reached the target\nstderr:\n{}", run.stderr);
+            }
+        }
+    )+};
+}
+
+empty_model_launch! {
+    /// R1-F5.1: a sequence prompt task.
+    an_empty_model_on_a_sequence_prompt_task_replaces_the_sequences_model: "sequence" "./seq.yaml", [
+        ("seq.yaml", format!("kind: sequence\n{CODEX_ROUTER}sequence:\n  - name: one\n    prompt: \"./target.md\"\n")),
+        ("target.md", EMPTY_MODEL_TARGET),
+    ];
+    /// R1-F5.5: an empty list.
+    an_empty_model_list_on_a_sequence_prompt_task_replaces_the_sequences_model: "sequence" "./seq.yaml", [
+        ("seq.yaml", format!("kind: sequence\n{CODEX_ROUTER}sequence:\n  - name: one\n    prompt: \"./target.md\"\n")),
+        ("target.md", "---\nmodel: []\n---\nReview {{ topic }}.\n"),
+    ];
+    /// R1-F5.5: a list holding only empty strings.
+    a_list_of_empty_models_on_a_sequence_prompt_task_replaces_the_sequences_model: "sequence" "./seq.yaml", [
+        ("seq.yaml", format!("kind: sequence\n{CODEX_ROUTER}sequence:\n  - name: one\n    prompt: \"./target.md\"\n")),
+        ("target.md", "---\nmodel: ['']\n---\nReview {{ topic }}.\n"),
+    ];
+    /// R1-F5.2: a `proxy` target.
+    an_empty_model_on_a_proxy_target_replaces_the_routers_model: "compose" "./router.md", [
+        ("router.md", router(CODEX_ROUTER, "initialize", "proxy: \"./target.md\"")),
+        ("target.md", EMPTY_MODEL_TARGET),
+    ];
+    /// R1-F5.3: a `prep` target.
+    an_empty_model_on_a_prep_target_replaces_the_routers_model: "compose" "./router.md", [
+        ("router.md", router(CODEX_ROUTER, "initialize", "prep: \"./target.md\"")),
+        ("target.md", EMPTY_MODEL_TARGET),
+    ];
+}
+
+/// R1-F5.4: the passive preview names the same selection the launch makes,
+/// never the sequence's displaced model.
+#[test]
+fn a_sequence_preview_of_an_empty_task_model_names_what_the_task_launches_with() {
+    let sequence = format!("kind: sequence\n{CODEX_ROUTER}sequence:\n  - name: one\n    prompt: \"./target.md\"\n");
+    let files = [("seq.yaml", sequence.as_str()), ("target.md", EMPTY_MODEL_TARGET)];
+    let preview = previewed(&files, "sequence", "./seq.yaml");
+    let run = run_unflagged(&files, &["sequence", "./seq.yaml"], OK);
+    // The report names no model as `default`; the launch passes no `--model`.
+    assert_eq!(preview, [(ON_CODEX.0.to_string(), "default".to_string())]);
+    assert_eq!(target_models(&run, "Review auth."), [(ON_CODEX.0, "")], "stderr:\n{}", run.stderr);
+}
+
+/// R1-F5.10: a retried attempt rebuilds its launch from the first attempt's
+/// planned model, which an empty task model left without the sequence's, so
+/// no attempt receives the displaced model.
+#[test]
+fn a_retried_task_with_an_empty_model_never_receives_the_sequences_model() {
+    let sequence = format!("kind: sequence\n{CODEX_ROUTER}sequence:\n  - name: one\n    prompt: \"./target.md\"\n");
+    let target = "---\nmodel: ''\nfailure:\n  - retry: { max_attempts: 1 }\n---\nReview {{ topic }}.\n";
+    let fails_once = "if [ -e tried ]; then printf 'ok\\n'; else : > tried; exit 1; fi";
+    let run = run_unflagged(&[("seq.yaml", sequence.as_str()), ("target.md", target)], &["sequence", "./seq.yaml"], fails_once);
+    assert_eq!(target_models(&run, "Review auth."), [(ON_CODEX.0, ""), (ON_CODEX.0, "")], "stderr:\n{}", run.stderr);
+}

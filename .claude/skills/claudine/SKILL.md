@@ -880,7 +880,22 @@ rewrites that outrank setters; without a loop compose/inline-compose declare
 none. `assigned_schema_rows` leaves a schema-declared assigned key `not
 checked`. In a sequence `Check::session()`
 (`after_root_initialize`) declares every key the root's `set` assigns
-`defer_written` for every pass, the pre-flight inclusion walk included. What
+`defer_written` for every pass, the pre-flight inclusion walk included,
+except that a pass composing a called prompt (`task_session`,
+`turn_session`) skips a key `Check::root_write_reaches` finds decided
+below the write (a setter, `with:`, the prompt's own value, or an inherited
+value another document wrote; `SequenceCheck::written_beyond_root_entry`
+keeps a key something other than the root's `initialize`/`start` also
+writes in `PromptTask::written`, and a root `start` write is judged by the
+same rule there). The walk applies it to a called document's rows' `with:`
+values: `Loader::root_writes_decided` (installed with the step view in
+`seed_steps` and a nested call) names the keys that document decides, a
+`with:` value is evaluated under Darkmatter's
+`PassiveSession::lifting_written` of them, and `check_sequence_tree` drops
+them from the slot's runtime-written set before moving a value to
+`with_late`. A real
+run's report builds its walk with `CallerInputLayers::invocation` set to
+the captured setters (`RunState::caller`), as `phase1c` does. What
 the root's `initialize` writes is derived once, in
 `document_check/initialized.rs::RootInitialize` (`pending` in a dry run,
 `ran()` for a real run's preflight report, which reads the written values as
@@ -959,7 +974,14 @@ located line/column via `SettingOrigin::document_key`, else `Supplied`);
 `agent` that chose the provider. The live model stage reads a nonempty
 `MODEL` value from its environment plan once and hands the same verdict to
 retry. Live and dry checks use `wrap::flags::has_forwarded_model` for native
-switch values. Empty CLI and frontmatter strings contribute no model.
+switch values. Empty CLI and frontmatter strings contribute no model. An
+empty winning document `model` (`''`, `[]`, `['']`) still replaced the
+inherited one: neither `prepare.rs::apply_model_input` nor
+`preflight/providers.rs::predict_key` reopens the inherited model for it
+(`lifecycle_handoff_state.rs::empty_model_launch!`). A caller setter's
+`agent` (`null`, `[]`, a name) also outranks a runtime `set` in prediction
+(`apply_agent_evidence`, `defer_runtime_written`;
+`sequence_task_providers.rs::setter_over_a_runtime_agent!`).
 These four launch refusals render through
 `error/render/launch.rs` (never the catch-all), and the block's hint and the
 dry row's are one `CompositionError::launch_remedy` (tests:
@@ -1637,8 +1659,16 @@ call `reject_prompt_sequence_options` to reject explicit `operation` or
 Group defaults for these options apply only to legs that run composition
 documents. A forbidden option is `sequence/not-allowed`.
 `default-values` is a sequence declaration (`SEQUENCE_DECLARATION_KEYS`).
-A non-mapping value or a reserved key inside it is
-`sequence/invalid-type`, `sequence/not-allowed`.
+The shared validator (`grammar::validate_default_values`) refuses a
+non-mapping value as `sequence/invalid-type` (`default_values_not_mapping`)
+and a reserved key inside it as `sequence/not-allowed`
+(`default_values_reserved_key`). The shipped schemas type the property
+`null | object`, so a list or scalar can also fail a schema check that runs
+first, as `parameters/invalid-type` (`type_mismatch`): a directly composed
+prompt reports only that (at `/default-values`), and sequence pre-flight
+reports both for a task row (root finding at `/sequence/N/default-values`).
+`null` passes the schema, so it is always the validator's. Handoff targets
+and task prompts are judged by the validator before any schema verdict.
 
 Sequence tasks accept an exclusive `sequence:` list or file reference. At
 a Markdown owner's `sequence:` source, `is_list_document` recognizes a
@@ -1833,11 +1863,20 @@ each `start` reread (nested, leg, task file, loop pass, retry, container
 proxy) the document's `$schema` judges, and a refusal blocks the started
 container. A root `sequence: child.yaml` is judged
 at each root step after the step composes
-(`cli/.../iterate.rs::judge_referenced_root_document`, the step's
-`input_layers` and `compose_context`), where the direct control is judged;
-its prepared values are the state the step's row runs in (`run_step_task`'s
-`referenced`), and its authored values the row's `when:` reads
-(`PreflightGraph::authored_document`), never the invoking root's. A
+(`cli/.../iterate.rs::judge_referenced_root_document`): the step's
+preparation of the root is the sender of a `build_child_inputs` call, and
+the document prepares under those complete layers (`adopting` keeps the
+step's approvals and environment, and the loop values stay), with only the
+writes its own rows made and the step's `seq` overlay laid over them. `run_sequence_steps` holds
+`RuntimeState::isolate_mutations` across the rows of such a reference, so
+the root's earlier writes are inherited state beneath the document's own
+values (the root's own step composition still reads them), and dropping
+the isolation publishes the rows' writes upward, as a nested call's does.
+The prepared values are the state the step's row runs in (`run_step_task`'s
+`referenced`) and what its `when:` reads (`root_step_guard` after the
+judgment, no overrides), never the invoking root's. Pre-flight seeds such
+rows from the reference's layers alone (`Loader::seed_steps`: the root's
+`caller_setters`, which carry its writes, lie only over its own rows). A
 container proxy's `start` reread (`prepare_nested_sequence`, task origin ==
 frozen whole document) reads its target as a reference to itself, so the
 target's root `$schema` stays its document schema, never an inline check.
@@ -2068,10 +2107,16 @@ User docs and the precedence diagram:
 `sequence/caller_values.rs::Sender` is the sequence side of that call:
 `Sender::snapshot` takes the scope's live state and `Sender::call` returns the
 layers. A scope that has only state, not a preparation report, builds its
-snapshot with `DocumentInputSnapshot::of_state`; equal values cannot show that
-the document itself wrote a value a fallback also offers, so the caller
-settles that with `owning` (the document authors the key) and
-`taking_fallback` (the walk recorded it in `PreflightTask::sender_fallbacks`).
+snapshot with `DocumentInputSnapshot::of_state` from the layers it received
+and its own document's authored frontmatter (`Sender::authored`; for a task,
+`PreflightTask::sender_authored`, recorded by the walk from `Loader::owner`):
+setter/`with:` keys take their supplier, authored leaves the scope's own
+context, leaves it left to its sender (at every depth of a mapping both
+write) the received `ValueSources`, and the rest a fallback. Never infer a
+supplier by comparing values; runtime writes are recorded afterwards with
+`with_runtime_write`, equal or not (`RuntimeState::hand_off` tracks handed
+keys, not values; a container loop action records every key it writes;
+`LoopIterationContext::produced` marks run-produced keys as data).
 `whole_reference_layers` and `Loader::whole_reference_call` make a root
 reference a call like any other.
 
@@ -2079,7 +2124,8 @@ The result is a `CallerInputLayers`, applied in this order by the called
 document's preparation:
 
 1. invocation setters (`value_tiers` names them `SourceTier::Invocation`). A
-   `null` setter is not carried to a called document;
+   `null` setter is carried like any other and clears the key, as a `null`
+   `with:` value does, leaving the fallbacks;
 2. the call's `with:` (`SourceTier::Input`), each replacing its whole key;
 3. the document's own frontmatter;
 4. `inherited` (`InheritedInputs`: values plus Darkmatter `ValueSources`),
@@ -2113,11 +2159,16 @@ directive fires, through `lifecycle/executor.rs::CallCapture`
 (`StackExecutionContext::call_capture`, `proxy_request`; the harness's
 `MaterializedHarnessPrompt::proxy_request`). The sender is the context's
 `CallSender` (`from_prepared`, `from_bootstrap`, a loop's `LoopSeed::sender`,
-a root sequence's `sequence::document::root_call_sender`), plus the runtime
+a loop gate's pass sender `LoopIterationOutput::sender`, a root sequence's
+`sequence::document::root_call_sender`, a nested sequence's events, gate, and
+children `task/sequence.rs::own_sender`, a group's `TaskExecution::scope_sender`;
+the last three share `caller_values::Sender::call_sender`), plus the runtime
 cell's own `set` writes and whatever the live frontmatter cell holds beyond
-the event's frontmatter. A context with no sender falls back to the event's
-frontmatter under the registered contract's isolation; give a new production
-context a sender. Darkmatter's `PrepRequest::frontmatter` is the running
+the event's frontmatter. A context with no sender (a task's own `side_effect:`
+stack, which admits no directive; passthrough wrappers; the row guard) falls
+back to the event's frontmatter under the registered contract's isolation and
+no setter; give a new production context that can make a call a sender
+(`cli/tests/l1/container_prep_state.rs`). Darkmatter's `PrepRequest::frontmatter` is the running
 stack's working state, so a `set` before a `prep` in the same stack is
 captured.
 
@@ -2136,7 +2187,13 @@ A runtime cell outlives a proxy (a step's cell, a harness prompt state), so
 adoption calls `RuntimeState::hand_off`: the source's writes stay in the cell
 for its owner, reach the target as inherited state, and `own_snapshot` /
 `own_mutations_with_sources` stop layering them over the target. A nested
-container proxy builds with `Sender::handoff` (`TaskExecution::handoff`).
+sequence's or a group's container `proxy` captures its inputs like a `prep`
+from the same event (`stack.call_capture().child_inputs("proxy", …)` in the
+`Proxy` arms of `task/sequence.rs` and `task/group.rs`) and
+`run_container_proxy` hands those layers unchanged to the prompt target
+(`prompt_request_from`) or the approved sequence (`run_sequence_with(…,
+Some(handed))`, whose `start` rereads reuse them); it never rebuilds a sender
+from the cloned task (`cli/tests/l1/container_proxy_state.rs`).
 
 `retry.with` is the only overlay left (`types.rs::RetryOverlay`,
 `PrepareOptions::retry_overlay`). It ranks above a call's `with:` and below
@@ -2151,7 +2208,12 @@ would pass its lifecycle stacks to a target.
 
 `sequence/grammar.rs` validates `default-values:` on sequence roots and
 eligible tasks before preparation. A written fallback declaration must be a
-mapping. Null entries inside it supply no fallback for their keys.
+mapping. Null entries inside it supply no fallback for their keys. A prompt
+document's own declaration meets the same `validate_default_values` in
+`prepare.rs::admitted_default_values` (every canonical preparation stage;
+a sequence-class document is left to the grammar, so a dry run reports it
+once), and `Loader::predict_provider` refuses it at pre-flight, so a prompt
+task never reads a malformed one as no fallback.
 The task grammar also rejects reserved `with:` keys before a task is
 prepared, using `sequence/not-allowed`.
 

@@ -86,7 +86,7 @@ impl Check {
         // A preflight inclusion refusal stops before these writes. The
         // nested body walk has already reached the task's own turn.
         let turn_session = |check: &Self| {
-            if walked.is_empty() || task.references_at_turn() { check.turn_session(task) } else { check.session() }
+            if walked.is_empty() || task.references_at_turn() { check.turn_session(task) } else { check.task_session(task) }
         };
         let Some((session, prepared)) =
             self.prepare_preview(task, preview_session(turn_session(self), task, missing), false)
@@ -186,7 +186,7 @@ impl Check {
         }
         self.approval_refused(task, &[], walked);
         let Some((session, prepared)) =
-            self.prepare_preview_with(task, probe_session(self.session(), task), !walked.is_empty(), false)
+            self.prepare_preview_with(task, probe_session(self.task_session(task), task), !walked.is_empty(), false)
         else {
             return;
         };
@@ -266,10 +266,12 @@ impl Check {
     /// which passing proves nothing about the one the run judges.
     fn assigned_schema_rows(&mut self, task: &PromptTask<'_>, prepared: &composition::PreparedComposition) {
         let Some(launch) = &prepared.launch_schema else { return };
+        let sequence = self.mode == super::Mode::Sequence;
         let assigned: std::collections::BTreeSet<String> = self
             .root_initialize
-            .composed_assignments(self.mode == super::Mode::Sequence)
+            .composed_assignments(sequence)
             .filter(|key| launch.effective.declares_top_level_property(key))
+            .filter(|key| !sequence || self.root_write_reaches(task, key))
             .cloned()
             .collect();
         for name in assigned {
@@ -338,7 +340,7 @@ impl Check {
         // declarations then in force. A direct composition resolves its
         // inclusions under its target.
         let at_turn = task.references_at_turn();
-        let session = if at_turn { self.turn_session(task) } else { self.session() };
+        let session = if at_turn { self.turn_session(task) } else { self.task_session(task) };
         let launch = at_turn || self.mode != Mode::Sequence;
         let observed = if at_turn {
             preview_session(session.clone(), task, missing)
@@ -424,7 +426,7 @@ impl Check {
         let rereads_root = matches!(task.earlier, EarlierCheck::Probe { .. }) && {
             let document = &task.prompt.resolved_path;
             let turn = self.turn_session(task);
-            let early = self.session();
+            let early = self.task_session(task);
             deferrals.iter().any(|deferral| {
                 deferral.construct == DeferredConstruct::AppendedBody || deferral.key.as_deref().is_some_and(|key| {
                     turn.rewritten_field(document, key).is_some() && early.rewritten_field(document, key).is_none()
@@ -447,7 +449,7 @@ impl Check {
             EarlierCheck::None | EarlierCheck::Approval => return false,
             EarlierCheck::Discovery(reference) => {
                 let Some(invocation) = self.invocation.clone() else { return false };
-                let session = preflight_session(self.session(), task, missing);
+                let session = preflight_session(self.task_session(task), task, missing);
                 reference.defer_approval_inputs(&session);
                 let epoch = invocation.begin_document_epoch();
                 let graph_context = invocation.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
@@ -472,7 +474,7 @@ impl Check {
                 }
             }
             EarlierCheck::Probe { written } => {
-                let session = preflight_session(self.session(), task, missing);
+                let session = preflight_session(self.task_session(task), task, missing);
                 for name in written {
                     session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
                 }
@@ -494,7 +496,7 @@ impl Check {
         // Made under the stage's target: `compose/prep.rs` installs it
         // before its shell pre-flight, and Phase 1c's probe before it
         // composes.
-        let session = preflight_session(self.session(), task, missing);
+        let session = preflight_session(self.task_session(task), task, missing);
         let Some(options) = self.passive_prepare_options(task, session.clone(), true) else {
             return false;
         };
@@ -527,7 +529,7 @@ impl Check {
     fn blacklist_rows(&mut self, task: &PromptTask<'_>, missing: &[(String, DeferralReason)], walked: &[Diagnostic]) -> bool {
         // A `prompt:` document's approval discovery runs before any task's
         // target is selected.
-        let Some(options) = self.passive_prepare_options(task, preflight_session(self.session(), task, missing), false) else {
+        let Some(options) = self.passive_prepare_options(task, preflight_session(self.task_session(task), task, missing), false) else {
             return false;
         };
         match composition::document_shell_blacklist(task.prompt, &options, task.mode) {
@@ -702,10 +704,10 @@ impl Check {
         }
     }
 
-    /// Whether an invocation setter supplies `key`, which then outranks a
-    /// task's `with:` entry for it.
+    /// Whether an invocation setter names `key`, which then outranks a
+    /// task's `with:` entry for it; a `null` setter clears the key.
     pub(super) fn setter_decides(&self, key: &str) -> bool {
-        self.setters.get(key).is_some_and(|value| !value.is_null())
+        self.setters.contains_key(key)
     }
 
     /// The canonical preparation options of `task`'s prompt as a dry run
@@ -733,7 +735,7 @@ impl Check {
             (values, call.overrides.data_keys().clone())
         } else {
             let mut values = task.with_evaluated.clone();
-            values.extend(self.setters.iter().filter(|(_, value)| !value.is_null()).map(|(key, value)| (key.clone(), value.clone())));
+            values.extend(self.setters.iter().map(|(key, value)| (key.clone(), value.clone())));
             (values, task.with_evaluated.keys().filter(|key| !self.setter_decides(key)).cloned().collect())
         };
         // A task's own file can change independently of its caller's
@@ -782,9 +784,11 @@ impl Check {
                 .map(|key| (key.clone(), composition::task_with_supplier(key))),
         );
         options.data_override_keys.extend(data_keys);
-        // Runtime writes replace caller values below explicit task inputs.
+        // Runtime writes replace caller values below explicit task inputs in
+        // the root's own view. A called document inherits them beneath its
+        // own values instead, through the walk's call (`caller_layers`).
         for key in self.assigned_at_run.iter().filter(|key| {
-            !task.with_evaluated.contains_key(*key) && !task.with_late.contains(key)
+            call.is_none() && !task.with_evaluated.contains_key(*key) && !task.with_late.contains(key)
         }) {
             if key != "model" {
                 options.caller_input_records.remove(key);

@@ -667,12 +667,14 @@ mod declaration_shapes {
 
     /// A prompt document's own `default-values` is judged by the contract
     /// every document shares, on each route that admits the document:
-    /// `entry.md` composed directly, and `target.md` when `handoff` is set.
-    fn compose(own: &str, handoff: Option<&str>) -> Run {
+    /// `entry.md` composed directly, and `target.md` when `handoff` names
+    /// the directive (`proxy` or `prep`) that hands off to it from
+    /// `initialize`, with the target's declaration.
+    fn compose(own: &str, handoff: Option<(&str, &str)>) -> Run {
         let fixture = CliProcessFixture::named("prompt-declaration-shapes");
-        let proxy = if handoff.is_some() { "initialize:\n  - proxy: ./target.md\n" } else { "" };
-        fs::write(fixture.cwd().join("entry.md"), format!("---\nagent: goose\ndefault-values: {own}\n{proxy}---\nEntry [{{{{ region }}}}].\n")).unwrap();
-        if let Some(target) = handoff {
+        let directive = handoff.map_or(String::new(), |(directive, _)| format!("initialize:\n  - {directive}: ./target.md\n"));
+        fs::write(fixture.cwd().join("entry.md"), format!("---\nagent: goose\ndefault-values: {own}\n{directive}---\nEntry [{{{{ region }}}}].\n")).unwrap();
+        if let Some((_, target)) = handoff {
             fs::write(fixture.cwd().join("target.md"), format!("---\nagent: goose\ndefault-values: {target}\n---\nTarget [{{{{ region }}}}].\n")).unwrap();
         }
         spawn(&fixture, "compose", "entry.md")
@@ -688,7 +690,7 @@ mod declaration_shapes {
 
     #[test]
     fn a_handoff_targets_own_fallback_reaches_it() {
-        let run = compose("{}", Some("{ region: west }"));
+        let run = compose("{}", Some(("proxy", "{ region: west }")));
         assert_eq!(run.code, Some(0), "{}", run.report);
         assert_eq!(run.prompts.len(), 1, "{}", run.report);
         assert!(run.prompts[0].contains("Target [west]."), "{:?}", run.prompts);
@@ -701,23 +703,54 @@ mod declaration_shapes {
         assert!(run.report.contains("Wrong Type for Parameter: /default-values"), "{}", run.report);
     }
 
+    /// A handoff target's preparation judges its declaration before the
+    /// launch's schema verdict reads it.
     #[test]
     fn a_scalar_default_values_in_a_handoff_target_is_refused_where_it_is_written() {
-        let run = compose("{}", Some("west"));
-        assert_refused(&run, "parameters/invalid-type", "target.md:3");
-        assert!(run.report.contains("Wrong Type for Parameter: /default-values"), "{}", run.report);
+        let run = compose("{}", Some(("proxy", "west")));
+        assert_refused(&run, "sequence/invalid-type", "target.md:3:17");
     }
 
-    /// A task's prompt is admitted at the task's turn, so earlier tasks have
-    /// run; the prompt itself never launches.
     #[test]
-    fn a_scalar_default_values_in_a_task_prompt_is_refused_before_it_launches() {
+    fn a_null_default_values_in_a_composed_prompt_is_refused_where_it_is_written() {
+        let run = compose("null", None);
+        assert_refused(&run, "sequence/invalid-type", "entry.md:3:17");
+    }
+
+    #[test]
+    fn a_reserved_default_values_entry_in_a_composed_prompt_is_refused_where_it_is_written() {
+        let run = compose("{ seq: 1 }", None);
+        assert_refused(&run, "sequence/not-allowed", "entry.md:3:19");
+    }
+
+    #[test]
+    fn a_null_default_values_in_a_proxy_target_is_refused_before_it_launches() {
+        let run = compose("{}", Some(("proxy", "null")));
+        assert_refused(&run, "sequence/invalid-type", "target.md:3:17");
+    }
+
+    /// The caller's own prompt never launches after the refused `prep`. A
+    /// failed `prep` is placed at the directive, as for any target failure.
+    #[test]
+    fn a_null_default_values_in_a_prep_target_is_refused_before_it_launches() {
+        let run = compose("{}", Some(("prep", "null")));
+        assert_refused(&run, "sequence/invalid-type", "`prep` of `./target.md` failed");
+    }
+
+    /// A task's prompt is judged by the sequence's pre-flight, so no task
+    /// runs.
+    #[test]
+    fn a_scalar_default_values_in_a_task_prompt_is_refused_before_any_task() {
         let run = run("leaf.md", "topic: own\n", "topic: own\ndefault-values: west\n");
-        assert_eq!(run.code, Some(1), "{}", run.report);
-        assert_eq!(run.prompts.len(), 1, "{}", run.report);
-        assert!(run.prompts[0].contains("Ranks []."), "{:?}", run.prompts);
-        assert!(run.report.contains("Wrong Type for Parameter: /default-values (parameters/invalid-type)"), "{}", run.report);
-        assert!(run.report.contains("leaf.md"), "{}", run.report);
+        assert_refused(&run, "sequence/invalid-type", "leaf.md:5:17");
+        assert!(!run.started, "{}", run.report);
+    }
+
+    #[test]
+    fn a_null_default_values_in_a_task_prompt_is_refused_before_any_task() {
+        let run = run("leaf.md", "topic: own\n", "topic: own\ndefault-values: null\n");
+        assert_refused(&run, "sequence/invalid-type", "leaf.md:5:17");
+        assert!(!run.started, "{}", run.report);
     }
 
     /// The receiving document's `$schema` judges the list at the task's

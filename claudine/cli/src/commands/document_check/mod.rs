@@ -430,6 +430,9 @@ struct Check {
     /// The keys of `setters` a real run's lifecycle `set` wrote
     /// ([`RunState::assigned`]); empty in a dry run.
     assigned_at_run: Vec<String>,
+    /// The setters as the command captured them, before a runtime write
+    /// replaced one ([`RunState::caller`]); in a dry run, `setters`.
+    caller_setters: Map<String, Value>,
     invocation: Option<InvocationContext>,
     /// The user configuration, read passively; `None` when it is invalid
     /// (the finding is recorded) or not yet read.
@@ -461,6 +464,8 @@ struct Check {
     /// Every key the sequence graph's lifecycle may write before a task
     /// launches ([`SequenceCheck::runtime_written`]).
     runtime_written: Vec<String>,
+    /// [`SequenceCheck::written_beyond_root_entry`].
+    written_beyond_root_entry: Vec<String>,
     /// The identity of each task that runs inside a looping container.
     looping: std::collections::HashSet<String>,
     /// The missing inputs of each referenced sequence document, by its
@@ -560,6 +565,7 @@ impl Check {
             locations: positions::Locations::default(),
             setters: Map::new(),
             assigned_at_run: Vec::new(),
+            caller_setters: Map::new(),
             invocation: None,
             config: None,
             selection_env: None,
@@ -574,6 +580,7 @@ impl Check {
             waiting_prompts: std::collections::HashMap::new(),
             root_absent: Vec::new(),
             runtime_written: Vec::new(),
+            written_beyond_root_entry: Vec::new(),
             looping: std::collections::HashSet::new(),
             owner_missing: std::collections::HashMap::new(),
             root_positions: RootPositions::default(),
@@ -606,7 +613,14 @@ impl Check {
     /// invocation's shared observations, in the state the root's
     /// `initialize` leaves ([`Self::after_root_initialize`]).
     fn session(&self) -> PassiveSession {
-        self.after_root_initialize(self.observations.sharing_observations())
+        self.after_root_initialize(self.observations.sharing_observations(), None)
+    }
+
+    /// [`Self::session`] for a pass that composes `task`'s prompt: a key the
+    /// root's `initialize` assigns stays known now when that document's
+    /// values decide it ([`Self::root_write_reaches`]).
+    fn task_session(&self, task: &PromptTask<'_>) -> PassiveSession {
+        self.after_root_initialize(self.observations.sharing_observations(), Some(task))
     }
 
     /// `session` reading what the root's `initialize` leaves: in a sequence,
@@ -617,24 +631,77 @@ impl Check {
     /// looping root's assigned keys, on the shared observations instead
     /// ([`initialized::RootInitialize::composed_with_run_state`]); without a
     /// loop its `set` writes never reach its composition.
-    fn after_root_initialize(&self, session: PassiveSession) -> PassiveSession {
+    ///
+    /// A pass composing `task`'s prompt defers only the keys whose write
+    /// reaches that document ([`Self::root_write_reaches`]).
+    fn after_root_initialize(&self, session: PassiveSession, task: Option<&PromptTask<'_>>) -> PassiveSession {
         if self.mode == Mode::Sequence {
             for name in self.root_initialize.assigned() {
-                session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+                if task.is_none_or(|task| self.root_write_reaches(task, name)) {
+                    session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
+                }
             }
         }
         session
+    }
+
+    /// Whether the value the root's `initialize` (or `start`) writes to
+    /// `key` is the one `task`'s prompt document reads. The root reads its writes over its
+    /// own values. Every document it calls receives them as inherited state,
+    /// beneath the invocation's setters, the call's `with:`, its own
+    /// frontmatter, and the values of each document between it and the
+    /// root, so one of those that holds `key` decides it at check time.
+    fn root_write_reaches(&self, task: &PromptTask<'_>, key: &str) -> bool {
+        self.root_write_reaches_call(task.prompt, &task.with_evaluated, &task.with_late, task.caller_inputs, key)
+    }
+
+    /// [`Self::root_write_reaches`] for a call of `prompt` with these
+    /// `with:` values and `call` inputs.
+    fn root_write_reaches_call(
+        &self, prompt: &ResolvedCompositionSource, with_evaluated: &Map<String, Value>, with_late: &[String],
+        call: Option<&composition::sequence::preflight::PromptCallInputs>, key: &str,
+    ) -> bool {
+        let Some(root) = self.root.as_ref() else { return true };
+        // A supplier records the spelling it read the root by, which is not
+        // the root's resolved one where the temp directory is a symlink
+        // (`/var` for `/private/var` on macOS).
+        let canonical = |path: &Path| biscuit_file::canonicalize_simplified(path).unwrap_or_else(|_| path.to_path_buf());
+        let root_path = canonical(&root.resolved_path);
+        if canonical(&prompt.resolved_path) == root_path {
+            return true;
+        }
+        // An authored mapping is still filled by the written one.
+        let decides = |value: &Value| !value.is_null() && !value.is_object();
+        if self.setters.contains_key(key) {
+            return false;
+        }
+        if with_late.iter().any(|late| late == key) {
+            return true;
+        }
+        if with_evaluated.contains_key(key) || prompt.markdown.frontmatter().as_map().get(key).is_some_and(decides) {
+            return false;
+        }
+        // An inherited value another document wrote is that document's own,
+        // which outranks the root's write it inherited in turn.
+        !call.and_then(|call| call.inherited.as_ref()).is_some_and(|inherited| {
+            inherited.values.get(key).is_some_and(decides)
+                && inherited.sources.source_of(key).and_then(|source| source.context().source_path())
+                    .is_some_and(|writer| canonical(writer) != root_path)
+        })
     }
 
     /// The observation at the prompt's reread, including earlier task
     /// writes and the sequence root's own initializer when it is the
     /// prompt document.
     fn turn_session(&self, task: &PromptTask<'_>) -> PassiveSession {
-        self.prompt_turn_session(&task.prompt.resolved_path, task.turn_writes.as_ref())
+        self.prompt_turn_session(&task.prompt.resolved_path, task.turn_writes.as_ref(), Some(task))
     }
 
-    fn prompt_turn_session(&self, path: &Path, turn_writes: Option<&PassiveSession>) -> PassiveSession {
-        let session = turn_writes.map_or_else(|| self.session(), |writes| self.after_root_initialize(writes.sharing_observations()));
+    fn prompt_turn_session(&self, path: &Path, turn_writes: Option<&PassiveSession>, task: Option<&PromptTask<'_>>) -> PassiveSession {
+        let session = turn_writes.map_or_else(
+            || self.after_root_initialize(self.observations.sharing_observations(), task),
+            |writes| self.after_root_initialize(writes.sharing_observations(), task),
+        );
         if self.mode == Mode::Sequence && !self.root_initialize.rewrites().is_empty()
             && self.root.as_ref().is_some_and(|root| root.resolved_path == path)
         {
@@ -1430,6 +1497,16 @@ impl Check {
             Some(Value::Object(self.setters.clone())),
             launch.clone(),
         );
+        // A write replaces a setter in the root's own view only; every
+        // document the root calls takes the setters as captured and inherits
+        // the writes beneath its own values (`phase1c::RootPlanRequest`).
+        if !self.assigned_at_run.is_empty() {
+            let captured = composition::CallerInputLayers::from_caller_overrides(
+                Some(Value::Object(self.caller_setters.clone())),
+                launch.clone(),
+            );
+            layers.invocation = Some(composition::InvocationInputLayers::from_layers(&captured));
+        }
         for key in &self.assigned_at_run {
             layers.caller_input_records.remove(key);
             layers.data_override_keys.insert(key.clone());
@@ -1775,6 +1852,9 @@ pub(crate) struct RunState<'a> {
     pub(crate) root_yaml: Option<&'a std::sync::Arc<biscuit_file::serde_yaml_ng::Value>>,
     pub(crate) invocation: &'a InvocationContext,
     pub(crate) shared: &'a SharedComposeArgs,
+    /// The caller's values (and those collected for it), as every document
+    /// the root calls receives them.
+    pub(crate) caller: Map<String, Value>,
     /// The caller's values, then every runtime write so far (the root's
     /// `initialize` included), as the run's next preparation reads them.
     pub(crate) values: Map<String, Value>,
@@ -1811,6 +1891,7 @@ fn run_for(purpose: Purpose, state: &RunState<'_>) -> FindingReport {
     check.root_yaml = state.root_yaml.cloned();
     check.report_configuration();
     check.setters = state.values.clone();
+    check.caller_setters = state.caller.clone();
     check.assigned_at_run = state.assigned.clone();
     // The run stopped after the root's `initialize`: what it assigned is
     // among `values` and what it wrote is on disk.

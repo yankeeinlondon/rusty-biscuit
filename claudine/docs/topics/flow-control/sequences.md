@@ -253,8 +253,29 @@ name it from a root (`sequence: sub/child.yaml`), or nest it as a task. A
 root that names a whole document this way still runs its rows as the root's
 own steps, numbered and in the child's order, and those rows read the root's
 state wherever the referenced document leaves a key unset, as a nested call
-would. One difference remains on this root route: a value the root's
-`initialize` wrote still outranks the referenced document's own value.
+would. What the root's `initialize` wrote is part of that state: the
+referenced document's own value outranks it, and a write one of its rows
+makes is its own value for the rows after it:
+
+```yaml
+# root.yaml
+kind: sequence
+initialize: [{ set: { rank: 8, colour: red } }]
+sequence: ./sub/child.yaml
+```
+
+```yaml
+# sub/child.yaml
+kind: sequence
+rank: 1
+sequence:
+    - { name: show, shell: "echo {{ rank }} {{ colour }}" }   # echo 1 red
+    - { name: bump, side_effect: { set: { rank: 5 } } }
+    - { name: again, shell: "echo {{ rank }}" }                # echo 5
+```
+
+The command a row is approved with, the command it runs, and its `when:`
+guard all read these values.
 
 This applies when the reference names a whole sequence document: a Markdown
 file with `sequence:`, or a `kind: sequence` YAML, JSON, or JSON5 file,
@@ -365,12 +386,20 @@ too. A retired task key (`setup:`, `teardown:`, `execution:`, `fail_fast:`)
 keeps its removed-key error, which names its replacement, and container
 events and declarations keep their own placement errors.
 
-Write `default-values:` as a mapping on a sequence document or a task that
-accepts the option. Omit it or write `default-values: {}` to supply no
-fallbacks. An entry such as `default-values: {model: null}` supplies no
-fallback for that key. A null or other non-mapping declaration, or a
-reserved key such as `seq`, `index`, or `template`, produces
-`sequence/invalid-type`, `sequence/not-allowed`. See [Task inputs](#task-inputs-with)
+Write `default-values:` as a mapping on a sequence document, a task that
+accepts the option, or a prompt document. Omit it or write
+`default-values: {}` to supply no fallbacks. An entry such as
+`default-values: {model: null}` supplies no fallback for that key. A null
+or other non-mapping declaration produces `sequence/invalid-type` (reason
+`default_values_not_mapping`), and a reserved key such as `seq`, `index`,
+or `template` produces `sequence/not-allowed`, at the property that wrote
+it and before that document or task launches. A prompt task's document is
+judged by the sequence's pre-flight, so no task runs. The sequence file's
+own schema types a task's `default-values` as a mapping too, so a list or
+scalar on a task row is also reported as `parameters/invalid-type`
+(reason `type_mismatch`) at `/sequence/0/default-values`; a `null` passes
+that schema and is only `sequence/invalid-type`. A handler for a malformed
+declaration should match either code. See [Task inputs](#task-inputs-with)
 for precedence and examples.
 
 ```yaml
@@ -1206,9 +1235,12 @@ reads, lowest precedence first:
 
 1. the owning document's **prepared** values: its own properties, after its
    `$schema` has converted them (a `file(eager)` value is the resolved path)
-   and its derived properties have been computed;
+   and its derived properties have been computed. A document a root
+   `sequence:` reference names also holds what it inherits from the root,
+   the root's `initialize` writes included, for each key it leaves unset;
 2. invocation setters (`--set`, `key=value`);
-3. runtime writes the root's `initialize` made;
+3. runtime writes the root's `initialize` made, when the owning document is
+   the root itself;
 4. the step's own fields and the defaults already filled, which shadow all
    of the above.
 
@@ -2299,7 +2331,7 @@ Nothing runs, even with `--yolo`:
 | Task `when:` | Not evaluated; the task is checked as if it runs. |
 | Inline container `$schema` | Its syntax is checked; the values it judges at its turn are not, and it is reported as not checked. The root's and referenced documents' `$schema`, every `$state`, and missing inputs are judged as in a live run. |
 | A sequence document whose own values or `$schema` fail | One error under the document (or the `sequence:` task that reached it). Its prompt tasks' inputs and previews, and its body steps' previews, are reported as not checked, since a live run stops at that verdict before they run. A failure of the invocation document's own values that only the launch environment decides (`prompt: "{{ env.AGENT == 'goose' ? 'Read.' : 10 / 0 }}"`) is left to the pre-run probe of each root step instead, as a live run leaves that verdict to it. |
-| Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). A schema check of a property the root's `initialize` assigns is `not checked` even when the value held before that stack passes. |
+| Lifecycle events | None fire. A value an event would `set` is known only at launch: what reads it is not checked (see below). A required input the root's `initialize` writes with a literal `set` is reported as not checked, not missing. A file the root's `initialize` creates is not checked, not missing (see [Files the root's `initialize` creates](#files-the-roots-initialize-creates)). A schema check of a property the root's `initialize` assigns is `not checked` even when the value held before that stack passes. A document the root calls inherits what the root's `initialize` or `start` writes beneath its own values, so where the document, a document between it and the root, the task's `with:`, or a setter gives the property a value, that value is previewed and checked: with `initialize: [{ set: { rank: 8 } }]` (or the same `start` stack) in the root and `rank: 1` in a referenced `child.yaml`, a prompt of `child.yaml` reading `{{ rank }}` previews `1`, and a `child.yaml` row's `with: { label: "r{{ rank }}" }` previews `label` as `r1`. Where none of them does, the read stays not checked. |
 | `prep` | Targets do not run. |
 | Remote `::file` or `::code` | Fetched when the configured `network` permission allows the host, with nothing cached; a denied host is the same refusal a real run reports. |
 | Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error entry under the task (`agent/unsupported`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
@@ -2379,7 +2411,10 @@ sequence starts) and a sequence document's own `$schema`. The root's own
 launch there too: with `topic: old` and
 `initialize: [{ set: { topic: new } }]`, the dry run leaves
 `::file ./{{ topic }}.md` `not checked` rather than reporting `./old.md`
-missing, while a key only a task writes is still read as it is. When the
+missing, while a key only a task writes is still read as it is. A document
+the root calls is different: it inherits that write beneath its own values,
+so a key it gives a value is read as it holds it (see the Lifecycle events
+row above). When the
 sequence starts no step has a position yet, so an inclusion target that
 reads `seq.index` reads it as unset: `::file ./{{ seq.index == 2 ? 'a' :
 'missing' }}.md` is checked as `./missing.md`, as the real run checks it. A group value is

@@ -208,8 +208,17 @@ Each task falls into one of three classes:
 Use `with: {agent: null}` to clear the defined agent for one call: the
 prompt's own `agent` and the inherited one are both masked. Claudine then
 checks that call's `default-values.agent` and any inherited fallback.
+The same holds for a `sequence:` call: its `null` masks the called
+document's own `agent` for every task inside it. An `agent` the sender
+marks `isolated` in its `$schema` is withheld the same way. Inside a root
+that runs a whole referenced file (`sequence: ./rows.yaml`) the root's
+`agent` and `model` are inherited like any sender's, so a mask there is
+never undone by reading the root's own frontmatter.
 An empty string `""` is an invalid provider name, not an empty hint. A caller
-setter `agent=null` names no value, so each document keeps its own `agent`;
+setter `agent=null` clears the agent in every document the run reaches: it
+outranks a task's `with: {agent: …}` and masks each document's own and
+inherited `agent`, so only a declared fallback (`default-values.agent`) can
+select a provider, and without one the task is missing a provider.
 `agent=[]` is a value that names no provider, so every document reaches the
 missing-provider gate.
 
@@ -221,6 +230,18 @@ launches, naming where the list was written (`tasks[1].with.agent`, or
 `agent` is `[]` fails the same way, naming that file, unless a caller's
 `agent=` replaces it. A root sequence document's `agent: []` fails its own
 schema check before any task launches. `model: []` is valid and means no model.
+
+An empty `model` (`''`, `[]`, or `['']`) in a task's prompt still replaces
+the model the task would inherit from the sequence: it names no model, so
+the `MODEL` environment, the provider's configured model, or its default
+decides, in the dry run's prediction and at launch alike. Only `model: null`
+or no `model` takes the enclosing sequence's model.
+
+A caller setter is the task's `agent` above any lifecycle `set`: with
+`agent=null` or `agent=[]`, an `initialize` that writes `agent` (the root's
+or the task document's own) cannot supply a provider, so the task is
+missing a provider, and the dry run reports that rather than an agent
+decided at launch.
 
 A task naming a provider that isn't installed fails before any task
 launches, even when its `when:` is false:
@@ -264,7 +285,8 @@ evaluating anything. Only a hint that reads another value is evaluated, and
 only against what is known before the run: the prompt document's
 frontmatter over the caller’s live values, under the task’s evaluated `with:`. A
 plain value is still decided at launch when a lifecycle `set` writes that
-key, and a hint that reads a plain-text key a lifecycle `set` writes is
+key (unless the task's `with:` or a caller setter supplies it, since either
+outranks the write), and a hint that reads a plain-text key a lifecycle `set` writes is
 decided at launch too, whatever that key holds now. Provider and model
 dependencies are checked independently.
 
@@ -387,6 +409,12 @@ sequence:
       prompt: "@prompts/review.md"      # declares agent: codex: row "3 review" shows Codex, read-only
 ```
 
+Before the screen opens, Claudine explains the first task left without a
+provider when its own `agent` needs it: an unknown name, or a list with no
+installed provider, is shown with the document that wrote it. That is the
+task's own value after every call and setter is applied, never the root
+document's `agent` when a call cleared it (`with: { agent: null }`).
+
 A choice is stored for that one task, so two tasks with the same name in
 different containers never share it. It is a fallback, not an `agent`: if
 the task's document names an `agent` when it launches (a `proxy` target,
@@ -466,6 +494,7 @@ for common authoring problems:
 | `sequence/not-allowed` | Use a plain file reference for `compose:`, `inline-compose:`, or `prompt:`. |
 | `sequence/not-allowed` | Check which options the executable accepts. |
 | `sequence/invalid-type`, `sequence/not-allowed` | Use a mapping of fallback inputs and omit reserved sequence keys. |
+| `parameters/invalid-type` at `/sequence/N/default-values` | Write the task's `default-values` as a mapping; a list or scalar is also reported as `sequence/invalid-type`. |
 | `agent/missing` with `detail.certain: false` | Check the eligible agent assignment or provide an agent upstream before the deferred target runs. |
 | `config.provider_default_unreadable` | Inspect the reported native config candidate. Claudine can still look in lower-priority sources. |
 
@@ -632,7 +661,6 @@ task find (sequence[0])
   ┃ - with.agent: not set
   ┃ - _find.md frontmatter agent: not set
   ┃ - enclosing frontmatter agent: not set
-  ┃ - _fleet.yaml agent: not set
   ┃
   ┃ A non-interactive run fails here.
 
@@ -795,10 +823,13 @@ What the check does:
     ┃ - with.agent: not set
     ┃ - _find.md frontmatter agent: not set
     ┃ - enclosing frontmatter agent: not set
-    ┃ - _fleet.yaml agent: not set
     ┃
     ┃ A non-interactive run fails here.
   ```
+
+  A body step of a called Markdown sequence document lists its call's
+  `with:` value as `with.agent`; only a `key=value` setter on the command
+  line is listed as `agent= setter`.
 
   On a terminal the same finding is a warning, because a real run opens the
   provider review screen and asks. An unknown provider name, or a provider

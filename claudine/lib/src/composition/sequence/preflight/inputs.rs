@@ -71,7 +71,8 @@ pub struct InputOwner {
     /// keeps its caller's origin.
     pub values: Arc<super::super::document::OwnerValues>,
     layers: Option<CallerInputLayers>,
-    authored: std::collections::BTreeSet<String>,
+    /// The document's own frontmatter, as authored.
+    authored: Map<String, Value>,
 }
 
 /// A prompt document a task references, with the context it was reached in.
@@ -465,7 +466,7 @@ impl Discovery<'_> {
         self.inventory.owners.push(InputOwner {
             role, path: source.resolved_path.clone(), referenced_from, property, missing, values: Arc::new(values), layers,
             authored: source.markdown.frontmatter().as_map().iter()
-                .filter(|(_, value)| !value.is_null()).map(|(key, _)| key.clone()).collect(),
+                .map(|(key, value)| (key.clone(), value.clone())).collect(),
         });
         Ok(self.inventory.owners.len() - 1)
     }
@@ -873,13 +874,10 @@ impl Discovery<'_> {
         let isolation = scope.isolation.clone()
             .unwrap_or_else(|| source_resolution::caller_isolated_keys(&parent.path, &resolution));
         let sender_context = resolution.for_source(&parent.path);
-        let sender = super::super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: upstream };
-        let mut snapshot = sender.snapshot(scope.values.values.iter());
-        for key in snapshot.taken_fallbacks() {
-            if parent.authored.contains(&key) {
-                snapshot = snapshot.owning(&key);
-            }
-        }
+        let sender = super::super::caller_values::Sender {
+            isolation: &isolation, context: &sender_context, received: upstream, authored: Some(&parent.authored),
+        };
+        let snapshot = sender.snapshot(scope.values.values.iter());
         Ok(sender.call(&snapshot, &explicit, &defaults, &resolution))
     }
 

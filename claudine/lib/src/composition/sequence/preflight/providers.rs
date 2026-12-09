@@ -109,8 +109,19 @@ pub enum HintLayer {
     With,
     /// A caller `key=value` / `--set` setter.
     CallerSetter,
+    /// A call's `with:` value that a called document's body step receives
+    /// beside the caller's setters, ranking with them.
+    CallInput,
     /// A defined value inherited from the enclosing document.
     Defined,
+}
+
+impl HintLayer {
+    /// Whether the layer ranks with the caller's setters: above the called
+    /// document's own value and any runtime write of the key.
+    pub fn ranks_as_setter(self) -> bool {
+        matches!(self, Self::CallerSetter | Self::CallInput)
+    }
 }
 
 /// Where a hint was written.
@@ -304,8 +315,10 @@ impl ProviderPrediction {
                     && (scope.entry == *key || scope.entry.strip_prefix("\0with.") == Some(*key))
                     && scope.reaches(marked)
             }));
+            // A `with` entry or an invocation setter is the task's winning
+            // value, above any runtime write of the same key.
             let explicit = matches!(state, HintState::Static { source, .. }
-                if source.layer == HintLayer::With || (*key == "model" && source.layer == HintLayer::CallerSetter));
+                if source.layer == HintLayer::With || source.layer.ranks_as_setter());
             if !(reads_written || (written.contains(*key) && !explicit)) {
                 continue;
             }
@@ -323,7 +336,10 @@ impl ProviderPrediction {
 }
 
 pub(super) fn apply_agent_evidence(prediction: &mut ProviderPrediction, evidence: Option<HintSource>) -> Option<AgentAdvisory> {
-    let source = evidence.filter(|_| prediction.class() == TaskProviderClass::Missing)?;
+    // A caller setter (`agent=null`, `agent=[]`) is the task's winning
+    // `agent`, above any runtime write, so no `set` can supply one at launch.
+    let setter_wins = matches!(&prediction.agent, HintState::Static { source, .. } if source.layer.ranks_as_setter());
+    let source = evidence.filter(|_| !setter_wins && prediction.class() == TaskProviderClass::Missing)?;
     prediction.agent = HintState::DecidedAtLaunch { source, reason: LaunchDecision::RuntimeWritten };
     Some(AgentAdvisory::ConditionalSet)
 }
@@ -354,11 +370,17 @@ pub(crate) struct HintLayers<'a> {
     pub(crate) step_authored: &'a Map<String, Value>,
     /// The invocation's setters, which outrank every other input.
     pub(crate) caller_setters: &'a Map<String, Value>,
+    /// The tier of each [`Self::caller_setters`] key, when the layers came
+    /// from a call: an `Input` key is that call's `with:`, not a setter.
+    pub(crate) caller_tiers: Option<&'a std::collections::BTreeMap<String, darkmatter::markdown::compose::SourceTier>>,
     /// The calling scope's live state the document inherits, below its own
     /// frontmatter. Always data: a value here is never evaluated.
     pub(crate) inherited: &'a Map<String, Value>,
-    /// The sequence source, which a caller setter or an inherited value is
-    /// attributed to.
+    /// Who wrote each [`Self::inherited`] value, when the call recorded it:
+    /// an inherited hint is attributed to that document.
+    pub(crate) inherited_sources: Option<&'a darkmatter::markdown::compose::ValueSources>,
+    /// The sequence source, which a caller setter, or an inherited value with
+    /// no recorded writer, is attributed to.
     pub(crate) sequence_path: &'a Path,
 }
 
@@ -435,7 +457,7 @@ impl PredictionStates {
 fn reject_empty_agent_list(state: HintState) -> HintState {
     match state {
         HintState::Static { value: Value::Array(entries), source }
-            if entries.is_empty() && source.layer != HintLayer::CallerSetter =>
+            if entries.is_empty() && !source.layer.ranks_as_setter() =>
         {
             HintState::EmptyAgentList { source }
         }
@@ -462,10 +484,12 @@ fn predict_key(
     evaluate: &mut Evaluator<'_>,
 ) -> Result<HintState, crate::composition::CompositionError> {
     if let Some(value) = layers.caller_setters.get(key) {
+        let input = layers.caller_tiers.and_then(|tiers| tiers.get(key))
+            == Some(&darkmatter::markdown::compose::SourceTier::Input);
         return Ok(HintState::Static {
             value: value.clone(),
             source: HintSource {
-                layer: HintLayer::CallerSetter,
+                layer: if input { HintLayer::CallInput } else { HintLayer::CallerSetter },
                 source_path: layers.sequence_path.to_path_buf(),
                 property: key.to_string(),
             },
@@ -501,12 +525,9 @@ fn predict_key(
         });
     }
     let inherited = layers.inherited.get(key).filter(|value| !value.is_null());
-    // Launch reads an empty `model` as no hint and takes the inherited model
-    // (`prepare::apply_model_input`); the prediction has to agree with it.
-    let names_no_model = |value: &Value| {
-        key == "model" && inherited.is_some() && matches!(crate::composition::hints::parse_model_hint(value), Ok(None))
-    };
-    let Some(value) = layers.document.get(key).filter(|value| !value.is_null() && !names_no_model(value)) else {
+    // A document value that names no model (`''`, `[]`) still replaces the
+    // inherited one: only `null` or absence lets the caller's value through.
+    let Some(value) = layers.document.get(key).filter(|value| !value.is_null()) else {
         // The document leaves the key unset, so the caller's live value
         // fills it, as data.
         return Ok(match inherited {
@@ -514,7 +535,11 @@ fn predict_key(
                 value: value.clone(),
                 source: HintSource {
                     layer: HintLayer::Defined,
-                    source_path: layers.sequence_path.to_path_buf(),
+                    source_path: layers
+                        .inherited_sources
+                        .and_then(|sources| sources.source_of(key))
+                        .and_then(|source| source.context().source_path())
+                        .map_or_else(|| layers.sequence_path.to_path_buf(), Path::to_path_buf),
                     property: key.to_string(),
                 },
             },

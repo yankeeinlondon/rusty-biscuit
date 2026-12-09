@@ -192,7 +192,15 @@ state down. From highest to lowest:
 A key still unset takes a fallback, nearest first: the task's own
 `default-values`, the caller's, those the caller received, the called
 document's own, then schema defaults. A `null` fallback entry supplies
-nothing.
+nothing. On any document, `default-values` is absent or a mapping: a whole
+`null`, list, or scalar is refused as `sequence/invalid-type` (reason
+`default_values_not_mapping`), and a key sequences reserve (`seq`,
+`group`, `loop`, `template`, …) as `sequence/not-allowed`, before the
+document launches. Where the document's schema check runs first, a list
+or scalar is refused instead as `parameters/invalid-type` (reason
+`type_mismatch`) at `/default-values`, as when you compose the prompt
+directly; a `null` is always `sequence/invalid-type`. A handler for a
+malformed declaration should match either code.
 
 - **The caller decides isolation.** A key any schema of the caller marks
   `isolated` is not passed, nor is its fallback. Claudine isolates `yolo`,

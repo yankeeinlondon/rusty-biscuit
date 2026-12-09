@@ -208,6 +208,9 @@ struct LayeredView {
 /// property, so its template type falls back to `string`.
 const SEQUENCE_HOST_GLOBALS: [&str; 5] = ["seq", "loop", "group", "err", "timing"];
 
+/// The root's events that run before task one.
+const ROOT_ENTRY_EVENTS: [&str; 2] = ["initialize", "start"];
+
 /// A shell command discovered during preflight that may run as resolved bytes,
 /// with the location that contributed it. The `command` is the resolved byte
 /// string approval sees and execution runs — never the authored template.
@@ -580,20 +583,6 @@ impl PreflightGraph {
             None => options,
         };
         super::document::prepare_sequence_document_values(&source, options, crate::composition::CompositionMode::ChainedDocument)
-    }
-
-    /// The whole sequence document at `path` as it reads now, as authored:
-    /// its root properties, with nothing prepared. An unchanged text reuses
-    /// the invocation's parse.
-    ///
-    /// ## Errors
-    ///
-    /// The document's load error, and [`CompositionError::SequenceInvalid`]
-    /// when its root is not a mapping.
-    pub fn authored_document(&self, path: &Path) -> Result<Map<String, Value>, CompositionError> {
-        let read = crate::composition::read_local_source(path).ok().map(|read| read.bytes.to_vec());
-        let document = self.nested_sources.document(path, read.as_deref())?;
-        Ok(expect_object(&document.value, "sequence document", path)?.clone())
     }
 
     pub(crate) fn settle_container_events(
@@ -1480,6 +1469,14 @@ struct Loader<'a> {
     /// Keys an inline container event of the graph may write, collected as
     /// the walk reads them; [`Self::finish`] adds every retained stack's.
     written_keys: HashSet<String>,
+    /// In a check, every key the root's `initialize` writes, which the
+    /// walk's session declares written for every pass.
+    root_initialize_writes: HashSet<String>,
+    /// In a check, the keys the root writes on entry
+    /// ([`Self::root_entry_keys`]) that the current step's document decides
+    /// itself ([`Self::root_writes_decided`]). Installed, swapped, and
+    /// restored with [`Self::step_frontmatter`].
+    root_writes_decided: Arc<HashSet<String>>,
     runtime_agent: Option<providers::HintSource>,
     target_writes: HashSet<String>,
     /// The `when:` of a `task:` reference, with its authored location, for
@@ -1591,6 +1588,8 @@ impl<'a> Loader<'a> {
             caller_setters: Map::new(),
             caller_layers: None,
             written_keys: HashSet::new(),
+            root_initialize_writes: HashSet::new(),
+            root_writes_decided: Arc::default(),
             runtime_agent: None,
             target_writes: HashSet::new(),
             guard_override: None,
@@ -1650,6 +1649,8 @@ impl<'a> Loader<'a> {
             caller_setters: Map::new(),
             caller_layers: None,
             written_keys: HashSet::new(),
+            root_initialize_writes: HashSet::new(),
+            root_writes_decided: Arc::default(),
             runtime_agent: None,
             target_writes: HashSet::new(),
             guard_override: None,
@@ -1814,8 +1815,9 @@ impl<'a> Loader<'a> {
         let defaults = self.call_defaults(&state, &Map::new(), &resolution);
         let isolation = self.owner_isolation();
         let sender_context = resolution.for_source(&self.owner);
-        let sender = super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: parent.as_ref() };
-        let snapshot = self.sender_snapshot(&sender, &state);
+        let owner_authored = self.owner_authored();
+        let sender = super::caller_values::Sender { isolation: &isolation, context: &sender_context, received: parent.as_ref(), authored: owner_authored.as_deref() };
+        let snapshot = sender.snapshot(state.data().iter());
         Ok(sender.call(&snapshot, &Map::new(), &defaults, &resolution))
     }
 
@@ -1897,16 +1899,25 @@ impl<'a> Loader<'a> {
             // Composition reads a stored literal token as its text.
             .map(|(k, v)| (k.clone(), crate::composition::closure::stored_text(v)))
             .collect();
-        // The invoking document reads a command's setters, laid on below. One
-        // a `prep` called is a child like the referenced document: its own
-        // values lie over the state the call handed it.
+        // The invoking document reads a command's setters and its own runtime
+        // writes, laid on below. One a `prep` called is a child like the
+        // referenced document: its own values lie over the state the call
+        // handed it. The referenced document's layers already carry the
+        // setters; the root's writes reach it beneath its own values.
         if let Some(received) = self.caller_layers.as_ref().filter(|received| entered || received.inherited.is_some()) {
             seed = received.folded_values(Some(&seed));
         }
-        seed.extend(self.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
+        if !entered {
+            seed.extend(self.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
+        }
         crate::note_work!(PreflightStepFrontmatterNodes, crate::work_counters::value_nodes(seed.iter()));
         crate::note_work!(PreflightDeferredScanNodes, crate::work_counters::value_nodes(seed.iter()));
         let mut seed_derived = derived_deferred_keys(seed.iter(), &sequence_deferred_roots(), &HashSet::new());
+        self.root_writes_decided = if entered {
+            self.root_writes_decided(Some(&authored), self.caller_layers.as_ref())
+        } else {
+            Arc::default()
+        };
         let (seed, seed_late, seed_authored) = self.prepared_view(&owner, seed);
         seed_derived.extend(seed_late);
         self.seed_derived = seed_derived;
@@ -2034,7 +2045,6 @@ impl<'a> Loader<'a> {
             .map_or_else(|| self.file_resolution_context.for_source(origin), |context| context.file_resolution_context().clone());
         let mut defaults = self.call_defaults(state, options, &resolution);
         let mut isolated = std::collections::BTreeSet::new();
-        let mut sender_fallbacks = None;
         let mut preflight_approvals = Vec::new();
         let mut shell_sites = Vec::new();
         let mut provider = None;
@@ -2098,9 +2108,11 @@ impl<'a> Loader<'a> {
                     defaults.retain(|key, _| !isolated.contains(key));
                     let parent = self.supplied_layers(&resolution);
                     let sender_context = resolution.for_source(&self.owner);
-                    let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: parent.as_ref() };
-                    let snapshot = self.sender_snapshot(&sender, state);
-                    sender_fallbacks = Some(snapshot.taken_fallbacks());
+                    let owner_authored = self.owner_authored();
+                    let sender = super::caller_values::Sender {
+                        isolation: &owner_isolation, context: &sender_context, received: parent.as_ref(), authored: owner_authored.as_deref(),
+                    };
+                    let snapshot = sender.snapshot(state.data().iter());
                     let layers = sender.call(&snapshot, &Map::new(), &defaults, &resolution);
                     provider = Some(self.predict_provider(&document, &with, &prepared, origin, property, &layers)?);
                     let effective = sender.call(&snapshot, &prepared.evaluated, &defaults, &resolution);
@@ -2187,10 +2199,15 @@ impl<'a> Loader<'a> {
                 }
             }
             PreflightAction::Deferred(_) => {
-                let defined = with.get("agent").or_else(|| state.data().get("agent")).filter(|value| !value.is_null());
-                let fallback = defaults.get("agent").map(|record| record.raw());
+                // The sender's isolation withholds its `agent` (live, fallback,
+                // or runtime-written) from the target, as for a `prompt:` task.
+                let withheld = self.owner_isolation().contains("agent");
+                let defined = with.get("agent")
+                    .or_else(|| state.data().get("agent").filter(|_| !withheld))
+                    .filter(|value| !value.is_null());
+                let fallback = defaults.get("agent").filter(|_| !withheld).map(|record| record.raw());
                 if !defined.or(fallback).is_some_and(crate::composition::hints::agent_value_names_a_hint) {
-                    agent_advisory = Some(if self.runtime_agent.is_some() {
+                    agent_advisory = Some(if self.runtime_agent.is_some() && !withheld {
                         providers::AgentAdvisory::ConditionalSet
                     } else {
                         providers::AgentAdvisory::UnverifiableTarget
@@ -2211,10 +2228,6 @@ impl<'a> Loader<'a> {
         let flow = option_string(options, "flow")
             .or_else(|| prompt_task.then(|| group_defaults.and_then(|d| d.flow.clone())).flatten());
 
-        let sender_fallbacks = match sender_fallbacks {
-            Some(keys) => keys,
-            None => self.sender_fallbacks(state, &resolution),
-        };
         let mut task = PreflightTask {
             name: option_string(options, "name"),
             label: label.to_string(),
@@ -2225,7 +2238,7 @@ impl<'a> Loader<'a> {
             caller_layers: self.supplied_layers(&resolution),
             isolated_call_keys: isolated,
             caller_isolation: self.owner_isolation(),
-            sender_fallbacks,
+            sender_authored: self.owner_authored(),
             timeout: options.get("timeout").cloned(),
             when: option_string(options, "when"),
             operation,
@@ -2312,8 +2325,9 @@ impl<'a> Loader<'a> {
         let defaults = self.call_defaults(state, options, &resolution);
         let owner_isolation = self.owner_isolation();
         let sender_context = resolution.for_source(&self.owner);
-        let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: parent.as_ref() };
-        let snapshot = self.sender_snapshot(&sender, state);
+        let owner_authored = self.owner_authored();
+        let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: parent.as_ref(), authored: owner_authored.as_deref() };
+        let snapshot = sender.snapshot(state.data().iter());
         let mut resolved_reference = None;
         let isolated_call_keys = owner_isolation.as_ref().clone();
         let called;
@@ -2558,6 +2572,7 @@ impl<'a> Loader<'a> {
         let enclosing = called.as_ref().map(|layers| {
             let authored: Option<Map<String, Value>> = frontmatter.as_ref().map(|frontmatter| frontmatter.iter()
                 .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))).collect());
+            let decided = self.root_writes_decided(authored.as_ref(), Some(layers));
             let mut values = layers.folded_values(authored.as_ref());
             // An inline list or selection is its lexical caller's scope, so
             // it keeps the caller's own fallback declaration for its calls,
@@ -2592,7 +2607,8 @@ impl<'a> Loader<'a> {
             (std::mem::replace(&mut self.step_frontmatter, values.into()),
              std::mem::replace(&mut self.step_derived, derived),
              std::mem::replace(&mut self.step_authored, authored),
-             std::mem::replace(&mut self.owner, child_key.clone()))
+             std::mem::replace(&mut self.owner, child_key.clone()),
+             std::mem::replace(&mut self.root_writes_decided, decided))
         });
         let prewarm_frontmatter = self.step_frontmatter.clone();
         let prewarm_late = self.step_derived.clone();
@@ -2609,11 +2625,12 @@ impl<'a> Loader<'a> {
             self.shell_schema_owner = parent_shell_owner;
         }
         self.owner_isolation = parent_isolation;
-        if let Some((step_frontmatter, step_derived, step_authored, owner)) = enclosing {
+        if let Some((step_frontmatter, step_derived, step_authored, owner, decided)) = enclosing {
             self.step_frontmatter = step_frontmatter;
             self.step_derived = step_derived;
             self.step_authored = step_authored;
             self.owner = owner;
+            self.root_writes_decided = decided;
         }
         if frontmatter.is_some() {
             self.owner_values.remove(&child_key);
@@ -2663,8 +2680,9 @@ impl<'a> Loader<'a> {
         let isolated_call_keys = owner_isolation.as_ref().clone();
         let supplied = self.supplied_layers(&parent);
         let sender_context = parent.for_source(&self.owner);
-        let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: supplied.as_ref() };
-        let snapshot = self.sender_snapshot(&sender, state);
+        let owner_authored = self.owner_authored();
+        let sender = super::caller_values::Sender { isolation: &owner_isolation, context: &sender_context, received: supplied.as_ref(), authored: owner_authored.as_deref() };
+        let snapshot = sender.snapshot(state.data().iter());
         let layers = sender.call(&snapshot, explicit, &defaults, &parent);
 
         self.enter(path)?;
@@ -4128,6 +4146,14 @@ impl<'a> Loader<'a> {
         // declared (`CheckedTask::turn_writes`): one that meets such a file
         // is known only at the task's turn, though approval reads it now.
         let turn = self.check.as_ref().and_then(|check| check.turn.clone());
+        // A key the root's `initialize` writes that this step's document
+        // decides itself reads as that document holds it.
+        let lifted = self.lifted_root_writes();
+        let lift = |session: darkmatter::markdown::compose::passive::PassiveSession| {
+            if lifted.is_empty() { session } else { session.lifting_written(&lifted) }
+        };
+        let walk = crate::composition::passive_scope::current().map(lift);
+        let turn = turn.map(lift);
         let mut turn_late = Vec::new();
         // The check's entries that fail wherever they are evaluated, once no
         // later write is known to change what they read.
@@ -4147,8 +4173,9 @@ impl<'a> Loader<'a> {
             // `initialize` writes) is known only at the task's turn. Each
             // evaluation reads its own record: the session's list holds a
             // deferral another value already made only once.
-            let recording =
-                crate::composition::passive_scope::current().map(|session| session.recording_scope());
+            let _lifted = walk.as_ref().filter(|_| !lifted.is_empty())
+                .map(|walk| crate::composition::passive_scope::enter(walk.clone()));
+            let recording = walk.as_ref().map(darkmatter::markdown::compose::passive::PassiveSession::recording_scope);
             let initial =
                 reapproval::compose_approval_value(value, origin, state, &self.context, &file_resolution_context);
             let initial_deferred = recording.is_some_and(|recording| recording.deferred());
@@ -4268,6 +4295,9 @@ impl<'a> Loader<'a> {
             .graph
             .prompt_document(document)
             .map_or(&no_frontmatter, |loaded| loaded.markdown.frontmatter().as_map());
+        // The document's preparation refuses a malformed declaration; the
+        // prediction refuses it too rather than read it as no fallback.
+        super::grammar::validate_default_values(frontmatter.get("default-values"), document, "default-values")?;
         let context = &self.context;
         // `call` carries no `with:` here, so its overrides are the
         // invocation's setters alone.
@@ -4286,7 +4316,9 @@ impl<'a> Loader<'a> {
             step_frontmatter: &self.step_frontmatter,
             step_authored: &self.step_authored,
             caller_setters: &setters,
+            caller_tiers: Some(&call.value_tiers),
             inherited,
+            inherited_sources: call.inherited.as_ref().map(|inherited| inherited.sources.as_ref()),
             sequence_path: &self.owner,
         };
         let mut evaluate = |value: &Value, values: &Map<String, Value>| {
@@ -4371,8 +4403,86 @@ impl<'a> Loader<'a> {
     ///
     /// [`ProviderPrediction::defer_runtime_written`]: providers::ProviderPrediction::defer_runtime_written
     pub(super) fn runtime_written_keys(&self) -> HashSet<String> {
+        self.runtime_written_keys_with(true)
+    }
+
+    /// [`Self::runtime_written_keys`] without the writes the root makes on
+    /// entry ([`Self::root_entry_keys`]), unless something else writes the
+    /// same key.
+    pub(super) fn runtime_written_beyond_root_entry(&self) -> HashSet<String> {
+        self.runtime_written_keys_with(false)
+    }
+
+    /// The keys the root's `initialize` and `start` stacks write. Both run
+    /// before task one, and a document the root calls receives what they
+    /// write as inherited state, beneath its own values.
+    fn root_entry_keys(&self) -> HashSet<String> {
+        let mut keys = HashSet::new();
+        let root = self.source.markdown.frontmatter().as_map();
+        for event in ROOT_ENTRY_EVENTS {
+            if let Some(stack) = root.get(event) {
+                providers::collect_written_keys(stack, &mut keys);
+            }
+        }
+        keys
+    }
+
+    /// In a check, the keys of [`Self::root_entry_keys`] that a document
+    /// called with `layers` decides at check time, so the root's write never
+    /// reaches what it reads: a setter or `with:` value it receives, its own
+    /// (`own`) non-null value that is not a mapping (a mapping is still
+    /// filled by the written one), or an inherited value another document
+    /// wrote. A list with no frontmatter (`own` is `None`) is its lexical
+    /// caller's scope and keeps what that scope decided.
+    fn root_writes_decided(&self, own: Option<&Map<String, Value>>, layers: Option<&crate::composition::CallerInputLayers>) -> Arc<HashSet<String>> {
+        if !self.checking() {
+            return Arc::default();
+        }
+        let decides = |value: &Value| !value.is_null() && !value.is_object();
+        let folded = layers.map(|layers| layers.folded_values(own));
+        let decided = self.root_entry_keys().into_iter().filter(|key| {
+            let value = folded.as_ref().map_or_else(|| own.and_then(|own| own.get(key)), |folded| folded.get(key));
+            if !value.is_some_and(decides) {
+                return false;
+            }
+            if own.is_none() && self.root_writes_decided.contains(key) {
+                return true;
+            }
+            if own.and_then(|own| own.get(key)).is_some_and(decides) {
+                return true;
+            }
+            let Some(layers) = layers else { return false };
+            layers.value_tiers.contains_key(key)
+                || layers.inherited.as_ref().is_some_and(|inherited| {
+                    inherited.values.get(key).is_some_and(decides)
+                        && inherited.sources.source_of(key).and_then(|source| source.context().source_path())
+                            .is_some_and(|writer| canonical(writer) != self.source_path)
+                })
+        }).collect();
+        Arc::new(decided)
+    }
+
+    /// The keys a `with:` value evaluated in the current step reads as the
+    /// step's document holds them, though the walk's session declares the
+    /// root's `initialize` writes them ([`Self::root_writes_decided`]).
+    fn lifted_root_writes(&self) -> Vec<String> {
+        let mut lifted: Vec<String> = self.root_writes_decided.iter()
+            .filter(|key| self.root_initialize_writes.contains(*key) && !self.written_keys.contains(*key))
+            .cloned()
+            .collect();
+        lifted.sort();
+        lifted
+    }
+
+    fn runtime_written_keys_with(&self, root_entry: bool) -> HashSet<String> {
         let mut written = self.written_keys.clone();
-        providers::collect_written_keys(&crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter()), &mut written);
+        let mut root = crate::composition::prepare::frontmatter_to_value(self.source.markdown.frontmatter());
+        if !root_entry && let Value::Object(root) = &mut root {
+            for event in ROOT_ENTRY_EVENTS {
+                root.remove(event);
+            }
+        }
+        providers::collect_written_keys(&root, &mut written);
         for document in &self.graph.prompt_documents {
             providers::collect_written_keys(&crate::composition::prepare::frontmatter_to_value(document.markdown.frontmatter()), &mut written);
         }
@@ -4538,48 +4648,18 @@ impl<'a> Loader<'a> {
         defaults
     }
 
-    /// Whether the sending document itself writes a non-null `key`.
-    fn owner_authors(&self, key: &str) -> bool {
+    /// The frontmatter the current scope's own document wrote, as authored.
+    fn owner_authored(&self) -> Option<std::sync::Arc<Map<String, Value>>> {
         let markdown = if self.owner == self.source_path {
             Some(&self.source.markdown)
         } else {
             self.graph.prompt_document(&self.owner).map(|prompt| &prompt.markdown)
         };
         let authored = match markdown {
-            Some(markdown) => markdown.frontmatter().as_map().get(key).cloned(),
-            None => self.entered_document(&self.owner).ok().and_then(|data| data.value.get(key).cloned()),
+            Some(markdown) => markdown.frontmatter().as_map().iter().map(|(key, value)| (key.clone(), value.clone())).collect(),
+            None => self.entered_document(&self.owner).ok()?.value.as_object()?.clone(),
         };
-        authored.is_some_and(|value| !value.is_null())
-    }
-
-    /// The current scope's snapshot at a call it makes from `state`. A value
-    /// the scope's own document writes is its own, whatever fallback also
-    /// offers it.
-    fn sender_snapshot(
-        &self, sender: &super::caller_values::Sender<'_>, state: &EffectiveState,
-    ) -> crate::composition::DocumentInputSnapshot {
-        let mut snapshot = sender.snapshot(state.data().iter());
-        for key in snapshot.taken_fallbacks() {
-            if self.owner_authors(&key) {
-                snapshot = snapshot.owning(&key);
-            }
-        }
-        snapshot
-    }
-
-    /// The keys the current scope holds only as fallbacks it took, for a task
-    /// whose call inputs are built when it runs.
-    fn sender_fallbacks(
-        &mut self, state: &EffectiveState, resolution: &biscuit_file::FileResolutionContext,
-    ) -> std::collections::BTreeSet<String> {
-        let parent = self.supplied_layers(resolution);
-        if parent.as_ref().is_none_or(|parent| parent.data_defaults.is_empty()) && state.data().get("default-values").is_none() {
-            return Default::default();
-        }
-        let isolation = self.owner_isolation();
-        let context = resolution.for_source(&self.owner);
-        let sender = super::caller_values::Sender { isolation: &isolation, context: &context, received: parent.as_ref() };
-        self.sender_snapshot(&sender, state).taken_fallbacks()
+        Some(std::sync::Arc::new(authored))
     }
 
     /// The invocation's caller inputs with their recorded origins, or the

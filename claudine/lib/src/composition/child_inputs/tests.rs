@@ -245,6 +245,71 @@ fn an_explicit_null_clears_the_key_so_only_a_fallback_fills_it() {
     assert_eq!(prepared.effective_frontmatter["model"], Value::Null, "no fallback: the cleared model stays cleared");
 }
 
+/// The target of the null-setter cases: it authors `topic` and declares a
+/// fallback for it; the sender holds a live `topic` too.
+fn null_setter_layers(fixture: &Fixture, with: Option<&Map<String, Value>>, setters: Value) -> (ResolvedCompositionSource, CallerInputLayers) {
+    let target = fixture.source("target.md", "---\ntopic: child\ndefault-values:\n  topic: fallback\n---\nBody.\n");
+    let sender = fixture.sender("router", json!({ "topic": "parent" }));
+    let call = fixture.written_in("router");
+    let layers = build_child_inputs(&sender, CallInputs::task(with, &call), &fixture.invocation(Some(setters)));
+    (target, layers)
+}
+
+#[test]
+fn a_null_invocation_setter_masks_with_authored_and_inherited_values_and_leaves_the_fallback() {
+    let fixture = Fixture::new();
+    let with = object(json!({ "topic": "call" }));
+    let (target, layers) = null_setter_layers(&fixture, Some(&with), json!({ "topic": null }));
+
+    let prepared = fixture.prepare(&target, &layers);
+    assert_eq!(prepared.effective_frontmatter["topic"], json!("fallback"));
+    assert_eq!(layers.value_tiers.get("topic"), Some(&SourceTier::Invocation));
+}
+
+#[test]
+fn a_null_invocation_setter_masks_the_childs_own_value_with_no_with() {
+    let fixture = Fixture::new();
+    let (target, layers) = null_setter_layers(&fixture, None, json!({ "topic": null }));
+
+    assert_eq!(fixture.prepare(&target, &layers).effective_frontmatter["topic"], json!("fallback"));
+}
+
+#[test]
+fn a_non_null_invocation_setter_still_outranks_with() {
+    let fixture = Fixture::new();
+    let with = object(json!({ "topic": "call" }));
+    let (target, layers) = null_setter_layers(&fixture, Some(&with), json!({ "topic": "setter" }));
+
+    assert_eq!(fixture.prepare(&target, &layers).effective_frontmatter["topic"], json!("setter"));
+}
+
+#[test]
+fn a_null_with_value_without_a_setter_masks_and_leaves_the_fallback() {
+    let fixture = Fixture::new();
+    let with = object(json!({ "topic": null }));
+    let (target, layers) = null_setter_layers(&fixture, Some(&with), json!({}));
+
+    assert_eq!(fixture.prepare(&target, &layers).effective_frontmatter["topic"], json!("fallback"));
+}
+
+/// Layers a builder made carry the null setter at the invocation tier, so a
+/// handoff that recovers the invocation from them clears the key again.
+#[test]
+fn a_null_setter_is_recovered_from_built_layers_and_clears_the_next_call() {
+    let fixture = Fixture::new();
+    let (target, mut layers) = null_setter_layers(&fixture, None, json!({ "topic": null }));
+    layers.invocation = None;
+
+    let recovered = InvocationInputLayers::from_layers(&layers);
+    assert_eq!(recovered.overrides.values().get("topic"), Some(&Value::Null));
+
+    let sender = fixture.sender("router", json!({ "topic": "parent" }));
+    let with = object(json!({ "topic": "call" }));
+    let call = fixture.written_in("router");
+    let next = build_child_inputs(&sender, CallInputs::task(Some(&with), &call), &recovered);
+    assert_eq!(fixture.prepare(&target, &next).effective_frontmatter["topic"], json!("fallback"));
+}
+
 #[test]
 fn a_fallback_the_sender_took_stays_a_fallback_and_an_equal_authored_value_is_live() {
     let fixture = Fixture::new();
@@ -515,4 +580,106 @@ fn an_authored_leaf_is_interpolated_and_shell_scanned_while_inherited_text_stays
     let prepared = prepare_direct(&target, options).expect("the child prepares");
     assert!(prepared.prompt.contains("target=2|authored|4|{{ 3 + 3 }}|{{ 1 + 1 }}|$(echo inherited)"), "{}", prepared.prompt);
     assert!(prepared.prompt.contains("leaf={{ 1 + 1 }}|$(echo inherited)"), "the included leaf reads them as data too: {}", prepared.prompt);
+}
+
+/// A sequence scope in `child/` the router in `router/` called: what the
+/// scope received, and the snapshot its next call sends from, built from the
+/// scope's state and its own `authored` frontmatter.
+mod scope_snapshots {
+    use super::*;
+
+    const LEAF: &str = "---\n$schema:\n  inputs:\n    spec: file\n    notes: file\n  source-file: file\n  agent: string\n---\nBody.\n";
+
+    fn fixture() -> Fixture {
+        let fixture = Fixture::new();
+        for folder in ["router", "child", "leaf"] {
+            fixture.write(&format!("{folder}/spec.md"), folder);
+            fixture.write(&format!("{folder}/notes.md"), folder);
+        }
+        fixture
+    }
+
+    /// The layers the router's call with `with` handed the scope, the
+    /// router holding `router` and declaring `defaults` as its fallbacks.
+    fn received(fixture: &Fixture, router: Value, with: Option<&Map<String, Value>>, defaults: Value) -> CallerInputLayers {
+        let defaults: CallerInputRecords = object(defaults).into_iter()
+            .map(|(key, value)| (key, CallerInputRecord::new(value, fixture.written_in("router"))))
+            .collect();
+        let sender = fixture.sender("router", router).with_local_defaults(defaults);
+        let call = fixture.written_in("router");
+        build_child_inputs(&sender, CallInputs::task(with, &call), &fixture.invocation(None))
+    }
+
+    /// The leaf prepared from the scope's snapshot over `state`.
+    fn leaf(fixture: &Fixture, received: &CallerInputLayers, authored: Value, state: Value) -> PreparedComposition {
+        let authored = object(authored);
+        let snapshot = DocumentInputSnapshot::of_state(object(state), fixture.written_in("child"), Some(received), Some(&authored));
+        let call = fixture.written_in("child");
+        let layers = build_child_inputs(&snapshot, CallInputs::task(None, &call), &fixture.invocation(None));
+        fixture.prepare(&fixture.source("leaf/leaf.md", LEAF), &layers)
+    }
+
+    fn file_of(fixture: &Fixture, prepared: &PreparedComposition, pointer: &str) -> String {
+        let path = prepared.effective_frontmatter.pointer(pointer).and_then(Value::as_str).expect("a resolved path");
+        fs::read_to_string(fixture.root.join("leaf").join(path)).expect("the resolved file")
+    }
+
+    #[test]
+    fn a_leaf_the_scope_adds_to_an_inherited_mapping_leaves_the_inherited_leaf_its_supplier() {
+        let fixture = fixture();
+        let received = received(&fixture, json!({ "inputs": {"spec": "./spec.md"} }), None, json!({}));
+        let prepared = leaf(
+            &fixture, &received,
+            json!({ "inputs": {"notes": "./notes.md"} }),
+            json!({ "inputs": {"spec": "./spec.md", "notes": "./notes.md"} }),
+        );
+        assert_eq!(file_of(&fixture, &prepared, "/inputs/spec"), "router", "the router supplied the spec leaf");
+        assert_eq!(file_of(&fixture, &prepared, "/inputs/notes"), "child", "the scope wrote the notes leaf");
+    }
+
+    #[test]
+    fn a_scalar_the_scope_writes_equal_to_the_one_it_received_is_its_own() {
+        let fixture = fixture();
+        let received = received(&fixture, json!({ "source-file": "./spec.md" }), None, json!({}));
+        let state = json!({ "source-file": "./spec.md" });
+        let own = leaf(&fixture, &received, state.clone(), state.clone());
+        assert_eq!(file_of(&fixture, &own, "/source-file"), "child");
+        let left = leaf(&fixture, &received, json!({}), state);
+        assert_eq!(file_of(&fixture, &left, "/source-file"), "router", "a value the scope did not write keeps its sender");
+    }
+
+    #[test]
+    fn a_with_value_outranks_the_scopes_own_equal_value() {
+        let fixture = fixture();
+        let with = object(json!({ "source-file": "./spec.md" }));
+        let received = received(&fixture, json!({}), Some(&with), json!({}));
+        let state = json!({ "source-file": "./spec.md" });
+        let prepared = leaf(&fixture, &received, state.clone(), state);
+        assert_eq!(file_of(&fixture, &prepared, "/source-file"), "router", "the call's `with:` won the scope's own value");
+        assert_eq!(folder_of(&prepared, &["source-file"]), fixture.root.join("router"));
+    }
+
+    #[test]
+    fn a_received_fallback_the_scope_also_writes_is_live_and_one_it_only_took_stays_a_fallback() {
+        let fixture = fixture();
+        let received = received(&fixture, json!({}), None, json!({ "agent": "codex" }));
+        let state = json!({ "agent": "codex" });
+        let authored = leaf(&fixture, &received, state.clone(), state.clone());
+        assert_eq!(tier(&authored, &["agent"]), Some(SourceTier::Inherited), "the scope wrote the value itself");
+        let took = leaf(&fixture, &received, json!({}), state);
+        assert_eq!(tier(&took, &["agent"]), Some(SourceTier::DataDefault), "a fallback the scope only took stays one");
+    }
+
+    #[test]
+    fn the_scopes_own_default_values_entry_is_a_fallback_only_where_the_scope_left_the_key() {
+        let fixture = fixture();
+        let received = received(&fixture, json!({}), None, json!({}));
+        let declared = json!({ "default-values": {"agent": "codex"} });
+        let mut written = declared.clone();
+        written["agent"] = json!("codex");
+        let authored = leaf(&fixture, &received, written.clone(), written.clone());
+        assert_eq!(tier(&authored, &["agent"]), Some(SourceTier::Inherited));
+        let took = leaf(&fixture, &received, declared, written);
+        assert_eq!(tier(&took, &["agent"]), Some(SourceTier::DataDefault));
+    }
 }

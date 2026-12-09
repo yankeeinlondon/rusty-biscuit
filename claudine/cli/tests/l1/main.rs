@@ -246,6 +246,9 @@ mod task_input_precedence;
 mod sequence_child_inputs_agreement;
 // Uses the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod sequence_supplier_origin;
+// Uses the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
 mod supplied_retry_origin;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
@@ -287,6 +290,15 @@ mod lifecycle_directive_matrix;
 // Records prompts with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_handoff_state;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod null_invocation_setter;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod container_prep_state;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod container_proxy_state;
 // Records prompts with the Unix-only `launch_recorder`.
 #[cfg(unix)]
 mod lifecycle_prep;
@@ -421,6 +433,9 @@ mod sequence_planned_model;
 mod sequence_overlay_pty;
 #[cfg(unix)]
 mod sequence_perf;
+// Records launches with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod sequence_masked_providers;
 #[cfg(unix)]
 mod sequence_prompt_property;
 #[cfg(unix)]

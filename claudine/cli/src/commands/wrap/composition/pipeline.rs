@@ -1828,6 +1828,7 @@ fn provider_run_handoff(
                     current: lifecycle_current.clone(),
                     frontmatter: &frontmatter,
                     document_start,
+                    sender: Some(init_sender.clone()),
                 },
             )?;
             Ok(SingleCompositionOutcome {
@@ -1850,6 +1851,9 @@ fn provider_run_handoff(
 /// Where a pre-launch `initialize` failure is caught: the document's own
 /// `blocked`/`finalize` stacks, with the bindings its `initialize` ran against.
 pub(super) struct InitializeCatchSurface<'a> {
+    /// The document as the sender of a `prep` its `blocked` or `finalize`
+    /// makes.
+    pub sender: Option<claudine::composition::CallSender>,
     pub effect_engine: &'a EffectEngine,
     pub emitter: &'a DefaultLifecycleEmitter,
     pub settings: &'a claudine::events::GlobalSettings,
@@ -1894,6 +1898,7 @@ impl InitializeCatchSurface<'_> {
             self.frontmatter,
             self.document_start,
             info,
+            self.sender.as_ref(),
         )
     }
 }
