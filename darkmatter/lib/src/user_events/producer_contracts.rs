@@ -905,6 +905,15 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
         supplies: &["reason", "command", "property", "approved", "resolved", "changed", "stderr", "os_error", "exit_code", "timeout_ms", "operation",
             "path", "io_kind", "git_error", "reference", "failure", "invariant", "name", "certain"],
     },
+    // An open-window missing approval the launch boundary marks as raised
+    // under a provider bypass request; it carries the refusal's own facts.
+    ProducerContract {
+        id: "claudine.provider_bypass_refusal",
+        owner: "claudine/lib/src/composition/error/user_events.rs::CompositionError::with_provider_bypass_requested",
+        codes: &["shell/not-approved/non-interactive"],
+        supplies: &["provider_bypass_requested", "reason", "command", "property", "via", "certain", "suggested_rules",
+            "suggested_rules[].rules", "save_target", "exclusion.file", "exclusion.revision", "exclusion.entry"],
+    },
     ProducerContract {
         id: "claudine.report_diagnostics.runtime",
         owner: "claudine/lib/src/composition/report_diagnostics/warning.rs::dropped_optional_diagnostic",

@@ -408,3 +408,55 @@ fn a_chain_or_redirect_where_one_command_is_read_names_its_rule_and_operator() {
     };
     assert_eq!(syntax.rule(), ShellSyntaxRule::UnterminatedQuote);
 }
+
+/// A recorded set holding `exact` as its one exact approval.
+fn recorded(exact: &str) -> darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals {
+    let mut approvals = darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals::new();
+    approvals.insert_exact(exact.to_string());
+    approvals
+}
+
+#[test]
+fn a_recorded_exact_approval_runs_its_command_whatever_the_configuration_says() {
+    let dir = tempfile::TempDir::new().unwrap();
+    // No rule covers the command, and nobody can be asked.
+    let options = ShellApprovalOptions {
+        permissions: user_permissions(dir.path(), &[]),
+        closed_approvals: Some(recorded("git --version")),
+        ..Default::default()
+    };
+
+    // The recorded key is the normalized command, so spacing does not miss it.
+    let spaced = validate_and_approve_command("git   --version", &options);
+    let quoted = validate_and_approve_command("git '--version'", &options);
+
+    assert_eq!(spaced.map(|approved| approved.raw).ok().as_deref(), Some("git --version"));
+    assert!(quoted.is_ok(), "{quoted:?}");
+}
+
+#[test]
+fn a_recorded_set_refuses_a_command_it_lacks_before_rules_cache_or_handler() {
+    let dir = tempfile::TempDir::new().unwrap();
+    let handler = Arc::new(CountingApprovalHandler { approvals: AtomicUsize::new(0) });
+    let options = ShellApprovalOptions {
+        // A configured prefix that would approve the command in an open window.
+        permissions: user_permissions(dir.path(), &["prefix git"]),
+        approval_handler: Some(handler.clone()),
+        closed_approvals: Some(recorded("git --version")),
+        ..Default::default()
+    };
+    options.approval_cache.lock().unwrap().insert(ApprovalKey::exact("git status"), CachedApprovalDecision::Allowed);
+
+    let missed = validate_and_approve_command("git status", &options);
+    let blacklisted = validate_and_approve_command("rm -rf /", &options);
+
+    assert!(
+        matches!(&missed, Err(HarnessError::ShellApprovalUnavailable { command }) if command == "git status"),
+        "{missed:?}"
+    );
+    assert!(matches!(blacklisted, Err(HarnessError::ShellCommandBlacklisted { .. })), "{blacklisted:?}");
+    assert_eq!(handler.approvals(), 0, "a closed window never asks");
+    // The open window, for contrast, approves it by the configured prefix.
+    let open = ShellApprovalOptions { closed_approvals: None, ..options };
+    assert!(validate_and_approve_command("git status", &open).is_ok());
+}

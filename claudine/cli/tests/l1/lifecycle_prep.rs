@@ -234,6 +234,7 @@ sequence:
 #[test]
 fn ctrl_c_during_a_target_cancels_the_run() {
     let fixture = CliProcessFixture::named("lifecycle-prep-interrupt");
+    crate::common::write_shell_permissions(fixture.home(), "exact until [ -f never.done ]; do sleep 0.05; done\n");
     fs::write(fixture.cwd().join("caller.md"), "---\nstart:\n  - prep: \"@waiter.md\"\n  - append_line: [trace.log, \"returned\"]\n---\nCaller\n").unwrap();
     fs::write(
         fixture.cwd().join("waiter.md"),

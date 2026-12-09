@@ -386,6 +386,7 @@ fn delegated_proxy_loop_retains_the_harness_read() {
         .first_launch_rewrites("target.md", DELEGATED_THIRD)
         .recording_editor();
     run.install_rewrite_source();
+    crate::common::write_shell_permissions(run.fixture.home(), "exact rewrite-source target.md\n");
     run.committed(
         "target.md",
         r#"---

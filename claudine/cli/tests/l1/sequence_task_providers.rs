@@ -27,6 +27,10 @@ struct Run {
 fn stage(name: &str, files: &[(&str, &str)], stubs: &[&str]) -> (CliProcessFixture, PathBuf) {
     let fixture = CliProcessFixture::named(name);
     fixture.seed_user_config();
+    // The staged producers are `echo` commands (and one `cp` that rewrites a
+    // prompt); `--yolo` does not approve them. A test running other commands
+    // replaces these rules with its own.
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\nexact cp goose.md task.md\n");
     let mut record = PathBuf::new();
     for stub in stubs {
         record = launch_recorder::install(&fixture, stub, RECORD_ENV);
@@ -199,6 +203,7 @@ fn a_shell_and_side_effect_graph_needs_no_provider() {
         )],
         &[],
     );
+    crate::common::write_shell_permissions(fixture.home(), "exact printf staged > staged.flag\n");
     let run = run(&fixture, &record, &[]);
     assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
     assert!(fixture.cwd().join("staged.flag").exists(), "stderr:\n{}", run.stderr);
@@ -1247,6 +1252,7 @@ fn identity_shell_selection_runs_each_command_once() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(fixture.cwd().join(script), fs::Permissions::from_mode(0o755)).unwrap();
     }
+    crate::common::write_shell_permissions(fixture.home(), "exact ./pick.sh\nexact ./body.sh\n");
     let run = run(&fixture, &record, &[]);
     assert_identity_agrees(&run, &["goose"]);
     assert!(run.launches[0].2.contains("from-body"), "prompt: {}", run.launches[0].2);
@@ -1260,6 +1266,7 @@ fn identity_shell_selection_runs_each_command_once() {
 fn identity_shell_document_agent_on_retry() {
     let fixture = CliProcessFixture::named("seq-task-identity-shell-retry");
     fixture.seed_user_config();
+    crate::common::write_shell_permissions(fixture.home(), "exact echo goose\n");
     // Goose fails its first launch, so the document's `failure` stack retries.
     let record = launch_recorder::install(
         &fixture,
@@ -1374,6 +1381,7 @@ fn a_rewritten_prompt_drops_its_predicted_model_before_first_launch() {
         ],
         &["goose"],
     );
+    crate::common::write_shell_permissions(fixture.home(), "exact cp fresh.md task.md\n");
     let run = run(&fixture, &record, &[]);
     assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
     assert_eq!(binaries(&run), ["goose"]);

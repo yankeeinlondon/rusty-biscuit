@@ -15,6 +15,7 @@ fn install_windows_goose(fixture: &CliProcessFixture, output: &str, action: &str
 
 fn run(name: &str, document: &str) -> (String, String, i32) {
     let fixture = CliProcessFixture::named("sequence-containers");
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\nexact exit 9\n");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf 'body-result\\n'\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "body-result", "exit 0");
@@ -224,6 +225,7 @@ fn blocked_cleanup_cannot_run_shell_commands() {
 #[test]
 fn root_failure_proxy_runs_target_cleanup_without_source_cleanup() {
     let fixture = CliProcessFixture::named("sequence-container-proxy");
+    crate::common::write_shell_permissions(fixture.home(), "exact exit 9\n");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf 'target-result\\n'\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "target-result", "exit 0");
@@ -311,6 +313,7 @@ fn invalid_root_retry_state_still_finalizes_once() {
 fn sibling_failure_terminates_an_opted_prompt_and_refuses_its_finalize_retry() {
     use std::time::Duration;
     let fixture = CliProcessFixture::named("sibling-provider-cancellation");
+    crate::common::write_shell_permissions(fixture.home(), "exact ./fail.sh\nexact echo forbidden\n");
     fs::write(fixture.cwd().join("prompt.md"), r#"---
 start: [{ append_line: [events.log, prompt-start] }]
 failure: [{ append_line: [events.log, forbidden-failure] }]
@@ -372,6 +375,7 @@ sequence:
 fn container_shells_use_event_time_values_and_lexical_group_outcomes() {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
     let fixture = CliProcessFixture::named("container-event-arguments");
+    crate::common::write_shell_permissions(fixture.home(), "prefix argv-recorder\nexact echo child\n");
     fs::copy(biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
         fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX))).unwrap();
     let source = fixture.cwd().join("source.yaml");
@@ -424,6 +428,9 @@ fn nested_event_command_is_rejected_before_any_child_effect() {
 #[test]
 fn root_proxy_refuses_a_new_shell_after_approval_closes_even_with_yolo() {
     let fixture = CliProcessFixture::named("container-proxy-approval");
+    // Only the failing step is approved: the proxy target's shell must still
+    // be refused as late.
+    crate::common::write_shell_permissions(fixture.home(), "exact exit 9\n");
     write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nprintf should-not-launch > provider-ran\n");
     #[cfg(windows)]
     install_windows_goose(&fixture, "", "echo should-not-launch > provider-ran");
@@ -449,6 +456,7 @@ fn container_outcome_collection_cannot_be_used_as_one_shell_argument() {
 #[test]
 fn root_retry_keeps_approval_closed_when_a_referenced_task_changes() {
     let fixture = CliProcessFixture::named("container-retry-approval");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo approved\nexact exit 9\n");
     let source = fixture.cwd().join("source.yaml");
     let task = fixture.cwd().join("task.md");
     fs::write(&task, "---\nkind: task\nshell: echo approved\n---\n").unwrap();

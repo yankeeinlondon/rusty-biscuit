@@ -176,6 +176,7 @@ fn sequence_outputs_with_template_syntax_stay_raw() {
 fn sequence_parallel_group_nested_output_stays_raw() {
     let fixture = CliProcessFixture::named("agent-text-sequence");
     counting_goose(&fixture, "", "unused");
+    common::write_shell_permissions(fixture.home(), "exact /bin/sh emit.sh\nprefix printf\n");
     fs::write(fixture.cwd().join("emit.sh"), "printf '%s\\n' '{{ ctx.repo }}'\n").unwrap();
     fs::write(
         fixture.cwd().join("reader.md"),
@@ -726,6 +727,8 @@ fn lifecycle_proxy_with_from_agent_data_stays_inert_on_a_retry() {
 fn lifecycle_shell_from_file_data_runs_approved_bytes() {
     let fixture = CliProcessFixture::named("agent-text-shell");
     counting_goose(&fixture, "", "ok");
+    // The approved bytes carry the data verbatim, braces included.
+    common::write_shell_permissions(fixture.home(), "exact printf '%s' '{{ err.message }}' > out.txt\n");
     fs::write(
         fixture.cwd().join("data.md"),
         "---\nv: '{{ err.message }}'\n---\nData.\n",
@@ -836,6 +839,7 @@ fn sequence_state_from_jsonl_item_stays_raw() {
 fn task_with_and_group_variables_from_outputs_stay_raw() {
     let fixture = CliProcessFixture::named("agent-text-with");
     counting_goose(&fixture, "", "ok");
+    common::write_shell_permissions(fixture.home(), "exact /bin/sh emit.sh\n");
     fs::write(fixture.cwd().join("emit.sh"), "printf '%s\\n' 'see {{ title }}'\n").unwrap();
     fs::write(
         fixture.cwd().join("reader.md"),

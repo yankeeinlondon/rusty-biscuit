@@ -30,7 +30,20 @@ fn record(code: &str) -> String {
 /// Runs `claudine <args>` over `files`: its exit status, the provider's
 /// launch count, and what the handler recorded.
 fn run(name: &str, files: &[(&str, String)], args: &[&str]) -> (Option<i32>, usize, Option<String>, Scope) {
+    run_approving(name, files, args, None)
+}
+
+/// [`run`] with `rules` as the user's `permissions.shell-commands`.
+fn run_approving(
+    name: &str,
+    files: &[(&str, String)],
+    args: &[&str],
+    rules: Option<&str>,
+) -> (Option<i32>, usize, Option<String>, Scope) {
     let fixture = CliProcessFixture::named(name);
+    if let Some(rules) = rules {
+        crate::common::write_shell_permissions(fixture.home(), rules);
+    }
     for provider in ["goose", "opencode"] {
         fixture.install_fake_provider(provider);
     }
@@ -82,7 +95,8 @@ fn an_invalid_task_timeout_reaches_failure_with_the_timeouts_code() {
         "kind: sequence\nsequence:\n  - name: build\n    shell: echo hi\n    timeout: \"{{{{ 'soon' }}}}\"\nfailure:\n{}",
         record("sequence/invalid-type")
     );
-    let (status, launches, handled, _scope) = run("task-timeout", &[("seq.yaml", seq)], &["sequence", "--yolo", "seq.yaml"]);
+    let (status, launches, handled, _scope) =
+        run_approving("task-timeout", &[("seq.yaml", seq)], &["sequence", "--yolo", "seq.yaml"], Some("exact echo hi\n"));
     assert_eq!((status, launches), (Some(1), 0));
     let handled = handled.expect("the `failure` handler matched the timeout's code");
     assert!(
@@ -140,6 +154,7 @@ fn an_approved_shell_source_runs_its_tasks() {
     // has no `echo` program (and `cmd` is blacklisted).
     let echo = if cfg!(windows) { "hostname" } else { "echo step" };
     let seq = format!("---\nagent: goose\nsequence: \"$({echo})\"\nblocked:\n  - append_line: [handled.txt, \"{{{{ err.code }}}}\"]\n---\nDo it.\n");
-    let (status, launches, handled, _) = run("source-approved", &[("seq.md", seq)], &["sequence", "--yolo", "seq.md"]);
+    let (status, launches, handled, _) =
+        run_approving("source-approved", &[("seq.md", seq)], &["sequence", "--yolo", "seq.md"], Some(&format!("exact {echo}\n")));
     assert_eq!((status, launches, handled), (Some(0), 1, None));
 }

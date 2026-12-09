@@ -41,6 +41,18 @@ pub struct PreFlightResult {
     pub user_approved: usize,
 }
 
+/// Judge each authoring file of an open audit by its own repository's
+/// permissions: `owner`, the document the audit's options were built for,
+/// keeps those options, and every other file is judged by the permissions
+/// `invocation` captures for it.
+#[derive(Clone, Copy)]
+pub struct PerSourcePolicy<'a> {
+    /// The invocation every other file's source context is derived from.
+    pub invocation: &'a crate::invocation_context::InvocationContext,
+    /// The document the supplied approval options were built for.
+    pub owner: &'a Path,
+}
+
 /// Scans all sources of shell commands, checks the captured `permissions`, prompts user,
 /// returns the full pre-approved set: resolved bytes, and the shapes of
 /// document sites approved by a template rule or as templates.
@@ -84,19 +96,23 @@ pub fn resolve_shell_approvals(
     lifecycle: Option<&LifecycleConfig>,
     lifecycle_source_path: Option<&std::path::Path>,
 ) -> Result<PreFlightResult, CompositionError> {
-    resolve_approvals(markdown.zip(compose_request), approval_options, lifecycle, lifecycle_source_path, None)
+    resolve_approvals(markdown.zip(compose_request), approval_options, lifecycle, lifecycle_source_path, None, None)
 }
 
 /// [`resolve_shell_approvals`] for one document's template surface, whose
 /// discovered sites in an inline run's generated body are published at
-/// `prompt` (see [`PromptOrigin`]).
+/// `prompt` (see [`PromptOrigin`]). With `per_source`, an open audit judges
+/// each command by the permissions of the file that authored it (see
+/// [`approve_commands_by_source`]); without it, `approval_options` decide
+/// every command.
 pub(crate) fn resolve_document_shell_approvals(
     document: &Markdown,
     compose_request: &ComposeRequest,
     approval_options: &ShellApprovalOptions,
     prompt: Option<&PromptOrigin<'_>>,
+    per_source: Option<PerSourcePolicy<'_>>,
 ) -> Result<PreFlightResult, CompositionError> {
-    resolve_approvals(Some((document, compose_request)), approval_options, None, None, prompt)
+    resolve_approvals(Some((document, compose_request)), approval_options, None, None, prompt, per_source)
 }
 
 /// The condition-blind discovery walk of `document`'s template surface, as
@@ -127,6 +143,7 @@ fn resolve_approvals(
     lifecycle: Option<&LifecycleConfig>,
     lifecycle_source_path: Option<&std::path::Path>,
     prompt: Option<&PromptOrigin<'_>>,
+    per_source: Option<PerSourcePolicy<'_>>,
 ) -> Result<PreFlightResult, CompositionError> {
     let mut all_commands: Vec<DiscoveredCommand> = Vec::new();
     let mut candidates: Vec<ShellCandidate> = Vec::new();
@@ -156,7 +173,7 @@ fn resolve_approvals(
         candidates.extend(audit.candidates);
     }
 
-    let result = approve_commands(all_commands, &candidates, approval_options)?;
+    let result = approve_commands_by_source(all_commands, &candidates, approval_options, per_source)?;
     if let Some(lifecycle_config) = lifecycle {
         settle_lifecycle_shell_modes(
             lifecycle_config,
@@ -184,16 +201,22 @@ fn resolve_approvals(
 ///    mid-sequence for approval. A later task's document has every command
 ///    with a placeholder approved as a template.
 ///
+/// With `per_source`, an open audit judges each command by the permissions of
+/// the file that authored it (see [`approve_commands_by_source`]); without
+/// it, `approval_options` decide every command.
+///
 /// ## Errors
 ///
 /// As [`resolve_shell_approvals`]: denial, a missing handler, a blacklisted
-/// command, or a document-graph walk failure.
+/// command, or a document-graph walk failure; a source whose context cannot
+/// be built.
 pub fn resolve_graph_shell_approvals(
     graph: &crate::composition::sequence::preflight::PreflightGraph,
     approval_options: &ShellApprovalOptions,
     prompt_compose_request: &dyn Fn(
         &crate::composition::sequence::preflight::PromptReference,
     ) -> Result<ComposeRequest, CompositionError>,
+    per_source: Option<PerSourcePolicy<'_>>,
 ) -> Result<PreFlightResult, CompositionError> {
     graph.record_shell_authorization(ShellPreApprovals::new(), approval_options.permissions.clone());
     let mut all_commands: Vec<DiscoveredCommand> = Vec::new();
@@ -243,7 +266,7 @@ pub fn resolve_graph_shell_approvals(
         candidates.extend(audit.candidates);
     }
 
-    let result = approve_commands(all_commands, &candidates, approval_options)?;
+    let result = approve_commands_by_source(all_commands, &candidates, approval_options, per_source)?;
     graph.record_shell_authorization(result.approved_commands.clone(), approval_options.permissions.clone());
     Ok(result)
 }
@@ -399,6 +422,96 @@ fn publish_discovered(
         }
         candidates.push(candidate);
     }
+}
+
+/// [`approve_commands`] once per authoring file, each pass deciding with the
+/// permissions of that file (see [`PerSourcePolicy`]), when `per_source` is
+/// supplied and the approval window is open.
+///
+/// A repository's rules approve only the commands its own files wrote: two
+/// sites with the same bytes in two repositories are judged separately, and
+/// a refusal in any file fails the whole audit. Sources are taken in the
+/// order their commands were discovered, then any source that holds only
+/// sites, so prompts keep the preflight's documented order; bytes are
+/// deduplicated only within one source. Every pass shares the handler,
+/// the decision cache, and the run's rules. A command with no file (an
+/// unlocated lifecycle stack) is judged by `approval_options` as given, as is
+/// the owner's own. A recorded (closed) set is checked as a whole, before any
+/// grouping.
+fn approve_commands_by_source(
+    all_commands: Vec<DiscoveredCommand>,
+    candidates: &[ShellCandidate],
+    approval_options: &ShellApprovalOptions,
+    per_source: Option<PerSourcePolicy<'_>>,
+) -> Result<PreFlightResult, CompositionError> {
+    let Some(per_source) = per_source.filter(|_| approval_options.closed_approvals.is_none()) else {
+        return approve_commands(all_commands, candidates, approval_options);
+    };
+    let mut sources: Vec<std::path::PathBuf> = Vec::new();
+    let mut sites: HashMap<std::path::PathBuf, Vec<ShellCandidate>> = HashMap::new();
+    let mut bytes: HashMap<std::path::PathBuf, Vec<DiscoveredCommand>> = HashMap::new();
+    let note = |source: &Path, sources: &mut Vec<std::path::PathBuf>| {
+        if !sources.iter().any(|known| known == source) {
+            sources.push(source.to_path_buf());
+        }
+    };
+    for command in all_commands {
+        note(&command.1, &mut sources);
+        bytes.entry(command.1.clone()).or_default().push(command);
+    }
+    for candidate in candidates {
+        note(&candidate.site.source_file, &mut sources);
+        sites.entry(candidate.site.source_file.clone()).or_default().push(candidate.clone());
+    }
+    let mut merged = PreFlightResult {
+        approved_commands: ShellPreApprovals::new(),
+        total_discovered: 0,
+        already_whitelisted: 0,
+        user_approved: 0,
+    };
+    let owner = biscuit_file::canonicalize_simplified(per_source.owner).unwrap_or_else(|_| per_source.owner.to_path_buf());
+    for source in sources {
+        let options = source_approval_options(per_source.invocation, &owner, &source, approval_options)?;
+        let result = approve_commands(
+            bytes.remove(&source).unwrap_or_default(),
+            sites.get(&source).map_or(&[][..], Vec::as_slice),
+            options.as_ref(),
+        )?;
+        merged.approved_commands.extend(result.approved_commands);
+        merged.total_discovered += result.total_discovered;
+        merged.already_whitelisted += result.already_whitelisted;
+        merged.user_approved += result.user_approved;
+    }
+    Ok(merged)
+}
+
+/// `approval_options` deciding with the permissions captured for `source`;
+/// unchanged for the `owner` they were built for and for a source that
+/// names no file.
+fn source_approval_options<'a>(
+    invocation: &crate::invocation_context::InvocationContext,
+    owner: &Path,
+    source: &Path,
+    approval_options: &'a ShellApprovalOptions,
+) -> Result<std::borrow::Cow<'a, ShellApprovalOptions>, CompositionError> {
+    use crate::invocation_context::InvocationContextError;
+    if !source.is_absolute()
+        || source == owner
+        || biscuit_file::canonicalize_simplified(source).is_ok_and(|canonical| canonical == owner)
+    {
+        return Ok(std::borrow::Cow::Borrowed(approval_options));
+    }
+    let context = invocation.derive_source(source).map_err(|error| match error {
+        InvocationContextError::ResolutionContext(error) => CompositionError::ResolutionContext(error),
+        InvocationContextError::SourceWithoutParent(path) => CompositionError::sequence_invalid(
+            crate::composition::error::Fault::of(crate::composition::error::SequenceRule::DocumentWithoutFolder),
+            format!("shell command source '{}' has no parent directory", path.display()),
+            crate::composition::SequenceSite::file(&path),
+        ),
+    })?;
+    let mut options = approval_options.clone();
+    options.permissions = crate::harness::CapturedPermissions::for_source(invocation, context.file_resolution_context());
+    Ok(std::borrow::Cow::Owned(options))
 }
 
 /// Approve every document command site, then the remaining resolved bytes.

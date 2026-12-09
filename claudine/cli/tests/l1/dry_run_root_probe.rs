@@ -176,6 +176,8 @@ fn run_side_with(name: &str, files: &[(&str, String)], side: &Side, live: &[&str
     assert_dry(output.status.code(), &envelope, &side.dry);
 
     let real = staged(&format!("{name}-real"), files);
+    // Approves [`SHELL`]'s command, which `--yolo` does not.
+    crate::common::write_shell_permissions(real.home(), "exact echo hi\n");
     let output =
         real.command().env("PROVIDER_MARKER", marker(&real)).args(["sequence", "seq.md"]).args(live).output().unwrap();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));

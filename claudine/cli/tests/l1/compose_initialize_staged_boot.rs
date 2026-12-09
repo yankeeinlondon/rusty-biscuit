@@ -148,7 +148,7 @@ fn compose_initialize_creates_a_file_the_body_includes() {
     );
     assert!(
         !output.contains("approval"),
-        "`-y` approves every staged command without a prompt:\n{output}"
+        "a staged document without a shell command asks for no approval:\n{output}"
     );
     assert!(!staged.fixture.audio_spool().exists());
 }
@@ -655,6 +655,13 @@ fn approved_start_shell_runs_once_after_shell_free_initialization() {
         "---\n{CREATING_INITIALIZE}start:\n    - {{shell: \"printf 'ran\\n' >> {}\"}}\n---\n::file {GENERATED}\n",
         effect.display(),
     ));
+    // The rule's command holds a newline, which `write_shell_permissions`
+    // would read as two rules.
+    let rule = format!("exact printf 'ran\n' >> {}", effect.display());
+    common::write(
+        &staged.fixture.home().join(".darkmatter.yaml"),
+        &format!("permissions:\n  shell-commands: [{}]\n", serde_json::to_string(&rule).unwrap()),
+    );
     let (success, output) = staged.run(&["compose", "doc.md", "--claude", "-y"]);
     assert!(success, "{output}");
     assert_eq!(fs::read_to_string(effect).unwrap(), "ran\n", "{output}");

@@ -1208,22 +1208,17 @@ fn construct_lifecycle_runtime(
         // now carries only timeout configuration; the removed pre/post validation
         // checks and handler recovery DSL are no longer evaluated.
 
-        let shell_options = apply_composition_shell_overrides(
-            super::super::build_harness_shell_options_with_cache(
-                claudine::harness::CapturedPermissions::resolve(
-                    request.invocation_context.as_ref(),
-                    Some(&request.prepared.compose_context),
-                    request.source_context.as_ref().map_or(
-                        &request.prepared.input_layers.file_resolution_context,
-                        claudine::invocation_context::SourceContext::file_resolution_context,
-                    ),
+        let mut shell_options = super::super::build_harness_shell_options_with_cache(
+            claudine::harness::CapturedPermissions::resolve(
+                request.invocation_context.as_ref(),
+                Some(&request.prepared.compose_context),
+                request.source_context.as_ref().map_or(
+                    &request.prepared.input_layers.file_resolution_context,
+                    claudine::invocation_context::SourceContext::file_resolution_context,
                 ),
-                request.shared_approval_cache.clone(),
             ),
-            request.yolo,
+            request.shared_approval_cache.clone(),
         );
-
-        let mut shell_options = shell_options;
         if let Some(approved) = &request.closed_shell_approvals {
             shell_options.closed_approvals = Some(approved.clone());
             shell_options.approval_handler = None;

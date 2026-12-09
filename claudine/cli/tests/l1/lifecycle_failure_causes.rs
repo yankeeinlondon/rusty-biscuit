@@ -10,6 +10,8 @@ use crate::common::{CliProcessFixture, strip_ansi};
 fn run(name: &str, document: &str) -> (Option<i32>, String) {
     let fixture = CliProcessFixture::named(name);
     fixture.seed_user_config();
+    // `--yolo` approves no command; the missing program's case needs a rule.
+    crate::common::write_shell_permissions(fixture.home(), "exact claudine-no-such-program --x\n");
     fixture.initialize_repository();
     fs::copy(
         biscuit_test_harness::bin_exe!("claudine-fake-goose"),

@@ -140,7 +140,7 @@ pub use looping::{
 };
 pub use mismatch::{capture_frontmatter_yaml, is_inline_sequence_mismatch};
 pub use preflight::{
-    PreFlightResult, discover_prompt_document, reads_root, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals, lifecycle_blacklist_refusals,
+    PerSourcePolicy, PreFlightResult, discover_prompt_document, reads_root, reads_sequence_late_root, resolve_graph_shell_approvals, resolve_lifecycle_shell_approvals, lifecycle_blacklist_refusals,
     resolve_shell_approvals,
 };
 pub use prepare::{

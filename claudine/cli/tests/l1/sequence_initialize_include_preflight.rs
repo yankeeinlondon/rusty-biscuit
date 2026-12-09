@@ -222,6 +222,7 @@ mod existing_include {
     #[test]
     fn a_sequence_whose_include_exists_runs_unchanged() {
         let case = Case::new("sequence-existing-include");
+        crate::common::write_shell_permissions(case.fixture.home(), "exact mkdir -p generated && echo made > step-ran.txt\n");
         let prompt = install_provider(&case);
         seed_include(&case);
 

@@ -23,6 +23,7 @@ fn run_sequence_in(fixture: &CliProcessFixture, root: &str, files: &[(&str, &str
     // Rows run a templated `echo`, which Windows has no program for.
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\n");
     for (name, contents) in files {
         let path = fixture.cwd().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -505,6 +506,7 @@ fn shell_fixture(name: &str, authored: bool) -> (CliProcessFixture, std::path::P
 fn assert_shell_executes_with(authored: bool, value: &str) {
     use test_toolkit::argv_recorder::{ARGV_RECORDER_FILE, read_argv_records};
     let (fixture, records) = shell_fixture("sequence-referenced-shell", authored);
+    crate::common::write_shell_permissions(fixture.home(), &format!("exact argv-recorder {value}\n"));
     let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
         .args(["sequence", "--goose", "--yolo", "--silent"]).arg(fixture.cwd().join("root.yaml"))
         .assert().get_output().clone();
@@ -648,6 +650,7 @@ fn assert_filled(root: &str, files: &[(&str, &str)], extra: &[&str], expected: &
     let fixture = CliProcessFixture::named("sequence-referenced-template");
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\n");
     for (name, contents) in files {
         let path = fixture.cwd().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -829,6 +832,7 @@ fn run_observed(root: &str, files: &[(&str, &str)]) -> (String, String, i32) {
     let fixture = CliProcessFixture::named("sequence-referenced-schema");
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\n");
     for (name, contents) in files {
         let path = fixture.cwd().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();

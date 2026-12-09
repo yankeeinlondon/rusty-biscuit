@@ -2128,7 +2128,7 @@ mod template_position {
                 .with_data_overrides(Value::Object(reference.with.clone()));
             Ok(ComposeRequest::with_context(options, crate::test_support::context_for(&reference.path))
                 .unwrap())
-        })
+        }, None)
         .map(|result| result.approved_commands)
     }
 
@@ -2589,7 +2589,7 @@ fn first_task_shell_template_scripted_choices_persist_and_settle() {
     ] {
         let dir = TempDir::new().unwrap();
         let options = ShellApprovalOptions { permissions: crate::harness::shell::test_support::user_permissions(dir.path(), &[]), approval_handler: Some(Arc::new(Handler(decision))), ..Default::default() };
-        crate::composition::preflight::resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!()).unwrap();
+        crate::composition::preflight::resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!(), None).unwrap();
         assert_eq!(crate::harness::shell::test_support::saved_rules(dir.path()), [row.trim_end()]);
         let mut task = graph.steps[0].task.as_ref().unwrap().clone();
         graph.settle_task_shell_modes(&mut task);
@@ -2671,7 +2671,7 @@ mod shell_template_program_approval {
             check_decisions(&resolved, &["exact echo baseline"], |options| {
                 let result = resolve_graph_shell_approvals(&graph, options, &|_| {
                     Ok(prompt_request.clone().expect("prepared the fixture's only prompt"))
-                });
+                }, None);
                 let approvals = graph.approved_shell_commands().unwrap();
                 assert_eq!(approvals.contains_exact(&resolved), result.is_ok());
                 result
@@ -4015,5 +4015,123 @@ mod schema_typed_holes {
 
         assert_eq!(fill(template, json!(2), "debug"), Ok(vec!["2".into()]));
         assert_eq!(fill(template, json!(0), "debug"), Err(("count".into(), RejectReason::DeclaredType)));
+    }
+}
+
+/// F2/L1: an open graph audit with an invocation judges each known site by
+/// its own repository's rules, so one repository's grant never approves the
+/// same bytes another repository wrote.
+mod per_source_shell_policy {
+    use super::*;
+    use crate::composition::preflight::resolve_graph_shell_approvals;
+    use crate::harness::shell::ShellApprovalOptions;
+
+    const GRANT: &str = "permissions:\n  shell-commands:\n    - prefix ls\n";
+
+    fn git(path: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(path)
+            .status()
+            .unwrap();
+        assert!(status.success(), "git {args:?}");
+    }
+
+    /// A repository at `path` holding `docs/sequence.yaml`, whose
+    /// `.darkmatter.yaml` is `committed` at `HEAD` and `working` on disk.
+    fn repository(path: &Path, committed: Option<&str>, working: Option<&str>) -> std::path::PathBuf {
+        fs::create_dir_all(path.join("docs")).unwrap();
+        let document = path.join("docs/sequence.yaml");
+        fs::write(&document, "sequence: []\n").unwrap();
+        if let Some(text) = committed {
+            fs::write(path.join(".darkmatter.yaml"), text).unwrap();
+        }
+        git(path, &["init", "--quiet"]);
+        git(path, &["add", "-A"]);
+        git(path, &["commit", "--quiet", "--allow-empty", "-m", "fixture"]);
+        match working {
+            Some(text) => fs::write(path.join(".darkmatter.yaml"), text).unwrap(),
+            None => { let _ = fs::remove_file(path.join(".darkmatter.yaml")); }
+        }
+        biscuit_file::canonicalize_simplified(&document).unwrap()
+    }
+
+    /// Approve `ls -la`, written by both `first` and `second`, with the first
+    /// document's options and no one to ask; with `invocation`, each site is
+    /// judged by its own repository.
+    fn approve(
+        directory: &Path, first: &Path, second: &Path, per_source: bool,
+    ) -> (Result<crate::composition::PreFlightResult, CompositionError>, PreflightGraph) {
+        let home = directory.join("home");
+        fs::create_dir_all(&home).unwrap();
+        let snapshot = crate::test_support::snapshot().with_home(Some(home));
+        let invocation = crate::invocation_context::InvocationContext::capture_at(&snapshot, first.parent().unwrap()).unwrap();
+        let owner = invocation.derive_source(first).unwrap();
+        let options = ShellApprovalOptions {
+            permissions: crate::harness::CapturedPermissions::for_source(&invocation, owner.file_resolution_context()),
+            ..Default::default()
+        };
+        let mut graph = PreflightGraph::default();
+        for file in [first, second] {
+            graph.push_shell_command(DiscoveredCommand {
+                command: "ls -la".into(), source_file: file.to_path_buf(), origin: "task → shell".into(), property: Some("shell".into()),
+            });
+        }
+        let policy = crate::composition::PerSourcePolicy { invocation: &invocation, owner: first };
+        let result = resolve_graph_shell_approvals(&graph, &options, &|_| unreachable!(), per_source.then_some(policy));
+        (result, graph)
+    }
+
+    fn refused_file(result: &Result<crate::composition::PreFlightResult, CompositionError>) -> std::path::PathBuf {
+        match result {
+            Err(CompositionError::ShellApprovalUnavailable { command, source_file, .. }) => {
+                assert_eq!(command, "ls -la");
+                source_file.clone()
+            }
+            other => panic!("expected a missing approval, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_same_bytes_in_a_repository_without_the_rule_are_refused() {
+        let directory = TempDir::new().unwrap();
+        let first = repository(&directory.path().join("granting"), Some(GRANT), Some(GRANT));
+        let second = repository(&directory.path().join("silent"), None, None);
+
+        let (result, graph) = approve(directory.path(), &first, &second, true);
+
+        assert_eq!(refused_file(&result), second);
+        // Nothing the graph runs was approved, so no command dispatches.
+        assert!(!graph.approved_shell_commands().is_some_and(|approved| approved.contains_exact("ls -la")));
+        // Without the invocation the owner's rules decide every site, as
+        // before: the control that makes the refusal above load-bearing.
+        let (owner_only, _) = approve(directory.path(), &first, &second, false);
+        assert!(owner_only.is_ok(), "{owner_only:?}");
+    }
+
+    #[test]
+    fn bytes_both_repositories_grant_in_both_revisions_are_approved_once_per_source() {
+        let directory = TempDir::new().unwrap();
+        let first = repository(&directory.path().join("one"), Some(GRANT), Some(GRANT));
+        let second = repository(&directory.path().join("two"), Some(GRANT), Some(GRANT));
+
+        let (result, graph) = approve(directory.path(), &first, &second, true);
+
+        let result = result.unwrap();
+        assert!(result.approved_commands.contains_exact("ls -la"));
+        assert_eq!(result.total_discovered, 2, "deduplicated within a source, not across sources");
+        assert!(graph.approved_shell_commands().is_some_and(|approved| approved.contains_exact("ls -la")));
+    }
+
+    #[test]
+    fn a_rule_only_in_the_working_copy_grants_nothing() {
+        let directory = TempDir::new().unwrap();
+        let first = repository(&directory.path().join("one"), Some(GRANT), Some(GRANT));
+        let second = repository(&directory.path().join("uncommitted"), None, Some(GRANT));
+
+        let (result, _) = approve(directory.path(), &first, &second, true);
+
+        assert_eq!(refused_file(&result), second);
     }
 }

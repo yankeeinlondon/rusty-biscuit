@@ -420,8 +420,9 @@ fn sequence_declarations_are_typed_alike_on_disk_and_embedded() {
 }
 
 /// The keys the shared attributes leave inheritable: a sequence's provider
-/// and model choice reaches its tasks.
-const INHERITABLE: [&str; 3] = ["agent", "model", "argv"];
+/// and model choice, and its provider permission bypass request, reach its
+/// tasks.
+const INHERITABLE: [&str; 4] = ["agent", "model", "argv", "yolo"];
 
 /// A removed key's declaration takes no constraint; a document writing one is
 /// refused before any value passes on.

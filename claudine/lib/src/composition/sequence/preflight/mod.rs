@@ -2719,8 +2719,11 @@ impl<'a> Loader<'a> {
         let dynamic = match &spec {
             super::SequenceSourceSpec::Shell(command) => {
                 if let Some(refusal) = crate::composition::preflight::shell_source_blacklist_refusal(command, path) { return Err(refusal); }
+                // Recorded as the key the runner looks up when it runs the
+                // source, so spacing or quoting cannot miss the approval.
+                let command = crate::harness::shell::normalized_command_key(command).unwrap_or_else(|| command.clone());
                 self.graph.push_shell_command(DiscoveredCommand {
-                    command: command.clone(), source_file: path.clone(), origin: format!("{label} → sequence source"),
+                    command, source_file: path.clone(), origin: format!("{label} → sequence source"),
                     property: Some("sequence".into()),
                 });
                 true

@@ -128,15 +128,20 @@ fn sequence_preflight_rejects_blacklisted_lifecycle_shell_before_launch() {
     assert!(!sentinel.exists(), "provider must not launch");
 }
 
-/// The sequence-level YOLO flag applies to lifecycle commands during the
-/// fleet-wide preflight, allowing a non-blacklisted command without a TTY.
+/// The sequence-level YOLO flag does not approve a lifecycle command during
+/// the fleet-wide preflight: without a TTY it is refused before the provider
+/// launches. A configured rule approves the same command, which then runs.
 #[cfg(unix)]
 #[test]
-fn sequence_yolo_approves_lifecycle_shell_during_preflight() {
+fn sequence_lifecycle_shell_needs_a_rule_not_yolo_during_preflight() {
     let fixture = CliProcessFixture::named("wrap-sequence-composition");
     fixture.seed_user_config();
 
-    write_executable(&fixture.bin_dir().join("goose"), "#!/bin/sh\nexit 0\n");
+    let provider_marker = fixture.cwd().join("provider-ran.flag");
+    write_executable(
+        &fixture.bin_dir().join("goose"),
+        &format!("#!/bin/sh\ntouch '{}'\nexit 0\n", provider_marker.display()),
+    );
     let lifecycle_marker = fixture.cwd().join("lifecycle-ran.flag");
     let compose_file = fixture.cwd().join("compose.md");
     fs::write(
@@ -148,16 +153,21 @@ fn sequence_yolo_approves_lifecycle_shell_during_preflight() {
     )
     .unwrap();
 
-    let output = fixture
-        .command()
-        .args(["sequence", "compose.md", "--goose", "--yolo"])
-        .output()
-        .unwrap();
+    let run = || fixture.command().args(["sequence", "compose.md", "--goose", "--yolo"]).output().unwrap();
 
+    let refused = run();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&refused.stderr));
+    assert!(!refused.status.success(), "YOLO alone must not approve the lifecycle command; stderr:\n{stderr}");
+    assert!(stderr.contains("shell/not-approved/non-interactive"), "stderr:\n{stderr}");
+    assert!(!lifecycle_marker.exists(), "the unapproved lifecycle command ran");
+    assert!(!provider_marker.exists(), "the refusal must come before the provider launches");
+
+    common::write_shell_permissions(fixture.home(), &format!("exact touch {}\n", lifecycle_marker.display()));
+    let approved = run();
     assert!(
-        output.status.success(),
-        "YOLO lifecycle run must succeed; stderr:\n{}",
-        strip_ansi(&String::from_utf8_lossy(&output.stderr))
+        approved.status.success(),
+        "a rule-approved lifecycle run must succeed; stderr:\n{}",
+        strip_ansi(&String::from_utf8_lossy(&approved.stderr))
     );
     assert!(
         lifecycle_marker.exists(),
@@ -449,7 +459,7 @@ fn sequence_live_no_agent_aborts_without_launching_provider() {
 
 /// A shell-only sequence launches no provider, so it needs none: with no
 /// `agent` in a no-TTY session it runs its shell step instead of aborting.
-/// `--yolo` approves the shell at pre-flight.
+/// A configured rule approves the shell at pre-flight.
 #[cfg(unix)]
 #[test]
 fn sequence_live_shell_only_no_agent_runs_headless() {
@@ -458,6 +468,7 @@ fn sequence_live_shell_only_no_agent_runs_headless() {
     write_executable(&fixture.bin_dir().join("claude"), "#!/bin/sh\nexit 0\n");
 
     let sentinel = fixture.cwd().join("shell-ran.flag");
+    common::write_shell_permissions(fixture.home(), &format!("exact : > '{}'\n", sentinel.display()));
     fs::write(
         fixture.cwd().join("compose.yaml"),
         format!(

@@ -228,6 +228,87 @@ fn an_unapproved_command_keeps_the_rules_and_the_exclusion_that_decide_it() {
     proven(SHELL, &skipped, "shell/not-approved/non-interactive", "skipped_in_dry_run");
 }
 
+/// The missing approval `shell/not-approved/non-interactive` raises, with
+/// `exclusion` and `rules` as its policy facts, before and after Claudine's
+/// launch boundary marks it as raised under a provider bypass request.
+fn bypass_requested(
+    exclusion: Option<darkmatter::config::permissions::PolicyExclusion>,
+    rules: Vec<Vec<String>>,
+) -> (EventOccurrence, EventOccurrence) {
+    use darkmatter::markdown::compose::shell_expansion::template::SuggestedRules;
+    let error = ShellExpansionError::ApprovalRequired {
+        ctx: context(), command: "git status".into(), save_target: Some(Box::new(PathBuf::from("/home/dev/.darkmatter.yaml"))),
+        exclusion: exclusion.map(Box::new), origin: frontmatter(), suggested_rules: Box::new(SuggestedRules { alternatives: rules }),
+    };
+    let records = error_diagnostics(&error);
+    let original = records.iter().find_map(|record| record.event.occurrence().cloned()).expect("a classified refusal");
+    let mut fact = serde_json::Map::new();
+    fact.insert("provider_bypass_requested".into(), Value::Bool(true));
+    let marked = original.with_detail_fields(fact);
+    (original, marked)
+}
+
+#[test]
+fn a_missing_approval_under_a_provider_bypass_request_says_yolo_approves_no_command() {
+    const BYPASS: &str = "claudine.provider_bypass_refusal";
+    const GUIDANCE: &str = "YOLO applies to the provider's tool permissions. Claudine requires separate approval for this command.";
+    let rules = vec![vec!["exact git status".to_string()], vec!["prefix git".to_string()]];
+
+    let (original, marked) = bypass_requested(None, rules.clone());
+    assert_eq!(marked.facts().detail()["provider_bypass_requested"], Value::Bool(true));
+    assert_eq!(marked.facts().detail()["reason"], "approval_required");
+    let event = rendered(BYPASS, &marked, "shell/not-approved/non-interactive", "");
+    assert_eq!(event.title(), "Shell Command Is Not Approved");
+    for shown in [GUIDANCE, "needs approval, and this run could not ask for it", "- `exact git status`", "- `prefix git`"] {
+        assert!(text(&event).contains(shown), "{shown}: {}", event.message());
+    }
+    // The unmarked refusal keeps its own producer's claim and says nothing of YOLO.
+    assert!(original.facts().detail().get("provider_bypass_requested").is_none());
+    let unmarked = rendered(SHELL, &original, "shell/not-approved/non-interactive", "");
+    assert!(!text(&unmarked).contains("YOLO"), "{}", unmarked.message());
+    assert!(text(&unmarked).contains("- `exact git status`"), "{}", unmarked.message());
+
+    // A marked refusal under an exclusion keeps the exclusion's remedy.
+    use darkmatter::config::load::ConfigRevision;
+    let exclusion = darkmatter::config::permissions::PolicyExclusion {
+        revision: ConfigRevision::User, file: PathBuf::from("/home/dev/.darkmatter.yaml"), entry: "!prefix git".into(),
+    };
+    let (_, marked) = bypass_requested(Some(exclusion), rules);
+    assert_eq!(marked.facts().detail()["exclusion"]["entry"], "!prefix git");
+    let event = rendered(BYPASS, &marked, "shell/not-approved/non-interactive", "");
+    assert!(text(&event).contains(GUIDANCE), "{}", event.message());
+    assert!(text(&event).contains("The entry `!prefix git`"), "{}", event.message());
+    assert!(!text(&event).contains("- `exact git status`"), "an excluded command lists no approving rule: {}", event.message());
+
+    // A false fact is the same as an absent one.
+    let (original, _) = bypass_requested(None, Vec::new());
+    let mut fact = serde_json::Map::new();
+    fact.insert("provider_bypass_requested".into(), Value::Bool(false));
+    let event = rendered(BYPASS, &original.with_detail_fields(fact), "shell/not-approved/non-interactive", "");
+    assert!(!text(&event).contains("YOLO"), "{}", event.message());
+    assert!(text(&event).contains("Run interactively to approve the command"), "{}", event.message());
+}
+
+#[test]
+fn the_other_shell_refusals_keep_their_guidance_without_the_bypass_fact() {
+    // Blacklist, denial, and dry run never say that YOLO was requested, and
+    // each keeps its own branch.
+    let cases = [
+        (ShellExpansionError::Blacklisted { ctx: context(), command: "rm -rf /".into(), reason: "dangerous".into(), origin: body() },
+            "shell/not-approved/rejected", "blacklisted", "built-in list of dangerous commands"),
+        (ShellExpansionError::Denied { ctx: context(), command: "git push".into(), origin: body() },
+            "shell/not-approved/rejected", "denied", "was denied when approval was asked for"),
+        (ShellExpansionError::SkippedInDryRun { ctx: context(), command: "git status".into(), origin: body() },
+            "shell/not-approved/non-interactive", "skipped_in_dry_run", "a dry run never runs commands"),
+    ];
+    for (error, code, reason, shown) in cases {
+        let (detail, event) = proven(SHELL, &error, code, reason);
+        assert!(detail.get("provider_bypass_requested").is_none(), "{reason}: {detail:#?}");
+        assert!(text(&event).contains(shown), "{reason}: {}", event.message());
+        assert!(!text(&event).contains("YOLO"), "{reason}: {}", event.message());
+    }
+}
+
 #[test]
 fn approval_io_names_the_stream_or_the_policy_file() {
     let broken = || std::io::Error::new(std::io::ErrorKind::PermissionDenied, "denied by fixture");

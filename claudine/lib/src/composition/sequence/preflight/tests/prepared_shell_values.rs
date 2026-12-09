@@ -524,7 +524,7 @@ mod shell_schema_owner {
             let options = ShellApprovalOptions { permissions: user_permissions(policy.path(), &[]), ..Default::default() };
             resolve_graph_shell_approvals(&self.graph, &options, &|reference| {
                 panic!("the layout has no prompt task, but one referenced {}", reference.path.display())
-            })
+            }, None)
             .map(|result| result.approved_commands)
         }
     }

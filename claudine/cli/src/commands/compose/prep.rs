@@ -831,18 +831,13 @@ pub(crate) fn prepare_and_run_active_document(
     // is launch-anchored, never process-CWD-anchored — the wrapper mutates the
     // parent CWD to the repo root, so an ambient capture would answer
     // `ctx.area` differently depending on when it ran.
-    let approval_options = crate::commands::wrap::apply_composition_shell_overrides(
-        crate::commands::wrap::build_harness_shell_options_with_cache(
-            claudine::harness::CapturedPermissions::for_source(
-                &prep_context.invocation,
-                prep_context.source_context.file_resolution_context(),
-            ),
-            Some(Arc::clone(shared_approval_cache)),
+    let mut approval_options = crate::commands::wrap::build_harness_shell_options_with_cache(
+        claudine::harness::CapturedPermissions::for_source(
+            &prep_context.invocation,
+            prep_context.source_context.file_resolution_context(),
         ),
-        shared.yolo,
+        Some(Arc::clone(shared_approval_cache)),
     );
-
-    let mut approval_options = approval_options;
     if let Some(approved) = step_scope.and_then(|scope| scope.shell_approvals.clone()) {
         approval_options.closed_approvals = Some(approved);
         approval_options.approval_handler = None;

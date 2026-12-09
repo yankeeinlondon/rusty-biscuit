@@ -77,7 +77,6 @@ fn approve_preflight_graph(
     graph: &composition::PreflightGraph,
     source_context: &claudine::invocation_context::SourceContext,
     approval_cache: composition::SharedApprovalCache,
-    shared: &SharedComposeArgs,
     launch_area: Option<&std::path::Path>,
     invocation: &claudine::invocation_context::InvocationContext,
     graph_context: &darkmatter::markdown::compose::ComposeContext,
@@ -91,15 +90,10 @@ fn approve_preflight_graph(
         return Ok(closed.cloned().unwrap_or_default());
     }
 
-    let approval_options = super::apply_composition_shell_overrides(
-        super::build_harness_shell_options_with_cache(
-            claudine::harness::CapturedPermissions::for_source(invocation, source_context.file_resolution_context()),
-            Some(approval_cache),
-        ),
-        shared.yolo,
+    let mut approval_options = super::build_harness_shell_options_with_cache(
+        claudine::harness::CapturedPermissions::for_source(invocation, source_context.file_resolution_context()),
+        Some(approval_cache),
     );
-
-    let mut approval_options = approval_options;
     if let Some(approved) = closed {
         approval_options.closed_approvals = Some(approved.clone());
         approval_options.approval_handler = None;
@@ -120,7 +114,10 @@ fn approve_preflight_graph(
     };
 
     let result =
-        composition::resolve_graph_shell_approvals(graph, &approval_options, &compose_options)
+        composition::resolve_graph_shell_approvals(graph, &approval_options, &compose_options, Some(composition::PerSourcePolicy {
+            invocation,
+            owner: source_context.source_path(),
+        }))
             .inspect_err(|error| {
                 if is_missing_include(error)
                     && let Some(document) = composing.borrow().as_deref()
@@ -832,7 +829,6 @@ fn execute_sequence_inner(
                 &graph,
                 &prep_context.source_context,
                 Arc::clone(&shared_approval_cache),
-                shared,
                 Some(prep_context.launch_workspace.launch_cwd.as_path()),
                 &prep_context.invocation,
                 &graph_context,

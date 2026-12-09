@@ -1,7 +1,7 @@
 //! A dry run reports the refusal the real run would stop at, with the same
 //! code, and invents none: each case runs the same file once for real
-//! (`--yolo`, stdin closed, no provider on `PATH`) and once as
-//! `--dry-run --json`.
+//! (`--yolo`, stdin closed, no provider on `PATH`, the marker `echo`
+//! approved by a shell rule) and once as `--dry-run --json`.
 //!
 //! The real run's `err.code` is read from its `finalize` record. Shell tasks
 //! only `echo` a marker, which the real run's stdout must not show: a refused
@@ -32,6 +32,7 @@ struct Pair {
 
 fn pair(root: &str, files: &[(&str, &str)]) -> Pair {
     let fixture = CliProcessFixture::named("sequence-dry-run-parity");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo task-ran\n");
     for (name, text) in files {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }

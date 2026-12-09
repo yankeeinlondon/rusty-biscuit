@@ -895,6 +895,10 @@ pub fn approve_document_shell(
         &compose_request,
         approval_options,
         PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text).as_ref(),
+        options.invocation_context.as_ref().map(|invocation| super::preflight::PerSourcePolicy {
+            invocation,
+            owner: &source.resolved_path,
+        }),
     )
     .map_err(|error| {
         let supplied = options.overrides_with_retry();

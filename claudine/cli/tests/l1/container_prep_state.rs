@@ -32,6 +32,8 @@ const READS: &str = "TOPIC=[{{ topic }}]\n";
 fn run(name: &str, files: &[(&str, &str)], args: &[&str], entry: &str, setters: &[&str]) -> (Option<i32>, Vec<String>, String) {
     let fixture = CliProcessFixture::named(name);
     fixture.seed_user_config();
+    // The nested fixtures' only shell commands; `--yolo` does not approve them.
+    crate::common::write_shell_permissions(fixture.home(), "exact echo done\nexact exit 3\n");
     let shared = [
         ("spec.md", "ROOT-SPEC\n"),
         ("notes.md", "ROOT-NOTES\n"),

@@ -365,6 +365,7 @@ sequence:
 #[test]
 fn sequence_prompt_task_runs_the_motivating_workflow_and_launches_no_provider() {
     let run = EditRun::new("edit-sequence-prompt-task", "code").writing("spec bytes");
+    crate::common::write_shell_permissions(run.fixture.home(), "exact echo after > trace.txt\n");
     run.write_doc("draft.md", MOTIVATING);
     let document = run.write_doc(
         "ship.yaml",
@@ -438,6 +439,7 @@ fn a_sequence_container_runs_edit_in_its_start_and_finalize_around_its_children(
     let ordered = "if exist start.md if not exist finalize.md echo ordered> trace.txt";
     #[cfg(not(windows))]
     let ordered = "test -f start.md && test ! -f finalize.md && echo ordered > trace.txt";
+    crate::common::write_shell_permissions(run.fixture.home(), &format!("exact {ordered}\n"));
     let document = run.write_doc(
         "ship.yaml",
         &format!(
@@ -459,6 +461,8 @@ fn a_sequence_container_runs_edit_in_its_start_and_finalize_around_its_children(
 #[test]
 fn a_side_effect_task_containing_edit_is_refused_without_launching_or_creating() {
     let run = EditRun::new("edit-side-effect", "code");
+    // Approves the later task, so the refusal is the side effect's.
+    crate::common::write_shell_permissions(run.fixture.home(), "exact echo after > trace.txt\n");
     let document = run.write_doc(
         "ship.yaml",
         "kind: sequence\nsequence:\n  - name: draft\n    side_effect:\n      edit: notes.md\n  - name: after\n    \
@@ -501,9 +505,14 @@ fn parallel_edit_group(run: &EditRun) -> PathBuf {
     )
 }
 
+/// Approves the children of [`parallel_edit_group`].
+const PARALLEL_CHILD_RULES: &str = "exact echo one > one-ran.txt\nexact echo two > two-ran.txt\n";
+
 #[test]
 fn a_parallel_member_refuses_a_terminal_editor_before_creating_anything() {
     let run = EditRun::new("edit-parallel-terminal", "vim");
+    // Approves the children, so the refusal is the terminal editor's.
+    crate::common::write_shell_permissions(run.fixture.home(), PARALLEL_CHILD_RULES);
     let document = parallel_edit_group(&run);
 
     let output = run.sequence(&document);
@@ -525,6 +534,7 @@ fn a_parallel_member_refuses_a_terminal_editor_before_creating_anything() {
 #[test]
 fn a_parallel_member_runs_a_gui_editor() {
     let run = EditRun::new("edit-parallel-gui", "code");
+    crate::common::write_shell_permissions(run.fixture.home(), PARALLEL_CHILD_RULES);
     let document = parallel_edit_group(&run);
 
     let output = run.sequence(&document);
@@ -841,13 +851,14 @@ fn a_failing_sibling_cancels_a_held_editor_in_a_fail_fast_group() {
         "---\ninitialize:\n  - edit:\n      file: held.md\n      no_error: true\n  - info: \"event:after-edit\"\n\
          cancelled: []\nfinalize:\n  - info: \"event:review-finalize\"\n---\nreview\n",
     );
+    let boom = format!("n=0; while [ ! -f '{}' ] && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.01; done; exit 3", ready.display());
+    crate::common::write_shell_permissions(run.fixture.home(), &format!("exact {boom}\n"));
     let document = run.write_doc(
         "ship.yaml",
         &format!(
             "kind: sequence\nsequence:\n  - name: checks\n    group:\n      name: checks\n      tasks:\n        \
              - name: review\n          prompt: review.md\n        \
-             - name: boom\n          shell: \"n=0; while [ ! -f '{}' ] && [ $n -lt 100 ]; do n=$((n + 1)); sleep 0.01; done; exit 3\"\n",
-            ready.display()
+             - name: boom\n          shell: \"{boom}\"\n"
         ),
     );
 

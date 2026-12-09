@@ -1207,9 +1207,11 @@ fn assert_schema_owner_ran(sequence: &Sequence, (code, stdout, stderr): (Option<
 
 /// The inline container's reread types the placeholder from the same
 /// declaration as the upfront approval, so the unchanged command runs.
+/// `--yolo` grants no shell approval; a program rule does.
 #[test]
 fn shell_schema_owner_yolo() {
     let sequence = schema_owner_fixture("shell-schema-owner-yolo");
+    sequence.whitelist("prefix argv-recorder\n");
     let outcome = schema_owner_run(&sequence, &["--yolo"]);
     assert_schema_owner_ran(&sequence, outcome);
 }

@@ -64,6 +64,59 @@ const SHELL_PERMISSIONS: &str = "~/.darkmatter.yaml shell-commands";
 /// guarded-shell scenarios write through this helper instead of `printf`.
 const TRACE_SHELL: &str = "#!/bin/sh\nprintf 'shell %s %s\\n' \"$1\" \"$2\" >> trace.log\n";
 
+/// The `success` scenario's rules. `--yolo` approves no command, so each
+/// scenario whose run reaches a `shell:` gives its commands as `exact` rules
+/// like these, byte for byte as its fixture spells them.
+const SUCCESS_RULES: &str = concat!(
+    r#"exact printf 'shell start\n' >> trace.log"#, "\n",
+    r#"exact printf 'shell finalize\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_WITH_HANDLER_RULES: &str = concat!(
+    r#"exact printf 'task opted waiting\n' >> trace.log; : > opted.ready; i=0; while [ ! -e never.released ]; do i=$((i+1)); [ $i -lt 400 ] || exit 90; sleep 0.01; done; printf 'task opted completed\n' >> trace.log"#, "\n",
+    r#"exact i=0; while [ ! -e opted.ready ]; do i=$((i+1)); [ $i -lt 400 ] || exit 91; sleep 0.01; done; printf 'task bad\n' >> trace.log; : > bad.done; exit 1"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_WITHOUT_HANDLER_RULES: &str = concat!(
+    r#"exact printf 'task inner waiting\n' >> trace.log; : > opted.ready; i=0; while [ ! -e never.released ]; do i=$((i+1)); [ $i -lt 400 ] || exit 90; sleep 0.01; done; printf 'task inner completed\n' >> trace.log"#, "\n",
+    r#"exact i=0; while [ ! -e opted.ready ]; do i=$((i+1)); [ $i -lt 400 ] || exit 91; sleep 0.01; done; printf 'task bad\n' >> trace.log; exit 1"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_NOT_OPTED_IN_RULES: &str = concat!(
+    r#"exact printf 'task opted waiting\n' >> trace.log; : > opted.ready; i=0; while [ ! -e bad.done ]; do i=$((i+1)); [ $i -lt 400 ] || exit 90; sleep 0.01; done; printf 'task opted completed\n' >> trace.log"#, "\n",
+    r#"exact i=0; while [ ! -e opted.ready ]; do i=$((i+1)); [ $i -lt 400 ] || exit 91; sleep 0.01; done; printf 'task bad\n' >> trace.log; : > bad.done; exit 1"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const CANCELLED_ROOT_SEQUENCE_RULES: &str = concat!(
+    r#"exact printf 'task interrupt\n' >> trace.log; parent=$(ps -o comm= -p $PPID); case "$parent" in *claudine*) kill -INT $PPID ;; *) printf 'task wrong-parent %s\n' "$parent" >> trace.log; exit 99 ;; esac; i=0; while [ $i -lt 400 ]; do i=$((i+1)); sleep 0.01; done; printf 'task not-cancelled\n' >> trace.log"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
+const SEQUENCE_NESTED_GROUP_RULES: &str = concat!(
+    r#"exact printf 'task leg-a\n' >> trace.log"#, "\n",
+    r#"exact printf 'task leg-b\n' >> trace.log"#, "\n",
+    r#"exact printf 'task last\n' >> trace.log"#, "\n",
+);
+
+const SHELL_UNLOCKED_BLOCKED_AFTER_START_RULES: &str = concat!(
+    r#"exact printf 'shell start\n' >> trace.log"#, "\n",
+    r#"exact printf 'shell blocked\n' >> trace.log"#, "\n",
+    r#"exact printf 'shell finalize\n' >> trace.log"#, "\n",
+);
+
+/// The root's command only: the target's stay locked, which is the scenario.
+const SHELL_RELOCKED_AFTER_PROXY_RULES: &str = concat!(
+    r#"exact printf 'shell start\n' >> trace.log"#, "\n",
+);
+
+const RETRY_IN_INITIALIZE_GROUP_LEG_RULES: &str = concat!(
+    r#"exact printf 'task leg\n' >> trace.log"#, "\n",
+    r#"exact printf 'task later\n' >> trace.log"#, "\n",
+);
+
 /// A provider status that interrupts the run: the launch writes its `work`
 /// line and session stream, sends `SIGINT` to its parent `claudine`, and waits
 /// (bounded) to be ended by the forwarded interrupt.
@@ -311,7 +364,10 @@ scenarios! {
         id: "success",
         exits: [0],
         args: ["compose", "--claude", "--yolo"],
-        documents: [("success.md", include_str!("../fixtures/lifecycle_traces/success.md"))],
+        documents: [
+            ("success.md", include_str!("../fixtures/lifecycle_traces/success.md")),
+            ("~/.darkmatter.yaml shell-commands", SUCCESS_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/success.trace"),
     }
 
@@ -543,7 +599,10 @@ scenarios! {
         id: "cancelled-with-handler",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-with-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.yaml"))],
+        documents: [
+            ("cancelled-with-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_WITH_HANDLER_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-with-handler.trace"),
     }
 
@@ -552,7 +611,10 @@ scenarios! {
         id: "cancelled-without-handler",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-without-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.yaml"))],
+        documents: [
+            ("cancelled-without-handler.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_WITHOUT_HANDLER_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-without-handler.trace"),
     }
 
@@ -561,7 +623,10 @@ scenarios! {
         id: "cancelled-not-opted-in",
         exits: [],
         args: ["sequence", "--claude", "--yolo"],
-        documents: [("cancelled-not-opted-in.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.yaml"))],
+        documents: [
+            ("cancelled-not-opted-in.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_NOT_OPTED_IN_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-not-opted-in.trace"),
     }
 
@@ -582,6 +647,7 @@ scenarios! {
         documents: [
             ("sequence-nested-group.yaml", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.yaml")),
             ("sequence-nested-group.step.md", include_str!("../fixtures/lifecycle_traces/sequence-nested-group.step.md")),
+            ("~/.darkmatter.yaml shell-commands", SEQUENCE_NESTED_GROUP_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/sequence-nested-group.trace"),
     }
@@ -600,7 +666,10 @@ scenarios! {
         id: "shell-unlocked-blocked-after-start",
         exits: [0],
         args: ["compose", "--claude", "--yolo"],
-        documents: [("shell-unlocked-blocked-after-start.md", include_str!("../fixtures/lifecycle_traces/shell-unlocked-blocked-after-start.md"))],
+        documents: [
+            ("shell-unlocked-blocked-after-start.md", include_str!("../fixtures/lifecycle_traces/shell-unlocked-blocked-after-start.md")),
+            ("~/.darkmatter.yaml shell-commands", SHELL_UNLOCKED_BLOCKED_AFTER_START_RULES),
+        ],
         trace: include_str!("../fixtures/lifecycle_traces/shell-unlocked-blocked-after-start.trace"),
     }
 
@@ -612,6 +681,7 @@ scenarios! {
         documents: [
             ("shell-relocked-after-proxy.md", include_str!("../fixtures/lifecycle_traces/shell-relocked-after-proxy.md")),
             ("shell-relocked-after-proxy.target.md", include_str!("../fixtures/lifecycle_traces/shell-relocked-after-proxy.target.md")),
+            ("~/.darkmatter.yaml shell-commands", SHELL_RELOCKED_AFTER_PROXY_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/shell-relocked-after-proxy.trace"),
     }
@@ -714,6 +784,7 @@ scenarios! {
         args: ["sequence", "--claude", "--yolo"],
         documents: [
             ("cancelled-root-sequence.yaml", include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.yaml")),
+            ("~/.darkmatter.yaml shell-commands", CANCELLED_ROOT_SEQUENCE_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/cancelled-root-sequence.trace"),
     }
@@ -749,6 +820,7 @@ scenarios! {
         args: ["sequence", "--claude", "--yolo"],
         documents: [
             ("retry-in-initialize-group-leg.yaml", include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.yaml")),
+            ("~/.darkmatter.yaml shell-commands", RETRY_IN_INITIALIZE_GROUP_LEG_RULES),
         ],
         trace: include_str!("../fixtures/lifecycle_traces/retry-in-initialize-group-leg.trace"),
     }

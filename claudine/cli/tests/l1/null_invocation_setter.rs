@@ -79,6 +79,7 @@ fn a_group_prompt_leg_falls_back() {
 fn a_root_whole_document_reference_falls_back() {
     let fixture = CliProcessFixture::named("null-setter-root-reference");
     fixture.seed_user_config();
+    crate::common::write_shell_permissions(fixture.home(), "exact echo SHOWN=fallback\n");
     for (file, text) in [
         ("seq.yaml", "kind: sequence\ntopic: parent\nsequence: ./child.yaml\n"),
         ("child.yaml", "kind: sequence\ntopic: child\ndefault-values:\n  topic: fallback\nsequence:\n  - { name: show, shell: \"echo SHOWN={{ topic }}\" }\n  - name: one\n    prompt: ./reads.md\n"),

@@ -922,10 +922,12 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             overrides: Default::default(),
             records: self.run.compose.caller_input_records.clone(),
         };
+        // Bound to the sequence's recorded approvals whatever YOLO says: the
+        // target is discovered after work ran, so nothing may be granted now.
         super::approve_preflight_graph(
-            graph, &context, self.run.compose.approval_cache.clone(), self.run.shared,
+            graph, &context, self.run.compose.approval_cache.clone(),
             self.run.compose.launch_area, invocation, state.context(),
-            (!self.run.shared.yolo).then_some(&self.run.approved), &caller,
+            Some(&self.run.approved), &caller,
         )?;
         self.deferred_selections.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
             .extend(selections.iter().map(|selection| (selection.site.identity.clone(), selection.clone())));
@@ -949,11 +951,9 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
     ) -> Result<String, CompositionError> {
         let source = self.run.prep_context.invocation.derive_source(path)
             .expect("a sequence source always has a parent directory");
-        let mut options = super::super::apply_composition_shell_overrides(
-            super::super::build_harness_shell_options_with_cache(
-                claudine::harness::CapturedPermissions::for_source(&self.run.prep_context.invocation, source.file_resolution_context()),
-                Some(Arc::clone(&self.run.compose.approval_cache)),
-            ), self.run.shared.yolo,
+        let mut options = super::super::build_harness_shell_options_with_cache(
+            claudine::harness::CapturedPermissions::for_source(&self.run.prep_context.invocation, source.file_resolution_context()),
+            Some(Arc::clone(&self.run.compose.approval_cache)),
         );
         options.closed_approvals = Some(approved.unwrap_or(&self.run.approved).clone());
         options.approval_handler = None;
@@ -1002,13 +1002,10 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             CompositionMode::ChainedDocument
         };
         let lifecycle = composition::validate_document_shell_late_values(&source, &options, mode)?;
-        let approval_options = super::super::apply_composition_shell_overrides(
-            super::super::build_harness_shell_options_with_cache(
-                claudine::harness::CapturedPermissions::for_source(context.invocation, context.file_resolution_context),
-                Some(Arc::clone(&context.approval_cache)),
-            ), context.shared.yolo,
+        let mut approval_options = super::super::build_harness_shell_options_with_cache(
+            claudine::harness::CapturedPermissions::for_source(context.invocation, context.file_resolution_context),
+            Some(Arc::clone(&context.approval_cache)),
         );
-        let mut approval_options = approval_options;
         approval_options.closed_approvals = Some(request.approved_shell_commands.as_ref().unwrap_or(&self.run.approved).clone());
         approval_options.approval_handler = None;
         #[allow(clippy::result_large_err)]

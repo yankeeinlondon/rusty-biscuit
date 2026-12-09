@@ -42,6 +42,7 @@ struct Outcome {
 fn run(name: &str, route: Route, files: &[(&str, String)]) -> Outcome {
     let fixture = CliProcessFixture::named(name);
     fixture.install_fake_provider("goose");
+    crate::common::write_shell_permissions(fixture.home(), "exact argv-recorder ran\n");
     fs::copy(
         biscuit_test_harness::bin_exe!("claudine-argv-recorder"),
         fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX)),

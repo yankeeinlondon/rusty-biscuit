@@ -29,10 +29,14 @@ impl Run {
     }
 }
 
+/// The user's rules for the tasks' commands, which `--yolo` does not approve.
+const SHELL_RULES: &str = "exact until [ -f second.done ]; do sleep 0.02; done\nexact exit 3\n";
+
 /// Run `claudine <command> --claude --yolo <entry>` with `files` written
 /// into the fixture.
 fn run(command: &str, files: &[(&str, &str)], entry: &str) -> Run {
     let fixture = CliProcessFixture::named("loop-break");
+    crate::common::write_shell_permissions(fixture.home(), SHELL_RULES);
     for (name, text) in files {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }
@@ -404,6 +408,7 @@ sequence:
 #[test]
 fn ctrl_c_overrides_a_pending_break() {
     let fixture = CliProcessFixture::named("loop-break-interrupt");
+    crate::common::write_shell_permissions(fixture.home(), "exact until [ -f never.done ]; do sleep 0.05; done\n");
     let legs = [
         breaking_leg("first", 4, "            - name: mark\n              side_effect: { append_line: [first.done, x] }\n"),
         "        - name: waiter\n          shell: \"until [ -f never.done ]; do sleep 0.05; done\"\n".to_string(),

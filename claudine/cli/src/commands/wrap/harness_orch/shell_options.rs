@@ -61,39 +61,6 @@ pub(crate) fn launch_slot_session(
     )
 }
 
-/// Approval handler that auto-approves every command it is asked about.
-///
-/// Installed for composition preflight when `--yolo` is active so that
-/// unapproved shell commands clear the gate without prompting. Commands the
-/// built-in blacklist matches are refused upstream, before the handler is
-/// consulted, so YOLO never overrides it.
-struct YoloApprovalHandler;
-
-impl darkmatter::markdown::compose::shell_expansion::ShellApprovalHandler for YoloApprovalHandler {
-    fn approve(
-        &self,
-        _request: darkmatter::markdown::compose::shell_expansion::ShellApprovalRequest,
-    ) -> Result<
-        darkmatter::markdown::compose::shell_expansion::ShellApprovalDecision,
-        darkmatter::markdown::compose::shell_expansion::ShellExpansionError,
-    > {
-        Ok(darkmatter::markdown::compose::shell_expansion::ShellApprovalDecision::AllowOnce)
-    }
-}
-
-/// Apply the composition `--yolo` override to freshly built shell-approval
-/// options: an auto-approving handler, so every (non-blacklisted) command
-/// clears preflight without prompting.
-pub(crate) fn apply_composition_shell_overrides(
-    mut opts: claudine::harness::ShellApprovalOptions,
-    yolo: bool,
-) -> claudine::harness::ShellApprovalOptions {
-    if yolo {
-        opts.approval_handler = Some(Arc::new(YoloApprovalHandler));
-    }
-    opts
-}
-
 type SharedApprovalHandler =
     Arc<dyn darkmatter::markdown::compose::shell_expansion::ShellApprovalHandler>;
 

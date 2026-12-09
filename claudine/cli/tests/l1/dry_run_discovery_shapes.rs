@@ -105,7 +105,23 @@ enum Dry {
 }
 
 fn assert_paired(name: &str, files: &[(&str, String)], command: &[&str], dry: Dry, real: i32, launched: usize) {
+    assert_paired_approving(name, files, command, dry, real, launched, None);
+}
+
+/// [`assert_paired`] with `rules` as the user's `permissions.shell-commands`.
+fn assert_paired_approving(
+    name: &str,
+    files: &[(&str, String)],
+    command: &[&str],
+    dry: Dry,
+    real: i32,
+    launched: usize,
+    rules: Option<&str>,
+) {
     let fixture = staged(name, files);
+    if let Some(rules) = rules {
+        crate::common::write_shell_permissions(fixture.home(), rules);
+    }
     let (code, rows) = dry_run(&fixture, command);
     let errors: Vec<&(String, String, String)> = rows.iter().filter(|(_, severity, _)| severity == "error").collect();
     match dry {
@@ -241,7 +257,15 @@ fn a_prompt_task_command_reading_its_own_shell_expansion_is_the_discovery_refusa
 
 #[test]
 fn a_prompt_task_command_reading_a_literal_runs() {
-    assert_paired("shape-prompt-task-shell-literal", &prompt_task_command("hostname"), &["sequence", "seq.yaml", "--yolo"], Dry::Unchecked("`::shell` directive"), 0, 1);
+    assert_paired_approving(
+        "shape-prompt-task-shell-literal",
+        &prompt_task_command("hostname"),
+        &["sequence", "seq.yaml", "--yolo"],
+        Dry::Unchecked("`::shell` directive"),
+        0,
+        1,
+        Some(&format!("prefix {PRINT_ARGUMENT}\n")),
+    );
 }
 
 const SECTION_SHAPE: &str = "transclude/not-ready";

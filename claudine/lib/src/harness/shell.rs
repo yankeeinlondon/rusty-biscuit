@@ -3,7 +3,8 @@
 //! Thin adapter that reuses Darkmatter's shell expansion infrastructure for
 //! tokenization, the built-in blacklist, rule matching, and command approval.
 //! Every decision follows `md`'s order: the built-in blacklist refuses first
-//! (before yolo, cached approvals, and pre-approvals); then the captured
+//! (before cached approvals and pre-approvals); then a recorded
+//! (closed) approval set, when one is supplied, decides alone; then the captured
 //! `permissions.shell-commands` pre-approve a command when every segment is
 //! allowed and no `!` entry matches; otherwise this run's cached decision or
 //! the approval handler decides. An invalid `permissions` block fails every
@@ -140,6 +141,14 @@ pub(crate) fn tokenize_words_strict(raw: &str) -> Result<Vec<String>, ShellExpan
     Ok(words)
 }
 
+/// The exact approval key [`validate_and_approve_command`] looks up for
+/// `raw`; `None` when it does not parse as one command.
+pub(crate) fn normalized_command_key(raw: &str) -> Option<String> {
+    let words = tokenize_words_strict(raw).ok()?;
+    let (executable, args) = words.split_first()?;
+    Some(normalize_command(executable, args))
+}
+
 /// Validate an already-tokenized command against shell policies.
 ///
 /// This is used for structured command inputs such as JSON arrays or expanded
@@ -149,7 +158,8 @@ pub(crate) fn tokenize_words_strict(raw: &str) -> Result<Vec<String>, ShellExpan
 ///
 /// `ShellCommandBlacklisted` for a built-in refusal, `ShellPermissionsInvalid`
 /// when the captured `permissions` are invalid, and `ShellCommandDenied` when
-/// nothing approves the command; `ShellApprovalUnavailable` when no approver exists.
+/// nothing approves the command; `ShellApprovalUnavailable` when no approver
+/// exists, or when `options.closed_approvals` holds no exact entry for it.
 pub fn validate_and_approve_command_parts(
     parts: &[String],
     options: &ShellApprovalOptions,
@@ -203,6 +213,17 @@ pub(crate) fn validate_and_approve_command_at(
             command: raw.clone(),
             reason,
         });
+    }
+
+    // A recorded set is the whole approval once a sequence's window closed:
+    // neither a rule nor a cached decision nor a handler may add to it.
+    if let Some(recorded) = &options.closed_approvals {
+        if recorded.contains_exact(&normalized) {
+            debug!("shell command covered by the recorded approvals");
+            return Ok(approved());
+        }
+        debug!("recorded approvals do not cover the command, denying it");
+        return Err(HarnessError::ShellApprovalUnavailable { command: raw });
     }
 
     let decider = Decider::new(options)?;

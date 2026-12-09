@@ -511,9 +511,10 @@ fn a_shell_expanded_source_becomes_a_classified_list() {
     // The shell source is executed as a program, and `echo` is one of the few
     // with the same surface everywhere — but on Windows it exists only as
     // Git's echo.exe outside System32, so this case declares the host PATH
-    // rather than a platform gate. `--yolo` stands in for the approval the
+    // rather than a platform gate. The exact rule is the approval the
     // preflight would otherwise ask for. The passive check never runs the
     // command, so this is a real run.
+    crate::common::write_shell_permissions(workspace.home(), "exact echo alpha,beta\n");
     let doc = source_doc(&workspace, "shell.md", "\"$(echo alpha,beta)\"");
     let launched = launch_command(&workspace, workspace.command_builder().host_path().build(), &doc, &[], false);
     assert!(launched.success, "stderr:\n{}", launched.stderr);
@@ -1023,6 +1024,7 @@ fn a_nested_document_reached_through_a_symlinked_folder_starts_and_runs_its_rows
     let workspace = CliProcessFixture::named("sequence-sources-cli");
     // A repository bounds resolution, so a spelling outside its root fails.
     workspace.initialize_repository();
+    crate::common::write_shell_permissions(workspace.home(), "exact echo ran-task\n");
     write(&workspace, "real/sub/t.yaml", "kind: task\nshell: echo ran-task\n");
     write(&workspace, "real/sub/child.yaml", "kind: sequence\nsequence:\n  - name: a\n    task: ./t.yaml\n");
     write(&workspace, "real/nested.yaml", "kind: sequence\nsequence:\n  - name: outer\n    sequence: sub/child.yaml\n");
@@ -1187,6 +1189,7 @@ mod document_inputs {
             "flow.yaml",
             "kind: sequence\nsequence:\n  - name: review\n    $schema:\n      reviewer: string(required)\n    start:\n      - append_line: ['events.log', 'review-start']\n    sequence:\n      - name: sign\n        shell: echo signed\n",
         );
+        crate::common::write_shell_permissions(workspace.home(), "exact echo signed\n");
         let file = root.to_str().unwrap();
 
         let (_, report) = check(&workspace, &root, &[]);

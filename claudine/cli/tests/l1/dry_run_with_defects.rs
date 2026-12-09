@@ -42,6 +42,8 @@ fn dry_and_real(name: &str, document: &str, extra: &[&str], expected: Option<&st
         })
         .collect();
     let real = staged(&format!("{name}-real"), document);
+    // Approves [`CREATED`]'s command, which `-y` does not.
+    crate::common::write_shell_permissions(real.home(), "exact echo {} > data.json\n");
     let marker = real.cwd().join("provider-launched.txt");
     let output = real.command().env("PROVIDER_MARKER", &marker).args(["sequence", "doc.yaml", "-y"]).args(extra).output().unwrap();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));

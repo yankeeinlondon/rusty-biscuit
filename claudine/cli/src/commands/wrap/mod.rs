@@ -41,7 +41,7 @@ pub use flags::WrapperArgs;
 pub(crate) use flags::{has_explicit_native_output_request, reject_retired_composition_flags};
 pub(crate) use harness_orch::{
     AttemptLaunch, CachedHarnessLoopContext, HarnessPromptMode, HarnessPromptState,
-    MaterializedHarnessPrompt, apply_composition_shell_overrides, build_harness_launch,
+    MaterializedHarnessPrompt, build_harness_launch,
     build_harness_shell_options, build_harness_shell_options_with_cache,
     execute_harness_attempt, launch_slot_session, find_wrapper_harness_source,
     harness_prompt_mode_label, load_document,

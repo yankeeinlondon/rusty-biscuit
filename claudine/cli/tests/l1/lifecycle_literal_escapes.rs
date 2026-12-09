@@ -136,6 +136,8 @@ target body
 fn lifecycle_shell_commands_run_a_triple_brace_escape_as_literal_text() {
     let fixture = CliProcessFixture::named("lifecycle-literal-escapes-shell");
     write_dry_run_provider_stub(fixture.bin_dir(), "claude");
+    // The escape's literal text is the approved bytes.
+    crate::common::write_shell_permissions(fixture.home(), "exact printf '%s' 'SHELL=[{{ title }}]' > shell-out.txt\n");
     let document = fixture.cwd().join("probe.md");
     write(
         &document,

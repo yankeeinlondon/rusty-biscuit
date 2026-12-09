@@ -823,6 +823,7 @@ const SHELL_TASK: &str = "kind: sequence\nbudget: nope\nfailure:\n  - append_lin
 #[test]
 fn a_live_shell_tasks_unreadable_timeout_shows_its_value_in_the_sequence_file() {
     let fixture = stage("site-context-shell-task-timeout", &[("seq.yaml", SHELL_TASK)]);
+    crate::common::write_shell_permissions(fixture.home(), "exact echo hi\n");
     let stderr = refused(&fixture, &["sequence", "seq.yaml", "--yolo"]);
     assert!(stderr.contains("(sequence/invalid-type)"), "{stderr}");
     let rows: Vec<String> = placed(&stderr, "seq.yaml:9:14").into_iter().filter(|row| row.trim() != "^").collect();
@@ -835,6 +836,7 @@ fn a_live_shell_tasks_unreadable_timeout_shows_its_value_in_the_sequence_file() 
 fn a_live_shell_tasks_unreadable_timeout_an_expression_produced_shows_no_line_of_the_file() {
     let sequence = SHELL_TASK.replace("    timeout: nope\n", "    timeout: \"{{ budget }}\"\n");
     let fixture = stage("site-context-shell-task-timeout-expression", &[("seq.yaml", &sequence)]);
+    crate::common::write_shell_permissions(fixture.home(), "exact echo hi\n");
     let stderr = refused(&fixture, &["sequence", "seq.yaml", "--yolo"]);
     assert!(stderr.contains("(sequence/invalid-type)"), "{stderr}");
     assert!(!stderr.contains('▶'), "{stderr}");

@@ -19,7 +19,16 @@ struct Run {
 /// Run `claudine sequence --goose --yolo seq.yaml <setters>` with `files`
 /// written into the fixture.
 fn run(files: &[(&str, &str)], setters: &[&str]) -> Run {
+    run_approving(files, setters, None)
+}
+
+/// [`run`] with `shell_rules` saved as the user's shell approvals, which
+/// `--yolo` does not grant.
+fn run_approving(files: &[(&str, &str)], setters: &[&str], shell_rules: Option<&str>) -> Run {
     let fixture = CliProcessFixture::named("task-guards");
+    if let Some(rules) = shell_rules {
+        crate::common::write_shell_permissions(fixture.home(), rules);
+    }
     for (name, text) in files {
         fs::write(fixture.cwd().join(name), text).unwrap();
     }
@@ -232,7 +241,7 @@ sequence:
 #[cfg(unix)]
 #[test]
 fn a_caller_setter_is_read_by_shell_tasks_and_step_data() {
-    let run = run(&[("seq.yaml", CALLER_VALUES)], &["caller=bob"]);
+    let run = run_approving(&[("seq.yaml", CALLER_VALUES)], &["caller=bob"], Some("prefix echo\n"));
     assert!(run.output.status.success(), "status {:?}; stderr:\n{}", run.output.status, run.stderr);
     let trace: Vec<String> = run.trace.iter().map(|line| line.replace(" |", "|")).collect();
     assert_eq!(trace, ["first bob|second bob hello|third bob hello"], "stderr:\n{}", run.stderr);
@@ -265,7 +274,8 @@ sequence:
   - name: first
     shell: "echo first {{ n }} >> shell.log"
 "#;
-    let run = run(&[("seq.yaml", seq)], &[]);
+    // Only the first pass's bytes are approved.
+    let run = run_approving(&[("seq.yaml", seq)], &[], Some("exact echo first 1 >> shell.log\n"));
     assert!(!run.output.status.success(), "the changed command must be refused; stderr:\n{}", run.stderr);
     let log = fs::read_to_string(run.fixture.cwd().join("shell.log")).unwrap();
     assert_eq!(log.lines().map(str::trim).collect::<Vec<_>>(), ["first 1"], "stderr:\n{}", run.stderr);

@@ -15,8 +15,8 @@
 //! real runs use the compiled `claudine-fake-goose`, installed as `goose`
 //! and `claude`, which appends one line per launch to `PROVIDER_MARKER`; no
 //! dry run launches it. A blacklisted command writes `ran.txt` if it ever
-//! runs; no run creates it. Shell rows pass `--yolo` to both runs, so the
-//! controls' `echo` needs no approval.
+//! runs; no run creates it. Shell rows pass `--yolo` to both runs, which
+//! approves no command: [`CONTROL_RULES`] approve the controls' commands.
 //!
 //! The last rows prove that a task that fails to launch reaches the root
 //! `failure` event with the launch failure's own code.
@@ -94,7 +94,15 @@ fn dry_run(fixture: &CliProcessFixture, args: &[&str]) -> (Option<i32>, Vec<Stri
 }
 
 fn cell(name: &str, files: &[(&str, &str)], args: &[&str], expect: Expect, mode: RunMode) {
+    cell_approving(name, files, args, expect, mode, None);
+}
+
+/// [`cell`] with `rules` as the user's `permissions.shell-commands`.
+fn cell_approving(name: &str, files: &[(&str, &str)], args: &[&str], expect: Expect, mode: RunMode, rules: Option<&str>) {
     let fixture = staged(name, files);
+    if let Some(rules) = rules {
+        crate::common::write_shell_permissions(fixture.home(), rules);
+    }
     match mode {
         RunMode::DryRun => {
             let (status, errors, envelope) = dry_run(&fixture, args);
@@ -224,11 +232,15 @@ fn shell_source(command: &str) -> Vec<(&'static str, String)> {
 const BLACKLISTED: &str = "dd if=seq.yaml of=ran.txt";
 const ALLOWED: &str = "echo allowed";
 
+/// The user's rules for the shell rows: they approve the controls' commands
+/// and the earlier task of [`templated_shell`], never a blacklisted one.
+const CONTROL_RULES: &str = "exact echo allowed\nexact echo seq.yaml\nexact echo step\nexact hostname\n";
+
 fn shell_cell(name: &str, files: Vec<(&'static str, String)>, args_in: &[&str], expect: Expect, mode: RunMode) {
     let files: Vec<(&str, &str)> = files.iter().map(|(path, text)| (*path, text.as_str())).collect();
     let mut args = args_in.to_vec();
     args.push("--yolo");
-    cell(name, &files, &args, expect, mode);
+    cell_approving(name, &files, &args, expect, mode, Some(CONTROL_RULES));
 }
 
 macro_rules! shell_rows {

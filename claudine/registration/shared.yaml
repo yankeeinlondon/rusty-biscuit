@@ -59,7 +59,7 @@ types:
             - "{ mode: enum(merge, override), rules: { pattern: string(no-coerce), patterns: string(no-coerce)[], kind: enum(literal, regex), ignore_case: boolean, scope: string(no-coerce) }[] } -> output patterns that end the run, with how they combine with the configured rules"
         guard_settings: "{ repetition: { enabled: boolean, max_repeats: number(integer; min(0)), max_cycle_length: number(integer; min(0)) }, volume: { enabled: boolean, max_lines: number(integer; min(0)), max_bytes: number(integer; min(0)) } }(isolated) -> thresholds for the runaway-output guards"
         operation: "string(isolated) -> a sequence task's operation; set by flag or task, not read from a document"
-        yolo: "boolean(isolated) -> request the provider's native permission bypass; --yolo or CLAUDINE_YOLO take precedence, and only they approve shell pre-flight"
+        yolo: "boolean -> Request the provider's native permission bypass. This setting passes to called documents. --yolo and CLAUDINE_YOLO take precedence. Shell commands require separate approval."
         verbosity: "string(suggest(silent, quiet, verbose); isolated) -> prompt-reporting verbosity of a system prompt: silent, quiet, or verbose in any letter case"
         mode: "enum(append, replace; isolated) -> whether a system prompt appends to or replaces the provider's own"
         name: name@./linking.yaml

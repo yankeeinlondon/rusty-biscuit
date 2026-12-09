@@ -111,6 +111,7 @@ fn compose_shell_execution_failure_renders_rich_block() {
         &fixture.bin_dir().join(shim_name("rustc")),
         failing_rustc_shim(),
     );
+    crate::common::write_shell_permissions(fixture.home(), "exact rustc --edition=invalid\n");
 
     // `--silent` suppresses the execution header so the only stderr output
     // is the structured error block, letting us assert the full captured

@@ -258,13 +258,17 @@ pub(super) fn compose_step_selecting(
             .with_suppliers(set_overrides.suppliers())
             .with_sequence_value(set_overrides.sequence_value().cloned());
 
-    let approval_options = super::super::apply_composition_shell_overrides(
-        super::super::build_harness_shell_options_with_cache(
-            claudine::harness::CapturedPermissions::for_source(ctx.invocation, ctx.file_resolution_context),
-            Some(Arc::clone(&ctx.approval_cache)),
-        ),
-        ctx.shared.yolo,
+    let mut approval_options = super::super::build_harness_shell_options_with_cache(
+        claudine::harness::CapturedPermissions::for_source(ctx.invocation, ctx.file_resolution_context),
+        Some(Arc::clone(&ctx.approval_cache)),
     );
+    // The pre-run probe still accumulates approvals; at the step's turn the
+    // sequence's approval window is closed, so its lifecycle audit may only
+    // reuse what was recorded.
+    if !ctx.validation_probe {
+        approval_options.closed_approvals = Some(approved.clone());
+        approval_options.approval_handler = None;
+    }
 
     // Execution receives only the preflight approvals. Re-auditing the live
     // document here would grant new bytes or shapes after the sequence starts.

@@ -71,8 +71,15 @@ impl TaskExecution<'_> {
             }));
         }
         // A shape an allow rule approved still needs an approval of its own
-        // when a `!` entry matches the filled values.
-        let permissions = self.graph.template_authorization(approved.template()).unwrap_or_default();
+        // when a `!` entry matches the filled values: the `!` entries of the
+        // file that wrote the site when the task holds the invocation, else
+        // the policy the graph was approved under.
+        let permissions = match self.document {
+            Some(invocation) => crate::harness::CapturedPermissions::for_source(
+                invocation, self.authoring_context(&site.source_file)?.as_ref(),
+            ),
+            None => self.graph.template_authorization(approved.template()).unwrap_or_default(),
+        };
         let exclusions = permissions.exclusions().map_err(|error| {
             self.template_error(site, ShellExpansionError::Config(Box::new(error)))
         })?;

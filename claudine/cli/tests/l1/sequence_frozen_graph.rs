@@ -16,6 +16,8 @@ fn run_sequence(root: &str, files: &[(&str, &str)]) -> (String, String, i32) {
     // Rows run a templated `echo`, which Windows has no program for.
     #[cfg(feature = "test-fixtures")]
     fixture.install_echo();
+    // `--yolo` requests the provider's bypass and approves no shell command.
+    crate::common::write_shell_permissions(fixture.home(), "prefix echo\n");
     for (name, contents) in files {
         let path = fixture.cwd().join(name);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -402,7 +404,10 @@ fn deferred_sequence_resolves_from_the_task_file_at_its_turn() {
             "  - name: call\n    task: ./nested/call.yaml\n",
         )),
         ("nested/call.yaml", "kind: task\nprompt: '{{ fm.target }}'\n"),
-        ("nested/child.yaml", "kind: sequence\nsequence:\n  - name: reached\n    shell: echo dynamic child\n"),
+        // A target found at its turn may run only commands the sequence
+        // approved before it started, so the reached child reports by a
+        // lifecycle action rather than a new shell command.
+        ("nested/child.yaml", "kind: sequence\nstart: [{stdout: 'dynamic child'}]\nsequence: []\n"),
     ]);
     assert_eq!(code, 0, "{stderr}");
     assert!(stdout.contains("dynamic child"), "{stdout}");
@@ -584,4 +589,51 @@ fn deferred_sequence_detects_a_cycle_of_sequence_calls() {
     assert_ne!(code, 0, "{stdout}");
     assert!(stderr.to_ascii_lowercase().contains("cycle"), "{stderr}");
     assert!(stdout.trim().is_empty(), "{stdout}");
+}
+
+/// A nested source generator the graph knows before the run is recorded as
+/// the key its runner looks up, so extra spacing in the authored command
+/// still finds the approval once the window has closed.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_known_nested_shell_source_runs_from_its_recorded_approval_despite_extra_spacing() {
+    let fixture = CliProcessFixture::named("sequence-nested-shell-source");
+    fixture.install_echo();
+    fixture.install_fake_provider("goose");
+    crate::common::write_shell_permissions(fixture.home(), "exact echo alpha,beta\n");
+    fs::write(fixture.cwd().join("run.yaml"), "sequence: [{name: nested, sequence: ./child.md}]\n").unwrap();
+    fs::write(fixture.cwd().join("child.md"), "---\nsequence: \"$(echo   alpha,beta)\"\n---\nStep {{ seq.name }}.\n").unwrap();
+    let launches = fixture.cwd().join("launches.log");
+    let output = fixture.command().env("PROVIDER_MARKER", &launches)
+        .args(["sequence", "--goose", "--silent", "./run.yaml"]).output().unwrap();
+    assert!(output.status.success(), "{}", strip_ansi(&String::from_utf8_lossy(&output.stderr)));
+    assert_eq!(fs::read_to_string(&launches).unwrap().lines().count(), 2, "one launch per generated step");
+}
+
+/// A source generator first met after the sequence started is refused against
+/// the recorded approvals before it runs, though a user rule would allow it
+/// in an open window, with or without a provider bypass request.
+#[cfg(feature = "test-fixtures")]
+#[rstest::rstest]
+#[case::no_request(&[])]
+#[case::yolo(&["--yolo"])]
+fn a_late_shell_source_is_refused_before_it_runs_despite_a_matching_rule(#[case] flags: &[&str]) {
+    use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
+    let fixture = CliProcessFixture::named("sequence-late-shell-source");
+    fixture.install_argv_recorder("argv-recorder");
+    crate::common::write_shell_permissions(fixture.home(), "prefix argv-recorder\n");
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "sequence:\n",
+        "  - name: select\n    side_effect: {set: {target: './child.md'}}\n",
+        "  - name: call\n    sequence: '{{ fm.target }}'\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.md"), "---\nsequence: \"$(argv-recorder late)\"\n---\nStep.\n").unwrap();
+    let records = fixture.cwd().join("argv.bin");
+    let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence", "--goose"]).args(flags).arg("./run.yaml").assert().failure().get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let flat = stderr.replace('┃', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("`argv-recorder late` first appeared after sequence approval closed"), "{stderr}");
+    assert!(flat.contains("(shell/failed)"), "{stderr}");
+    assert!(!records.exists(), "the generator never ran");
 }

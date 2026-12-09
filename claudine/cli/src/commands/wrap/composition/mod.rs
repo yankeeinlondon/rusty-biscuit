@@ -39,7 +39,7 @@ use super::env;
 use super::exec::switch_process_cwd;
 use super::profile::{self, WrapperProfile};
 use super::{
-    HarnessPromptMode, HarnessPromptState, apply_composition_shell_overrides,
+    HarnessPromptMode, HarnessPromptState,
     materialized_harness_prompt_from_prepared, resolve_binary_path_direct, run_harness_loop,
     structured_verbosity, wrap_terminal,
 };

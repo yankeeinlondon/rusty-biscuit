@@ -1428,6 +1428,8 @@ mod sequence_values {
                 fixture.bin_dir().join(format!("argv-recorder{}", std::env::consts::EXE_SUFFIX)),
             )
             .expect("the recorder fixture binary is built with `test-fixtures`");
+            // Only the fixed command: the pid-reading one must stay refused.
+            common::write_shell_permissions(fixture.home(), "exact argv-recorder ran\n");
             fixture
         }
 

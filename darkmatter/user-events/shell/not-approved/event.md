@@ -23,6 +23,7 @@ $schema:
         provider: string -> the provider whose tool asked to run the command
         provider_message: string -> the provider's own account of the refusal, quoted
         certain: boolean -> whether the refusal is proven rather than inferred
+        provider_bypass_requested: boolean -> whether the run asked the provider to bypass its own tool permissions (YOLO), which approves no shell command
 example:
     code: shell/not-approved
     origin: author
@@ -48,6 +49,10 @@ The shell command{{ err.detail.command ? " `" + err.detail.command + "`" : "" }}
 
 ::block when="err.detail.reason == 'approval_required'"
 The shell command{{ err.detail.command ? " `" + err.detail.command + "`" : "" }} needs approval, and this run could not ask for it, so the command did not run.
+::end-block
+
+::block when="err.detail.reason == 'approval_required' && err.detail.provider_bypass_requested == true"
+YOLO applies to the provider's tool permissions. Claudine requires separate approval for this command.
 ::end-block
 
 ::block when="err.detail.reason == 'skipped_in_dry_run'"

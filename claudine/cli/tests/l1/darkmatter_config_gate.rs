@@ -26,6 +26,11 @@ struct Run {
 /// Composes the document with `args` before the file; the user's permissions
 /// approve its command where the fixture keeps a user configuration.
 fn run(fixture: &CliProcessFixture, args: &[&str]) -> Run {
+    run_document(fixture, DOCUMENT, args)
+}
+
+/// [`run`] over `document` instead of [`DOCUMENT`].
+fn run_document(fixture: &CliProcessFixture, document: &str, args: &[&str]) -> Run {
     let suffix = std::env::consts::EXE_SUFFIX;
     for (binary, name) in [
         (biscuit_test_harness::bin_exe!("claudine-fake-goose"), "goose"),
@@ -34,8 +39,9 @@ fn run(fixture: &CliProcessFixture, args: &[&str]) -> Run {
         fs::copy(binary, fixture.bin_dir().join(format!("{name}{suffix}")))
             .expect("fixture binaries are built with `test-fixtures`");
     }
+    let text = document;
     let document = fixture.cwd().join("hello.md");
-    fs::write(&document, DOCUMENT).unwrap();
+    fs::write(&document, text).unwrap();
     let marker = fixture.cwd().join("provider-runs.log");
     let records = fixture.cwd().join("argv.bin");
     let output = fixture
@@ -82,9 +88,11 @@ fn a_missing_user_file_is_created_at_its_defaults_and_reported_once() {
     let fixture = fixture.without_darkmatter_config();
     let config = fixture.home().join(".darkmatter.yaml");
 
-    // The created defaults pre-approve no command, so `--yolo` approves this one.
-    let first = run(&fixture, &["--yolo"]);
-    let second = run(&fixture, &["--yolo"]);
+    // The created defaults pre-approve no command and `--yolo` approves none,
+    // so this document runs none.
+    let document = "---\nprompt: Say hello\n---\nHello.\n";
+    let first = run_document(&fixture, document, &["--yolo"]);
+    let second = run_document(&fixture, document, &["--yolo"]);
 
     assert!(first.success, "{}", first.stderr);
     assert_eq!(first.launches, 1);

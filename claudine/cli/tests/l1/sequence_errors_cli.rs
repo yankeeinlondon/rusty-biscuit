@@ -603,6 +603,7 @@ fn a_parallel_write_back_collision_is_rejected() {
 #[test]
 fn a_zero_shell_timeout_is_rejected() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
+    crate::common::write_shell_permissions(workspace.home(), "exact printf ok\n");
     let doc = write(
         &workspace,
         "t-zero.yaml",
@@ -619,6 +620,7 @@ fn a_zero_shell_timeout_is_rejected() {
 #[test]
 fn a_unitless_shell_timeout_is_rejected() {
     let workspace = CliProcessFixture::named("sequence-errors-cli");
+    crate::common::write_shell_permissions(workspace.home(), "exact printf ok\n");
     let doc = write(
         &workspace,
         "t-bare.yaml",
@@ -693,6 +695,7 @@ fn the_removed_ledger_option_is_an_unknown_option() {
 #[test]
 fn a_refused_messenger_admission_prevents_every_provider_launch() {
     let workspace = CliProcessFixture::named("messenger-admission");
+    crate::common::write_shell_permissions(workspace.home(), "exact messenger research admit-agent 2026-09-18-12345678 --root .\n");
     let launches = common::launch_recorder::install(&workspace, "claude", "exit 0");
     common::write_executable(&workspace.bin_dir().join("messenger"), "#!/bin/sh\necho 'agent-invocation limit reached' >&2\nexit 1\n");
     write(&workspace, "prompt.md", "---\nstart:\n  - shell: messenger research admit-agent 2026-09-18-12345678 --root .\n---\nResearch.\n");

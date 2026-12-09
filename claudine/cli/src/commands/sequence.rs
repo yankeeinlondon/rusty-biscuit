@@ -147,6 +147,20 @@ pub(crate) fn expand_shell_source(
     options: &claudine::harness::ShellApprovalOptions,
 ) -> std::result::Result<String, CompositionError> {
     let approved = claudine::harness::shell::validate_and_approve_command(command, options).map_err(|e| {
+        // Once the sequence's approval window closed, a command its recorded
+        // approvals lack is a late command, not a missing prompt.
+        if options.closed_approvals.is_some()
+            && matches!(e, claudine::harness::HarnessError::ShellApprovalUnavailable { .. })
+        {
+            return CompositionError::SequenceShellResolution {
+                command: command.to_string(),
+                task: "sequence source".into(),
+                approval_closed: true,
+                message: "introduced an unapproved command after sequence approval closed".into(),
+                source: None,
+                site: Box::new(claudine::composition::SequenceSite::at(source_file, "sequence")),
+            };
+        }
         // A refusal pre-flight would make speaks with pre-flight's identity
         // (`composition.shell_approval` and its `reason`), not the gate's.
         let source = match claudine::composition::preflight::shell_approval_refusal(
@@ -351,13 +365,10 @@ fn run_sequence_inner(
     )
     .map_err(|error| error.locate_removed_read(&source, &supplied))?;
 
-    let shell_options = super::wrap::apply_composition_shell_overrides(
-        super::wrap::build_harness_shell_options(claudine::harness::CapturedPermissions::for_source(
-            &invocation,
-            source_context.file_resolution_context(),
-        )),
-        shared.yolo,
-    );
+    let shell_options = super::wrap::build_harness_shell_options(claudine::harness::CapturedPermissions::for_source(
+        &invocation,
+        source_context.file_resolution_context(),
+    ));
     // The runner outlives `source`, which the schema cleanup below consumes.
     let root_as_read = source.clone();
     let shell_runner = |command: &str, source_file: &std::path::Path| {
@@ -642,6 +653,36 @@ mod tests {
             } else {
                 assert_eq!(detail["suggestions"], serde_json::json!([]));
             }
+        }
+    }
+
+    /// A closed window's miss names the late command at the `sequence`
+    /// value, before any rule, cache, or handler could open it, and runs
+    /// nothing.
+    #[test]
+    fn a_closed_source_runner_refuses_a_command_its_recorded_approvals_lack() {
+        let dir = TempDir::new().unwrap();
+        let source = dir.path().join("child.md");
+        fs::write(&source, "---\nsequence: \"$(git status)\"\n---\n").unwrap();
+        let home = dir.path().join("home");
+        let mut options = crate::commands::wrap::build_harness_shell_options(
+            claudine::harness::CapturedPermissions::of_snapshot(
+                &crate::commands::wrap::harness_orch::test_permissions::user_config(&home, &["prefix git"]),
+            ),
+        );
+        let mut recorded = darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals::new();
+        recorded.insert_exact("git --version".to_string());
+        options.closed_approvals = Some(recorded);
+
+        let error = expand_shell_source("git status", &source, &options).expect_err("a late command");
+
+        match error {
+            CompositionError::SequenceShellResolution { command, approval_closed, site, .. } => {
+                assert_eq!(command, "git status");
+                assert!(approval_closed);
+                assert_eq!(*site, claudine::composition::SequenceSite::at(&source, "sequence"));
+            }
+            other => panic!("expected a closed-window refusal, got {other:?}"),
         }
     }
 }
