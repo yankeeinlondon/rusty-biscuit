@@ -12,7 +12,7 @@ required-rulings: []
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-06
-review-iterations: 0
+review-iterations: 4
 implemented: true
 $schema:
     status: |-
@@ -35,7 +35,9 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
-implemented-by: "claude/opus"
+implemented-by: claude/opus
+ready: true
+human-review: false
 ---
 
 # One rule for the state a parent passes to a child

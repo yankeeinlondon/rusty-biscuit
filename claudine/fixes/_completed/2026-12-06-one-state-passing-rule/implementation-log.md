@@ -198,15 +198,15 @@ packages:
   - claudine-cli
 decisions-for-review:
   - |-
-    Origins are not carried across a plain include. The plan asked that when one document includes
-    another with `::file`, a value the child takes from the parent keeps a record of which file
-    first wrote it. That was built for the new caller-state input but not for ordinary includes:
-    there, a value the child takes is recorded as if the child wrote it, exactly as before this
-    phase. Doing it for includes means threading the record through the include graph and cache
-    keys at many call sites, with a real risk of changing cache behavior. Alternative: thread it
-    now. If rejected, the include path (`markdown_child_options` / `inherited_child_options` in
-    Darkmatter) must forward the parent's source map, and the Phase 4 include-compatibility test
-    that expects a nested relative file to resolve beside its original writer depends on it.
+    During Phase 1, origins were not carried across a plain include; this was deferred because
+    threading the record through the include graph and cache keys risked changing cache behavior.
+    Phase 4 subsequently added forwarding for values the including document had itself inherited.
+    Values authored directly by the including document retain the existing Darkmatter behavior:
+    the included document first typing them as files resolves them beside itself.
+    Review correction (2026-12-08): the previous present-tense statement that no plain include
+    carries origins was false for the final implementation. Verified with the passing
+    `inherited_frontmatter::an_included_leaf_reads_an_inherited_file_beside_the_caller_that_wrote_it`
+    CLI-independent public-API test in `darkmatter/` `just test-slice 'test(/^inherited_frontmatter::/)'`.
   - |-
     The host names the kind of each explicit input. Darkmatter cannot tell a value written by a
     running step from a value given at a call, so an unnamed data override is reported as a call
@@ -269,8 +269,13 @@ decisions-for-review:
     It was left alone because the winning values now already include what a task inherits, so the
     lookup only matters when inheritance supplied nothing, and rewriting it means rewriting how
     the "provider came from the sequence" explanation is traced and shown. Known consequence:
-    a task with `with: {agent: null}` can still run on the enclosing sequence's provider, which
-    an existing test expects ("null inherits") but the spec says should fall only to fallbacks.
+    a task reached through a root whole-document sequence reference with `with: {agent: null}`
+    can still run on the enclosing sequence's provider, although the spec permits only fallback
+    lookup after clearing. Review correction (2026-12-08): the existing
+    `empty_hint_with_null_inherits` test declares `default-values: {agent: claude}`; it proves a
+    valid fallback, not this raw-provider lookup. Temporary shipped-CLI probes verified the
+    remaining defect for root-referenced direct tasks, nested sequences, and group legs; equivalent
+    direct-root tasks, `proxy`, and `prep` without a fallback correctly refuse a missing provider.
     Alternative: remove the lookup and let a cleared provider reach the picker or fail headless.
     If chosen, that test and the selection trace output change.
   - |-
@@ -279,10 +284,15 @@ decisions-for-review:
     comparing its current values with what it was handed, plus a list of keys the earlier check
     recorded as "only taken from a fallback". The plan asked that origins never be inferred from
     equal values. A fully recorded origin would need every scope to keep a report of its own
-    preparation, which most scopes do not have. Known limit: a scope that received a value and
-    then had the same value written again at run time reports the original supplier. Alternative:
-    give every scope a recorded source map. If chosen, the scope walk in the pre-flight check and
-    the task runner must carry and update that map.
+    preparation, which most scopes do not have. The final task runner does record runtime writes
+    with their writing file, including equal-value writes. Review correction (2026-12-08): the
+    previous claim that an equal runtime rewrite keeps the original supplier was false for the
+    final implementation. A temporary shipped-CLI probe inherited `source-file: ./spec.md`, wrote
+    that same value in `sub/child.yaml`, and observed the prompt receive `sub/spec.md` correctly.
+    Equality inference still loses inherited leaf origins in merged mappings and misattributes an
+    equal value authored by a receiving sequence document; those separate defects are reported in
+    review-1.md. Alternative: carry the preparation's source map through sequence scopes instead
+    of reconstructing it from equality.
   - |-
     (Phase 2) An inline list, which has no frontmatter and no schema, reads its enclosing
     document's already-resolved value for a key a command-line setter supplied, not the raw
@@ -1038,9 +1048,42 @@ Not used. `python3 scripts/ci/affected_scope.py` over the doc and skill edits al
 
 ## Phase 3
 
-Lifecycle `proxy` and `prep` now pass state to their target by the same rule as every other
-call. The directive's inputs are captured once, where it fires, and one object carries them to
-the target's preparation. No target frontmatter is edited.
+Lifecycle `proxy` and `prep` use the shared child-input transport. Ordinary prepared-document
+calls, document-loop gate calls, and nested sequence/group `prep` calls now preserve the
+sender's inputs. Nested container `proxy` captures the firing container's sender and hands
+the resulting layers unchanged to its prompt or approved-sequence target. No target
+frontmatter is edited.
+
+> **2026-12-09 correction (review 4):** The statement that nested container `proxy` still
+> reconstructs its sender became false after review 3's repair. Both proxy dispatch arms now
+> call `CallCapture::child_inputs` before `run_container_proxy`; neither target branch rebuilds
+> those layers. Verified by reading both dispatch and target branches and running all 51
+> `container_proxy_state` tests within a passing 187-test Linux slice. The distinct-file,
+> mixed-mapping, fallback-rank, invocation-setter, and extracted-container assertions all pass.
+> The dated review 3 note below describes the state before that repair.
+
+> **2026-12-09 correction (review 2):** The original statement that every lifecycle call
+> already followed the same state-passing rule was too broad. Recording-provider CLI probes
+> using `CliProcessFixture` showed that a loop gate and nested sequence/group events read
+> `sub/spec.md` instead of the inherited root `spec.md`; nested container `prep` also reads
+> the target's `topic: child` despite invocation `topic=null` or `topic=typed`. A three-hop
+> fallback probe selected `parent-default` instead of the nearer `middle-default`, and nested
+> container `prep` forwarded a sender-isolated `topic`. Ordinary document `start`/`success`
+> controls and the repaired sequence-task supplier tests passed. See review 2's reproduction
+> and instance tables; these are remaining behavior defects, not new author decisions.
+
+> **2026-12-09 correction (review 3):** The present-tense claim that loop-gate and nested
+> container `prep` still lose metadata became false after review 2's repair. All 136 tests
+> in the `container_prep_state`, `null_invocation_setter`, `sequence_supplier_origin`, and
+> `lifecycle_handoff_state` slice passed on Linux. The separate claim below that
+> `run_container_proxy` adopts captured inputs was also inaccurate: it receives an overlay
+> and reconstructs the sender from a cloned task. Direct runs of the worktree's debug CLI
+> with isolated fixture homes and a recording Claude stub read `CHILD-SPEC` instead of
+> `ROOT-SPEC` through a nested sequence proxy; an explicit `with.brief: ./spec.md` on a
+> nested sequence or group proxy to another sequence read `TARGET-SPEC` instead of
+> `CHILD-SPEC`. An authored child `topic` was also demoted to a fallback. Review 3 records
+> the reproductions and the complete required instance list. The dated review 2 note above
+> describes its observation before that repair.
 
 ### What changed
 
@@ -1062,9 +1105,11 @@ the target's preparation. No target frontmatter is edited.
   (`repoint_prompt_state`), and every reread, retry, resume, and loop pass prepare the target
   with the captured inputs (`HandedInputs`, `CallerInputLayers::adopting`).
 - **Container handoffs.** `RootRun::event` captures the root sequence's request with a
-  root sender (`sequence::document::root_call_sender`); `run_proxy`, `run_step_proxy_loop`, and
-  the nested `run_container_proxy` adopt the captured inputs instead of merging an overlay or
-  writing it into the runtime cell.
+  root sender (`sequence::document::root_call_sender`); `run_proxy` and `run_step_proxy_loop`
+  adopt the captured inputs. Nested sequence and group events capture the same layers with
+  `CallCapture::child_inputs`; `run_container_proxy` forwards them through `prompt_request_from`
+  or `run_sequence_with` without rebuilding them. Approved-sequence rereads retain those
+  layers, and subsequent task calls retain their own `default-values` priority.
 - **`prep` targets.** `commands/prep_target.rs` passes the call's inputs to the compose and
   sequence entries (`SharedComposeArgs::handed`, replacing `set_records`), with no JSON round
   trip and no clearing of provider or model flags. A sequence a `prep` calls reads the handed
@@ -1645,10 +1690,16 @@ No test failed on any OS, so no fix rounds were needed.
 ### Slow tests
 
 Linux, macOS, darkmatter and the claudine library: none. All slow tests are in `claudine-cli` on
-the Windows and WSL rigs, in pre-existing process-spawning modules this fix did not edit
+the Windows and WSL rigs, in pre-existing process-spawning modules
 (`dry_run_later_state`, `dry_run_initialized_files`, `dry_run_body_mode`, `dry_run_body_sections`,
 `dry_run_launch_identity`, `dry_run_launch_hints`, `current_pid`, `authored_site_context`,
 `doctor`).
+
+Review correction (2026-12-08): the previous statement that this fix did not edit any of these
+modules was too broad: `dry_run_later_state.rs` is changed by the fix. Verified with
+`git diff --name-only 7f7756a2b~1..HEAD`. The record does not identify the 85 remaining WSL tests
+individually, so it cannot establish which of those specific tests were changed. Their reported
+measurements and attempts below are retained.
 
 - Attempt 1 (WSL and Windows, cause: rig contention): the first legs overlapped, which the `os`
   skill (`build-hosts.md`) records as slowing both severalfold. Running `dry_run_root_probe::`
