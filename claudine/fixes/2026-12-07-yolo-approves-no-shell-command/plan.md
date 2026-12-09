@@ -3,9 +3,82 @@ kind: plan
 total-phases: 4
 created: 2026-12-07
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/sequence.rs
+    - claudine/cli/src/commands/wrap/composition/mod.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/shell_options.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/l1/agent_text_is_data.rs
+    - claudine/cli/tests/l1/authored_site_context.rs
+    - claudine/cli/tests/l1/compose_initialize_acceptance.rs
+    - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+    - claudine/cli/tests/l1/container_prep_state.rs
+    - claudine/cli/tests/l1/contextual_errors.rs
+    - claudine/cli/tests/l1/current_pid.rs
+    - claudine/cli/tests/l1/darkmatter_config_gate.rs
+    - claudine/cli/tests/l1/document_environment_routes.rs
+    - claudine/cli/tests/l1/dry_run_discovery_shapes.rs
+    - claudine/cli/tests/l1/dry_run_launch_refusals.rs
+    - claudine/cli/tests/l1/dry_run_root_probe.rs
+    - claudine/cli/tests/l1/dry_run_with_defects.rs
+    - claudine/cli/tests/l1/level1_lifecycle_shell_terminal_pty.rs
+    - claudine/cli/tests/l1/lifecycle_edit_action.rs
+    - claudine/cli/tests/l1/lifecycle_failure_causes.rs
+    - claudine/cli/tests/l1/lifecycle_literal_escapes.rs
+    - claudine/cli/tests/l1/lifecycle_prep.rs
+    - claudine/cli/tests/l1/lifecycle_traces.rs
+    - claudine/cli/tests/l1/lifecycle_wrapper_identity.rs
+    - claudine/cli/tests/l1/loop_break.rs
+    - claudine/cli/tests/l1/loop_primitives.rs
+    - claudine/cli/tests/l1/loop_retry_passes.rs
+    - claudine/cli/tests/l1/loop_startup_source.rs
+    - claudine/cli/tests/l1/null_invocation_setter.rs
+    - claudine/cli/tests/l1/sequence_containers.rs
+    - claudine/cli/tests/l1/sequence_dry_run_parity.rs
+    - claudine/cli/tests/l1/sequence_errors_cli.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_groups.rs
+    - claudine/cli/tests/l1/sequence_initialize_include_preflight.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/sequence_shell_templates.rs
+    - claudine/cli/tests/l1/sequence_sources_cli.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/l1/task_guards.rs
+    - claudine/cli/tests/l1/unknown_member_identity.rs
+    - claudine/cli/tests/l1/wrap_sequence_composition.rs
+    - claudine/cli/tests/l1/wrap_sigint.rs
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/task/templates.rs
+    - claudine/lib/src/harness/shell.rs
+    - claudine/lib/src/harness/shell/tests.rs
+    - claudine/lib/tests/l1/sequence_schema.rs
+    - claudine/registration/shared.yaml
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/l1/user_event_runtime_producers.rs
+    - darkmatter/user-events/shell/not-approved/event.md
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+    - claudine
+    - claudine-cli
+    - darkmatter
 ---
 
 # Separate provider bypass from shell approval
@@ -311,7 +384,7 @@ were recounted and match. These points changed.
 
 ### Wave 1
 
-- [ ] **Remove Shell Overrides**
+- [x] **Remove Shell Overrides**
   - Implement Rules 2–3 and 10, including the recorded exact source gate. Update
     affected symbol docs and comments. Verify the graph still retains
     known nested and group approvals and the recorded sets travel unchanged
@@ -331,11 +404,11 @@ were recounted and match. These points changed.
     where both repositories grant it in both policy revisions and a
     working-copy-only refusal. Use the existing fixture Git initialization
     helper in temporary directories.
-- [ ] **Declare Provider Intent**
+- [x] **Declare Provider Intent**
   - Implement Rule 4's `shared.yaml` change after the prerequisite. Edit
     its authored definition only. Publish generated files after the event
     template work is integrated.
-- [ ] **Declare Refusal Detail**
+- [x] **Declare Refusal Detail**
   - Implement Rule 7's Markdown template and producer declaration. Preserve
     the existing code and cause contracts. Add a template-level test in
     `darkmatter/lib/tests/l1/user_event_runtime_producers.rs` beside
