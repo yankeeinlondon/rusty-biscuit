@@ -3,7 +3,7 @@ kind: plan
 total-phases: 4
 created: 2026-12-07
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -79,6 +79,96 @@ packages:
     - claudine
     - claudine-cli
     - darkmatter
+    - darkmatter-lsp
+source_files_during_phase_2:
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/document_check/mod.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/src/commands/wrap/composition/runner.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/shell_options.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/l1/dry_run_launch_identity.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/provider_bypass_refusal.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/system_facts/tests.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+    - claudine/cli/src/commands/wrap/harness_orch/shell_options.rs
+    - claudine/cli/src/commands/wrap/harness_orch/shell_options/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/bin/fake_goose/main.rs
+    - claudine/cli/tests/common/review_screen.rs
+    - claudine/cli/tests/l1/current_pid.rs
+    - claudine/cli/tests/l1/dry_run_launch_identity.rs
+    - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+    - claudine/cli/tests/l1/lifecycle_prep.rs
+    - claudine/cli/tests/l1/lifecycle_shell_templates.rs
+    - claudine/cli/tests/l1/lifecycle_wrapper_identity.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/provider_bypass_refusal.rs
+    - claudine/cli/tests/l1/sequence_errors_cli.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/wrap_compose_preflight.rs
+    - claudine/cli/tests/l1/yolo_shell_approval.rs
+    - claudine/cli/tests/level2/level2_ac28_lifecycle_lazy_roots.rs
+    - claudine/cli/tests/level2/level2_lifecycle_action_forms.rs
+    - claudine/cli/tests/level2/level2_lifecycle_control.rs
+    - claudine/cli/tests/level2/level2_lifecycle_foreground_handoff.rs
+    - claudine/cli/tests/level2/level2_perf_capture.rs
+    - claudine/cli/tests/level2/level2_sequence_container_ctrl_c.rs
+    - claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs
+    - claudine/cli/tests/level2/level2_wrap_ctrl_c_loop_wedge_tmux.rs
+    - claudine/cli/tests/level3/level3_linux_sequence_ctrl_c.rs
+    - claudine/cli/tests/level3/level3_sequence_ctrl_c.rs
+    - claudine/cli/tests/level3/level3_windows_sequence_ctrl_c.rs
+    - claudine/docs/examples/sequence-containers.yaml
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/tests/l1/shell_permission_parity.rs
+    - claudine/registration/shared.yaml
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - prompts/_pr/dirty.md
+    - prompts/_prompt.md
+    - prompts/_reviews/review-implementation.md
+    - prompts/_reviews/suggestion-review.md
+    - prompts/dependency-upgrade.md
+docs_updated_during_phase_3:
+    - claudine/README.md
+    - claudine/cli/README.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/flow-control.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/frontmatter-properties.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/topics/traces-and-logging.md
+    - claudine/docs/topics/wrapped-execution-switches.md
+    - darkmatter/docs/topics/permissions.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/cli-reference.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
 ---
 
 # Separate provider bypass from shell approval
@@ -419,12 +509,12 @@ were recounted and match. These points changed.
 
 ## Phase 2 — Integrate launch and diagnostic state
 
-- [ ] **Align Launch Intent**
+- [x] **Align Launch Intent**
   - Implement Rules 4–5 through the existing preparation, identity selector,
     and launch rebuild. Confirm fresh retry, resume, and proxy reads consume
     the effective value. Keep the existing provider outcomes, including
     unsupported modes. Do not put `yolo` on an allow/deny predicate.
-- [ ] **Capture Refusal Intent**
+- [x] **Capture Refusal Intent**
   - Implement Rule 6 after launch projections are in place. Add a producer
     proof alongside Claudine's existing shell error proofs in
     `claudine/lib/src/composition/error/user_events/system_facts/tests.rs`.
@@ -436,7 +526,7 @@ were recounted and match. These points changed.
 
 ## Phase 3 — Prove behavior and update author guidance
 
-- [ ] **Record Provider Mode**
+- [x] **Record Provider Mode**
   - Add opt-in `FAKE_GOOSE_MODE_LOG` to
     `claudine/cli/tests/bin/fake_goose/main.rs`. Append the observed
     `GOOSE_MODE` per launch before the fixture chooses its mode, using an
@@ -445,7 +535,7 @@ were recounted and match. These points changed.
 
 ### Wave 2
 
-- [ ] **Prove Shell Boundaries**
+- [x] **Prove Shell Boundaries**
   - Add `claudine/cli/tests/l1/yolo_shell_approval.rs` to the consolidated
     `l1/main.rs` behind `test-fixtures`. Copy the checked-in
     `reproduction/sequence.yaml` with a direct `include_str!` into
@@ -504,7 +594,7 @@ were recounted and match. These points changed.
     comments treating the flag as a shell grant, including
     `wrap_compose_preflight.rs`'s dry-run case.
 
-- [ ] **Prove State Passing**
+- [x] **Prove State Passing**
   - Extend `claudine/cli/tests/l1/dry_run_launch_identity.rs` with paired
     live and dry sequence fixtures. Use the fake Goose permission log from
     the shell case for live proof. Put a conditional token based on
@@ -533,7 +623,7 @@ were recounted and match. These points changed.
     permission during resume still refuses before a second launch. Borrow
     the existing argv and session witnesses from the recovery fixtures.
 
-- [ ] **Prove Editor Contract**
+- [x] **Prove Editor Contract**
   - In `darkmatter/dmls/tests/l1/registered_error_codes.rs`, extend the
     `Session` and registered-host tests for an exact
     `shell/not-approved/non-interactive` guard. Assert the field completes
@@ -550,7 +640,7 @@ were recounted and match. These points changed.
     request, propagation, and the separate shell approval. Assert a
     non-coercible `yolo` value still yields its normal located diagnostic.
 
-- [ ] **Update Author Guides**
+- [x] **Update Author Guides**
   - Update `claudine/README.md` and
     `claudine/docs/topics/{pre-flight-checks,composition,frontmatter-properties,wrapped-execution-switches}.md`,
     `claudine/docs/topics/flow-control/{sequences,flow-control,flow-control-reference}.md`,
@@ -570,7 +660,7 @@ were recounted and match. These points changed.
     passages. Refresh any matching behavior docs or comments revealed by
     Rule 2's caller trace without revising historical specs.
 
-- [ ] **Migrate Internal Prompts**
+- [x] **Migrate Internal Prompts**
   - Make the two authored false edits in Rule 8. Write
     `implementation-log.md` beside the plan. Record the caller graph,
     paths, the commands and shape rules below, and coverage from source
@@ -625,7 +715,7 @@ were recounted and match. These points changed.
 
 ### Publish Generated Inputs
 
-- [ ] **Generate Contracts**
+- [x] **Generate Contracts**
   - Run `just user-event-catalog --write` from `darkmatter/`, followed by
     `just shipped-schemas` at the repository root. Review generated changes
     for the event field and Claudine registration description. Verify the

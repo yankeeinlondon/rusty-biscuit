@@ -76,6 +76,7 @@ packages:
   - "claudine"
   - "claudine-cli"
   - "darkmatter"
+  - "darkmatter-lsp"
 decisions-for-review:
   - |-
     Generated schema artifacts (claudine/lib/generated/shipped.json and
@@ -132,32 +133,184 @@ decisions-for-review:
     found mid-run (that is now refused by design). Alternative for each: keep
     the original shape with a different approval route. Reversing is local
     to each test.
+  - |-
+    Each sequence step's preparation now binds `env.YOLO` to the document's
+    effective `yolo` everywhere it composes a document through the step
+    composer, including the pre-run validation probe and a root body step,
+    not only where a provider identity is selected. The plan said to replace
+    the value "before installing launch identity" and to keep the
+    invocation-only seed for container work without a provider. Applying it
+    to the probe keeps the commands the probe approves byte-identical to the
+    ones the step later runs, and keeps the dry run (which predicts the same
+    value for probe and root steps) in agreement. Alternative: only the
+    identity-selecting path, which leaves a probe or root body reading
+    `env.YOLO` with the flag alone. Reversing touches
+    `compose_step_selecting` in claudine/cli/src/commands/wrap/sequence/jit.rs
+    and the probe/root rows in `dry_run_launch_identity.rs`.
+  - |-
+    The command coordinator now reads a document's effective selection hints
+    (one extra frontmatter-only composition) for every called document,
+    meaning a proxy target, a document inside a sequence step, or one reached
+    with handed inputs, and for a root whose `$schema` or `default-values`
+    could supply `yolo`. Before, it did so only when a caller layer or default
+    named `agent`, `model`, `interactive`, or `yolo`. This follows the plan's
+    "use the raw authored hint only for a root without contributing layers or
+    defaults" literally. Cost: one frontmatter composition per called
+    document. Alternative: keep the key-presence test, which already caught
+    inherited `yolo`, and accept that an interpolated or defaulted `yolo` is
+    read raw. Reversing is the `called`/`local_defaults` condition in
+    claudine/cli/src/commands/compose/prep.rs.
+  - |-
+    The dry run predicts `env.YOLO` from the effective hints, read inside the
+    dry run's passive session so remote reads stay shared and no effectful
+    function runs. When those hints cannot be read and the invocation did not
+    request the bypass, `env.YOLO` is reported "not checked" rather than
+    predicted `false`. A direct document whose `yolo` is malformed therefore
+    shows its own selection error plus "not checked" for anything reading
+    `env.YOLO`, where it used to fall back to the flag. Alternative: fall back
+    to the flag's value. Reversing touches `launch_env` in
+    claudine/cli/src/commands/document_check/preview.rs.
+  - |-
+    The plan allowed (but did not require) a pre-run sequence root probe with
+    an already chosen target to mark its missing-approval refusal with the
+    provider bypass fact. That was not added: the probe's refusal keeps the
+    ordinary guidance, like the known-graph gate. Adding it later means a
+    `mark_provider_bypass` call at the probe's `approve_document_shell` in
+    `compose_step_selecting`, with the hints it already reads.
+  - |-
+    The internal `just pr` flow had a route the plan said did not exist: with
+    a dirty working tree, the push stage is reached from `commit.md`, which
+    authors `yolo: true`, so the push stage, its diagnosis, the interactive
+    triage, and the fix stage would all have inherited the provider bypass
+    (before this fix `yolo` never passed down). I added `yolo: null` next to
+    the existing `agent: null` and `model: null` in that proxy's `with:` in
+    prompts/_pr/dirty.md, so the dirty-tree route runs the push stage exactly
+    as the clean-tree route does. Alternatives: author `yolo: false` in
+    prompts/_pr/triage.md only (leaves push, diagnose, and fix inheriting the
+    bypass), or leave the inheritance (the commit stage's bypass reaches an
+    interactive triage). Reversing is deleting one line.
+  - |-
+    `with: { yolo: null }` on a call clears the value completely: the child's
+    own authored `yolo` and the sender's state are both dropped, and only a
+    fallback (`default-values`, a schema default) can fill it; with none, the
+    bypass is off. The tests assert this as observed (root true, child true,
+    `with.yolo: null` gives false; with a child `default-values` true it gives
+    true). The plan's wording ("clears the immediate value ... so an ordinary
+    fallback can fill it") matches this, but a reader could expect the
+    child's own value to win after the call clears its input. That behavior
+    comes from the shared null-setter path, not from code this fix added.
+    Changing it would be a change to the shared state-passing rule and the
+    two `with_null_*` rows in dry_run_launch_identity.rs.
 message-to-agent: |-
-  Phase 1 left these for you:
-  - Generated artifacts (claudine/lib/generated/shipped.json,
-    globals.lifecycle.json) were already regenerated after the shared.yaml
-    and event.md edits; regenerate again only if you change those sources
-    (`just user-event-catalog --write` in darkmatter/, then
-    `just shipped-schemas` at the root).
-  - `yolo` is already inherited by called documents (shared.yaml), but launch
-    intent is not yet aligned with it (your Rule 4-5 work).
-  - The producer contract `claudine.provider_bypass_refusal` is declared in
-    darkmatter/lib/src/user_events/producer_contracts.rs with owner
-    `CompositionError::with_provider_bypass_requested` in
-    claudine/lib/src/composition/error/user_events.rs; that helper does not
-    exist yet (Rule 6). The template branch keyed on
-    `err.detail.provider_bypass_requested == true` is live and tested.
-  - `claudine::composition::PerSourcePolicy` now exists; resolve_*_shell_approvals
-    take an `Option<PerSourcePolicy>`.
-  - About 39 CLI L1 test files now write explicit shell rules with
-    `crate::common::write_shell_permissions`; any new test that runs shell
-    needs a rule, `--yolo` no longer approves anything.
-  - Still says `--yolo` approves shell: claudine/docs/examples/sequence-containers.yaml
-    (Phase 3 docs) and the historical headers under
-    claudine/cli/tests/fixtures/lifecycle_traces/ (left as recorded).
-  - The working tree also holds uncommitted edits from the separate fix
-    2026-12-07-resume-keeps-permission-bypass (docs, skills, a few tests,
-    claudine/docs/providers/dispatch-inventory.json); they are not ours.
+  Phase 3 left these for you:
+  - Phase 2 and Phase 3 are both uncommitted in the tree. The Phase 4 focused
+    filter `test(/^yolo_shell_approval::/)` now holds Phase 2's
+    `provider_bypass_refusal.rs` too; that module was folded in and deleted.
+  - `dry_run_launch_identity` and `dry_run_launch_values` together exceed the
+    200-test slice cap; run them as two slices.
+  - Not proven on this host, so the final cross-OS phase must cover them:
+    the macOS-only `level3_sequence_ctrl_c.rs` and Windows-only
+    `level3_windows_sequence_ctrl_c.rs` were edited (exact shell rules added)
+    but compile only on their OS; L3 tests were not run (focused terminals);
+    `level2_lifecycle_control.rs` implement-plan tests behind `prompt-tests`
+    were edited but not compiled. The L2 ac28 `format.md` test writes an
+    exact rule built from `fixture.repo.canonicalize()`, which may not match
+    `ctx.repo_root` on macOS (`/var` vs `/private/var`).
+  - New shared helper `jit::bind_effective_yolo` binds the effective `YOLO`
+    for both the step composer and the task barrier (`task_run.rs`
+    `validate`); the barrier's missing binding was a real defect found by
+    the new live Goose-mode rows.
+  - Generated artifacts are current (`just user-event-catalog --check`,
+    `just shipped-schemas --check`); `just publish-skills` has not been run.
+source_files_during_phase_2:
+  - "claudine/cli/src/commands/compose/prep.rs"
+  - "claudine/cli/src/commands/document_check/mod.rs"
+  - "claudine/cli/src/commands/document_check/preview.rs"
+  - "claudine/cli/src/commands/wrap/composition/runner.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/loop_control.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/mod.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/shell_options.rs"
+  - "claudine/cli/src/commands/wrap/mod.rs"
+  - "claudine/cli/src/commands/wrap/sequence/iterate.rs"
+  - "claudine/cli/src/commands/wrap/sequence/jit.rs"
+  - "claudine/cli/src/commands/wrap/sequence/mod.rs"
+  - "claudine/cli/src/commands/wrap/sequence/task_run.rs"
+  - "claudine/cli/tests/l1/dry_run_launch_identity.rs"
+  - "claudine/cli/tests/l1/main.rs"
+  - "claudine/cli/tests/l1/provider_bypass_refusal.rs"
+  - "claudine/lib/src/composition/error/user_events.rs"
+  - "claudine/lib/src/composition/error/user_events/system_facts/tests.rs"
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+  - "claudine/cli/src/commands/wrap/harness_orch/shell_options.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/shell_options/tests.rs"
+  - "claudine/cli/src/commands/wrap/sequence/jit.rs"
+  - "claudine/cli/src/commands/wrap/sequence/task_run.rs"
+  - "claudine/cli/tests/bin/fake_goose/main.rs"
+  - "claudine/cli/tests/common/review_screen.rs"
+  - "claudine/cli/tests/l1/current_pid.rs"
+  - "claudine/cli/tests/l1/dry_run_launch_identity.rs"
+  - "claudine/cli/tests/l1/lifecycle_handoff_state.rs"
+  - "claudine/cli/tests/l1/lifecycle_prep.rs"
+  - "claudine/cli/tests/l1/lifecycle_shell_templates.rs"
+  - "claudine/cli/tests/l1/lifecycle_wrapper_identity.rs"
+  - "claudine/cli/tests/l1/main.rs"
+  - "claudine/cli/tests/l1/provider_bypass_refusal.rs"
+  - "claudine/cli/tests/l1/sequence_errors_cli.rs"
+  - "claudine/cli/tests/l1/sequence_frozen_graph.rs"
+  - "claudine/cli/tests/l1/sequence_referenced_state.rs"
+  - "claudine/cli/tests/l1/wrap_compose_preflight.rs"
+  - "claudine/cli/tests/l1/yolo_shell_approval.rs"
+  - "claudine/cli/tests/level2/level2_ac28_lifecycle_lazy_roots.rs"
+  - "claudine/cli/tests/level2/level2_lifecycle_action_forms.rs"
+  - "claudine/cli/tests/level2/level2_lifecycle_control.rs"
+  - "claudine/cli/tests/level2/level2_lifecycle_foreground_handoff.rs"
+  - "claudine/cli/tests/level2/level2_perf_capture.rs"
+  - "claudine/cli/tests/level2/level2_sequence_container_ctrl_c.rs"
+  - "claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs"
+  - "claudine/cli/tests/level2/level2_wrap_ctrl_c_loop_wedge_tmux.rs"
+  - "claudine/cli/tests/level3/level3_linux_sequence_ctrl_c.rs"
+  - "claudine/cli/tests/level3/level3_sequence_ctrl_c.rs"
+  - "claudine/cli/tests/level3/level3_windows_sequence_ctrl_c.rs"
+  - "claudine/docs/examples/sequence-containers.yaml"
+  - "claudine/lib/generated/shipped.json"
+  - "claudine/lib/tests/l1/shell_permission_parity.rs"
+  - "claudine/registration/shared.yaml"
+  - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
+  - "darkmatter/dmls/tests/l1/registered_error_codes.rs"
+  - "prompts/_pr/dirty.md"
+  - "prompts/_prompt.md"
+  - "prompts/_reviews/review-implementation.md"
+  - "prompts/_reviews/suggestion-review.md"
+  - "prompts/dependency-upgrade.md"
+docs_updated_during_phase_3:
+  - "claudine/README.md"
+  - "claudine/cli/README.md"
+  - "claudine/docs/cli/sequence.md"
+  - "claudine/docs/topics/composition.md"
+  - "claudine/docs/topics/flow-control/flow-control-reference.md"
+  - "claudine/docs/topics/flow-control/flow-control.md"
+  - "claudine/docs/topics/flow-control/sequences.md"
+  - "claudine/docs/topics/frontmatter-properties.md"
+  - "claudine/docs/topics/pre-flight-checks.md"
+  - "claudine/docs/topics/schemas.md"
+  - "claudine/docs/topics/traces-and-logging.md"
+  - "claudine/docs/topics/wrapped-execution-switches.md"
+  - "darkmatter/docs/topics/permissions.md"
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+  - ".claude/skills/claudine/SKILL.md"
+  - ".claude/skills/claudine/cli-commands.md"
+  - ".claude/skills/claudine/cli-reference.md"
+  - "claudine/docs/use-skills/use-claudine/SKILL.md"
+  - "claudine/docs/use-skills/use-claudine/cli.md"
+  - "claudine/docs/use-skills/use-claudine/composition.md"
+  - "claudine/docs/use-skills/use-claudine/lifecycle.md"
+  - "claudine/docs/use-skills/use-claudine/sequences.md"
 ---
 
 # Implementation Log for 2026-12-07-yolo-approves-no-shell-command (4 phases)
@@ -383,3 +536,481 @@ Observations left for later phases:
 
   So the gates were required. The working tree also holds the separate resume fix's edits, which add to that list.
 - **Cross-OS check:** not needed in this phase. No `#[cfg]` code, no path handling, and no process spawning changed. The new owner comparison uses `biscuit_file::canonicalize_simplified`. Other operating systems are left to the final phase.
+
+## Phase 2
+
+### Starting state
+
+Phase 1 was committed (`876d75b6e` era tree, clean working copy). The
+producer contract `claudine.provider_bypass_refusal` and the template branch
+existed; the helper it names did not.
+
+### Rule 6 — the library helper
+
+`CompositionError::with_provider_bypass_requested` (in
+`claudine/lib/src/composition/error/user_events.rs`) returns any failure
+unchanged unless its selected occurrence is
+`shell/not-approved/non-interactive` with reason `approval_required`. A
+qualifying failure is captured once (`capture_user_event`; a `CheckFailed`
+captures its cause, since `capture_user_event` refuses the check wrapper), and
+every matching retained record gets `provider_bypass_requested: true` through
+`EventOccurrence::with_detail_fields`, then `document::refresh`. An already
+captured failure (including through `WithFrontmatter`,
+`LifecycleEvaluationAlreadyEmitted`, and `CheckFailed`) is updated in place,
+so record order, location, authored excerpt, evidence, and delivery claim are
+kept. The helper emits no prose.
+
+Producer proofs added in
+`claudine/lib/src/composition/error/user_events/system_facts/tests.rs`:
+
+- `a_missing_approval_under_a_bypass_request_tells_every_reader_yolo_approved_nothing`:
+  the unmarked refusal still passes `claudine.runtime_wrapper_facts` and has no
+  YOLO sentence; the marked one passes `claudine.provider_bypass_refusal`, keeps
+  every earlier fact, location, property sentence and remedy, adds the
+  guidance, and the lifecycle `err.detail.provider_bypass_requested` is the
+  JSON boolean `true`; marking twice keeps one capture.
+- `a_marked_refusal_keeps_its_exclusion_and_rules`: Darkmatter's
+  `ApprovalRequired` (through `ShellExpansionFailed`) keeps suggested rules and
+  save target, and with an exclusion keeps the exclusion remedy and lists no
+  approving rule.
+- `a_bypass_request_leaves_every_other_refusal_unmarked`: blacklist, denial,
+  changed text, and the closed window keep their detail and are not captured.
+
+### Rules 4–5 — launch intent from effective state
+
+Rule 4's schema change landed in Phase 1. What remained was making every
+launch-facing read use the document's effective `yolo` (the invocation OR the
+effective frontmatter value):
+
+- `compose/prep.rs::prepare_and_run_active_document`: the frontmatter-only
+  `read_selection_hints` now runs for every called document (a proxy target,
+  a document inside a sequence step, or one reached with handed layers), and
+  for a root whose `$schema`/`default-values` could supply `yolo`. Only a root
+  that nothing layers over keeps its raw authored hints. The eager `AGENT`/
+  `MODEL`/`YOLO` environment and the execution header already read
+  `raw_hints.yolo_enabled(shared.yolo)`, so they now follow the effective value.
+- `wrap/sequence/jit.rs::compose_step_selecting`: reads the step document's
+  effective hints from the canonical `step_prepare_options` and replaces the
+  invocation-only `YOLO` seed in the preparation's environment and prepared
+  context with `hints.yolo_enabled(shared.yolo)`. The identity selector is
+  wrapped so the full preparation's second selection (on the frontmatter
+  every command has resolved) also sets `YOLO`. A read that cannot decide
+  keeps the seed. This applies to the validation probe and the root body
+  too, so the probe's discovered bytes match the executed bytes.
+- `wrap/sequence/task_run.rs` (prompt task request) and
+  `wrap/sequence/iterate.rs::build_body_request` (root body request) put
+  `prepared.selection_hints.yolo_enabled(shared.yolo)` into the request's
+  environment. `request.yolo` stays invocation-only, and
+  `CompositionExecutionRequest::provider_yolo` already combines them.
+- `document_check/preview.rs::passive_prepare_options`: builds the caller
+  layers and passive context first, then runs `read_selection_hints` over
+  those options (before the passive session is attached) and gives the
+  result to `launch_env` for `Direct`, `RootStep`, `Probe`, and `Task`. An
+  unreadable hint with no invocation request removes `YOLO` and declares
+  `env.YOLO` written at launch (`PassiveSession::defer_written`), so a read of
+  it is "not checked" rather than predicted false; invocation true is always
+  known. This replaced the raw parse for direct documents and the flag-only
+  value for sequence stages.
+
+Confirmed by reading, no change needed: `target_launch.rs::rebuild_target_launch`
+already evaluates `selection_hints.yolo_enabled(intent.cli_yolo)` on each fresh
+materialization, so retry, resume, and adopted proxy targets use the reread's
+effective value; provider support checks and the applied-mode report are
+untouched. No allow/deny predicate reads `yolo`. Lexical container work keeps
+the invocation-only seed from `step_env_overrides`, and known-graph shell
+discovery still binds no provider identity.
+
+Doc comments updated for the changed behavior: `LaunchStage` variants in
+`document_check/mod.rs`, `root_step_env` in `wrap/sequence/mod.rs`, and
+`compose_step_selecting` in `jit.rs`.
+
+### Rule 6 — where the fact is attached
+
+`wrap/harness_orch/shell_options.rs::mark_provider_bypass(requested, options, error)`
+calls the library helper only when `requested` and the audit's options carry
+no recorded set (`closed_approvals` is `None`). Call sites:
+
+| Site | Intent used |
+| --- | --- |
+| `compose/prep.rs::eager_shell_preflight` | `LaunchBypass::resolved`: the eager target's `raw_hints.yolo_enabled(shared.yolo)` (false without a resolved target) |
+| `compose/prep.rs::build_and_run_loop`, ordinary pass 1 `audit_loop_iteration_template` | `LaunchBypass::resolved` (later passes are frozen and unmarked) |
+| `compose/prep.rs::build_and_run_loop`, staged pass 1 reread failure | `LaunchBypass::invocation` (body audit precedes the final frontmatter read) |
+| `compose/prep.rs::run_staged_single` reread failure | `LaunchBypass::invocation` |
+| `wrap/composition/runner.rs::run_composition_body` lifecycle audit | `request.provider_yolo()` |
+| `harness_orch/loop_control.rs::preflight_fresh_document_phase` (seedless proxy) | `launch_intent.cli_yolo`, never on retry or resume |
+| `loop_control.rs::bootstrap_adopted_document_phase` body audit | `launch_intent.cli_yolo` |
+| `loop_control.rs::bootstrap_adopted_document_phase` full lifecycle audit | `stabilized.materialized.selection_hints.yolo_enabled(launch_intent.cli_yolo)` |
+
+Not marked, by design: the root shell source, the known sequence graph
+(`approve_preflight_graph`), closed sequence steps, retries, resumes, frozen
+loop passes, and any refusal other than `approval_required`. The optional
+"pre-run JIT root probe" marking the plan allowed was not added; that probe's
+refusal keeps the ordinary guidance. No construction of a located diagnostic
+moved or was added, so the `located_diagnostic_guard.rs` tables are unchanged.
+
+### Tests added (requirement → test)
+
+| Requirement | Test |
+| --- | --- |
+| Helper adds the boolean only for the open-window missing approval; producer contract holds; lifecycle `err` gets a JSON boolean; message keeps remedy | `composition::error::user_events::system_facts::tests::a_missing_approval_under_a_bypass_request_tells_every_reader_yolo_approved_nothing` |
+| Exclusion and rule facts survive marking | `…::a_marked_refusal_keeps_its_exclusion_and_rules` |
+| Other reasons (blacklist, denial, changed text, closed window) unchanged | `…::a_bypass_request_leaves_every_other_refusal_unmarked` |
+| Launch boundary marks direct refusals under `--yolo`/`-y`, `CLAUDINE_YOLO`, authored `yolo: true`; absent control | `provider_bypass_refusal::{the_flag_marks_a_direct_refusal, the_environment_marks_a_direct_refusal, the_documents_own_yolo_marks_a_direct_refusal, no_request_leaves_a_direct_refusal_unmarked}` |
+| Lifecycle audit marks the fact a `blocked` handler reads (and not without a request) | `provider_bypass_refusal::a_blocked_handler_reads_the_fact_from_the_lifecycle_audit` |
+| Known-graph refusal keeps the ordinary guidance under `--yolo` and inherited `yolo: true` | `provider_bypass_refusal::a_known_graph_refusal_keeps_the_ordinary_guidance` |
+| Live `env.YOLO` and dry-run prediction follow effective state: authored direct, inherited, authored null child, child false, child true under parent false, `with.yolo: false` over child true, invocation over child false, probe and root body authored | `dry_run_launch_identity::{direct_authored_yolo_matches, inherited_yolo_matches, no_yolo_differs, inherited_null_child_matches, child_false_outranks_inherited, child_true_outranks_parent_false, with_false_outranks_child, invocation_outranks_child_false, probe_authored_yolo_matches, body_step_authored_yolo_matches}` |
+
+Fidelity: the helper tests are F2 in-process at the library's public error
+API; the launch-boundary and parity tests are F3 (the real `claudine` binary
+and compiled fake Goose, `test-fixtures`), since the behavior crosses the CLI
+process boundary. Both new CLI files are L1 and compiled by `tests/l1/main.rs`
+(`provider_bypass_refusal` behind `test-fixtures`, which CI enables).
+
+Mutation checks: with `mark_provider_bypass` forced off, the four positive
+`provider_bypass_refusal` rows failed and the two controls passed; with the
+JIT replacement reverted to the invocation-only value,
+`body_step_authored_yolo_matches` and `child_true_outranks_parent_false`
+failed (the run stopped at two failures).
+
+### Bracket 2, first full run: six dry-run observation failures (one cause)
+
+`just test --no-fail-fast`: 17,733 run, 17,727 passed, 6 failed, all
+`dry_run_shared_observations::{failed_preview_shares_schema_slot_reads_with_the_launch_verdict, one_request_per_url::{compose_schema_slot, inline_compose_schema_slot, inline_compose_load_data, sequence_schema_slot}}`
+and `dry_run_source_effects::owner_values_with_values_and_prompt_frontmatter_call_no_effectful_function`.
+One cause: the preview's new `read_selection_hints` ran without the dry run's
+`PassiveSession`, so it fetched remote schema slots and `load_data` URLs again
+(five requests instead of one) and could evaluate an effectful function.
+Fix: attach the task's session to the options for that read, and skip the
+read entirely when the invocation already requests the bypass. The 69 tests
+of `dry_run_shared_observations`, `dry_run_source_effects`, and
+`dry_run_launch_identity` then passed.
+
+### Gates and test brackets
+
+- **Bracket 1:** not narrowed. `hug blast-radius --base HEAD` in `claudine/cli`
+  listed 45 changes and 106 dependents, but the changed code (compose
+  preparation, sequence steps, dry-run preview, launch-boundary audits) is
+  reached mostly by tests that spawn the `claudine` binary, which a symbol
+  search cannot see, so the honest bracket is well over 200 tests. Targeted
+  slices were run while iterating:
+  `test(/^composition::error::user_events::system_facts::tests::/)` (13),
+  `test(/^provider_bypass_refusal::/)` (6), `test(/^dry_run_launch_identity::/)`
+  (42), and after the fix below
+  `test(/^dry_run_shared_observations::/) | test(/^dry_run_source_effects::/) | test(/^dry_run_launch_identity::/)` (69).
+- **Bracket 2:** `just test --no-fail-fast` in `claudine/`. First run: 17,733
+  run, 6 failed (one cause, recorded above). After the fix: 17,733 run, 17,733
+  passed, 16 skipped, none at or above 5 s (`🐢 L1 run recorded: 17733
+  test(s), none at or above 5.0s`). `just lint` passed. `just
+  check-tier-coverage claudine` reports nothing stranded. `git diff --check`
+  is clean.
+- **Bracket 3:** skipped for external dependents. The only seam change is the
+  added public method `CompositionError::with_provider_bypass_requested`; no
+  package outside the claudine area depends on the claudine library, and no
+  test outside it calls the method. No existing public-surface test needed a
+  new expected value.
+- **Scope calculator:** `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`
+  gave `packages: [claudine, claudine-cli, test-toolkit, darkmatter]`,
+  `change_class: package`, so the gates were required (and were run). For the
+  two extra packages: `just test-slice 'package(darkmatter) & test(/^user_event_(runtime_producers|catalog)::/)'`
+  from `darkmatter/` (67 passed, covering the producer contract that names the
+  new owner) and `just test test-toolkit` from the root (591 passed).
+- **Cross-OS check:** not needed in this phase. No `#[cfg]` code was added
+  or changed, and no path handling, file-system access, or process spawning
+  changed (the CLI tests spawn the binary through the existing fixture).
+  Other operating systems are left to the final phase.
+- **Skills:** no skill change in this phase; the Claudine repo skill and the
+  `use-claudine` caller skill are updated by Phase 3's guide task.
+
+## Phase 3
+
+Phase 2 was still uncommitted when this phase started, so "the working tree
+is this phase's changes" did not hold. A hash snapshot of every dirty file
+was taken at the start, and the phase's file lists below are the files whose
+content changed against that snapshot.
+
+### Record Provider Mode
+
+`claudine/cli/tests/bin/fake_goose/main.rs` gained opt-in
+`FAKE_GOOSE_MODE_LOG`: every launch, in marker or `FAKE_DIR` mode, appends
+the `GOOSE_MODE` it saw (empty line when unset) before doing anything else.
+Existing outputs are unchanged.
+
+One trap for readers of these tests: an inline compose with writeback gets
+`GOOSE_MODE=auto` from the write grant (`wrap/write_grant.rs`) whether or not
+YOLO was requested, so inline rows assert `auto` in every state and say why.
+
+### Prove Shell Boundaries
+
+- `claudine/cli/tests/l1/yolo_shell_approval.rs` (new, `test-fixtures`, 21
+  tests) absorbed Phase 2's `provider_bypass_refusal.rs`, which was deleted
+  (the Phase 2 entries above still name its tests; they are the record of
+  that phase). Its `blocked`-handler and known-graph tests kept their names;
+  the four direct-marking tests became the direct rows of the matrix.
+    - Reproduction: `reproduction/sequence.yaml` (via `include_str!` in each
+      test) under no flag, `--yolo`, and `CLAUDINE_YOLO=true`, each refused
+      with exit 1 and no Git output under empty permissions, and run with
+      exit 0 and `git version` under `exact git --version`.
+    - Direct (`compose`, body `::shell`), inline (`inline-compose`, prompt
+      directive, `FAKE_INLINE_DOCUMENT`), and referenced-document sequence
+      (`set: $(…)` plus guarded lifecycle `shell`) rows under no request,
+      `--yolo`/`-y`, `CLAUDINE_YOLO`, and authored `yolo: true`. Approved rows
+      record each command once, launch once, and log `auto` only for bypass
+      requests (inline: always, see above). Unapproved rows dispatch nothing.
+      Direct and inline refusals carry the YOLO guidance exactly when
+      requested; the sequence's known-graph refusal never does, and even its
+      approved `set` does not run.
+    - Staged `initialize` with frontmatter-only `yolo: true`: `initialize`
+      runs once, the later `start` shell is refused with the guidance.
+- `lifecycle_wrapper_identity.rs`: refused-source cases now assert the
+  property is `sequence`, the bypass fact is absent, and the argv recorder
+  never ran; new `--yolo` negative source substitution; the positive source
+  control now uses the recorder with `exact argv-recorder step`.
+- `sequence_frozen_graph.rs`: `a_deferred_target_cannot_run_an_unapproved_shell_or_initialize`
+  runs with no flag and `--yolo` (root `failure` sees `shell/failed`,
+  `approval_closed`, no bypass fact, neither target marker); new
+  `a_known_nested_unapproved_command_refuses_the_graph_before_any_step` (both
+  flag states; neither the prior step's marker nor the child command ran).
+  Both are now gated on `test-fixtures` (the recorder needs it).
+- `shell_options.rs`: four `ScriptedPrompt` tests run each case with the
+  request off and on. The prompt text and choices are byte-identical, allow
+  once is recorded and saves no rule, deny is `rejected`/`denied` and never
+  marked, a matching `!` exclusion over `prefix git` is refused, and a
+  blacklist hit is refused despite `prefix rm` without reaching the prompt.
+  The marker is applied only after policy returns. An exclusion with a
+  prompt installed is still promptable in this codebase, so that case runs
+  without a prompt.
+- Fixture migration: the three named L1 fixtures were already migrated in
+  Phase 1. This phase dropped unneeded `--yolo` from the shell-timeout tests
+  and fixed comments treating YOLO as a shell grant in
+  `wrap_compose_preflight.rs`, `current_pid.rs`, `lifecycle_handoff_state.rs`,
+  `sequence_errors_cli.rs`, and `claudine/lib/tests/l1/shell_permission_parity.rs`.
+- L2/L3 fixtures still relied on YOLO for shell (a real terminal would now
+  prompt instead). Migrated with fixture-home rules and `--yolo` dropped
+  where it was only a shell grant: `common/review_screen.rs`, and the
+  `level2_{ac28_lifecycle_lazy_roots,lifecycle_action_forms,wrap_ctrl_c_loop_wedge_tmux,perf_capture,lifecycle_foreground_handoff,sequence_task_stream_capture,sequence_container_ctrl_c,lifecycle_control}`
+  and `level3_{linux_,windows_,}sequence_ctrl_c` modules. Lessons: a
+  `template` rule runs without a shell, so a `cd …` command needs an
+  `exact` rule; plain `printf` sequence tasks use `prefix printf`.
+  `just test-l2` over the eight changed L2 modules (tmux only, no focused
+  window): 49/49 pass. Not run here: L3 (needs focused terminals), the
+  macOS and Windows L3 files (compile only on their OS), and the
+  `prompt-tests`-gated `implement-plan` tests in `level2_lifecycle_control.rs`.
+
+### Prove State Passing
+
+- `dry_run_launch_identity.rs`: new `run_yolo` runner and 12 macro rows.
+  Each row runs a matching-guard dry run (clean), an opposite-guard dry run
+  (`body/empty`), and a live run (token in the prompt, `FAKE_GOOSE_MODE_LOG`
+  `auto`/empty, one approved shell record); dry runs leave no launch, mode
+  line, or shell record. Rows: YAML root true, nothing, authored null child,
+  child false over inherited, child true over parent false, `with.yolo:
+  false`, `with.yolo: null` (clears to false), `with.yolo: null` then
+  `default-values` fills, invocation over child false, invocation over
+  `with` false, sender-isolated schema, nested sequence to grandchild. Seven
+  Phase 2 rows now live in the new runner and were removed with their
+  helper; the direct, probe, and root-body rows stayed.
+- **Defect found and fixed:** a sequence task with a lifecycle `shell` and a
+  bypass from frontmatter (not the flag) failed live with `body/empty` while
+  the dry run was clean. The task barrier (`WrapperPromptRunner::validate`
+  in `task_run.rs`) composed the body with the invocation-only `YOLO`. It now
+  binds the effective value; the binding was then extracted into
+  `jit::bind_effective_yolo`, shared with `compose_step_selecting`, so the
+  barrier and the launch cannot drift.
+- `lifecycle_shell_templates.rs` / `lifecycle_prep.rs`: proxy (fake Goose)
+  and prep (Claude stub) targets without `yolo` inherit the source's bypass;
+  a target-only shell runs with a saved rule and is refused without one;
+  direct previews of each document predict the inherited value. Recovery
+  (fake Codex): a retry rereads an edited `yolo`; a compatible resume keeps
+  an inherited bypass; a resume whose effective bypass changed is refused
+  (`lifecycle/not-allowed/resume`, `permission_mode`) before launch 2.
+  Recovery is triggered from `success` because the app-server fake applies
+  its plan per process. `resume_settings.rs` already covered the authored
+  versions.
+- `sequence_referenced_state.rs::yolo_transclusion`: a `::file` child reads
+  the `yolo` its includer received; an includer's `yolo: boolean(isolated)`
+  stops it (the includer itself still reads `true`).
+- `dry_run_launch_values.rs` wrong-type `yolo` controls are unchanged and pass.
+
+### Prove Editor Contract
+
+`darkmatter/dmls/tests/l1/registered_error_codes.rs`: under the exact
+`shell/not-approved/non-interactive` guard the field completes as an
+optional boolean, `== true` is accepted, `provider_bypass_request` is one
+`undeclared_event_member`, and (with a `!= null` guard)
+`keys(err.detail.provider_bypass_requested)` is one
+`expression/arguments/invalid-type` with actual type `boolean`.
+`claudine_schema_discovery.rs`: `yolo: true` hovers with the provider
+request, propagation, and separate shell approval text; `yolo: maybe` and
+`yolo: [true]` give located diagnostics at `/yolo`. 82/82 in the slice.
+
+### Update Author Guides
+
+Updated the Claudine README and CLI README, `pre-flight-checks.md` (YOLO vs
+shell approval table, Mermaid diagram, saving approvals, unattended
+example, `failure` selector, `blocked`/caller `failure` reachability,
+`provider_bypass_requested`), `composition.md`, `frontmatter-properties.md`,
+`wrapped-execution-switches.md`, `flow-control/{sequences,flow-control,flow-control-reference}.md`,
+`cli/sequence.md`, plus sweep finds `schemas.md`, `traces-and-logging.md`,
+and `docs/examples/sequence-containers.yaml` (comment only), Darkmatter's
+`permissions.md`, the repo skill (`SKILL.md`, `cli-commands.md`,
+`cli-reference.md`), and the caller-skill sources (`SKILL.md`, `cli.md`,
+`composition.md`, `lifecycle.md`, `sequences.md`). Each caller-skill source
+composes with `md compose --deny all`.
+
+Drift found and resolved: `claudine/registration/shared.yaml`'s header said
+every key but `agent`/`model` is isolated; it now names `yolo` too (and
+`shipped.json` was regenerated for the new digest). The caller skill's
+`composition.md` still pointed approvals at the removed whitelist files;
+it now names `permissions.shell-commands`. Left as true-but-historical:
+`docs/pipeline.md`'s "Approvals, `--yolo` … cannot allow them", a Darkmatter
+test fixture's `shared.yaml` copy, and `timeline.md`.
+
+### Migrate Internal Prompts
+
+Edits: `yolo: false` authored in `prompts/_reviews/review-implementation.md`
+and `prompts/_reviews/suggestion-review.md`; the stale "dry run still runs
+shell" text corrected in `prompts/_prompt.md` (two places) and
+`prompts/dependency-upgrade.md`; and `yolo: null` added to the push proxy's
+`with:` in `prompts/_pr/dirty.md` (see decisions).
+
+### Prompt migration inventory
+
+#### Source policy (Rule 9)
+
+Repository-root `.darkmatter.yaml` is byte-identical at `HEAD` and in the
+working copy. `permissions.shell-commands` holds `prefix echo`,
+`prefix sniff`, `prefix ll`, `prefix ls`, `prefix basename`, `prefix just`,
+`prefix dirname`, `exact pwd`, `prefix hug`, `exact git add .`,
+`prefix gitnexus`, `prefix git`, `prefix md`, so `prefix git`, `prefix just`,
+`prefix sniff`, and `prefix echo` are confirmed and the shipped allowlist is
+unchanged. `prompts/.darkmatter-shell-whitelist` (`prefix sniff`, `exact pwd`,
+`prefix dirname`, `prefix basename`, `prefix tsx`) is a legacy file below the
+policy root; `darkmatter/lib/src/config/migration.rs` reads that name only at
+home and the repository root, so it grants nothing, `tsx` included.
+Repository-rule coverage below is claimed only for checked-in source paths.
+
+#### Caller graph (Just recipe → prompt → children)
+
+| Recipe (file) | Launch | Prompt route | Static Claudine shell sites |
+|---|---|---|---|
+| `just fix` (`just/review.just`) | `claudine compose @prompts/_implement/implement-suggestions.md -y --<agent> --model …` | → `_no_formatting`, `_frontmatter_edits`, `_input-robustness`, `_headless-orchestration`, `_finish-before-exit`, `_os`, `_test-tiers` (→ `_testing-anti-patterns`), `_slow-tests-fail` | none |
+| `just fix` | `claudine compose @prompts/_reviews/feature-review.md -y …` | → `_senior-reviewer`, `::file {{focus}}`, `_input-robustness`, `_writing-clearly`, `_test-tiers`, `_slow-tests-fail`, `_ready` | none |
+| `just fix` (human-rulings branch, TTY only) | `claudine compose @prompts/_reviews/human-rulings.md -y -i …` | `human-rulings.md` (`interactive: true`), no includes | none |
+| `just feature`, `just clarify` (`just/spec.just`) | `claudine compose @prompts/clarify.md --<agent> -y -i doc=…` | → `_set_spec_schema.md` | none |
+| `just design` (`just/spec.just:135`) | `claudine compose @prompts/design.md --<agent> -y …` | **`prompts/design.md` does not exist** (existing gap; the recipe fails at resolution) | n/a |
+| `just commit` (root `justfile`) | `claudine compose prompts/commit.md {{args}}`; under `CI` a direct `git commit -m "$message"` and no composition | `commit.md` → `::file {{lessons-learned}}` (`@.claudine/memory/commits.md`), `_headless-orchestration.md` | none (Git instructions are addressed to the provider) |
+| `just commit` (`just/devops.just`, other areas) | `claudine compose prompts/commit.md {{args}}` | as above | none |
+| `just commit` (`biscuit-file/justfile`, `queue/justfile`) | `claudine compose --opencode "@prompts/commit.md" --op commit --quiet --model …` | as above | none |
+| `just pr` (root `justfile`) | `RUSTY_BISCUIT_PRE_PUSH=strict claudine compose prompts/pr.md {{args}}` | `pr.md` → proxy `_pr/dirty.md` → proxy `commit.md` (success overlay → proxy `_pr/push.md`); `pr.md` → proxy `_pr/push.md` (`::file ./_facts.md`) → proxy `_pr/open.md` or `_pr/diagnose.md` → `_pr/fix.md` or `_pr/triage.md` (→ `_pr/fix.md` → `commit.md`) | next table |
+| Research fleets (`claudine/justfile`) | `claudine sequence docs/research/<t>/_fleet.md -y …` | under `claudine/docs/research`, outside the internal prompt trees | out of scope |
+
+No Just recipe launches `implement.md`, `complete.yaml`, `review.md`,
+`open-rulings.md`, `slow.md`, `format.md`, `blast-radius.md`,
+`dependency-upgrade.md`, `_reviews/cycles.md`, or the other `_reviews/*`
+audits; those are direct prompt invocations. The audited checked-in Just
+launch paths require no new saved approvals, and the recipes keep their
+explicit provider flags.
+
+#### Static shell commands and coverage
+
+| Source | Site | Command | Coverage |
+|---|---|---|---|
+| `prompts/_pr/dirty.md` | lifecycle `shell` | `git add .` | `exact git add .` / `prefix git` |
+| `prompts/_pr/push.md` | frontmatter `$( )` | `git rev-list --count origin/{{base}}..HEAD` | `prefix git` |
+| `prompts/_pr/_facts.md` | `::shell-block` | `git fetch --quiet origin {{base}}`, `git rev-list …`, `git log …` | `prefix git` |
+| `prompts/_pr/_facts.md` | `::shell-block` | `just ci-local --plan` | `prefix just` |
+| `prompts/_implement/implement-plan.md` (from `implement.md` and `_implement/implement-feature.md`) | lifecycle `shell` | `git add {{ctx.repo_root}}`, `just commit`, `git add ..`, `git commit -m "{{commit-message}}"` | `prefix git` / `prefix just` |
+| `prompts/slow.md` | shell-valued `set` | `just slow-tests fresh`, `just slow-tests verify --baseline {{ baseline-state }}` | `prefix just` |
+| `prompts/_reviews/summary-and-suggest.md` | `::shell` | `sniff repo recent-commits … --plain \|\| echo "…"` | `prefix sniff` + `prefix echo` |
+| `prompts/_reviews/{sentrux,comprehensive-review,performance-review}.md` | `::shell` | `sniff repo packages --package-area …` | `prefix sniff` |
+| `prompts/_reviews/cycles.md` | `::shell` | `tsx {{ctx.repo_root}}/.claudine/scripts/module-cycles.ts {{ctx.package_area_root}} --md` | **uncovered**: `exact` for the rendered invocation once, or the offered typed `template` shape for recurring use |
+| `prompts/dependency-upgrade.md` | `::shell-block timeout=2100` | `python3 scripts/dependency-report/collect.py` | **uncovered**: `exact python3 scripts/dependency-report/collect.py` |
+| `prompts/format.md` | lifecycle `shell` | `rust fmt --all` | **uncovered**: `exact rust fmt --all` |
+| `prompts/format.md` | lifecycle `shell` | `cd {{ctx.repo_root}} && git add . && git commit -m "…"` | Git segments `prefix git`; **`cd` segment uncovered**, needs an eligible decision |
+| `prompts/blast-radius.md` | `::shell` | `sniff docs --blast-radius \| rg "{{area}}"` | `sniff` covered; **`rg` uncovered**, needs a rule covering it |
+
+`claudine/prompts/` and `darkmatter/prompts/` contribute no static
+composition shell site (the `$(…)` hits in `_reviews/cycles.md` and
+`_add/add-expressions.md` are prose).
+
+#### Dynamic `::file` inputs
+
+`commit.md` `::file {{lessons-learned}}`, `_reviews/feature-review.md`
+`::file {{focus}}`, `_reviews/suggestion-review.md` `::file {{review}}`, and
+`slow.md` `::file {{ summary }}` read a caller-chosen file, each judged by
+its own source policy. The checked-in default `.claudine/memory/commits.md`
+has no shell site.
+
+#### Supervised targets (Rule 8)
+
+`prompts/review.md` authors `yolo: true`; its `plan` and `review` routes
+proxy to `_reviews/review-implementation.md` and
+`_reviews/suggestion-review.md` with no override, so both would now inherit
+the bypass. Each authors `yolo: false`. `_reviews/feature-review.md` and
+`_reviews/review-spec-inline.md` already author `true`. `open-rulings.md` →
+`_rulings/close-rulings.md` authors `true` and `interactive: true`.
+`complete.yaml` authors no `yolo`, so its `_reviews/human-rulings.md` task
+has no true-bearing sender.
+
+#### Deviations from the plan's trace
+
+- `_pr/diagnose.md` → `_pr/triage.md` did have a true-bearing sender: on
+  `just pr` with a dirty tree, `_pr/dirty.md` proxies to `commit.md`
+  (`yolo: true`), whose success overlay proxies to `_pr/push.md` from
+  `commit.md`'s state, so the bypass reached `push.md` → `diagnose.md` →
+  `triage.md` (`interactive: true`) and `fix.md`. Fixed with `yolo: null`
+  beside the existing `agent: null`/`model: null` in that `with:`, so the
+  dirty-tree route matches the clean-tree route (see decisions).
+- `implement.md` also proxies to `_implement/implement-suggestions.md` and
+  `_implement/implement-review.md`; both are shell-free.
+- Three recipes define `commit` (root, `just/devops.just`, and the
+  `biscuit-file`/`queue` overrides).
+
+### Generate Contracts
+
+`just user-event-catalog --write` (darkmatter) made no change; the root
+`just shipped-schemas` regenerated `claudine/lib/generated/shipped.json` for
+the new `shared.yaml` digest (header comment only). The lifecycle artifact
+carries `provider_bypass_requested`, `shared.yaml`'s `yolo` has no isolation
+modifier, and `just shipped-schemas --check` (claudine) and
+`just user-event-catalog --check` pass.
+
+### Verification
+
+- Bracket 1 (slices, from `claudine/`): `yolo_shell_approval` (21),
+  `shell_options` (9), `lifecycle_wrapper_identity`/`sequence_frozen_graph`/
+  `sequence_errors_cli`/`wrap_compose_preflight` (120), `current_pid`/
+  `lifecycle_handoff_state` (149), `shell_permission_parity` (9),
+  `dry_run_launch_identity` (47), `dry_run_launch_values` (two halves,
+  119 + 114), `lifecycle_prep`/`lifecycle_shell_templates`/
+  `sequence_referenced_state::yolo_transclusion` (46),
+  `sequence_referenced_state` (two halves), and after the final refactor
+  and test move: shell_options + `test_placement` + `yolo_shell_approval` +
+  `sequence_frozen_graph` (82), `dry_run_launch_identity` + transclusion +
+  `lifecycle_prep` (66), `lifecycle_shell_templates` (27),
+  `sequence_task_providers` + `wrap_sequence_composition` (124). All pass.
+- Bracket 2: claudine `just test --no-fail-fast`, first run 17,771/17,772.
+  The one failure was `test_placement::repository_test_placement`:
+  `shell_options.rs` had 383 inline test lines (limit 300), so its test
+  module moved to `shell_options/tests.rs` unchanged. Rerun in full:
+  **17,772/17,772 pass, none at or above 5 s**. `just lint` passes;
+  `just check-tier-coverage claudine` reports nothing stranded.
+  `darkmatter-lsp`: the two edited modules (82) pass.
+- Bracket 3: the seam changed only in non-code inputs. `shared.yaml` is
+  read by `darkmatter-lsp` (`providers::frontmatter::sequence_tests`, plus
+  the two edited modules): 113/113 pass. `shipped.json` changed only its
+  digest and the claudine `--check` passes; no exported Rust signature
+  changed (`bind_effective_yolo` is `pub(super)`). The scope calculator
+  (`scripts/ci/affected_scope.py` over the dirty tree) also schedules the
+  readers of those files, run narrowed: `simplified-schema` full L1
+  (2,810, it embeds `shared.yaml`), `test-toolkit`
+  `shipped_schemas_coordinator_contracts` (6), and darkmatter
+  `claudine_schema_bundle`/`shipped_schema_corpus`/`base_schema_end_to_end`
+  (60) and `schema_validate` (69). All pass.
+- L2: `just test-l2` over the eight edited L2 modules, tmux only: 49/49.
+  Not run: L3, macOS/Windows-only L3 files, `prompt-tests`-gated tests.
+- Cross-OS: this phase changed no production `#[cfg]`, path, file-system,
+  or spawning code. The only OS-specific edits are L3 test files that the L1
+  `just cross-check` does not compile, so the check is left to the final
+  phase, which must cover those files on macOS and Windows.
+- No slow tests.
