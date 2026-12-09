@@ -314,7 +314,11 @@ fn run_sequence_inner(
 
     let projection = super::compose::project_caller_flags(&shared, parsed, &source, true)?;
     projection.apply_to_root(&mut source);
-    let set_overrides = projection.setters.clone();
+    // A `prep` target's override values are the ones its call captured.
+    let set_overrides = match &shared.handed {
+        Some(handed) => handed.set_overrides.clone(),
+        None => projection.setters.clone(),
+    };
     // A setter supplies a value; the sequence's `$state`/`template` are its
     // plan, so a setter (or `--set` key) naming one, or a path under one, is
     // refused before anything reads it.
@@ -332,7 +336,7 @@ fn run_sequence_inner(
         .map(|(key, value)| (key.clone(), value.clone())).collect();
     // This run stops here, before any report locates the refusal, so the
     // text already read places it at its authored token.
-    let supplied = super::compose::prep::layered_keys(set_overrides.as_ref(), None);
+    let supplied = super::compose::prep::layered_keys(set_overrides.as_ref());
     let located = |error: CompositionError| {
         error.locate_loop_refusal(&source, &supplied, stderr_is_tty).locate_sequence_refusal(&source, &supplied, stderr_is_tty)
     };
@@ -493,7 +497,7 @@ mod tests {
             max_iterations: None,
             on_rate_limit: None,
             caller_arguments: Default::default(),
-            set_records: Default::default(),
+            handed: None,
             provider_tail: Default::default(),
             provider_tail_notices: Default::default(),
         }

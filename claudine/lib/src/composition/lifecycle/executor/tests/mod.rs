@@ -215,7 +215,7 @@ fn ctx<'a>(
     harness: &'a Harness,
     source_path: &'a Path,
 ) -> StackExecutionContext<'a> {
-    StackExecutionContext {
+    StackExecutionContext { sender: None,
         seq: None,
         signal,
         scope: None,
@@ -287,7 +287,7 @@ fn ctx_with_live<'a>(
     harness: &'a Harness,
     source_path: &'a Path,
 ) -> StackExecutionContext<'a> {
-    StackExecutionContext {
+    StackExecutionContext { sender: None,
         seq: None,
         signal,
         scope: None,

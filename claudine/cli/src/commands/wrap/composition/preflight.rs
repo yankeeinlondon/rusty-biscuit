@@ -101,7 +101,7 @@ pub(super) fn emit_preflight_blocked_and_finalize(
 ) -> PreflightBlockedOutcome {
     let timing = LifecycleTiming::from_instants(document_start, None, std::time::Instant::now());
 
-    let blocked_ctx = StackExecutionContext {
+    let blocked_ctx = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Blocked,
         scope: None,

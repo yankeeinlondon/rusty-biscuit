@@ -557,7 +557,7 @@ pub(crate) fn run_execution_stage(
             original_ref: source_path.display().to_string(),
             source_path,
             base_prompt: Some(base_prompt),
-            overlay: Default::default(),
+            sender: None,
             pending_retry_overlay: None,
             prompt_tail: Vec::new(),
             // A direct wrapper run is one invocation with no caller-owned

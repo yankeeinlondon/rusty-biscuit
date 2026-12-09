@@ -38,6 +38,7 @@ fn run_gate(item: Value, root: &Path) -> (LoopExecutionResult, Vec<String>) {
         initial.clone(),
         &initial,
         None,
+        None,
         LoopExecutionOptions::default(),
         &lifecycle,
         &lifecycle_ctx,

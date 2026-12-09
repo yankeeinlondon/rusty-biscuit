@@ -126,3 +126,24 @@ pub(crate) fn list_failure(
         other => panic!("expected `{code}`, got {other:?}"),
     }
 }
+
+/// The inputs a document holding no state of its own hands the document it
+/// calls with `with` as the call's `with:`.
+pub(crate) fn call_inputs<'k>(
+    with: impl IntoIterator<Item = (&'k str, serde_json::Value)>,
+) -> std::sync::Arc<crate::composition::CallerInputLayers> {
+    use crate::composition::{CallInputs, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
+    let context = process_context();
+    let with: serde_json::Map<String, serde_json::Value> = with.into_iter().map(|(key, value)| (key.to_string(), value)).collect();
+    std::sync::Arc::new(build_child_inputs(
+        &DocumentInputSnapshot::new(serde_json::Map::new(), context.clone()),
+        CallInputs::lifecycle("proxy", Some(&with), context),
+        &InvocationInputLayers::new(context.clone()),
+    ))
+}
+
+/// The value `inputs` supplies its document under `key`, above that
+/// document's own frontmatter.
+pub(crate) fn supplied<'a>(inputs: &'a crate::composition::CallerInputLayers, key: &str) -> Option<&'a serde_json::Value> {
+    inputs.set_overrides.as_ref()?.get(key)
+}

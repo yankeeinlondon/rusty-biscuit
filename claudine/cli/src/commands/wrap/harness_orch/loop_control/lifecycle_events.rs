@@ -251,6 +251,7 @@ pub(super) fn build_lifecycle_stack_context_for_materialized<'a>(
 ) -> StackExecutionContext<'a> {
     let base_dir = source_path.parent().or(repo_root);
     StackExecutionContext {
+        sender: materialized.sender.as_ref(),
         seq: None,
         signal,
         scope: None,

@@ -165,7 +165,7 @@ fn the_unowned_handoff_command_names_the_provider_it_is_given() {
     let target = Path::new("/tmp/target.md");
     let request = claudine::composition::EvaluatedProxyRequest::new(
         target.display().to_string(),
-        indexmap::IndexMap::new(),
+        no_inputs(),
         claudine::composition::ProxyProvenance::new(
             source.to_path_buf(),
             claudine::composition::ActionLocation::new(LifecycleSignal::Success, claudine::composition::LifecyclePath::root("success").index(0).field("proxy")),

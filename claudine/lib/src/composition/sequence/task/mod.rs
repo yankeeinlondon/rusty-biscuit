@@ -462,6 +462,9 @@ pub struct TaskExecution<'a> {
     pub state: &'a EffectiveState,
     /// Caller input origins established by the running sequence container.
     pub owning_inputs: Option<&'a crate::composition::CallerInputLayers>,
+    /// Whether this execution enters the target of a container `proxy`: the
+    /// inputs it supplies are that action's `with:`, not a task's.
+    pub handoff: bool,
     /// The runtime cell this task accumulates mutations and outputs into.
     ///
     /// A sequence step uses its invocation cell; a concurrent group leg gets
@@ -1628,7 +1631,10 @@ impl TaskExecution<'_> {
             let written_in = sources.get(key).map_or_else(|| sender_context.clone(), |path| origin.for_source(path));
             snapshot = snapshot.with_runtime_write(key, value.clone(), crate::composition::runtime_set_supplier(), written_in);
         }
-        Ok(sender.call(&snapshot, with, &self.task.data_defaults, &origin))
+        Ok(match self.handoff {
+            true => sender.handoff(&snapshot, with, &origin),
+            false => sender.call(&snapshot, with, &self.task.data_defaults, &origin),
+        })
     }
 
     fn with_lexical_binding(&self, layers: LayeredOverrides) -> LayeredOverrides {

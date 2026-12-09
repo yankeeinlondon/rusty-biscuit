@@ -95,7 +95,7 @@ mod expression_lifecycle {
         let runtime = claudine::composition::runtime_state::RuntimeState::new();
         runtime.append_output_entry(json!("earlier"));
         let seq = json!({"outputs": []});
-        let stack = StackExecutionContext {
+        let stack = StackExecutionContext { sender: None,
             signal: LifecycleSignal::Initialize, scope: None, frontmatter: &frontmatter,
             live_frontmatter: None, runtime_state: Some(&runtime), err: None, timing: None,
             current: None, group: None, seq: Some(&seq), loop_values: None,

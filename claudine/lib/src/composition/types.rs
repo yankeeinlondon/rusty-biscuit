@@ -622,33 +622,30 @@ impl EffectiveSelectionHints {
     }
 }
 
-/// An evaluated `with:` overlay as the document it targets receives it.
+/// A prompt's evaluated `retry.with` as the retried attempt receives it.
 ///
-/// A relative file value in a `proxy`, `retry`, or `prep` `with:` resolves from
-/// the file that authored the directive, not from the target and not from the
-/// launch directory, so each value keeps that file's context. Only a value the
-/// target's schema selects as a file is anchored; every other value is plain
-/// data. A `null` value removes the key from the target and carries no origin.
+/// It is layered over the document for the reads of exactly one attempt and
+/// is never the document's live state: a document the attempt calls inherits
+/// nothing from it. A relative file value resolves from the file that
+/// authored the `retry`, so each value keeps that file's context. A `null`
+/// value clears the key for the attempt and carries no origin.
 ///
-/// Preparation turns the origins into caller-input records layered below the
-/// caller's own ([`PrepareOptions`](super::PrepareOptions)), so a caller setter
-/// still outranks the overlay, value and origin alike.
+/// Preparation ranks it above the inputs the document was called with and
+/// below an invocation setter ([`PrepareOptions`](super::PrepareOptions)).
 #[derive(Clone, Default, PartialEq)]
-pub struct AnchoredOverlay {
+pub struct RetryOverlay {
     values: indexmap::IndexMap<String, serde_json::Value>,
     origins: BTreeMap<String, biscuit_file::FileResolutionContext>,
-    /// The keys a `retry.with` supplied; the rest are a `proxy.with`'s.
-    retried: BTreeSet<String>,
 }
 
-impl fmt::Debug for AnchoredOverlay {
+impl fmt::Debug for RetryOverlay {
     /// Names the properties, never the values: an overlay may carry secrets.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self.values.keys()).finish()
     }
 }
 
-impl AnchoredOverlay {
+impl RetryOverlay {
     /// `values`, every one authored in the file `origin` resolves from.
     pub fn new(
         values: indexmap::IndexMap<String, serde_json::Value>,
@@ -659,26 +656,14 @@ impl AnchoredOverlay {
             .filter(|(_, value)| !value.is_null())
             .map(|(key, _)| (key.clone(), origin.clone()))
             .collect();
-        Self { values, origins, retried: BTreeSet::new() }
+        Self { values, origins }
     }
 
-    /// [`Self::new`] for the values of a `retry.with`.
-    pub fn retry(
-        values: indexmap::IndexMap<String, serde_json::Value>,
-        origin: &biscuit_file::FileResolutionContext,
-    ) -> Self {
-        let mut overlay = Self::new(values, origin);
-        overlay.retried = overlay.values.keys().cloned().collect();
-        overlay
-    }
-
-    /// Who supplied `key`'s value: the action whose `with:` holds it, as a
-    /// finding about the value names it. `None` for a key the overlay does
-    /// not set, or removes.
+    /// Who supplied `key`'s value, as a finding about the value names it.
+    /// `None` for a key the overlay does not set.
     pub fn supplier(&self, key: &str) -> Option<darkmatter::markdown::compose::Supplier> {
-        self.values.get(key).filter(|value| !value.is_null())?;
-        let action = if self.retried.contains(key) { "retry" } else { "proxy" };
-        Some(darkmatter::markdown::compose::Supplier::lifecycle_action(action, key))
+        self.values.get(key)?;
+        Some(darkmatter::markdown::compose::Supplier::lifecycle_action("retry", key))
     }
 
     #[allow(missing_docs)]
@@ -691,41 +676,12 @@ impl AnchoredOverlay {
         self.values.is_empty()
     }
 
-    /// `over` layered key-wise on top: a shared key takes `over`'s value,
-    /// origin, and supplier.
-    #[must_use]
-    pub fn layered(&self, over: &Self) -> Self {
-        let mut layered = self.clone();
-        for (key, value) in &over.values {
-            layered.values.insert(key.clone(), value.clone());
-            match over.origins.get(key) {
-                Some(origin) => layered.origins.insert(key.clone(), origin.clone()),
-                None => layered.origins.remove(key),
-            };
-            if over.retried.contains(key) {
-                layered.retried.insert(key.clone());
-            } else {
-                layered.retried.remove(key);
-            }
-        }
-        layered
-    }
-
-    /// Each non-null value paired with the context of the file that authored
-    /// it, as the caller-input records Darkmatter materializes file values by.
-    pub fn input_records(&self) -> darkmatter::markdown::compose::CallerInputRecords {
-        self.origins
-            .iter()
-            .map(|(key, origin)| {
-                (
-                    key.clone(),
-                    darkmatter::markdown::compose::CallerInputRecord::new(
-                        self.values[key].clone(),
-                        origin.clone(),
-                    ),
-                )
-            })
-            .collect()
+    /// `key`'s non-null value paired with the context of the file that
+    /// authored it, as the caller-input record Darkmatter materializes a file
+    /// value by.
+    pub fn input_record(&self, key: &str) -> Option<darkmatter::markdown::compose::CallerInputRecord> {
+        let origin = self.origins.get(key)?;
+        Some(darkmatter::markdown::compose::CallerInputRecord::new(self.values.get(key)?.clone(), origin.clone()))
     }
 }
 
@@ -990,6 +946,50 @@ impl CallerInputLayers {
         self.data_override_keys = overrides.data_keys().clone();
         self.value_suppliers = overrides.suppliers().clone();
         self.set_overrides = Some(overrides.to_value());
+    }
+
+    /// The layers the target of a handoff prepares with: `handed`, the inputs
+    /// the handoff captured, resolving the target's own references through
+    /// `target`. What belongs to the run rather than to a document carries
+    /// over from these layers: the approved shell set, the composition
+    /// environment, the launch-area anchor, and the lexical sequence
+    /// position. The target is a fresh run, never a loop iteration.
+    #[must_use]
+    pub fn adopting(&self, handed: &Self, target: biscuit_file::FileResolutionContext) -> Self {
+        Self {
+            sequence_binding: self.sequence_binding.clone(),
+            file_ref_fallback_dir: self.file_ref_fallback_dir.clone().or_else(|| handed.file_ref_fallback_dir.clone()),
+            file_resolution_context: target,
+            pre_approved_commands: self.pre_approved_commands.clone(),
+            env_overrides: self.env_overrides.clone(),
+            loop_values: None,
+            ..handed.clone()
+        }
+    }
+
+    /// These layers, built from a command's setter values, for a document a
+    /// lifecycle `prep` called with `handed`: the caller's state and fallbacks
+    /// sit beneath the document as the call captured them, and each value
+    /// the call supplied keeps the tier and supplier it was captured with.
+    #[must_use]
+    pub fn called_with(mut self, handed: Option<&Self>) -> Self {
+        let Some(handed) = handed else { return self };
+        let supplied = self.supplied_keys();
+        self.inherited.clone_from(&handed.inherited);
+        self.data_defaults.clone_from(&handed.data_defaults);
+        self.invocation.clone_from(&handed.invocation);
+        for key in &supplied {
+            if handed.data_override_keys.contains(key) {
+                self.data_override_keys.insert(key.clone());
+            }
+            if let Some(supplier) = handed.value_suppliers.get(key) {
+                self.value_suppliers.insert(key.clone(), supplier.clone());
+            }
+            if let Some(tier) = handed.value_tiers.get(key) {
+                self.value_tiers.insert(key.clone(), *tier);
+            }
+        }
+        self
     }
 
     /// Apply these layers onto `options` — the one assembly point every
@@ -1320,14 +1320,6 @@ pub struct CompositionExecutionRequest {
     /// by every attempt and `sequence` task of one top-level command.
     pub provider_tail_notices: super::ProviderTailNotices,
 
-    /// The committed proxy handoff's evaluated `with:` overlay for this
-    /// document, when it was reached through a proxy. Re-applied over the
-    /// target's authored frontmatter on every re-materialization
-    /// (retry/resume), so the immutable pre-schema handoff input survives
-    /// refresh exactly as canonical preparation left it, each value anchored
-    /// at the source document that authored it. Empty for a directly-invoked
-    /// document.
-    pub proxy_overlay: super::AnchoredOverlay,
 
     /// The invocation-wide run ledger, shared with the provider harness so a
     /// terminal-event proxy can be committed against the one chain while the

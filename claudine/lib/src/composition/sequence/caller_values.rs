@@ -73,12 +73,23 @@ impl Sender<'_> {
         call_defaults: &CallerInputRecords,
         call: &FileResolutionContext,
     ) -> CallerInputLayers {
-        let invocation = self.received.map_or_else(|| InvocationInputLayers::new(call.clone()), InvocationInputLayers::from_layers);
-        crate::composition::build_child_inputs(
-            snapshot,
-            CallInputs::task(Some(with), call).with_defaults(call_defaults),
-            &invocation,
-        )
+        self.build(snapshot, CallInputs::task(Some(with), call).with_defaults(call_defaults))
+    }
+
+    /// The layers the document this scope's container `proxy` hands off to
+    /// receives: `with` is the action's own, written in `call`.
+    pub(super) fn handoff(
+        &self,
+        snapshot: &DocumentInputSnapshot,
+        with: &Map<String, Value>,
+        call: &FileResolutionContext,
+    ) -> CallerInputLayers {
+        self.build(snapshot, CallInputs::lifecycle("proxy", Some(with), call))
+    }
+
+    fn build(&self, snapshot: &DocumentInputSnapshot, call: CallInputs<'_>) -> CallerInputLayers {
+        let invocation = self.received.map_or_else(|| InvocationInputLayers::new(call.context().clone()), InvocationInputLayers::from_layers);
+        crate::composition::build_child_inputs(snapshot, call, &invocation)
     }
 }
 

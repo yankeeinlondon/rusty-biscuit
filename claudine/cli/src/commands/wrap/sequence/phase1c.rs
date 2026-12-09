@@ -191,6 +191,8 @@ pub(crate) struct RootSequence<'a> {
 /// The invocation inputs [`prepare_root_plan`] discovers and plans under.
 pub(super) struct RootPlanRequest<'a> {
     pub(super) root: &'a RootSequence<'a>,
+    /// The inputs a `prep` that called this sequence captured for it.
+    pub(super) handed: Option<&'a claudine::composition::CallerInputLayers>,
     /// Writes the root's `initialize` made, above the caller's setters.
     pub(super) runtime_writes: serde_json::Map<String, serde_json::Value>,
     pub(super) caller_input_records: &'a darkmatter::markdown::compose::CallerInputRecords,
@@ -224,7 +226,7 @@ pub(super) struct RootPlan {
 
 impl RootPlanRequest<'_> {
     fn layers(&self, overrides: Option<&serde_json::Value>) -> claudine::composition::CallerInputLayers {
-        let mut layers = claudine::composition::CallerInputLayers::from_caller_overrides(overrides.cloned(), self.launch.clone());
+        let mut layers = claudine::composition::CallerInputLayers::from_caller_overrides(overrides.cloned(), self.launch.clone()).called_with(self.handed);
         layers.caller_input_records.extend(self.caller_input_records.iter().map(|(key, record)| (key.clone(), record.clone())));
         layers.file_ref_fallback_dir = self.launch_area.map(std::path::Path::to_path_buf);
         if !self.runtime_writes.is_empty() {

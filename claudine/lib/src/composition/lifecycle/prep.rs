@@ -16,9 +16,6 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use indexmap::IndexMap;
-use serde_json::Value;
-
 use super::super::error::CompositionError;
 use super::control::{MAX_PROXY_HOPS, proxy_handoff_allowed};
 use crate::diagnostics::DiagnosticSnapshot;
@@ -28,8 +25,11 @@ use crate::diagnostics::DiagnosticSnapshot;
 pub struct PrepCall<'a> {
     /// The evaluated target reference, as the directive resolved it.
     pub target: &'a str,
-    /// The evaluated `with:` overlay: data, never templates.
-    pub overlay: &'a IndexMap<String, Value>,
+    /// The inputs the target receives, captured from the caller's state as
+    /// the directive fired: its `with:` values, the caller's live state
+    /// beneath the target's own frontmatter, the fallbacks, and the
+    /// invocation's setters.
+    pub inputs: &'a Arc<crate::composition::CallerInputLayers>,
     /// The document that authored the directive; the target resolves
     /// relative to it.
     pub caller: &'a Path,
@@ -37,20 +37,6 @@ pub struct PrepCall<'a> {
     pub file_resolution_context: &'a biscuit_file::FileResolutionContext,
     /// The authored path of the directive, e.g. `initialize[0].prep`.
     pub property: &'a str,
-}
-
-impl PrepCall<'_> {
-    /// The overlay as the target's caller values: every string a template
-    /// could read is a stored literal token, so the target reads it as data
-    /// and never evaluates a produced `{{ … }}` or `$( … )` again.
-    pub fn overlay_as_data(&self) -> Value {
-        Value::Object(
-            self.overlay
-                .iter()
-                .map(|(key, value)| (key.clone(), crate::composition::closure::persisted_data(value)))
-                .collect(),
-        )
-    }
 }
 
 /// Why a target did not return successfully.

@@ -60,7 +60,7 @@ fn lifecycle_file_functions_reuse_all_request_resolution_inputs() {
     let recorder = Recorder::default();
     let harness = Harness::default();
     let fm = Map::new();
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Start,
         scope: None,
@@ -134,7 +134,7 @@ fn ctx_capture_follows_ctx_base_dir_not_base_dir() {
     let fm = Map::new();
     let source_path = ctx_root.join("prompt.md");
 
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Start,
         scope: None,
@@ -231,7 +231,7 @@ fn lifecycle_reuses_prepared_snapshot_for_prompt_outside_launch_area() {
     let harness = Harness::default();
     let fm = Map::new();
 
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
@@ -308,7 +308,7 @@ fn file_exists_resolves_against_base_dir_after_chdir() {
     let fm = map(json!({ "spec": "spec.md", "launch_only": "launch_only.md" }));
     let source_path = prompt_dir.path().join("prompt.md");
 
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
@@ -390,7 +390,7 @@ fn prepare_time_and_event_time_agree_on_file_reference() {
     let harness = Harness::default();
     let fm = map(json!({ "spec": "plan.md" }));
     let source_path = prompt_dir.path().join("prompt.md");
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
@@ -462,7 +462,7 @@ fn frontmatter_reads_resolve_against_base_dir() {
     let fm = map(json!({ "spec": "spec.md" }));
     let source_path = prompt_dir.path().join("prompt.md");
 
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
@@ -535,7 +535,7 @@ fn regression_path_only_under_launch_area_does_not_resolve() {
     let fm = map(json!({ "spec": "unique.md" }));
     let source_path = prompt_dir.path().join("prompt.md");
 
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
@@ -608,7 +608,7 @@ fn source_local_candidate_ignores_same_named_launch_file() {
     let fm = map(json!({ "spec": "spec.md" }));
     let source_path = prompt_dir.path().join("prompt.md");
 
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,

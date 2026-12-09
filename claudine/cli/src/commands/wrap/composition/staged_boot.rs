@@ -301,13 +301,20 @@ pub(crate) fn route_staged_initialize(
         None,
         Instant::now(),
     );
+    let sender = claudine::composition::CallSender::from_bootstrap(document.bootstrap);
+    // Holds the event's own writes, so a `proxy` it ends with hands them on.
+    let live = std::sync::Mutex::new(frontmatter_view.clone());
+    // Records which document made each `set`, so a value rewritten unchanged
+    // is handed on as this document's. It ends with the event.
+    let writes = claudine::composition::RuntimeState::new();
     let init_ctx = StackExecutionContext {
+        sender: Some(&sender),
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
         frontmatter: &frontmatter_view,
-        live_frontmatter: None,
-        runtime_state: None,
+        live_frontmatter: Some(&live),
+        runtime_state: Some(&writes),
         err: None,
         timing: Some(&timing),
         current: document
@@ -373,7 +380,7 @@ pub(crate) fn cancel_staged_before_start(
         None,
         Instant::now(),
     );
-    let context = StackExecutionContext {
+    let context = StackExecutionContext { sender: None,
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
@@ -405,8 +412,8 @@ pub(crate) fn cancel_staged_before_start(
     super::pipeline::cancel_before_start(guard, &context)
 }
 
-/// The stabilized reread: read the document `initialize` left on disk, reapply
-/// the overlay, and run the full body audit against it.
+/// The stabilized reread: read the document `initialize` left on disk and run
+/// the full body audit against it.
 ///
 /// `options` are the options the bootstrap read was assembled from — caller
 /// layers, file-resolution context, epoch, and snapshot — so nothing is
@@ -423,13 +430,12 @@ pub(crate) fn cancel_staged_before_start(
 pub(crate) fn reread_and_audit(
     path: &Path,
     original_ref: &str,
-    overlay: &claudine::composition::AnchoredOverlay,
     mut options: PrepareOptions,
     approved: darkmatter::markdown::compose::shell_expansion::template::ShellPreApprovals,
     approval_options: &claudine::harness::ShellApprovalOptions,
     mode: claudine::composition::CompositionMode,
 ) -> Result<(ResolvedCompositionSource, PrepareOptions), CompositionError> {
-    let source = crate::commands::wrap::load_overlaid_document(path, original_ref, overlay.values())?;
+    let source = crate::commands::wrap::load_document(path, original_ref)?;
     extend_epoch_context(&mut options, &source);
     // This read owns the verdict the bootstrap withheld.
     options.defer_schema_verdict = false;

@@ -57,7 +57,6 @@ use crate::commands::wrap::composition::{
     install_agent_env_for_composition, staged_boot,
 };
 use crate::commands::wrap::harness_orch::{RetainedLoopSource, UnrecoveredLifecycleDowngrade};
-use crate::commands::wrap::overlay::merge_frontmatter_overlay;
 use crate::commands::wrap::wrap_terminal;
 use crate::output::emit_execution_header;
 
@@ -79,18 +78,14 @@ fn enrich_report(
     }
 }
 
-/// The top-level keys the caller's `set_overrides` and a `proxy.with`
-/// `overlay` layer over a document: no excerpt shows the document's line for
-/// one, which holds the value it displaced.
-pub(crate) fn layered_keys(
-    set_overrides: Option<&serde_json::Value>,
-    overlay: Option<&claudine::composition::AnchoredOverlay>,
-) -> BTreeSet<String> {
+/// The top-level keys the caller's `set_overrides` layer over a document
+/// (its setters, and the `with:` of a `proxy` that reached it): no excerpt
+/// shows the document's line for one, which holds the value it displaced.
+pub(crate) fn layered_keys(set_overrides: Option<&serde_json::Value>) -> BTreeSet<String> {
     set_overrides
         .and_then(serde_json::Value::as_object)
         .into_iter()
         .flat_map(|overrides| overrides.keys().cloned())
-        .chain(overlay.into_iter().flat_map(|overlay| overlay.values().keys().cloned()))
         .collect()
 }
 
@@ -185,12 +180,74 @@ fn runtime_cell(step_scope: Option<&StepScope>) -> Arc<claudine::composition::Ru
     )
 }
 
-/// The data-origin keys among the caller layers, which a step scope carries and
-/// a command's own setters never have.
-fn caller_data_keys(step_scope: Option<&StepScope>) -> std::collections::BTreeSet<String> {
-    step_scope
-        .map(|scope| scope.caller_overrides.data_keys().clone())
-        .unwrap_or_default()
+/// The inputs a `proxy` captured for the active document, as the handoff
+/// committed them; none for the document the command named.
+///
+/// Their override values travel as the document's `set_overrides` and caller
+/// records. The rest (which of those are data and who supplied them, the
+/// source's inherited state, the fallbacks) is read here, falling back to the
+/// sequence step the document runs in.
+#[derive(Clone, Default)]
+pub(crate) struct HandedInputs(Option<Arc<claudine::composition::CallerInputLayers>>);
+
+impl HandedInputs {
+    /// The inputs `handoff` captured for its target.
+    pub(crate) fn of(handoff: &ProxyHandoff) -> Self {
+        Self(Some(Arc::clone(handoff.inputs())))
+    }
+
+    #[allow(clippy::ref_option)]
+    fn layers(&self) -> Option<&claudine::composition::CallerInputLayers> {
+        self.0.as_deref()
+    }
+
+    /// The override values the handoff supplies, with their caller records;
+    /// `None` for a document no handoff reached.
+    pub(crate) fn overrides(&self) -> Option<(Option<serde_json::Value>, darkmatter::markdown::compose::CallerInputRecords)> {
+        self.layers().map(|layers| (layers.set_overrides.clone(), layers.caller_input_records.clone()))
+    }
+
+    /// The top-level keys the handoff's own inputs supply.
+    fn supplied_keys(&self) -> BTreeSet<String> {
+        self.layers().map(claudine::composition::CallerInputLayers::supplied_keys).unwrap_or_default()
+    }
+
+    /// The data-origin keys among the caller layers, which a handoff or a
+    /// step scope carries and a command's own setters never have.
+    fn data_keys(&self, step_scope: Option<&StepScope>) -> BTreeSet<String> {
+        match self.layers() {
+            Some(layers) => layers.data_override_keys.clone(),
+            None => step_scope.map(|scope| scope.caller_overrides.data_keys().clone()).unwrap_or_default(),
+        }
+    }
+
+    fn suppliers(&self, step_scope: Option<&StepScope>) -> BTreeMap<String, darkmatter::markdown::compose::Supplier> {
+        match self.layers() {
+            Some(layers) => layers.value_suppliers.clone(),
+            None => step_scope.map(|scope| scope.caller_overrides.suppliers().clone()).unwrap_or_default(),
+        }
+    }
+
+    fn data_defaults(&self, step_scope: Option<&StepScope>) -> darkmatter::markdown::compose::CallerInputRecords {
+        match self.layers() {
+            Some(layers) => layers.data_defaults.clone(),
+            None => step_scope.map(|scope| scope.data_defaults.clone()).unwrap_or_default(),
+        }
+    }
+
+    fn inherited(&self, step_scope: Option<&StepScope>) -> Option<claudine::composition::InheritedInputs> {
+        match self.layers() {
+            Some(layers) => layers.inherited.clone(),
+            None => step_scope.and_then(|scope| scope.inherited.clone()),
+        }
+    }
+
+    fn value_tiers(&self, step_scope: Option<&StepScope>) -> BTreeMap<String, darkmatter::markdown::compose::SourceTier> {
+        match self.layers() {
+            Some(layers) => layers.value_tiers.clone(),
+            None => step_scope.map(|scope| scope.value_tiers.clone()).unwrap_or_default(),
+        }
+    }
 }
 
 /// Shared implementation for `compose` and `inline-compose`.
@@ -261,6 +318,10 @@ pub(crate) fn run_composition_inner(
     )?;
     let parsed = parse_composition_positionals(&[args, owned_tokens].concat())?;
     let mut set_overrides = project_caller_flags(&shared, parsed, &source, false)?.setters;
+    // A `prep` target's override values are the ones its call captured.
+    if let Some(handed) = &shared.handed {
+        set_overrides.clone_from(&handed.set_overrides);
+    }
     let mut caller_input_records =
         super::caller_input_records(&shared, set_overrides.clone(), provisional_context.clone());
     record_prep_substage(
@@ -317,7 +378,7 @@ pub(crate) fn run_composition_inner(
         &file_resolution_context,
         interactive_opts,
     )
-    .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
+    .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref()), stderr_is_tty))?;
     // The pre-launch check resolves a `$schema` template through the session
     // the document's first composition then takes, so both read the same
     // snapshot under the same `permissions`.
@@ -327,7 +388,7 @@ pub(crate) fn run_composition_inner(
     } else {
         let term = crate::log::terminal();
         let session = crate::commands::wrap::launch_slot_session(&invocation, &file_resolution_context)
-            .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
+            .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref()), stderr_is_tty))?;
         let pre = pre_validate_with_interactive_collection(
             &source,
             set_overrides.as_ref(),
@@ -340,7 +401,7 @@ pub(crate) fn run_composition_inner(
             invocation.trigger_findings(),
             Some(&session),
         )
-        .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), None), stderr_is_tty))?;
+        .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref()), stderr_is_tty))?;
         launch_slot_session = Some(session);
         emit_dropped_optional_warnings(&pre.dropped_optionals, &source.resolved_path, Some(&source));
         // Pre-validation may have supplied a missing value or dropped an
@@ -411,13 +472,12 @@ pub(crate) fn run_composition_inner(
     let mut inline_state = inline_state;
     let mut startup_timings = startup_timings;
     let mut first = true;
-    // The immediate proxy overlay for the active document. Empty for the caller's
-    // document; set to the committed handoff's overlay after a proxy so the
-    // adopted target carries it through every re-materialization (retry/resume),
-    // matching the pre-schema handoff input exactly as canonical preparation left
-    // it (AC26). Replaced — never merged — on each handoff: forwarding is
-    // explicit, so a downstream hop that omits `with:` starts from empty.
-    let mut current_overlay = claudine::composition::AnchoredOverlay::default();
+    // The inputs the handoff that reached the active document captured. For
+    // the caller's document, none unless a `prep` called it; set to the committed handoff's after a
+    // proxy, so the adopted target prepares with them at every
+    // re-materialization (retry/resume). Each handoff captures its own from
+    // its source's state, so a later hop replaces them.
+    let mut handed = HandedInputs(shared.handed.clone());
     // The already-committed handoff the *next* active document adopts for its
     // staged bootstrap. `None` for the caller's document; set to each committed
     // handoff below so the target re-runs its own `initialize`/reread/audit (R4)
@@ -431,7 +491,7 @@ pub(crate) fn run_composition_inner(
             kind,
             source,
             &current_file,
-            &current_overlay,
+            &handed,
             adopted_handoff.take(),
             first,
             &mut inline_state,
@@ -472,22 +532,12 @@ pub(crate) fn run_composition_inner(
                     SurfacedHandoff::Committed(handoff) => *handoff,
                 };
                 let target_ref = handoff.resolved_target().to_string_lossy().into_owned();
-                let mut target_source = resolve_composition_source(
+                let target_source = resolve_composition_source(
                     &target_ref,
                     kind,
                     &shared,
                     &file_resolution_context,
                 )?;
-                // Precedence, low→high: target-authored frontmatter < the proxy's
-                // `with:` overlay < caller `--set`. The overlay lands in the
-                // authored map here, before composition, so it participates in the
-                // target's interpolation and schema stages; the caller's
-                // `set_overrides` ride on the compose options and are applied on
-                // top, so a router cannot silently outrank an explicit caller value.
-                merge_frontmatter_overlay(
-                    target_source.markdown.frontmatter_mut().as_map_mut(),
-                    handoff.overlay(),
-                );
                 source = target_source;
                 // The source's map selected the target: the commit above
                 // resolved it in the source's file context. The target is a
@@ -498,17 +548,16 @@ pub(crate) fn run_composition_inner(
                 source_context = invocation.derive_source(&source.resolved_path)?;
                 file_resolution_context = source_context.file_resolution_context().clone();
                 current_file = handoff.authored_target().to_string();
-                // Carry the committed overlay onto the target's request so it is
-                // re-applied on every re-materialization of the target
-                // (retry/resume), not just baked once into the first prepared
-                // composition. Replaced, not merged: an omitted downstream `with:`
-                // starts the next target from empty (forwarding is explicit).
-                // Each value keeps the source document's context: a relative
-                // file value resolves from the file that authored the `with`.
-                current_overlay = claudine::composition::AnchoredOverlay::new(
-                    handoff.overlay().clone(),
-                    &active_file_resolution_context,
-                );
+                // The target prepares with what the handoff captured from the
+                // source when its directive fired: the invocation's setters
+                // and the directive's `with:` as its overrides, the source's
+                // live state beneath its own frontmatter, and the fallbacks.
+                // The target's own frontmatter is left as authored.
+                handed = HandedInputs::of(&handoff);
+                if let Some((overrides, records)) = handed.overrides() {
+                    set_overrides = overrides;
+                    caller_input_records = records;
+                }
                 // The target adopts this committed handoff for its staged
                 // bootstrap on the next iteration.
                 adopted_handoff = Some(Box::new(handoff));
@@ -540,7 +589,7 @@ pub(crate) fn prepare_and_run_active_document(
     kind: CompositionKind,
     source: ResolvedCompositionSource,
     current_file: &str,
-    current_overlay: &claudine::composition::AnchoredOverlay,
+    handed: &HandedInputs,
     adopted_handoff: Option<Box<ProxyHandoff>>,
     first: bool,
     inline_state: &mut Option<crate::commands::compose::InlinePromptState>,
@@ -582,7 +631,7 @@ pub(crate) fn prepare_and_run_active_document(
             &file_resolution_context,
             interactive,
         )
-        .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref(), Some(current_overlay)), stderr_is_tty))?;
+        .map_err(|e| e.enrich_supplied_frontmatter_from_source(&source, &layered_keys(set_overrides.as_ref()), stderr_is_tty))?;
     }
     let set_overrides = set_overrides.clone();
     let caller_input_records = caller_input_records.clone();
@@ -656,9 +705,7 @@ pub(crate) fn prepare_and_run_active_document(
     let selection_keys = ["agent", "model", "interactive", "yolo"];
     let mut selection_frontmatter = None;
     for key in selection_keys {
-        if let Some(value) = set_overrides.as_ref().and_then(|values| values.get(key))
-            .or_else(|| current_overlay.values().get(key))
-        {
+        if let Some(value) = set_overrides.as_ref().and_then(|values| values.get(key)) {
             let _ = selection_frontmatter.get_or_insert_with(|| authored_frontmatter.clone())
                 .insert(key, value.clone());
         }
@@ -671,20 +718,19 @@ pub(crate) fn prepare_and_run_active_document(
     }
     let local_defaults = (raw_hints.agent.is_none() || raw_hints.model.is_none())
         && ["$schema", "default-values"].iter().any(|key| source.markdown.frontmatter().as_map().contains_key(*key));
-    let inherited_selection = selection_keys.iter().any(|key| current_overlay.values().contains_key(*key)
-        || step_scope.is_some_and(|scope| scope.data_defaults.contains_key(*key)));
+    let call_defaults = handed.data_defaults(step_scope);
+    let call_inherited = handed.inherited(step_scope);
+    let inherited_selection = selection_keys.iter().any(|key| call_defaults.contains_key(*key)
+        || call_inherited.as_ref().is_some_and(|inherited| inherited.values.contains_key(*key)));
     if local_defaults || inherited_selection {
         let mut options = PrepareOptions::new(file_resolution_context.clone());
         options.invocation_context = Some(invocation.clone());
         options.caller_input_records.clone_from(&caller_input_records);
         options.set_overrides.clone_from(&set_overrides);
-        options.proxy_overlay = current_overlay.clone();
-        options.data_override_keys = caller_data_keys(step_scope);
-        if let Some(scope) = step_scope {
-            options.data_defaults.clone_from(&scope.data_defaults);
-            options.inherited.clone_from(&scope.inherited);
-            options.value_tiers.clone_from(&scope.value_tiers);
-        }
+        options.data_override_keys = handed.data_keys(step_scope);
+        options.data_defaults = call_defaults;
+        options.inherited = call_inherited;
+        options.value_tiers = handed.value_tiers(step_scope);
         if let Some(prepared) = claudine::composition::read_selection_hints(&source, &options, kind.mode()) {
             raw_hints = prepared;
         }
@@ -701,7 +747,7 @@ pub(crate) fn prepare_and_run_active_document(
                 schema_stage == claudine::composition::SchemaStage::Validate,
             )
         })
-        .map_err(|e| enrich_report(e, &source, &layered_keys(set_overrides.as_ref(), Some(current_overlay)), stderr_is_tty))?
+        .map_err(|e| enrich_report(e, &source, &layered_keys(set_overrides.as_ref()), stderr_is_tty))?
     };
 
     let mut env_overrides: BTreeMap<String, String> = step_scope
@@ -819,11 +865,11 @@ pub(crate) fn prepare_and_run_active_document(
             &prepared_context,
             &document_epoch,
             &file_resolution_context,
-            current_overlay,
+            handed,
             &claudine::composition::LayeredOverrides::from_parts(
                 set_overrides.as_ref(),
-                &caller_data_keys(step_scope),
-            ).with_suppliers(&step_scope.map(|scope| scope.caller_overrides.suppliers().clone()).unwrap_or_default())
+                &handed.data_keys(step_scope),
+            ).with_suppliers(&handed.suppliers(step_scope))
             .with_sequence_value(step_scope.and_then(|scope| scope.caller_overrides.sequence_value().cloned())),
             &caller_input_records,
             step_scope,
@@ -866,7 +912,7 @@ pub(crate) fn prepare_and_run_active_document(
         startup_timings,
         prep_substages,
         compose_entry,
-        current_overlay.clone(),
+        handed.clone(),
         adopted_handoff,
         file_resolution_context,
         prepared_context,
@@ -902,7 +948,7 @@ fn eager_shell_preflight(
     prepared_context: &darkmatter::markdown::compose::ComposeContext,
     document_epoch: &claudine::invocation_context::DocumentEpoch,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-    proxy_overlay: &claudine::composition::AnchoredOverlay,
+    handed: &HandedInputs,
     caller_overrides: &claudine::composition::LayeredOverrides,
     caller_input_records: &darkmatter::markdown::compose::CallerInputRecords,
     step_scope: Option<&StepScope>,
@@ -918,9 +964,9 @@ fn eager_shell_preflight(
         invocation_context: Some(prep_context.invocation.clone()),
         document_epoch: Some(document_epoch.clone()),
         caller_input_records: caller_input_records.clone(),
-        data_defaults: step_scope.map(|scope| scope.data_defaults.clone()).unwrap_or_default(),
-        inherited: step_scope.and_then(|scope| scope.inherited.clone()),
-        value_tiers: step_scope.map(|scope| scope.value_tiers.clone()).unwrap_or_default(),
+        data_defaults: handed.data_defaults(step_scope),
+        inherited: handed.inherited(step_scope),
+        value_tiers: handed.value_tiers(step_scope),
         source_repo_root: prep_context.source_repo_root.clone(),
         shell_working_directory: Some(prep_context.launch_workspace.child_cwd.clone()),
         prepared_context: Some(prepared_context.clone()),
@@ -933,7 +979,6 @@ fn eager_shell_preflight(
         // from outranking `initialize` (R4) — and reporting one here would render Darkmatter's raw error instead
         // of the typed one the direct route renders (AC28).
         defer_schema_verdict: true,
-        proxy_overlay: proxy_overlay.clone(),
         slot_session: slot_session.cloned(),
         ..PrepareOptions::new(file_resolution_context.clone())
     }
@@ -1099,7 +1144,7 @@ fn build_and_run_loop(
     document_epoch: &claudine::invocation_context::DocumentEpoch,
     verbose: u8,
     shared: &SharedComposeArgs,
-    proxy_overlay: &claudine::composition::AnchoredOverlay,
+    handed: &HandedInputs,
     handoff_ledger: &SharedRunLedger,
     step_scope: Option<&StepScope>,
 ) -> std::result::Result<Option<LoopExecutionResult>, CompositionError> {
@@ -1232,6 +1277,7 @@ fn build_and_run_loop(
         initial_frontmatter,
         &loop_seed.initialize_frontmatter,
         &runtime_state,
+        &loop_seed.sender,
         loop_options,
         &lifecycle_config,
         &lifecycle_ctx,
@@ -1273,7 +1319,7 @@ fn build_and_run_loop(
                 iteration_options.set_layered_overrides(
                     claudine::composition::layered_set_overrides(
                         ctx.as_layered_overrides(&loop_prepare_options.layered_overrides()),
-                        Some(&runtime_state.snapshot()),
+                        Some(&runtime_state.own_snapshot()),
                         None,
                     ),
                 );
@@ -1297,7 +1343,6 @@ fn build_and_run_loop(
                             staged_boot::reread_and_audit(
                                 &source.resolved_path,
                                 &source.original_ref,
-                                proxy_overlay,
                                 iteration_options,
                                 staged.approved.clone(),
                                 &staged.approval_options,
@@ -1339,7 +1384,7 @@ fn build_and_run_loop(
                                     document_start: staged_start,
                                 };
                                 return Err(staged_boot::route_stabilized_failure(
-                                    guard, &document, error, &layered_keys(None, Some(proxy_overlay)),
+                                    guard, &document, error, &handed.supplied_keys(),
                                 ));
                             }
                         }
@@ -1472,7 +1517,6 @@ fn build_and_run_loop(
                 kind.mode(),
                 prep_context,
                 std::sync::Arc::clone(&runtime_state),
-                proxy_overlay,
                 Arc::clone(handoff_ledger),
                 // A looping proxy target runs its `initialize` through the loop
                 // engine, not the staged bootstrap, so it is never adopted here.
@@ -1598,7 +1642,6 @@ fn build_execution_request(
     mode: CompositionMode,
     prep_context: &CompositionPrepContext,
     runtime_state: std::sync::Arc<claudine::composition::RuntimeState>,
-    proxy_overlay: &claudine::composition::AnchoredOverlay,
     handoff_ledger: SharedRunLedger,
     adopted_handoff: Option<Box<ProxyHandoff>>,
     step_scope: Option<&StepScope>,
@@ -1644,10 +1687,6 @@ fn build_execution_request(
         runtime_state: Some(runtime_state),
         suppress_output_commit: step_scope.is_some_and(|scope| scope.suppress_output_commit),
         task_frame_writer: step_scope.and_then(|scope| scope.task_frame_writer.clone()),
-        // The immediate proxy overlay for a proxied target (empty for a
-        // directly-invoked document), re-applied on every re-materialization so a
-        // retry/resume keeps the pre-schema handoff input (AC26).
-        proxy_overlay: proxy_overlay.clone(),
         // The one invocation-wide ledger, threaded from the command coordinator so
         // a terminal-event proxy commits against the same hop/cycle chain and
         // surfaces back up rather than being adopted in-harness (R6/R7).
@@ -1697,10 +1736,10 @@ fn execute_loop_or_single(
     mut startup_timings: Option<crate::perf::StartupTimings>,
     prep_substages: Vec<crate::perf::SubstageTiming>,
     compose_entry: std::time::Instant,
-    // The immediate proxy overlay for this active document (empty for the
-    // caller's document), re-applied on every re-materialization of a proxied
-    // target so a retry/resume keeps the pre-schema handoff input (AC26).
-    proxy_overlay: claudine::composition::AnchoredOverlay,
+    // The inputs the handoff that reached this active document captured (none
+    // for the caller's document), applied at every re-materialization so a
+    // retry or resume keeps them.
+    handed: HandedInputs,
     // The already-committed handoff a proxied target adopts for the harness's
     // staged bootstrap on the eager single (non-loop) path, or `None` for the
     // caller's document. A looping target routes its `initialize` through the
@@ -1751,14 +1790,15 @@ fn execute_loop_or_single(
         invocation_context: Some(prep_context.invocation.clone()),
         document_epoch: Some(document_epoch.clone()),
         set_overrides: set_overrides.clone(),
-        data_defaults: step_scope.map(|scope| scope.data_defaults.clone()).unwrap_or_default(),
+        data_defaults: handed.data_defaults(step_scope),
         caller_input_records: caller_input_records.clone(),
-        inherited: step_scope.and_then(|scope| scope.inherited.clone()),
-        value_tiers: step_scope.map(|scope| scope.value_tiers.clone()).unwrap_or_default(),
+        inherited: handed.inherited(step_scope),
+        value_tiers: handed.value_tiers(step_scope),
         pre_approved_commands: eager_approved.clone(),
         deferred_shell_roots: Default::default(),
         validate_deferred_shell_values: false,
         document_shell_values: None,
+        retry_overlay: Default::default(),
         env_overrides: env_overrides.clone(),
         perf_enabled: shared.perf,
         source_repo_root: prep_context.source_repo_root.clone(),
@@ -1779,9 +1819,8 @@ fn execute_loop_or_single(
         // identical document invoked without `loop:` succeeded.
         defer_schema_verdict: schema_stage
             == claudine::composition::SchemaStage::DeferToStabilizedReread,
-        data_override_keys: caller_data_keys(step_scope),
-        value_suppliers: step_scope.map(|scope| scope.caller_overrides.suppliers().clone()).unwrap_or_default(),
-        proxy_overlay: proxy_overlay.clone(),
+        data_override_keys: handed.data_keys(step_scope),
+        value_suppliers: handed.suppliers(step_scope),
         // Each iteration supplies its own (`run_loop_with_overrides` below).
         loop_values: None,
         passive: None,
@@ -1845,7 +1884,7 @@ fn execute_loop_or_single(
         &document_epoch,
         verbose,
         shared,
-        &proxy_overlay,
+        &handed,
         &handoff_ledger,
         step_scope,
     )?;
@@ -1913,7 +1952,7 @@ fn execute_loop_or_single(
             staged,
             entry,
             loop_prepare_options,
-            &proxy_overlay,
+            &handed,
             &prep_context,
             resolved_target,
             &env_overrides,
@@ -1963,7 +2002,6 @@ fn execute_loop_or_single(
         kind.mode(),
         &prep_context,
         runtime_cell(step_scope),
-        &proxy_overlay,
         handoff_ledger,
         adopted_handoff,
         step_scope,
@@ -2113,7 +2151,7 @@ fn run_staged_single(
     staged: StagedBoot,
     entry: claudine::composition::DocumentEntryReason,
     options: PrepareOptions,
-    proxy_overlay: &claudine::composition::AnchoredOverlay,
+    handed: &HandedInputs,
     prep_context: &CompositionPrepContext,
     resolved_target: Option<ResolvedExecutionTarget>,
     env_overrides: &BTreeMap<String, String>,
@@ -2219,7 +2257,6 @@ fn run_staged_single(
             staged_boot::reread_and_audit(
                 &bootstrap.resolved_path,
                 &file,
-                proxy_overlay,
                 options,
                 approved,
                 &approval_options,
@@ -2243,7 +2280,7 @@ fn run_staged_single(
     }
     let prepared = prepared
         .map_err(|error| {
-            let supplied = layered_keys(None, Some(proxy_overlay));
+            let supplied = handed.supplied_keys();
             staged_boot::route_stabilized_failure(&mut guard, &document, error, &supplied)
         })?;
     // The document an `initialize` may have rewritten names the file alone.
@@ -2269,7 +2306,6 @@ fn run_staged_single(
         kind.mode(),
         prep_context,
         runtime_cell(step_scope),
-        proxy_overlay,
         handoff_ledger,
         None,
         step_scope,

@@ -167,8 +167,8 @@ const WITH_GOOD: &str = "    with:\n      target: ./good.md\n";
 fn an_inherited_missing_target_is_refused_on_both_runs() {
     let fixture = stage("agreement-reference-missing", &root(ABSENT, ""), &document(FILE, "::file {{ target }}"));
     let rows = assert_refused(&fixture, "transclude/missing-file");
-    let resolved = fixture.cwd().join("absent.md");
-    assert!(rows.iter().all(|row| row["detail"]["resolved"] == resolved.to_str().unwrap() && in_document(row)), "{rows:#?}");
+    let resolved = biscuit_file::canonicalize_simplified(fixture.cwd()).unwrap().join("absent.md").to_string_lossy().replace('\\', "/");
+    assert!(rows.iter().all(|row| row["detail"]["resolved"] == resolved.as_str() && in_document(row)), "{rows:#?}");
 }
 
 /// A value keeps the directory of the file that wrote it, so the composed

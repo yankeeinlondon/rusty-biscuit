@@ -12,7 +12,7 @@ fn requeue_prompt_state(source: &Path) -> HarnessPromptState {
         source_path: source.to_path_buf(),
         original_ref: source.display().to_string(),
         base_prompt: None,
-        overlay: Default::default(),
+        sender: None,
         pending_retry_overlay: None,
         prompt_tail: Vec::new(),
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
@@ -39,6 +39,7 @@ fn requeue_materialized(prompt: &str) -> MaterializedHarnessPrompt {
     let frontmatter = serde_json::json!({"title": "deferred"});
     let live_frontmatter = MaterializedHarnessPrompt::live_cell_from(&frontmatter);
     MaterializedHarnessPrompt {
+        sender: None,
         frontmatter,
         prompt: prompt.to_string(),
         env_overrides: Vec::new(),

@@ -122,10 +122,12 @@ pub(super) fn run_target_initialize(
                 target,
                 overlay,
                 location,
-            } => TargetInitializeAction::Reproxy(EvaluatedProxyRequest::new(
+            } => TargetInitializeAction::Reproxy(materialized.proxy_request(
+                source_path,
                 target.clone(),
-                overlay.clone(),
-                ProxyProvenance::new(source_path.to_path_buf(), location.clone(), chain.to_vec()),
+                overlay,
+                location.clone(),
+                chain.to_vec(),
             )),
             StackControl::Stop => TargetInitializeAction::Proceed,
             StackControl::Break { .. } => TargetInitializeAction::Break,

@@ -468,3 +468,41 @@ Step {{ seq.name }}.
     assert_eq!(fs::read_to_string(workspace.cwd().join("events.log")).unwrap().trim(), "initialized");
     assert!(!marker.exists());
 }
+
+/// A list of prompt rows launches the same prompts, on the same provider,
+/// with the same results whether it is written inline or in a plain list
+/// file, at the root or in a nested call. No provider flag is passed: every
+/// row's provider is the sender's fallback, and each row's document keeps the
+/// value it authors, takes the call's `with:` over it, and inherits the rest.
+#[rstest::rstest]
+#[case::root_inline(false, false)]
+#[case::root_extracted(false, true)]
+#[case::nested_inline(true, false)]
+#[case::nested_extracted(true, true)]
+fn an_extracted_list_launches_as_its_inline_list_does(#[case] nested: bool, #[case] extracted: bool) {
+    const ROWS: &str = "- { name: inherits, prompt: ./leaf.md }\n- { name: explicit, prompt: ./own.md, with: { topic: explicit } }\n- { name: own, prompt: ./own.md }\n";
+    let workspace = CliProcessFixture::named("sequence-extracted-list-launches");
+    install_goose(&workspace);
+    write(&workspace, "leaf.md", "Step {{ topic }} {{ region }} via {{ agent }}.\n");
+    write(&workspace, "own.md", "---\ntopic: own\n---\nStep {{ topic }} {{ region }} via {{ agent }}.\n");
+    write(&workspace, "rows.yaml", ROWS);
+    let indent = if nested { "      " } else { "  " };
+    let list = match extracted {
+        true => " ./rows.yaml\n".to_string(),
+        false => format!("\n{}", ROWS.lines().map(|line| format!("{indent}{line}\n")).collect::<String>()),
+    };
+    let call = if nested { format!("sequence:\n  - name: outer\n    sequence:{list}") } else { format!("sequence:{list}") };
+    let root = write(&workspace, "flow.yaml", &format!(
+        "kind: sequence\ntopic: parent\ndefault-values: {{ agent: goose, region: fallback }}\nsuccess: [{{ append_line: [outputs.log, '{{{{ as_json(seq.outputs) }}}}'] }}]\n{call}"
+    ));
+    let launches = workspace.home().join("fake-goose");
+    let output = workspace.command().env("FAKE_DIR", &launches).args(["sequence", "--yolo"]).arg(root).output().unwrap();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(output.status.success(), "{stderr}");
+    let prompts: Vec<String> = (1..).map_while(|n| fs::read_to_string(launches.join(format!("launch-{n}.txt"))).ok()).collect();
+    assert_eq!(step_lines(&prompts), ["parent fallback via goose", "explicit fallback via goose", "own fallback via goose"], "{stderr}");
+    let outputs: serde_json::Value = serde_json::from_str(&fs::read_to_string(workspace.cwd().join("outputs.log")).unwrap()).unwrap();
+    let rows = if nested { &outputs[0] } else { &outputs };
+    assert_eq!(rows.as_array().map(Vec::len), Some(3), "{outputs}");
+    assert_eq!(outputs.as_array().map(Vec::len), Some(if nested { 1 } else { 3 }), "{outputs}");
+}

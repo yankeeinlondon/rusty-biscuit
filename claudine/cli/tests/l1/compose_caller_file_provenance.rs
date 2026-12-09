@@ -258,8 +258,11 @@ fn setters_after_a_provider_switch_keep_caller_file_provenance() {
     }
 }
 
+/// A value the first hop handed the middle document is part of that
+/// document's state, so the final target inherits it where it authors none;
+/// the caller's setters still win at every hop, from the launch directory.
 #[test]
-fn a_second_proxy_hop_drops_the_first_overlay_but_keeps_caller_records() {
+fn a_second_proxy_hop_inherits_the_first_hops_input_and_keeps_caller_records() {
     let fixture = CliProcessFixture::named("caller-file-multi-hop");
     fixture.initialize_repository();
     fixture.seed_user_config();
@@ -284,7 +287,7 @@ fn a_second_proxy_hop_drops_the_first_overlay_but_keeps_caller_records() {
     );
     write(
         &fixture.cwd().join("prompts/final.md"),
-        "---\n$schema:\n  spec: 'file(required)'\n  stable: 'string(required)'\n  ephemeral: 'string(default(dropped))'\nmarker: \"{{ frontmatter(spec, 'marker') }}\"\n---\nMULTIHOP={{ marker }}/{{ stable }}/{{ ephemeral }}\n",
+        "---\n$schema:\n  spec: 'file(required)'\n  stable: 'string(required)'\n  ephemeral: 'string(default(unset))'\nmarker: \"{{ frontmatter(spec, 'marker') }}\"\n---\nMULTIHOP={{ marker }}/{{ stable }}/{{ ephemeral }}\n",
     );
 
     let output = run_compose(
@@ -295,10 +298,9 @@ fn a_second_proxy_hop_drops_the_first_overlay_but_keeps_caller_records() {
     );
 
     assert!(
-        output.contains("MULTIHOP=original/caller/"),
-        "the first overlay must be gone while immutable caller records reach the final target; stderr:\n{output}"
+        output.contains("MULTIHOP=original/caller/first-hop"),
+        "the caller's records and the first hop's input both reach the final target; stderr:\n{output}"
     );
-    assert!(!output.contains("first-hop"), "{output}");
 }
 
 #[cfg(unix)]
@@ -717,6 +719,91 @@ fn inline_compose_proxy_uses_the_caller_origin_and_closes_over_the_target() {
             .contains("Router body."),
         "the router must remain unchanged after handing off"
     );
+}
+
+/// A router in `folder` that hands its target a plain `brief` string. The
+/// target leaves the value untyped and includes a leaf, the first document
+/// whose schema reads it as a file. Every folder holds its own `brief.md`.
+fn router_passing_a_plain_file_string(fixture: &CliProcessFixture, folder: &str, brief: &str, leaf_type: &str) -> std::path::PathBuf {
+    for holder in ["one", "two", "tasks", "leaf"] {
+        write(&fixture.cwd().join(holder).join("brief.md"), &format!("BRIEF-FROM-{holder}\n"));
+    }
+    write(
+        &fixture.cwd().join("leaf/leaf.md"),
+        &format!("---\n$schema:\n  brief: '{leaf_type}'\n  own: file\nown: ./brief.md\n---\n::file {{{{ brief }}}}\n\n::file {{{{ own }}}}\n"),
+    );
+    write(&fixture.cwd().join("tasks/target.md"), "TARGET={{ brief }}\n\n::file ../leaf/leaf.md\n");
+    let router = fixture.cwd().join(folder).join("router.md");
+    write(&router, &format!("---\nbrief: {brief}\ninitialize:\n    - {{proxy: '../tasks/target.md'}}\n---\nRouter.\n"));
+    router
+}
+
+/// The same string from two routers selects each router's own file, one call
+/// and one local inclusion later.
+fn assert_an_included_leaf_reads_the_routers_file(folder: &str) {
+    let fixture = CliProcessFixture::named(&format!("inherited-file-through-inclusion-{folder}"));
+    fixture.initialize_repository();
+    fixture.seed_user_config();
+    install_goose(&fixture);
+    let router = router_passing_a_plain_file_string(&fixture, folder, "./brief.md", "file");
+
+    let output = run_compose(&fixture, fixture.cwd(), &router, &[]);
+
+    let prompt = std::fs::read_to_string(fixture.home().join("provider-prompt"))
+        .unwrap_or_else(|error| panic!("no provider launch ({error}); stderr:\n{output}"));
+    assert!(prompt.contains("TARGET=./brief.md"), "untyped in the target, the string is carried as written:\n{prompt}");
+    assert!(prompt.contains(&format!("BRIEF-FROM-{folder}")), "the leaf reads the router's file:\n{prompt}");
+    assert!(prompt.contains("BRIEF-FROM-leaf"), "the leaf's own value resolves beside the leaf:\n{prompt}");
+    let other = if folder == "one" { "two" } else { "one" };
+    for stranger in [other, "tasks"] {
+        assert!(!prompt.contains(&format!("BRIEF-FROM-{stranger}")), "{stranger}:\n{prompt}");
+    }
+}
+
+#[test]
+fn an_included_leaf_reads_an_inherited_file_beside_the_router_in_one() {
+    assert_an_included_leaf_reads_the_routers_file("one");
+}
+
+#[test]
+fn an_included_leaf_reads_an_inherited_file_beside_the_router_in_two() {
+    assert_an_included_leaf_reads_the_routers_file("two");
+}
+
+/// The target's own schema is the first to read the router's string as a
+/// file, and the router's folder has none: the refusal keeps the registered
+/// file-reference code and names that folder, not the target's, which holds
+/// a decoy of the same name.
+#[cfg(feature = "test-fixtures")]
+#[test]
+fn a_missing_inherited_file_is_refused_with_the_routers_folder_as_its_base() {
+    let fixture = CliProcessFixture::named("inherited-file-missing");
+    fixture.initialize_repository();
+    fixture.seed_user_config();
+    install_goose(&fixture);
+    let router = router_passing_a_plain_file_string(&fixture, "one", "./absent.md", "file");
+    write(&fixture.cwd().join("tasks/absent.md"), "a decoy beside the target\n");
+    write(
+        &fixture.cwd().join("tasks/target.md"),
+        "---\n$schema:\n  brief: 'file(eager; required)'\n---\nTARGET={{ brief }}\n",
+    );
+
+    let (stderr, diagnostic) = run_compose_failure(&fixture, fixture.cwd(), &router, &[]);
+
+    assert!(!fixture.home().join("provider-prompt").exists(), "no provider launches: {stderr}");
+    assert!(stderr.contains("(parameters/missing-file)"), "{stderr}");
+    assert_eq!(diagnostic["code"], serde_json::json!("composition.invalid_file_reference"), "{diagnostic}");
+    let detail = &diagnostic["detail"];
+    assert_eq!(detail["reference"], "./absent.md", "{diagnostic}");
+    assert_eq!(detail["property"], "brief", "{diagnostic}");
+    assert_eq!(detail["failure"], "no_match", "{diagnostic}");
+    let canonical = |path: &std::path::Path| biscuit_file::canonicalize_simplified(path).unwrap();
+    let named = |field: &str| {
+        let path = detail[field].as_str().unwrap_or_else(|| panic!("`{field}`: {diagnostic}"));
+        canonical(std::path::Path::new(path))
+    };
+    assert_eq!(named("base_dir"), canonical(&fixture.cwd().join("one")), "{diagnostic}");
+    assert_eq!(named("source_path"), canonical(&router), "{diagnostic}");
 }
 
 #[cfg(feature = "test-fixtures")]

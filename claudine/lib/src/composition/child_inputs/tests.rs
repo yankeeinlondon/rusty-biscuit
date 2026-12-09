@@ -90,7 +90,7 @@ fn folder_of(prepared: &PreparedComposition, path: &[&str]) -> PathBuf {
 }
 
 fn native(path: &Path) -> Value {
-    json!(path.to_string_lossy())
+    json!(path.components().collect::<PathBuf>().to_string_lossy())
 }
 
 fn no_with(context: &FileResolutionContext) -> CallInputs<'_> {
@@ -391,4 +391,128 @@ fn debug_output_of_every_transport_names_keys_and_never_values() {
     for key in ["password", "token", "fallback", "key"] {
         assert!(rendered.contains(key), "`{key}` is named: {rendered}");
     }
+}
+
+#[test]
+fn equal_values_from_two_senders_resolve_beside_each_sender() {
+    let fixture = Fixture::new();
+    for folder in ["one", "two", "tasks"] {
+        fixture.write(&format!("{folder}/spec.md"), folder);
+    }
+    let target = fixture.source("tasks/target.md", "---\n$schema:\n  spec: file\n---\nBody.\n");
+    for folder in ["one", "two"] {
+        let call = fixture.written_in(folder);
+        let sender = fixture.sender(folder, json!({ "spec": "./spec.md" }));
+        let prepared = fixture.prepare(&target, &build_child_inputs(&sender, no_with(&call), &fixture.invocation(None)));
+        assert_eq!(prepared.effective_frontmatter["spec"], native(&fixture.root.join(folder).join("spec.md")), "{folder}");
+        assert_eq!(folder_of(&prepared, &["spec"]), fixture.root.join(folder), "{folder}");
+    }
+}
+
+/// The router hands `tasks/target.md` a plain string. The leaf that target
+/// includes is the first document whose schema reads it as a file.
+fn target_including_a_file_typed_leaf(fixture: &Fixture, leaf_type: &str) -> ResolvedCompositionSource {
+    fixture.write("leaf/leaf.md", &format!("---\n$schema:\n  spec: {leaf_type}\n  own: file\nown: ./spec.md\n---\n::file {{{{ spec }}}}\n\n::file {{{{ own }}}}\n"));
+    fixture.source("tasks/target.md", "Target {{ spec }}.\n\n::file ../leaf/leaf.md\n")
+}
+
+#[test]
+fn a_leaf_the_called_document_includes_reads_an_inherited_file_beside_the_caller() {
+    let fixture = Fixture::new();
+    for folder in ["router", "tasks", "leaf"] {
+        fixture.write(&format!("{folder}/spec.md"), &format!("from-{folder}"));
+    }
+    let target = target_including_a_file_typed_leaf(&fixture, "file");
+    let call = fixture.written_in("router");
+    let sender = fixture.sender("router", json!({ "spec": "./spec.md" }));
+    let prepared = fixture.prepare(&target, &build_child_inputs(&sender, no_with(&call), &fixture.invocation(None)));
+
+    assert_eq!(prepared.effective_frontmatter["spec"], json!("./spec.md"), "untyped in the called document, it is carried as written");
+    assert!(prepared.prompt.contains("Target ./spec.md."), "{}", prepared.prompt);
+    assert!(prepared.prompt.contains("from-router"), "the leaf reads the caller's file: {}", prepared.prompt);
+    assert!(prepared.prompt.contains("from-leaf"), "the leaf's own value resolves beside the leaf: {}", prepared.prompt);
+    assert!(!prepared.prompt.contains("from-tasks"), "{}", prepared.prompt);
+}
+
+/// Asserts `detail` is the missing-file reference detail for `./absent.md`
+/// looked up in the router's folder.
+fn assert_missing_beside_the_router(fixture: &Fixture, detail: &Value) {
+    assert_eq!(detail["reason"], json!("invalid_file_reference"), "{detail}");
+    assert_eq!(detail["property"], json!("/spec"), "{detail}");
+    assert_eq!(detail["reference"], json!("./absent.md"), "{detail}");
+    assert_eq!(detail["failure"], json!("no-match"), "{detail}");
+    let base = detail["resolution"]["base_dir"].as_str().unwrap_or_else(|| panic!("a base directory: {detail}"));
+    assert_eq!(biscuit_file::canonicalize_simplified(Path::new(base)).unwrap(), fixture.root.join("router"), "{detail}");
+}
+
+/// The receiving document's own schema refuses the call; a leaf it includes
+/// is skipped with the same typed record. Both name the router's folder, and
+/// neither finds the decoy beside the document that read the value.
+#[test]
+fn a_missing_inherited_file_is_the_typed_reference_error_naming_the_callers_folder() {
+    let fixture = Fixture::new();
+    for folder in ["router", "tasks", "leaf"] {
+        fixture.write(&format!("{folder}/spec.md"), &format!("from-{folder}"));
+    }
+    fixture.write("tasks/absent.md", "a decoy beside the called document");
+    fixture.write("leaf/absent.md", "a decoy beside the leaf");
+    let call = fixture.written_in("router");
+    let prepare = |target: &ResolvedCompositionSource, spec: &str| {
+        let layers = build_child_inputs(&fixture.sender("router", json!({ "spec": spec })), no_with(&call), &fixture.invocation(None));
+        prepare_direct(target, layers.apply_to(PrepareOptions::new(fixture.context.clone())))
+    };
+
+    let direct = fixture.source("tasks/direct.md", "---\n$schema:\n  spec: file(eager)\n---\nBody.\n");
+    let error = prepare(&direct, "./absent.md").expect_err("the caller's folder has no such file");
+    let occurrence = error.user_event_occurrence().unwrap_or_else(|| panic!("a classified failure: {error:?}")).finished();
+    assert_eq!(occurrence.facts().classification.as_str(), "parameters/missing-file");
+    assert_missing_beside_the_router(&fixture, occurrence.facts().detail());
+    prepare(&direct, "./spec.md").expect("the control: a file the caller's folder holds");
+
+    let through_a_leaf = target_including_a_file_typed_leaf(&fixture, "file(eager)");
+    let prepared = prepare(&through_a_leaf, "./absent.md").expect("a skipped inclusion is tolerated");
+    let records = darkmatter::markdown::compose::report_diagnostics::warning_diagnostics(&prepared.warnings);
+    let [record] = records.as_slice() else { panic!("one skipped inclusion: {records:?}") };
+    let occurrence = record.event.occurrence().expect("a classified record");
+    assert_eq!(occurrence.facts().classification.as_str(), "parameters/missing-file");
+    assert_missing_beside_the_router(&fixture, occurrence.facts().detail());
+    let control = prepare(&through_a_leaf, "./spec.md").expect("the control prepares");
+    assert!(control.warnings.is_empty() && control.prompt.contains("from-router"), "{:?}\n{}", control.warnings, control.prompt);
+}
+
+/// Only `echo authored` is permitted and no handler can approve more, so the
+/// audit fails if it scans the inherited command text.
+#[test]
+fn an_authored_leaf_is_interpolated_and_shell_scanned_while_inherited_text_stays_data() {
+    let fixture = Fixture::new();
+    let home = TempDir::new().expect("home");
+    fixture.write("tasks/leaf.md", "leaf={{ note }}|{{ command }}\n");
+    let target = fixture.source(
+        "tasks/target.md",
+        "---\nown: \"{{ 1 + 1 }}\"\nrun: \"$(echo authored)\"\nmap:\n  written: \"{{ 2 + 2 }}\"\n---\ntarget={{ own }}|{{ run }}|{{ map.written }}|{{ map.taken }}|{{ note }}|{{ command }}\n\n::file ./leaf.md\n",
+    );
+    let sender = fixture.sender("router", json!({
+        "note": "{{ 1 + 1 }}", "command": "$(echo inherited)", "own": "$(echo shadowed)",
+        "map": {"taken": "{{ 3 + 3 }}", "written": "$(echo shadowed)"},
+    }));
+    let call = fixture.written_in("router");
+    let layers = build_child_inputs(&sender, no_with(&call), &fixture.invocation(None));
+    let mut options = layers.apply_to(PrepareOptions::new(fixture.context.clone()));
+    let approval = crate::harness::ShellApprovalOptions {
+        permissions: crate::harness::shell::test_support::user_permissions(home.path(), &["exact echo authored"]),
+        ..Default::default()
+    };
+
+    let approved = crate::composition::approve_document_shell(&target, &options, &approval, crate::composition::CompositionMode::ChainedDocument)
+        .expect("the audit meets only the document's own command")
+        .approved_commands;
+    assert!(approved.contains_exact("echo authored"), "{approved:?}");
+    for inherited in ["echo inherited", "echo shadowed"] {
+        assert!(!approved.contains_exact(inherited), "{approved:?}");
+    }
+
+    options.pre_approved_commands = Some(approved);
+    let prepared = prepare_direct(&target, options).expect("the child prepares");
+    assert!(prepared.prompt.contains("target=2|authored|4|{{ 3 + 3 }}|{{ 1 + 1 }}|$(echo inherited)"), "{}", prepared.prompt);
+    assert!(prepared.prompt.contains("leaf={{ 1 + 1 }}|$(echo inherited)"), "the included leaf reads them as data too: {}", prepared.prompt);
 }

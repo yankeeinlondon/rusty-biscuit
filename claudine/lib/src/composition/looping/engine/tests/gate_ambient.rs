@@ -109,6 +109,7 @@ fn loop_gate_concerns_read_just_finished_iteration_ambient_on_every_pass() {
         initial.clone(),
         &initial,
         None,
+        None,
         LoopExecutionOptions::default(),
         &lifecycle,
         &lifecycle_ctx,

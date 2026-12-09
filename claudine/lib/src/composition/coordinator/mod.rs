@@ -38,7 +38,7 @@ pub use active::{
     ProviderAttempt, SessionCompatibilityChange, SessionCompatibilityKey,
     SessionCompatibilityProperty,
 };
-pub use document::{DocumentOverlay, PreparedDocument};
+pub use document::PreparedDocument;
 pub use handoff::{
     ActionLocation, EvaluatedProxyRequest, HopApproval, ProxyHandoff, ProxyProvenance,
     ResolvedProxyTarget, SurfacedHandoff,

@@ -868,7 +868,7 @@ mod composition_help {
     #[test]
     fn every_visible_option_is_described_and_skipped_fields_are_absent() {
         const SKIPPED: [&str; 4] =
-            ["set_records", "caller_arguments", "provider_tail", "provider_tail_notices"];
+            ["handed", "caller_arguments", "provider_tail", "provider_tail_notices"];
         for command in COMPOSITION_SUBCOMMANDS {
             let child = composition_help_command(command, true);
             for arg in child.get_arguments().filter(|arg| !arg.is_hide_set()) {

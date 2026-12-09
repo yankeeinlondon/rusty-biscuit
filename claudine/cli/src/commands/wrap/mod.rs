@@ -44,14 +44,14 @@ pub(crate) use harness_orch::{
     MaterializedHarnessPrompt, apply_composition_shell_overrides, build_harness_launch,
     build_harness_shell_options, build_harness_shell_options_with_cache,
     execute_harness_attempt, launch_slot_session, find_wrapper_harness_source,
-    harness_prompt_mode_label, load_overlaid_document,
+    harness_prompt_mode_label, load_document,
     materialize_passthrough_harness_seed,
     materialized_harness_prompt_from_prepared, run_harness_loop,
 };
 pub(crate) use inline::{
     extract_tags_from_prompt, report_inline_agent_status, strip_prompt_tags_for_provider,
 };
-pub(crate) use overlay::{frontmatter_map_to_value, merge_frontmatter_overlay};
+pub(crate) use overlay::frontmatter_map_to_value;
 pub(crate) use policy::{
     StreamSummaryContext, StructuredCodexOutput, StructuredSummaryDetails,
     build_structured_plumbing, emit_stream_summary, format_summary_prose,

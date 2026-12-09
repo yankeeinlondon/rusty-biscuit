@@ -8,9 +8,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use indexmap::IndexMap;
 
 use super::*;
+use crate::test_support::supplied;
 use crate::composition::MAX_PROXY_HOPS;
 use crate::composition::lifecycle::LifecycleSignal;
 use crate::composition::types::{CompositionMode, SharedApprovalCache};
@@ -30,17 +30,10 @@ fn provenance(source: &str, signal: LifecycleSignal, chain: Vec<PathBuf>) -> Pro
     ProxyProvenance::new(doc(source), ActionLocation::new(signal, path), chain)
 }
 
-fn overlay_of(pairs: &[(&str, serde_json::Value)]) -> IndexMap<String, serde_json::Value> {
-    pairs
-        .iter()
-        .map(|(k, v)| ((*k).to_string(), v.clone()))
-        .collect()
-}
-
 fn request(target: &str, overlay: &[(&str, serde_json::Value)]) -> EvaluatedProxyRequest {
     EvaluatedProxyRequest::new(
         format!("@prompts/{target}.md"),
-        overlay_of(overlay),
+        crate::test_support::call_inputs(overlay.iter().map(|(key, value)| (*key, value.clone()))),
         provenance("router", LifecycleSignal::Initialize, vec![doc("router")]),
     )
 }
@@ -75,7 +68,7 @@ mod handoff_state {
     }
 
     #[test]
-    fn evaluated_request_carries_the_overlay_and_provenance_through_commit() {
+    fn evaluated_request_carries_its_inputs_and_provenance_through_commit() {
         let mut ledger = RunLedger::new(doc("router"), cache());
         let handoff = commit(
             &mut ledger,
@@ -83,8 +76,8 @@ mod handoff_state {
             &[("phase", serde_json::json!(2)), ("live", serde_json::json!(true))],
         );
 
-        assert_eq!(handoff.overlay().get("phase"), Some(&serde_json::json!(2)));
-        assert_eq!(handoff.overlay().get("live"), Some(&serde_json::json!(true)));
+        assert_eq!(supplied(handoff.inputs(), "phase"), Some(&serde_json::json!(2)));
+        assert_eq!(supplied(handoff.inputs(), "live"), Some(&serde_json::json!(true)));
         assert_eq!(handoff.provenance().source_path(), doc("router"));
         assert_eq!(handoff.provenance().signal(), LifecycleSignal::Initialize);
     }
@@ -101,17 +94,17 @@ mod handoff_state {
     }
 
     #[test]
-    fn omitted_with_installs_an_empty_overlay_rather_than_forwarding() {
+    fn a_handoff_without_with_supplies_no_override_of_its_own() {
         let mut ledger = RunLedger::new(doc("router"), cache());
         let first = commit(&mut ledger, "a", &[("carried", serde_json::json!("yes"))]);
         let prepared = PreparedDocument::from_handoff(first, prepared_composition());
-        assert!(!prepared.overlay().is_empty());
+        assert_eq!(prepared.handed_inputs().map(|inputs| inputs.supplied_keys().into_iter().collect::<Vec<_>>()), Some(vec!["carried".to_string()]));
 
-        // `a` proxies on without a `with:`. The target gets its own (empty)
-        // overlay, not `a`'s.
+        // `a` proxies on without a `with:`: its handoff's inputs are its own
+        // capture, not the ones `a` was handed.
         let second = commit(&mut ledger, "b", &[]);
         let next = PreparedDocument::from_handoff(second, prepared_composition());
-        assert!(next.overlay().is_empty());
+        assert!(next.handed_inputs().is_some_and(|inputs| inputs.supplied_keys().is_empty()));
     }
 }
 
@@ -671,43 +664,29 @@ mod prepared_document {
     use super::*;
 
     #[test]
-    fn direct_preparation_has_no_overlay_and_no_provenance() {
+    fn direct_preparation_has_no_handed_inputs_and_no_provenance() {
         let prepared = PreparedDocument::direct(prepared_composition());
-        assert!(prepared.overlay().is_empty());
+        assert!(prepared.handed_inputs().is_none());
         assert!(prepared.provenance().is_none());
     }
 
     #[test]
-    fn overlay_and_provenance_survive_a_canonical_refresh() {
+    fn handed_inputs_and_provenance_survive_a_canonical_refresh() {
         let mut ledger = RunLedger::new(doc("router"), cache());
         let handoff = commit(&mut ledger, "target", &[("phase", serde_json::json!(2))]);
         let prepared = PreparedDocument::from_handoff(handoff, prepared_composition());
 
-        // Retry / resume / loop refresh: new composition, same overlay.
+        // Retry / resume / loop refresh: new composition, same inputs.
         let refreshed = prepared.refreshed(prepared_composition());
 
         assert_eq!(
-            refreshed.overlay().values().get("phase"),
+            refreshed.handed_inputs().and_then(|inputs| supplied(inputs, "phase")),
             Some(&serde_json::json!(2))
         );
         assert_eq!(
             refreshed.provenance().map(ProxyProvenance::source_path),
             Some(doc("router").as_path())
         );
-    }
-
-    #[test]
-    fn overlay_exposes_property_names_without_values_for_status_and_tracing() {
-        let mut ledger = RunLedger::new(doc("router"), cache());
-        let handoff = commit(
-            &mut ledger,
-            "target",
-            &[("token", serde_json::json!("s3cret"))],
-        );
-        let prepared = PreparedDocument::from_handoff(handoff, prepared_composition());
-
-        let names: Vec<_> = prepared.overlay().property_names().collect();
-        assert_eq!(names, ["token"]);
     }
 }
 
@@ -841,12 +820,30 @@ fn an_evaluated_request_debug_names_properties_but_never_values() {
              explicitly allowed and is what makes the status useful; got {rendered}"
         );
     }
-    assert!(
-        rendered.contains("<redacted>"),
-        "the redaction must be visible rather than the value silently omitted, \
-         so a reader can tell the difference between an empty overlay and a \
-         withheld one; got {rendered}"
+}
+
+/// A request also carries the sender's state and the invocation's setters;
+/// neither is printed.
+#[test]
+fn an_evaluated_request_debug_never_prints_inherited_or_invocation_values() {
+    use crate::composition::{CallInputs, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
+    let context = crate::test_support::process_context();
+    let state = serde_json::Map::from_iter([("held_token".to_string(), serde_json::json!(SECRET))]);
+    let setters = serde_json::json!({ "set_token": SECRET });
+    let inputs = build_child_inputs(
+        &DocumentInputSnapshot::new(state, context.clone()),
+        CallInputs::lifecycle("proxy", None, context),
+        &InvocationInputLayers::from_setters(Some(&setters), context.clone()),
     );
+    let request = EvaluatedProxyRequest::new(
+        "@prompts/target.md".to_string(),
+        Arc::new(inputs),
+        provenance("router", LifecycleSignal::Initialize, vec![doc("router")]),
+    );
+    let rendered = format!("{request:?}");
+
+    assert!(!rendered.contains(SECRET), "got {rendered}");
+    assert!(rendered.contains("held_token") && rendered.contains("set_token"), "got {rendered}");
 }
 
 #[test]
@@ -860,7 +857,7 @@ fn a_committed_handoff_debug_names_properties_but_never_values() {
         "`ProxyHandoff`'s Debug leaked an overlay value; got {rendered}"
     );
     assert!(
-        rendered.contains("api_token") && rendered.contains("<redacted>"),
+        rendered.contains("api_token"),
         "the handoff must still name its overlay properties; got {rendered}"
     );
     assert!(
@@ -870,8 +867,8 @@ fn a_committed_handoff_debug_names_properties_but_never_values() {
     );
 }
 
-/// `PreparedDocument` derives `Debug` and holds a `DocumentOverlay`, so the
-/// overlay's own impl is what protects it. A `{:?}` on a prepared document is
+/// `PreparedDocument` derives `Debug` and holds the handed inputs, so their
+/// own impl is what protects it. A `{:?}` on a prepared document is
 /// the most likely accidental leak of the three: it is the type a debugging
 /// session reaches for.
 #[test]
@@ -883,12 +880,11 @@ fn a_prepared_document_debug_never_prints_overlay_values() {
     let rendered = format!("{prepared:?}");
     assert!(
         !rendered.contains(SECRET),
-        "a prepared document's Debug leaked its overlay through `DocumentOverlay`; \
-         got {rendered}"
+        "a prepared document's Debug leaked a handed value; got {rendered}"
     );
     assert!(
-        format!("{:?}", prepared.overlay()).contains("api_token"),
-        "the overlay still names its properties"
+        rendered.contains("api_token"),
+        "the inputs still name their properties; got {rendered}"
     );
 }
 
@@ -901,21 +897,18 @@ fn redaction_does_not_hide_overlay_values_from_the_code_that_needs_them() {
     let handoff = commit(&mut ledger, "target", &secret_overlay());
 
     assert_eq!(
-        handoff.overlay().get("api_token"),
+        supplied(handoff.inputs(), "api_token"),
         Some(&serde_json::json!(SECRET)),
         "the overlay's values must remain readable by the layers that apply them"
     );
 
     let prepared = PreparedDocument::from_handoff(handoff, prepared_composition());
+    let inputs = prepared.handed_inputs().expect("a handoff's document holds its inputs");
+    assert_eq!(supplied(inputs, "api_token"), Some(&serde_json::json!(SECRET)));
     assert_eq!(
-        prepared.overlay().values().get("api_token"),
-        Some(&serde_json::json!(SECRET))
-    );
-    assert_eq!(
-        prepared.overlay().property_names().collect::<Vec<_>>(),
-        vec!["api_token", "nested", "listed"],
-        "`property_names` is the sanctioned status accessor and preserves \
-         authored order"
+        inputs.supplied_keys().into_iter().collect::<Vec<_>>(),
+        vec!["api_token", "listed", "nested"],
+        "`supplied_keys` is the sanctioned status accessor"
     );
 }
 
@@ -949,7 +942,7 @@ mod commit_records_only_handoffs {
         fn request(&self, target: &str) -> EvaluatedProxyRequest {
             EvaluatedProxyRequest::new(
                 target.to_string(),
-                IndexMap::new(),
+                crate::test_support::call_inputs([]),
                 ProxyProvenance::new(
                     self.path("source.md"),
                     ActionLocation::new(

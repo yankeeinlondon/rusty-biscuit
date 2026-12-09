@@ -39,11 +39,10 @@ use tracing::{debug, info_span};
 
 use crate::commands::compose::{CompositionKind, SharedComposeArgs};
 use crate::commands::compose::prep::{
-    ActiveDocumentOutcome, StepScope, prepare_and_run_active_document,
+    ActiveDocumentOutcome, HandedInputs, StepScope, prepare_and_run_active_document,
     resolve_composition_source,
 };
 use crate::commands::wrap::composition::{CompositionPrepContext, execute_composition_request_inner};
-use crate::commands::wrap::overlay::merge_frontmatter_overlay;
 use crate::commands::schema_interactive::{collect_missing_values, resolve_interactive_options};
 use crate::log;
 
@@ -650,9 +649,10 @@ fn referenced_root_document<'p>(
 
 /// Judge the whole document a root `sequence: child.yaml` names by its own
 /// schema, under the layers this step composed with (setters, runtime writes,
-/// its overlay), as a directly run document is judged at each step, and
-/// return its prepared values: the state the step's row runs in, as it would
-/// run in that document directly or nested.
+/// its overlay) and over the invoking document's live state and fallbacks,
+/// as a directly run document is judged at each step, and return its
+/// prepared values: the state the step's row runs in, as it would run in
+/// that document directly or nested.
 ///
 /// The step's own composition judged only the invoking document, which merely
 /// names the list. Nothing is done, and `None` returned, when the invoked
@@ -671,8 +671,18 @@ fn judge_referenced_root_document(
     prepared: &claudine::composition::PreparedComposition,
 ) -> Result<Option<serde_json::Map<String, Value>>, CompositionError> {
     let Some(declaring) = referenced_root_document(run, live) else { return Ok(None) };
-    let mut options = prepared.input_layers.apply_to(claudine::composition::PrepareOptions::new(
-        prepared.input_layers.file_resolution_context.clone(),
+    // The reference is a call the invoking document makes with no `with:`.
+    let sender = claudine::composition::CallSender::from_prepared(prepared);
+    let called = claudine::composition::build_child_inputs(
+        sender.snapshot(),
+        claudine::composition::CallInputs::task(None, &prepared.input_layers.file_resolution_context),
+        sender.invocation(),
+    );
+    let mut layers = prepared.input_layers.clone();
+    layers.inherited = called.inherited;
+    layers.data_defaults = called.data_defaults;
+    let mut options = layers.apply_to(claudine::composition::PrepareOptions::new(
+        layers.file_resolution_context.clone(),
     ));
     options.prepared_context = Some(prepared.compose_context.clone());
     options.defer_schema_verdict = false;
@@ -799,7 +809,6 @@ fn build_body_request(
         suppress_output_commit: false,
         // A bodyless sequence step renders under the step header, not a task bar.
         task_frame_writer: None,
-        proxy_overlay: Default::default(),
         handoff_ledger: Some(handoff_ledger),
         adopted_handoff: None,
         // The caller installs the step's log.
@@ -1019,18 +1028,21 @@ pub(super) fn run_step_proxy_loop(
             SurfacedHandoff::Committed(handoff) => *handoff,
         };
         let target_ref = handoff.resolved_target().to_string_lossy().into_owned();
-        let mut target_source = resolve_composition_source(
+        let target_source = resolve_composition_source(
             &target_ref,
             kind,
             shared,
             file_resolution_context,
         )?;
-        merge_frontmatter_overlay(
-            target_source.markdown.frontmatter_mut().as_map_mut(),
-            handoff.overlay(),
-        );
-        // Anchored at the source, whose `with` authored the values.
-        let overlay = composition::AnchoredOverlay::new(handoff.overlay().clone(), &active_file_resolution_context);
+        // The target reads what the source's state was when its directive
+        // fired; the step's cell keeps the source's writes for the step, and
+        // stops layering them over the target.
+        let handed = HandedInputs::of(&handoff);
+        if let Some((overrides, records)) = handed.overrides() {
+            caller_overrides = overrides;
+            caller_input_records = records;
+        }
+        scope.runtime_state.hand_off();
         let target_file = handoff.authored_target().to_string();
         let mut inline_state = None;
         let adopted_handoff = Some(Box::new(handoff));
@@ -1047,7 +1059,7 @@ pub(super) fn run_step_proxy_loop(
             kind,
             target_source,
             &target_file,
-            &overlay,
+            &handed,
             adopted_handoff,
             false,
             &mut inline_state,

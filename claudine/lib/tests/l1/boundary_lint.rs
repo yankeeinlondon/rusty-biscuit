@@ -98,8 +98,8 @@ fn every_proxy_route_uses_the_shared_resolver_and_typed_error() {
     for route in attempt_routes {
         let src = read_cli_source(route);
         assert!(
-            src.contains("EvaluatedProxyRequest::new"),
-            "{route} no longer produces the typed request consumed by the coordinator"
+            src.contains(".proxy_request("),
+            "{route} no longer captures the typed request consumed by the coordinator"
         );
         assert!(
             !src.contains("resolve_proxy_target"),

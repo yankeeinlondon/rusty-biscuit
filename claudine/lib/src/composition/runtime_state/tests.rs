@@ -494,5 +494,5 @@ document_input_sites! {
         overrides.insert_supplied(OverrideOrigin::Data, "count".into(), json!("wrong"), runtime_set_supplier());
         overrides
     } => "lifecycle_set", Author;
-    document_event_retains_proxy_with_site: LayeredOverrides::proxy_overlay(&crate::composition::AnchoredOverlay::new(indexmap::IndexMap::from_iter([("count".into(), json!("wrong"))]), &biscuit_file::FileResolutionContext::from_snapshot(std::env::temp_dir(), None, std::collections::HashMap::new()))) => "lifecycle_action", Author;
+    document_event_retains_proxy_with_site: crate::test_support::call_inputs([("count", json!("wrong"))]).layered_overrides() => "lifecycle_action", Author;
 }

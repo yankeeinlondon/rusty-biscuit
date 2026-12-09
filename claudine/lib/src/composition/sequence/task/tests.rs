@@ -465,7 +465,7 @@ impl Fixture {
     fn execute_step(&self, index: usize, wiring: &Wiring<'_>) -> TaskOutcome {
         let frontmatter = darkmatter::markdown::compose::SharedFrontmatter::from(self.frontmatter.clone());
         let live = std::sync::Mutex::new(frontmatter.clone());
-        let stack = StackExecutionContext {
+        let stack = StackExecutionContext { sender: None,
             seq: None,
             signal: LifecycleSignal::Start,
             scope: None,
@@ -491,6 +491,7 @@ impl Fixture {
             settings: &self.settings,
         };
         TaskExecution {
+            handoff: false,
             task: self.task_at(index),
             graph: &self.graph,
             stack: &stack,

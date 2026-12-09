@@ -286,6 +286,9 @@ mod level1_structured_error_message;
 mod lifecycle_directive_matrix;
 // Records prompts with the Unix-only `launch_recorder`.
 #[cfg(unix)]
+mod lifecycle_handoff_state;
+// Records prompts with the Unix-only `launch_recorder`.
+#[cfg(unix)]
 mod lifecycle_prep;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]

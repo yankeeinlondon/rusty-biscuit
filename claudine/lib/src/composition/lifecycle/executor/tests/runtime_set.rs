@@ -718,3 +718,44 @@ fn last_outputs_reads_the_committed_accumulator() {
     );
     assert_eq!(events, vec![Emitted::Message("prev=second run".to_string())]);
 }
+
+/// A value written again is handed on as its writer's, including a value
+/// equal to the one the document already held: a relative file in it
+/// resolves beside the document that made the `set`.
+#[test]
+fn a_same_value_set_in_initialize_is_handed_on_from_the_writers_directory() {
+    use crate::composition::{CallSender, DocumentInputSnapshot, InvocationInputLayers};
+
+    let dir = tempfile::tempdir().unwrap();
+    let handed_from = crate::test_support::process_context().for_source(dir.path().join("router.md"));
+    let writer = dir.path().join("mid").join("middle.md");
+    let written_in = crate::test_support::process_context().for_source(&writer);
+    let base = map(json!({"notes": "./notes.md", "topic": "auth"}));
+    let sender = CallSender::new(
+        DocumentInputSnapshot::new(base.clone(), handed_from.clone()),
+        InvocationInputLayers::new(handed_from.clone()),
+    );
+    let config = config(json!({ "initialize": [{ "set": { "notes": "./notes.md" } }] }));
+    let live = std::sync::Mutex::new(base.clone().into());
+    let runtime = RuntimeState::new();
+    let (_engine_dir, engine) = temp_engine();
+    let shell = MockShell::new(0);
+    let harness = Harness::default();
+    let recorder = Recorder::default();
+    let mut context =
+        ctx_with_runtime(LifecycleSignal::Initialize, &base, &live, &runtime, &engine, &shell, &recorder, &harness, &writer);
+    context.sender = Some(&sender);
+
+    assert_eq!(context.execute_event(&config), LifecycleEventOutcome::default());
+    let inputs = context.call_capture().child_inputs("proxy", &IndexMap::new(), None);
+
+    let inherited = inputs.inherited.as_ref().expect("the sender's state is handed on");
+    let resolves_in = |key: &str| {
+        let path = [darkmatter::markdown::compose::ValuePathSegment::Key(key.to_string())];
+        inherited.sources.source_at(&path).unwrap_or_else(|| panic!("{key} has a source")).context().cwd().to_path_buf()
+    };
+    assert_eq!(inherited.values.get("notes"), Some(&json!("./notes.md")));
+    assert_eq!(resolves_in("notes"), written_in.cwd());
+    assert_eq!(resolves_in("topic"), handed_from.cwd());
+    assert_ne!(written_in.cwd(), handed_from.cwd());
+}

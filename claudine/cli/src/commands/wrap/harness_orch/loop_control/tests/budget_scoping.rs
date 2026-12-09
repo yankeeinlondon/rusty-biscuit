@@ -29,7 +29,7 @@ fn budget_fixture() -> BudgetFixture {
 fn request_for(source: &Path, target: &Path, chain: Vec<PathBuf>) -> EvaluatedProxyRequest {
     EvaluatedProxyRequest::new(
         target.display().to_string(),
-        indexmap::IndexMap::new(),
+        no_inputs(),
         ProxyProvenance::new(
             source.to_path_buf(),
             claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(0).field("proxy")),

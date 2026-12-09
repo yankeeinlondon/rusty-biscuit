@@ -228,11 +228,18 @@ exit 0
 /// happen in the same scheduler slice. The spacing makes the provider's
 /// observable reasoning → body → tool order unambiguous at the real-terminal
 /// merge boundary exercised by MM-S10.
+///
+/// It also answers with the `relay-…` word of the prompt it was given, when
+/// there is one, so the pane shows a value the launched document read.
 const CLAUDE_ORDERED_STREAM_STUB: &str = r#"#!/bin/sh
+relay=$(sed -n 's/.*\(relay-[a-z-]*\).*/\1/p' | head -n 1)
 printf '%s\n' '{"type":"system","subtype":"init","session_id":"stub-ordered","model":"stub-model"}'
 printf '%s\n' '{"type":"content_block_delta","delta":{"type":"thinking_delta","thinking":"weighing-options"}}'
 sleep 0.3
 printf '%s\n' '{"type":"assistant","message":{"content":[{"type":"text","text":"body-payload"}]}}'
+if [ -n "$relay" ]; then
+  printf '{"type":"assistant","message":{"content":[{"type":"text","text":"target-read %s"}]}}\n' "$relay"
+fi
 sleep 0.3
 printf '%s\n' '{"type":"tool_use","name":"Bash","input":{"command":"stub-tool-call"}}'
 printf '%s\n' '{"type":"result","subtype":"success","is_error":false,"result":"done"}'
@@ -964,7 +971,9 @@ fn level2_parallel_prompt_streams_keep_task_attribution_in_tmux() {
 /// Provider stdout and stderr markers from the surviving task remain on its
 /// attributed stream, and status markers retain their order after the terminal
 /// merges both channels. Assistant Markdown may flush after a later status
-/// event, so no unsupported cross-channel total order is asserted.
+/// event, so no unsupported cross-channel total order is asserted. The value
+/// the surviving router authors reaches its target, whose provider answers
+/// with it on that task's stream.
 #[test]
 #[serial(level2_terminal)]
 fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
@@ -983,7 +992,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     );
     write(
         &root.join("two.md"),
-        "---\ninitialize:\n  - {proxy: '@success-target.md'}\n---\n\nSecond router.\n",
+        "---\nhanded: from-second-router\ninitialize:\n  - {proxy: '@success-target.md'}\n---\n\nSecond router.\n",
     );
     write(
         &root.join("failed-target.md"),
@@ -991,7 +1000,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     );
     write(
         &root.join("success-target.md"),
-        "---\ntitle: successful proxied target\n---\n\nSuccessful target.\n",
+        "---\ntitle: successful proxied target\n---\n\nSuccessful target reads relay-{{ handed }}.\n",
     );
     write(
         &root.join("reader.md"),
@@ -1043,6 +1052,7 @@ fn level2_mega_merge_s10_parallel_proxy_failure_task_integrity() {
     let reasoning = marker_position("weighing-options");
     let _body = marker_position("body-payload");
     let tool = marker_position("stub-tool-call");
+    let _inherited = marker_position("target-read relay-from-second-router");
     assert!(
         reasoning < tool,
         "the terminal must preserve order within the surviving provider's status \

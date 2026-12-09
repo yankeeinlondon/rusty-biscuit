@@ -96,17 +96,17 @@ pub struct PrepareOptions {
     pub value_suppliers: std::collections::BTreeMap<String, darkmatter::markdown::compose::Supplier>,
     /// Complete lexical sequence root, carried outside frontmatter.
     pub sequence_binding: Option<serde_json::Value>,
-    /// The immediate `proxy.with:` overlay of a document entered through a
-    /// hand-off, with a pending `retry.with:` layered on top (empty
-    /// otherwise).
+    /// A pending `retry.with:` overlay of the attempt this preparation
+    /// composes for (empty otherwise).
     ///
-    /// Its values were evaluated in the authoring document, so compose
-    /// receives them as the lowest **data** layer, beneath every override
-    /// above, and a schema-selected file value resolves from the file that
-    /// authored it ([`compose_caller_records`](Self::compose_caller_records)).
-    /// It belongs to this document alone and is never part of the
-    /// invocation's [`CallerInputLayers`](super::CallerInputLayers).
-    pub proxy_overlay: super::AnchoredOverlay,
+    /// Its values were evaluated in the document that authored the `retry`,
+    /// so compose receives them as **data**: above the inputs the document
+    /// was called with and below an invocation setter or a runtime write
+    /// ([`overrides_with_retry`](Self::overrides_with_retry)), a
+    /// schema-selected file value resolving from the file that authored it
+    /// ([`compose_caller_records`](Self::compose_caller_records)). It belongs
+    /// to one attempt and is never part of [`CallerInputLayers`](super::CallerInputLayers).
+    pub retry_overlay: super::RetryOverlay,
     /// Immutable raw caller overrides paired with their launch-time origins.
     pub caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
     /// The sender's live state this document inherits beneath its own
@@ -268,15 +268,36 @@ impl PrepareOptions {
     }
 
     /// The top-level keys these options layer over the document (caller
-    /// overrides and the `proxy.with` overlay), whose values the document did
-    /// not write.
+    /// overrides and a pending `retry.with` overlay), whose values the
+    /// document did not write.
     pub fn supplied_keys(&self) -> std::collections::BTreeSet<String> {
         let layered = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
         layered
             .into_iter()
             .flat_map(|layered| layered.keys().cloned())
-            .chain(self.proxy_overlay.values().keys().cloned())
+            .chain(self.retry_overlay.values().keys().cloned())
             .collect()
+    }
+
+    /// Whether a pending `retry.with` supplies `key` for this attempt: it
+    /// does unless an override other than an input of the call that reached
+    /// this document (an invocation setter, a runtime write) names the key.
+    fn retry_supplies(&self, key: &str) -> bool {
+        let named = self.set_overrides.as_ref().and_then(serde_json::Value::as_object).is_some_and(|above| above.contains_key(key));
+        !named || self.value_tiers.get(key) == Some(&darkmatter::markdown::compose::SourceTier::Input)
+    }
+
+    /// The overrides composition applies: the layered ones, with a pending
+    /// `retry.with` replacing each key it [supplies](Self::retry_supplies). A
+    /// `null` retry value clears the key for the attempt.
+    pub(crate) fn overrides_with_retry(&self) -> super::runtime_state::LayeredOverrides {
+        let mut overrides = self.layered_overrides();
+        for (key, value) in self.retry_overlay.values() {
+            if let Some(supplier) = self.retry_overlay.supplier(key).filter(|_| self.retry_supplies(key)) {
+                overrides.insert_supplied(darkmatter::markdown::compose::OverrideOrigin::Data, key.clone(), value.clone(), supplier);
+            }
+        }
+        overrides
     }
 
     /// Where this preparation records the schema triggers discovery skipped:
@@ -292,8 +313,9 @@ impl PrepareOptions {
     /// captured records, else every override supplied in the launch area,
     /// as composition derives them.
     ///
-    /// The overlay's records join below them: an overlay key no override
-    /// above it supplies resolves from the file that authored it.
+    /// A pending `retry.with` replaces the record of each key it supplies
+    /// with its own: the value resolves from the file that authored the
+    /// `retry`.
     pub(crate) fn schema_caller_records(&self) -> darkmatter::markdown::compose::CallerInputRecords {
         let mut records = if self.caller_input_records.is_empty() {
             darkmatter::markdown::compose::caller_input_records_for_overrides(
@@ -304,24 +326,24 @@ impl PrepareOptions {
         } else {
             self.caller_input_records.clone()
         };
-        let above = self.set_overrides.as_ref().and_then(serde_json::Value::as_object);
-        for (key, record) in self.proxy_overlay.input_records() {
-            if !records.contains_key(&key) && !above.is_some_and(|above| above.contains_key(&key)) {
-                records.insert(key, record);
-            }
+        for key in self.retry_overlay.values().keys().filter(|key| self.retry_supplies(key)) {
+            match self.retry_overlay.input_record(key) {
+                Some(record) => records.insert(key.clone(), record),
+                None => records.remove(key),
+            };
         }
         records
     }
 
     /// The caller records composition receives.
     ///
-    /// With no anchored overlay these are exactly the captured records, and
+    /// With no retry overlay these are exactly the captured records, and
     /// Darkmatter derives its own launch-area records when there are none.
-    /// An anchored overlay needs explicit records so its values keep their
+    /// A retry overlay needs explicit records so its values keep their
     /// authoring origin, which are then the
     /// [`schema_caller_records`](Self::schema_caller_records).
     pub(crate) fn compose_caller_records(&self) -> darkmatter::markdown::compose::CallerInputRecords {
-        if self.proxy_overlay.input_records().is_empty() {
+        if self.retry_overlay.is_empty() {
             return self.caller_input_records.clone();
         }
         self.schema_caller_records()
@@ -357,7 +379,7 @@ impl PrepareOptions {
             data_override_keys: Default::default(),
             value_suppliers: Default::default(),
             sequence_binding: None,
-            proxy_overlay: Default::default(),
+            retry_overlay: Default::default(),
             caller_input_records: Default::default(),
             inherited: None,
             value_tiers: Default::default(),
@@ -566,8 +588,7 @@ fn canonical_compose_options(
         // altering the delivered text and defeating line-count-based report
         // truncation. Preserve the source line breaks for prompt delivery.
         .with_incidental_newline_mode(darkmatter::markdown::cleanup::IncidentalNewlineMode::Preserve);
-    let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
-    overrides.extend(&options.layered_overrides());
+    let mut overrides = options.overrides_with_retry();
     overrides.initialize_outputs();
     compose_opts = overrides.apply_to(compose_opts).with_value_tiers(options.value_tiers.clone());
     if let Some(inherited) = &options.inherited {
@@ -836,8 +857,7 @@ pub fn approve_document_shell(
         PromptOrigin::for_mode(mode, &source.resolved_path, &source.original_text).as_ref(),
     )
     .map_err(|error| {
-        let mut supplied = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
-        supplied.extend(&options.layered_overrides());
+        let supplied = options.overrides_with_retry();
         error.locate_refused_command(source, &supplied.values().keys().cloned().collect())
     })
 }
@@ -1428,13 +1448,17 @@ fn empty_body_cause(
 
 fn empty_inline_input(source: &ResolvedCompositionSource, options: &PrepareOptions) -> InlinePromptInput {
     if inline_prompt_override(options.set_overrides.as_ref()).is_some() {
-        return if options.data_override_keys.contains("prompt") {
+        let lifecycle = options.value_suppliers.get("prompt")
+            .is_some_and(|supplier| supplier.site() == darkmatter::markdown::compose::SupplySite::LifecycleAction);
+        return if lifecycle {
+            InlinePromptInput::LifecycleOverlay
+        } else if options.data_override_keys.contains("prompt") {
             InlinePromptInput::Overlay
         } else {
             InlinePromptInput::Caller
         };
     }
-    if options.proxy_overlay.values().get("prompt").is_some_and(serde_json::Value::is_string) {
+    if options.retry_overlay.values().get("prompt").is_some_and(serde_json::Value::is_string) {
         return InlinePromptInput::LifecycleOverlay;
     }
     InlinePromptInput::Frontmatter { position: authored_prompt_position(source) }
@@ -1782,7 +1806,7 @@ pub(super) fn prepare_values_on(
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let launch_schema =
         resolve_launch_schema(source, &effective_frontmatter, &options, schema_phase, &request, recording.as_ref())?;
-    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report);
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(PreparedComposition {
         mode,
         entry: DocumentEntryReason::Direct,
@@ -1940,7 +1964,7 @@ fn prepare_direct_on(
     )?;
     let source_repo_root = options.source_repo_root.clone();
 
-    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report);
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(PreparedComposition {
         mode: CompositionMode::ChainedDocument,
         entry: DocumentEntryReason::Direct,
@@ -2161,7 +2185,7 @@ fn prepare_inline_on(
         warnings.push(super::guardrails::retired_guardrails_warning(path));
     }
 
-    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report);
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(PreparedComposition {
         mode: CompositionMode::InlineFrontmatterPrompt,
         entry: DocumentEntryReason::Direct,
@@ -2197,7 +2221,8 @@ fn apply_model_input(
     options: &PrepareOptions,
 ) -> Result<(), CompositionError> {
     use super::ModelInput;
-    let defined = options.set_overrides.as_ref().and_then(|values| values.get("model"));
+    let overrides = options.overrides_with_retry();
+    let defined = overrides.values().get("model");
     if let Some(record) = options.caller_input_records.get("model")
         .filter(|record| record.is_explicit() && !record.raw().is_null())
     {
@@ -2213,7 +2238,7 @@ fn apply_model_input(
     // the document's own value, or the live value it inherits, is defined.
     let set = |value: &&serde_json::Value| !value.is_null();
     let cleared = defined.is_some_and(serde_json::Value::is_null);
-    let live = defined.or_else(|| options.proxy_overlay.values().get("model")).filter(set)
+    let live = defined.filter(set)
         .or_else(|| authored.as_map().get("model").filter(set))
         .or_else(|| options.inherited.as_ref().and_then(|inherited| inherited.values.get("model")).filter(set));
     if cleared || live.is_none() {
@@ -2434,13 +2459,16 @@ pub(super) fn compose_bootstrap(
     if let Some(invocation) = options.invocation_context.as_ref() {
         invocation.record_compose_operation();
     }
-    let (composed, _report) =
+    let (composed, report) =
         recording_triggers(source.markdown.compose_with_warnings(&compose_request), &source.resolved_path, &options)?;
     let effective_frontmatter = frontmatter_to_value(composed.frontmatter());
     let (selection_hints, lifecycle) =
         effective_surface(&composed, &effective_frontmatter, &ctx, source, &options)?;
     let source_repo_root = options.source_repo_root.clone();
+    let (value_winners, isolated_keys) = super::child_inputs::sender_authority(&report, source, &options.file_resolution_context);
     Ok(BootstrapPreparation {
+        value_winners,
+        isolated_keys,
         mode,
         entry,
         resolved_path: source.resolved_path.clone(),
@@ -2475,8 +2503,7 @@ fn reject_removed_sequence_reads_in_source(
     options: &PrepareOptions,
     lifecycle: Option<&super::lifecycle::LifecycleConfig>,
 ) -> Result<(), CompositionError> {
-    let mut supplied = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
-    supplied.extend(&options.layered_overrides());
+    let supplied = options.overrides_with_retry();
     let mut authored = frontmatter_to_value(source.markdown.frontmatter());
     if let serde_json::Value::Object(values) = &mut authored {
         for (key, value) in supplied.values() {
@@ -2499,8 +2526,8 @@ fn reject_removed_sequence_reads_in_source(
 
 /// Convert a `Frontmatter` to a `serde_json::Value::Object`.
 /// The values a composition's lifecycle was written with: the source
-/// document's frontmatter with the caller's proxy overlay and layered
-/// overrides applied, as they stand before the schema completes them. It is
+/// document's frontmatter with the retry overlay and layered overrides
+/// applied, as they stand before the schema completes them. It is
 /// the authored source of every lifecycle parse of the completed frontmatter
 /// ([`darkmatter::lifecycle::LifecycleParseOptions::authored_values`]): a
 /// `no_error` the completion filled is not in it.
@@ -2510,8 +2537,7 @@ pub(super) fn authored_lifecycle_values(
 ) -> serde_json::Value {
     let mut authored_values = frontmatter_to_value(source.markdown.frontmatter());
     if let serde_json::Value::Object(values) = &mut authored_values {
-        let mut overrides = super::runtime_state::LayeredOverrides::proxy_overlay(&options.proxy_overlay);
-        overrides.extend(&options.layered_overrides());
+        let overrides = options.overrides_with_retry();
         values.extend(overrides.values().clone());
     }
     authored_values

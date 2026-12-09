@@ -820,10 +820,9 @@ impl Discovery<'_> {
             return self.walk_owner_list(items, path, "sequence", &scope);
         }
         // A selection is the enclosing owner's data: its rows are read the
-        // way the graph reads them, with no document of their own. A root
-        // reference's selection runs as the root's rows, from the root's
-        // directory; a nested container's from the selected file's.
-        let rows_origin = if role == InputOwnerRole::RootReference { origin.to_path_buf() } else { path.to_path_buf() };
+        // way the graph reads them, with no document of their own, and
+        // resolve the explicit relative paths written in them from the
+        // selected file.
         let selected = if role == InputOwnerRole::Nested {
             self.selection_scope(origin, scope, options, None, None)?
         } else {
@@ -843,7 +842,7 @@ impl Discovery<'_> {
                 reference, path, &document.value, Arc::clone(&document.orders), origin, &*selected.values, true, &source_options,
             )?)
         };
-        self.walk_plan_steps(&recovered.plan, recovered.ordinals, &rows_origin, &selected)
+        self.walk_plan_steps(&recovered.plan, recovered.ordinals, path, &selected)
     }
 
     fn call_layers(

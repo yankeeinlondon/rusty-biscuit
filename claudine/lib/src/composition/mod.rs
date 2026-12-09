@@ -63,7 +63,7 @@ pub use ownership::{
 pub use provider_tail::{ProviderTail, ProviderTailNotices, SwitchAssignment};
 
 pub use document_class::{DocumentClass, classify_document};
-pub use child_inputs::{CallInputs, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
+pub use child_inputs::{CallInputs, CallSender, DocumentInputSnapshot, InvocationInputLayers, build_child_inputs};
 pub use agent_message::{agent_message_prose, agent_state_breakdown, invalid_agent_message};
 pub use authored_order::AuthoredOrder;
 pub use closure::{
@@ -77,7 +77,7 @@ pub use completion::{
 };
 pub use coordinator::{
     ActionLocation, ActiveDocumentState, AttemptOutcome, CommandOutputPolicy, ControlBudget,
-    ControlBudgetKind, DocumentIteration, DocumentOverlay, DocumentTransition,
+    ControlBudgetKind, DocumentIteration, DocumentTransition,
     EvaluatedProxyRequest, HopApproval, HopRejection, InvocationInputs, InvocationInputsDraft,
     LaunchDiscovery, LedgerMut, PreparedDocument, ProviderAttempt, ProxyCommitError, ProxyHandoff,
     ProxyProvenance, ResolvedProxyTarget, RunLedger, SessionCompatibilityChange,
@@ -206,7 +206,7 @@ pub use sequence::{
     build_step_overlay, resolve_sequence_plan, resolve_sequence_plan_with,
 };
 pub use types::{
-    AgentHint, AnchoredOverlay, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan, InheritedInputs,
+    AgentHint, AgentResolutionState, AmbientVariable, CallerInputLayers, CompositionClosurePlan, InheritedInputs, RetryOverlay,
     CompositionExecutionRequest, CompositionMode, EffectiveSelectionHints, InlineClosurePlan, LaunchLog,
     InstalledProviderSnapshot, LaunchSchema, LoopAction, LoopCondition, LoopConfig, LoopLocation,
     LoopOwner, ModelHint, ModelInput,

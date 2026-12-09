@@ -54,12 +54,12 @@ pub(super) fn dispatch_terminal_control(
     iteration: &mut DocumentIteration,
     session_id: Option<&str>,
     profile: &dyn crate::commands::wrap::profile::WrapperProfile,
-    // `_provider` / `_materialized` are retained on the signature for when
-    // `defer` is wired to the rendezvous deferred-execution backend (it will
-    // need them to enqueue); unused while `defer` returns not-implemented.
+    // `_provider` is retained on the signature for when `defer` is wired to
+    // the rendezvous deferred-execution backend (it will need it to enqueue);
+    // unused while `defer` returns not-implemented.
     _provider: Provider,
     prompt_state: &mut HarnessPromptState,
-    _materialized: &MaterializedHarnessPrompt,
+    materialized: &MaterializedHarnessPrompt,
     lifecycle_guard: &mut claudine::composition::LifecycleRunGuard<'_>,
     ledger: &RunLedger,
     term: &Terminal,
@@ -221,14 +221,12 @@ pub(super) fn dispatch_terminal_control(
             else {
                 unreachable!("only a proxy control produces a proxy hand-off decision");
             };
-            TerminalControlAction::Proxy(EvaluatedProxyRequest::new(
+            TerminalControlAction::Proxy(materialized.proxy_request(
+                &prompt_state.source_path,
                 target,
-                overlay.clone(),
-                ProxyProvenance::new(
-                    prompt_state.source_path.clone(),
-                    location.clone(),
-                    ledger.chain().to_vec(),
-                ),
+                overlay,
+                location.clone(),
+                ledger.chain().to_vec(),
             ))
         }
         LifecycleTransitionDecision::Abort(LifecycleTransitionAbort::ProxyBudgetExhausted) => {

@@ -72,6 +72,7 @@ fn loop_iterations_share_one_exact_document_epoch() {
         seed.seed,
         &seed.initialize_frontmatter,
         None,
+        None,
         LoopExecutionOptions::default(),
         &seed.lifecycle,
         &lifecycle_ctx,

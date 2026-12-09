@@ -368,6 +368,7 @@ pub(crate) fn execute_sequence(
     // there is; `start` prepares them again with what has been written and
     // collected since.
     let event_values = root_event_values(&RootEventInputs {
+        handed: shared.handed.as_deref(),
         source, overrides: user_set_overrides.as_ref(), runtime_writes: serde_json::Map::new(),
         caller_input_records: &caller_input_records, launch: invocation.launch_file_resolution_context(),
         launch_area: Some(file_resolution_context.request_cwd()), compose_context: &context,
@@ -377,7 +378,14 @@ pub(crate) fn execute_sequence(
     let live = Mutex::new(frontmatter_view.clone());
     let lifecycle_context = LifecycleRuntimeContext { settings: &settings, messaging: &messaging, term: &term,
         source_path: &source.resolved_path, repo_root: source_context.repository_root(), launch_area: Some(file_resolution_context.request_cwd()), context: Some(&context) };
-    let stack = StackExecutionContext { seq: Some(&seq), signal: LifecycleSignal::Initialize, scope: None,
+    let root_sender = {
+        let mut received = composition::CallerInputLayers::from_caller_overrides(
+            user_set_overrides.clone(), invocation.launch_file_resolution_context().clone(),
+        ).called_with(shared.handed.as_deref());
+        received.caller_input_records.clone_from(&caller_input_records);
+        composition::sequence::document::root_call_sender(source, &frontmatter_view.to_map(), &received, &file_resolution_context)
+    };
+    let stack = StackExecutionContext { sender: Some(&root_sender), seq: Some(&seq), signal: LifecycleSignal::Initialize, scope: None,
         frontmatter: &frontmatter_view, live_frontmatter: Some(&live), runtime_state: Some(&runtime), err: None,
         timing: None, current: Some(invocation.current_authority().memoized()), group: None, loop_values: None, base_dir: Some(source_context.base_dir()),
         ctx_base_dir: Some(file_resolution_context.request_cwd()), prepared_context: Some(&context), file_resolution_context: &file_resolution_context,
@@ -387,13 +395,13 @@ pub(crate) fn execute_sequence(
     // reads the first pass's values.
     let frame = root_loop_frame(source, &frontmatter, shared, &invocation, &file_resolution_context, &context)
         .map_err(|error| {
-            let supplied = crate::commands::compose::prep::layered_keys(user_set_overrides.as_ref(), None);
+            let supplied = crate::commands::compose::prep::layered_keys(user_set_overrides.as_ref());
             error.locate_loop_refusal(&root_sequence.authored, &supplied, term.is_tty)
         })?;
     if !lifecycle.stacks.initialize.is_empty() {
         let mut layers = composition::CallerInputLayers::from_caller_overrides(
             user_set_overrides.clone(), invocation.launch_file_resolution_context().clone(),
-        );
+        ).called_with(shared.handed.as_deref());
         layers.caller_input_records.clone_from(&caller_input_records);
         let mut checked = composition::check_sequence_tree(composition::SequenceCheckRequest {
             source: &root_sequence.authored, compose_context: context.clone(),
@@ -439,7 +447,7 @@ pub(crate) fn execute_sequence(
     match root.event(LifecycleSignal::Initialize, None)? {
         ContainerEventDecision::Continue => {},
         ContainerEventDecision::Skip => return Ok(0),
-        ContainerEventDecision::Proxy { target, overlay } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, user_set_overrides.as_ref(), &caller_input_records, &runtime, root.proxy_location.take().expect("proxy decision carries its authored location"), target, overlay, verbose, root.approved.as_ref()),
+        ContainerEventDecision::Proxy { .. } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, &runtime, root.proxy_request.take().expect("a proxy decision carries its request"), verbose, root.approved.as_ref()),
         ContainerEventDecision::Finished { failed } => return Ok(if root.runner.is_cancelled() { 130 }
             else if let Some(code) = (!failed).then(|| root.broken_exit_code()).flatten() { code }
             else { i32::from(failed) }),
@@ -479,7 +487,7 @@ pub(crate) fn execute_sequence(
         let decision = root.pending.take().map(Ok).unwrap_or_else(|| root.event(signal, error));
         match decision? {
             ContainerEventDecision::Retry { delay, overlay } => root.retry(delay, &overlay)?,
-            ContainerEventDecision::Proxy { target, overlay } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, user_set_overrides.as_ref(), &caller_input_records, &runtime, root.proxy_location.take().expect("proxy decision carries its authored location"), target, overlay, verbose, root.approved.as_ref()),
+            ContainerEventDecision::Proxy { .. } => return container::run_proxy(source, shared, &invocation, &source_context, &file_resolution_context, &runtime, root.proxy_request.take().expect("a proxy decision carries its request"), verbose, root.approved.as_ref()),
             ContainerEventDecision::Finished { failed } => return if root.runner.is_cancelled() { Ok(130) } else if failed { outcome.and(Ok(1)) }
                 else { Ok(root.broken_exit_code().unwrap_or(0)) },
             ContainerEventDecision::Skip => return Ok(0),
@@ -518,6 +526,8 @@ struct RootEventInputs<'a> {
     source: &'a ResolvedCompositionSource,
     /// The caller's setters, with every value collected for the root.
     overrides: Option<&'a serde_json::Value>,
+    /// The inputs a `prep` that called this sequence captured for it.
+    handed: Option<&'a composition::CallerInputLayers>,
     /// Every runtime write so far, above the caller's values.
     runtime_writes: serde_json::Map<String, serde_json::Value>,
     caller_input_records: &'a darkmatter::markdown::compose::CallerInputRecords,
@@ -539,7 +549,7 @@ struct RootEventInputs<'a> {
 /// expanded). `None` when the values do not prepare; the step that composes
 /// the root reports why, and the events read the authored values meanwhile.
 fn root_event_values(inputs: &RootEventInputs<'_>) -> Option<serde_json::Map<String, serde_json::Value>> {
-    let mut layers = composition::CallerInputLayers::from_caller_overrides(inputs.overrides.cloned(), inputs.launch.clone());
+    let mut layers = composition::CallerInputLayers::from_caller_overrides(inputs.overrides.cloned(), inputs.launch.clone()).called_with(inputs.handed);
     layers.caller_input_records.extend(inputs.caller_input_records.iter().map(|(key, record)| (key.clone(), record.clone())));
     layers.file_ref_fallback_dir = inputs.launch_area.map(std::path::Path::to_path_buf);
     let mut options = layers.apply_to(composition::PrepareOptions::new(inputs.file_resolution_context.clone()));
@@ -711,6 +721,7 @@ fn execute_sequence_inner(
         None => super::launch_slot_session(&prep_context.invocation, &file_resolution_context)?,
     };
     let root_plan_request = RootPlanRequest {
+        handed: shared.handed.as_deref(),
         root: root_sequence,
         runtime_writes: root.runtime.mutations().into_iter().collect(),
         caller_input_records: &caller_input_records,
@@ -1005,9 +1016,11 @@ fn execute_sequence_inner(
         approval_cache: Arc::clone(&shared_approval_cache),
         inline_mode,
         file_resolution_context: &file_resolution_context,
-        data_defaults: Default::default(),
-        inherited: None,
-        value_tiers: Default::default(),
+        // A sequence a `prep` called composes its own document over the
+        // state that call handed it.
+        data_defaults: shared.handed.as_ref().map(|handed| handed.data_defaults.clone()).unwrap_or_default(),
+        inherited: shared.handed.as_ref().and_then(|handed| handed.inherited.clone()),
+        value_tiers: shared.handed.as_ref().map(|handed| handed.value_tiers.clone()).unwrap_or_default(),
         caller_input_records: &caller_input_records,
         invocation: &prep_context.invocation,
         // Each step opens its own run at its turn.
@@ -1121,6 +1134,7 @@ fn execute_sequence_inner(
         // collected, then every write so far.
         let live = root_sequence.projection.reload_root(source).ok();
         if let Some(values) = root_event_values(&RootEventInputs {
+        handed: shared.handed.as_deref(),
             source: live.as_ref().unwrap_or(source), overrides: run_context.user_set_overrides.as_ref(), runtime_writes: root.runtime.mutations().into_iter().collect(),
             caller_input_records: &caller_input_records, launch: prep_context.invocation.launch_file_resolution_context(),
             launch_area: Some(prep_context.launch_workspace.launch_cwd.as_path()), compose_context: &graph_context,

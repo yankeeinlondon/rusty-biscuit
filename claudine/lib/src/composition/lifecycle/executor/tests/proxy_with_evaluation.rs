@@ -508,12 +508,12 @@ fn a_handoff_assembles_into_an_evaluated_request_losslessly() {
     let chain = vec![PathBuf::from("router.md")];
     let request = EvaluatedProxyRequest::new(
         target.to_string(),
-        overlay.clone(),
+        crate::test_support::call_inputs(overlay.iter().map(|(key, value)| (key.as_str(), value.clone()))),
         ProxyProvenance::new(PathBuf::from("router.md"), location, chain.clone()),
     );
 
     assert_eq!(request.target(), "@next.md");
-    assert_eq!(request.overlay().get("attempt"), Some(&json!(4)));
+    assert_eq!(crate::test_support::supplied(request.inputs(), "attempt"), Some(&json!(4)));
     assert_eq!(request.provenance().signal(), LifecycleSignal::Failure);
     assert_eq!(request.provenance().source_path(), Path::new("router.md"));
     assert_eq!(request.provenance().chain(), chain.as_slice());

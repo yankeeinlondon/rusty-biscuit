@@ -297,7 +297,7 @@ fn exhausted_remediation_fails_finalize_and_preserves_findings() {
     };
     let source_path = dir.path().join("_research.md");
     let file_resolution_context = biscuit_file::FileResolutionContext::new(dir.path());
-    let context = |signal| StackExecutionContext {
+    let context = |signal| StackExecutionContext { sender: None,
         seq: Some(&seq),
         signal,
         scope: None,

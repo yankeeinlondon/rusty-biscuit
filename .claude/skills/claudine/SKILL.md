@@ -455,8 +455,8 @@ reads the moved slice, so the caller injects the effect catalog
 `ComposeOptions::with_host_globals`; `fm.loop` is the loop configuration.
 `retry.with` shares `proxy.with`'s evaluation (Darkmatter `executor.rs::resolve_with_overlay`)
 and travels as `StackControl::Retry.overlay` into
-`HarnessPromptState.pending_retry_overlay`; `prompt.rs::active_overlay` layers
-it over the retained proxy overlay (retry wins a shared key). The retried
+`HarnessPromptState.pending_retry_overlay`; `prompt.rs::retry_overlay` layers
+it over the inputs a handoff captured (retry wins a shared key). The retried
 attempt's preflight read only looks at it and `materialize_harness_prompt`
 consumes it, so it applies to exactly one transition; resume and proxy
 adoption clear it.
@@ -468,7 +468,7 @@ frontmatter is parsed with its authored counterpart
 author wrote it non-null, so a filled one is never a second placement, never
 gives `set` a flag, and never makes an empty stack/item/body non-empty.
 Claudine's authored source is `prepare.rs::authored_lifecycle_values` (source
-frontmatter plus proxy overlay and layered overrides); sequence task
+frontmatter plus retry overlay and layered overrides); sequence task
 `side_effect:`/`setup:`/`teardown:` stacks parse as authored (`None`). A
 `null` flag is omitted everywhere (`start: { no_error: null }` is an empty
 stack), except on `set`, which refuses any authored flag. Flags read through
@@ -566,7 +566,7 @@ unlaunched document out of `seq.outputs`. `prep` is a returning action
 chain `enter_call`, one cycle domain with proxies); the CLI runner
 (`commands/prep_target.rs`, installed by compose/inline-compose/sequence)
 re-enters `run_composition_inner`/`run_sequence_target` in process with the
-overlay as data setters. A failed call is `LifecyclePrepFailed` (a dispatch
+call's captured inputs (`SharedComposeArgs::handed`). A failed call is `LifecyclePrepFailed` (a dispatch
 failure `no_error` tolerates). Not built: `kind: group` targets and static
 approval inventory of `prep` targets.
 **Dry run.** `--dry-run` on compose/inline-compose/sequence is the passive
@@ -805,7 +805,7 @@ then the runtime writes made before approval, kept in
 `RootRun::approval_values` for retries) over the task's `with:`, as the
 task's turn does; the walk drops a `with:` entry a caller value replaces from
 the reference's late keys. Every layer that adds a runtime write names it
-(`runtime_set_supplier`), and `AnchoredOverlay::retry` names a `retry.with`
+(`runtime_set_supplier`), and `RetryOverlay::supplier` names a `retry.with`
 apart from a `proxy.with`. Supplier operation identity is typed separately
 from that wording, and each layer has its own Darkmatter `SupplySite`: a
 command-line setter is `Setter` (`setter`), a task's `with:` is `With`
@@ -2049,13 +2049,13 @@ top-level texts whose runtime reader refuses a non-string (`prompt`,
 `description`, `argv`, a task `timeout`) stays a converting `string`
 ([Schemas → Text that must be written as text](topics/schemas.md#text-that-must-be-written-as-text)).
 
-## Sequence call inputs and provider evidence
+## Call inputs and provider evidence
 
-Every sequence call (a root's whole `sequence:` reference, a nested referenced
-or inline sequence, a prompt task) builds the called document's inputs with
-`composition/child_inputs.rs::build_child_inputs(sender, call, invocation)`.
-Lifecycle `proxy` and `prep` still use their own overlay until they migrate;
-never add a third path. The builder takes a `DocumentInputSnapshot` (the
+Every call (a root's whole `sequence:` reference, a nested referenced or
+inline sequence, a prompt task, a lifecycle `proxy` or `prep`) builds the
+called document's inputs with
+`composition/child_inputs.rs::build_child_inputs(sender, call, invocation)`;
+never add a second path. The builder takes a `DocumentInputSnapshot` (the
 sender's live values, the source of each value it did not write, its isolated
 keys, and its declared and received fallbacks), the call's `CallInputs`
 (`with:`, call defaults, the writing file's context), and the
@@ -2103,6 +2103,47 @@ also read `inherited`: provider prediction (`preflight/providers.rs`,
 (`document_check/preview.rs::passive_prepare_options`), and the CLI step path
 (`StepScope`, `StepComposeContext`, `PromptTaskRequest` carry `inherited` and
 `value_tiers` beside `data_defaults`).
+
+**Lifecycle handoffs.** A `proxy` or `prep` captures its inputs where the
+directive fires, through `lifecycle/executor.rs::CallCapture`
+(`StackExecutionContext::call_capture`, `proxy_request`; the harness's
+`MaterializedHarnessPrompt::proxy_request`). The sender is the context's
+`CallSender` (`from_prepared`, `from_bootstrap`, a loop's `LoopSeed::sender`,
+a root sequence's `sequence::document::root_call_sender`), plus the runtime
+cell's own `set` writes and whatever the live frontmatter cell holds beyond
+the event's frontmatter. A context with no sender falls back to the event's
+frontmatter under the registered contract's isolation; give a new production
+context a sender. Darkmatter's `PrepRequest::frontmatter` is the running
+stack's working state, so a `set` before a `prep` in the same stack is
+captured.
+
+The one `Arc<CallerInputLayers>` rides `EvaluatedProxyRequest::inputs` →
+`ProxyHandoff::inputs` → the target's preparation
+(`CallerInputLayers::adopting` in `coordinator.rs::repoint_prompt_state`,
+`compose/prep.rs::HandedInputs` for the command loop, a sequence step, and a
+root sequence's `run_proxy`) and `PrepCall::inputs` →
+`SharedComposeArgs::handed`. A target's frontmatter is never edited. A
+sequence a `prep` calls reads the handed state through
+`CallerInputLayers::called_with` (`RootPlanRequest::handed`,
+`RootEventInputs::handed`, `StepComposeContext`) and `Loader::seed_steps`.
+Requests and handoffs compare by `Arc` identity.
+
+A runtime cell outlives a proxy (a step's cell, a harness prompt state), so
+adoption calls `RuntimeState::hand_off`: the source's writes stay in the cell
+for its owner, reach the target as inherited state, and `own_snapshot` /
+`own_mutations_with_sources` stop layering them over the target. A nested
+container proxy builds with `Sender::handoff` (`TaskExecution::handoff`).
+
+`retry.with` is the only overlay left (`types.rs::RetryOverlay`,
+`PrepareOptions::retry_overlay`). It ranks above a call's `with:` and below
+invocation setters and runtime writes (`PrepareOptions::overrides_with_retry`),
+and `CallSender::without_attempt_values` keeps it out of the state a handoff
+from the retried attempt passes.
+
+A preparation's sender isolation is `child_inputs::sender_authority`: the
+report's keys joined with `schema::document_isolated_keys`, because a
+document with no assembled schema reports only Darkmatter's baseline and
+would pass its lifecycle stacks to a target.
 
 `sequence/grammar.rs` validates `default-values:` on sequence roots and
 eligible tasks before preparation. A written fallback declaration must be a

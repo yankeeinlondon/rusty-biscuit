@@ -250,13 +250,12 @@ pub struct SharedComposeArgs {
     #[arg(long, value_name = "JSON")]
     pub set: Option<String>,
 
-    /// Caller-input records for values in [`Self::set`] that were authored
-    /// somewhere other than the launch directory. A lifecycle `prep` hands
-    /// its target the `with:` overlay as caller values; a relative file value
-    /// in it resolves from the document that authored the `prep`. Applied by
-    /// [`caller_input_records`]. Not parsed by clap.
+    /// The inputs a lifecycle `prep` captured for this command's document,
+    /// which runs as that call's child: its override values replace the
+    /// command's own setters, and the caller's state and fallbacks sit
+    /// beneath the document's frontmatter. Not parsed by clap.
     #[arg(skip)]
-    pub set_records: darkmatter::markdown::compose::CallerInputRecords,
+    pub handed: Option<std::sync::Arc<claudine::composition::CallerInputLayers>>,
 
     /// Enable Claudine-managed MCP session composition.
     #[arg(long)]
@@ -623,7 +622,7 @@ impl CompositionKind {
                 let term = crate::log::terminal();
                 claudine::harness::report::report_prompt_property(false, false, &term);
             }
-            let supplied = prep::layered_keys(set_overrides, None);
+            let supplied = prep::layered_keys(set_overrides);
             return Err(CompositionError::PromptPropertyMissing
                 .enrich_supplied_frontmatter_from_source(source, &supplied, stderr_is_tty));
         }
@@ -749,9 +748,9 @@ pub fn run_inline_compose(
 mod tests;
 
 /// The caller-input records of `set_overrides`: each value's record from the
-/// launch context `launch`, unless `shared` carries the record it was authored
-/// with ([`SharedComposeArgs::set_records`]) and the value is still the one
-/// that record holds.
+/// launch context `launch`, unless the inputs `shared` was handed
+/// ([`SharedComposeArgs::handed`]) carry the record it was authored with and
+/// the value is still the one that record holds.
 pub(crate) fn caller_input_records(
     shared: &SharedComposeArgs,
     set_overrides: Option<serde_json::Value>,
@@ -760,7 +759,7 @@ pub(crate) fn caller_input_records(
     let mut records =
         claudine::composition::CallerInputLayers::from_caller_overrides(set_overrides, launch).caller_input_records;
     for (key, record) in &mut records {
-        if let Some(authored) = shared.set_records.get(key)
+        if let Some(authored) = shared.handed.as_ref().and_then(|handed| handed.caller_input_records.get(key))
             && authored.raw() == record.raw()
         {
             *record = authored.clone();

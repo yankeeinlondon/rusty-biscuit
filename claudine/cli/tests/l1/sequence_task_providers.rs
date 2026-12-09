@@ -1383,3 +1383,168 @@ fn a_markdown_flag_sets_the_agent_while_a_data_flag_supplies_a_fallback() {
     assert_eq!(markdown.code, Some(0), "{}", markdown.stderr);
     assert_eq!(&binaries(&markdown)[3..], ["claude", "claude", "claude"]);
 }
+
+// -- the preview and the launch select from the same inputs -------------------
+//
+// Each row runs one sequence twice, as `--dry-run --json` and for real, and
+// compares the provider and model the preview names for each task with the
+// ones each launch received. The order under test: an invocation setter, the
+// call's `with:` (a null clearing the key), the called document's own value,
+// the sender's live value, then fallbacks from the call outward.
+
+mod preview_and_launch {
+    use super::*;
+
+    /// `binary|model` per task as the preview names it, then per launch as
+    /// the child saw it. A task with no model is `unset` in both.
+    fn selected(name: &str, files: &[(&str, &str)], args: &[&str]) -> (Vec<String>, Vec<String>) {
+        let (fixture, record) = stage(&format!("seq-task-preview-{name}"), files, &["claude", "goose"]);
+        let output = fixture.command().args(["sequence", "seq.yaml", "--yolo", "--dry-run", "--json"]).args(args).output().unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout)
+            .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+        assert!(launch_recorder::launches(&record).is_empty(), "the preview launched a provider");
+        let previewed = envelope["models"].as_array().unwrap().iter()
+            .map(|row| format!("{}|{}", row["provider"].as_str().unwrap(), row["model"].as_str().unwrap()).replace("|default", "|unset"))
+            .collect();
+        let run = run(&fixture, &record, args);
+        assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
+        (previewed, run.launches.into_iter().map(|(_, env, _)| env).collect())
+    }
+
+    fn assert_selected(name: &str, files: &[(&str, &str)], args: &[&str], expected: &[&str]) {
+        let (previewed, launched) = selected(name, files, args);
+        assert_eq!(launched, expected, "the launches");
+        assert_eq!(previewed, expected, "the preview");
+    }
+
+    const PLAIN: (&str, &str) = ("plain.md", "Token PLAIN.\n");
+    const OWN: (&str, &str) = ("own.md", "---\nmodel: own-model\n---\nToken OWN.\n");
+
+    /// A data sequence with no agent or model of its own.
+    const TASK_MODELS: &str = "kind: sequence\nsequence:\n  - { name: plain, prompt: plain.md }\n  - { name: own, prompt: own.md }\n  - { name: explicit, prompt: plain.md, with: { model: with-model } }\n  - { name: cleared, prompt: own.md, with: { model: null } }\n  - { name: switched, prompt: own.md, with: { agent: claude } }\n";
+
+    /// Provider and model flags on a data sequence are its fallbacks: a
+    /// document's own model and a task's `with.model` outrank them, a null
+    /// `with.model` clears down to them, and a `with.agent` switches the
+    /// provider while the document keeps its model.
+    #[test]
+    fn data_sequence_flags_are_fallbacks() {
+        assert_selected("data-flags", &[PLAIN, OWN, ("seq.yaml", TASK_MODELS)], &["--goose", "--model", "cli-model"],
+            &["goose|cli-model", "goose|own-model", "goose|with-model", "goose|cli-model", "claude|own-model"]);
+    }
+
+    #[test]
+    fn an_invocation_model_outranks_a_task_model_a_null_and_a_documents_own() {
+        assert_selected("invocation-model", &[PLAIN, OWN, ("seq.yaml", TASK_MODELS)], &["--goose", "model=inv-model"],
+            &["goose|inv-model", "goose|inv-model", "goose|inv-model", "goose|inv-model", "claude|inv-model"]);
+    }
+
+    /// The sender's authored model passes to a task that switches provider,
+    /// a document's own model outranks it, and a null `with.model` masks both
+    /// so the fallback fills the key.
+    #[test]
+    fn a_provider_switch_keeps_the_winning_model_and_a_cleared_model_takes_the_fallback() {
+        let sequence = "kind: sequence\nagent: claude\nmodel: claude-model\ndefault-values: { model: fallback-model }\nsequence:\n  - { name: same, prompt: plain.md }\n  - { name: switched, prompt: plain.md, with: { agent: goose } }\n  - { name: owned, prompt: own.md, with: { agent: goose } }\n  - { name: cleared, prompt: own.md, with: { model: null } }\n";
+        assert_selected("provider-switch", &[PLAIN, OWN, ("seq.yaml", sequence)], &[],
+            &["claude|claude-model", "goose|claude-model", "goose|own-model", "claude|fallback-model"]);
+    }
+
+    /// A sender holding `same-model` three ways, calling a task that offers
+    /// its own fallback. `holds` is the sender's frontmatter and `rows` its
+    /// rows before the call.
+    fn sender_holding(holds: &str, rows: &str) -> String {
+        format!("kind: sequence\nagent: claude\n{holds}sequence:\n{rows}  - name: one\n    prompt: plain.md\n    default-values: {{ model: call-model }}\n")
+    }
+
+    // A value the sender only took from its own `default-values` stays a
+    // fallback, so the call's nearer fallback wins; the same value authored
+    // or written at run time is live state, which outranks every fallback.
+    #[test]
+    fn a_fallback_the_sender_took_yields_to_the_calls_fallback() {
+        let sequence = sender_holding("default-values: { model: same-model }\n", "");
+        assert_selected("took-fallback", &[PLAIN, ("seq.yaml", &sequence)], &[], &["claude|call-model"]);
+    }
+
+    #[test]
+    fn the_same_value_authored_by_the_sender_outranks_the_calls_fallback() {
+        let sequence = sender_holding("model: same-model\n", "");
+        assert_selected("authored-model", &[PLAIN, ("seq.yaml", &sequence)], &[], &["claude|same-model"]);
+    }
+
+    /// The write is unknown to the preview, which leaves the task's model for
+    /// its turn.
+    #[test]
+    fn the_same_value_written_at_run_time_outranks_the_calls_fallback() {
+        let sequence = sender_holding("", "  - { name: write, side_effect: { set: { model: same-model } } }\n");
+        let (_, launched) = selected("written-model", &[PLAIN, ("seq.yaml", &sequence)], &[]);
+        assert_eq!(launched, ["claude|same-model"]);
+    }
+
+    const SCOPED_LEAF: &str = "Token {{ region }}.\n";
+
+    /// A prompt called from a referenced document, with a fallback for
+    /// `region` and `model` at every scope: the call, the calling document,
+    /// the document that called it, and the prompt itself, whose `$schema`
+    /// defaults `region` last. The nearest `nulls` scopes write null entries.
+    fn scoped(nulls: usize) -> Vec<(&'static str, String)> {
+        let entry = |scope: usize, name: &str| match scope < nulls {
+            true => "default-values: { region: null, model: null }".to_string(),
+            false => format!("default-values: {{ region: {name}, model: {name}-model }}"),
+        };
+        vec![
+            ("seq.yaml", format!("kind: sequence\nagent: claude\n{}\nsequence:\n  - {{ name: outer, sequence: inner.yaml }}\n", entry(2, "root"))),
+            ("inner.yaml", format!("kind: sequence\n{}\nsequence:\n  - name: one\n    prompt: leaf.md\n    {}\n", entry(1, "inner"), entry(0, "call"))),
+            ("leaf.md", format!("---\n$schema: {{ region: 'string(default(schema))' }}\n{}\n---\n{SCOPED_LEAF}", entry(3, "local"))),
+        ]
+    }
+
+    /// The fallback that fills both keys with the nearest `nulls` scopes
+    /// writing null: its model at the preview and the launch, and its
+    /// `region` in the launched prompt.
+    fn assert_scope_wins(nulls: usize, winner: &str) {
+        let files = scoped(nulls);
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (*name, text.as_str())).collect();
+        let (fixture, record) = stage(&format!("seq-task-preview-scope-{winner}"), &files, &["claude"]);
+        let output = fixture.command().args(["sequence", "seq.yaml", "--yolo", "--dry-run", "--json"]).output().unwrap();
+        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        let model = if winner == "schema" { "unset".to_string() } else { format!("{winner}-model") };
+        let previewed = envelope["models"][0]["model"].as_str().unwrap().replace("default", "unset");
+        assert_eq!(previewed, model, "the preview: {envelope:#}");
+        let run = run(&fixture, &record, &[]);
+        assert_eq!(run.code, Some(0), "stderr:\n{}", run.stderr);
+        let [(_, env, prompt)] = run.launches.as_slice() else { panic!("{:?}", run.launches) };
+        assert_eq!(env, &format!("claude|{model}"));
+        assert!(prompt.contains(&format!("Token {winner}.")), "{prompt}");
+    }
+
+    #[test]
+    fn conflicting_fallbacks_settle_at_the_call() { assert_scope_wins(0, "call"); }
+
+    #[test]
+    fn a_null_call_entry_leaves_the_calling_documents_fallback() { assert_scope_wins(1, "inner"); }
+
+    #[test]
+    fn null_entries_in_the_nearer_scopes_leave_the_outer_documents_fallback() { assert_scope_wins(2, "root"); }
+
+    #[test]
+    fn null_entries_in_every_sender_leave_the_prompts_own_fallback() { assert_scope_wins(3, "local"); }
+
+    #[test]
+    fn null_entries_at_every_scope_leave_the_schema_default() { assert_scope_wins(4, "schema"); }
+
+    /// An inline container's `default-values` is a nearer declaration than
+    /// its enclosing document's, as a referenced document's is.
+    #[test]
+    fn an_inline_containers_fallback_outranks_its_enclosing_documents() {
+        let sequence = "kind: sequence\nagent: claude\ndefault-values: { model: root-model }\nsequence:\n  - name: outer\n    default-values: { model: inner-model }\n    sequence:\n      - { name: one, prompt: plain.md }\n";
+        assert_selected("inline-container-fallback", &[PLAIN, ("seq.yaml", sequence)], &[], &["claude|inner-model"]);
+    }
+
+    /// A null entry in the container's declaration leaves the enclosing
+    /// document's fallback.
+    #[test]
+    fn a_null_inline_container_entry_leaves_the_enclosing_documents_fallback() {
+        let sequence = "kind: sequence\nagent: claude\ndefault-values: { model: root-model }\nsequence:\n  - name: outer\n    default-values: { model: null }\n    sequence:\n      - { name: one, prompt: plain.md }\n";
+        assert_selected("inline-container-null-fallback", &[PLAIN, ("seq.yaml", sequence)], &[], &["claude|root-model"]);
+    }
+}

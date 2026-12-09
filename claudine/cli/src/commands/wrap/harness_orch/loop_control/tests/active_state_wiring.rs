@@ -29,6 +29,7 @@ fn runtime_ctx<'a>(fx: &'a Fixture) -> LifecycleRuntimeContext<'a> {
 /// prompt-present check would reject the empty seed.
 fn materialized_with_prompt(prompt: &str) -> MaterializedHarnessPrompt {
     MaterializedHarnessPrompt {
+        sender: None,
         frontmatter: serde_json::Value::Null,
         prompt: prompt.to_string(),
         env_overrides: Vec::new(),

@@ -5,7 +5,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 use tracing::info;
 
-use super::super::coordinator::{EvaluatedProxyRequest, ProxyProvenance, SurfacedHandoff};
+use super::super::coordinator::SurfacedHandoff;
 use super::super::error::CompositionError;
 use super::super::lifecycle::{LifecycleConfig, LifecycleEmitter, LifecycleRunGuard, LifecycleRunGuardExt, LifecycleRuntimeContext, LifecycleSignal};
 use super::super::lifecycle::policy::{RecoveryVerdict, SubjectKind, recovery_verdict};
@@ -63,6 +63,7 @@ pub fn execute_loop_with_lifecycle<E>(
     initial_frontmatter: Map<String, Value>,
     initialize_frontmatter: &Map<String, Value>,
     runtime_state: Option<&crate::composition::RuntimeState>,
+    sender: Option<&crate::composition::CallSender>,
     options: LoopExecutionOptions,
     lifecycle_config: &LifecycleConfig,
     lifecycle_ctx: &LifecycleRuntimeContext<'_>,
@@ -138,6 +139,7 @@ where
     );
     init_ctx.live_frontmatter = Some(&initialize_live);
     init_ctx.runtime_state = runtime_state;
+    init_ctx.sender = sender;
     let init_outcome = guard.execute_event(LifecycleSignal::Initialize, &init_ctx);
     if guard.cancel_if_requested(&init_ctx) {
         return Ok(LoopExecutionResult::success(initial_frontmatter, 0, String::new(), 130));
@@ -224,15 +226,7 @@ where
                 // No Failure/Finalize/loop-gate events fire on a clean
                 // hand-off: the document is being replaced, not failed. The
                 // target's own `initialize` decides what happens next.
-                let request = EvaluatedProxyRequest::new(
-                    target,
-                    overlay,
-                    ProxyProvenance::new(
-                        prompt_path.to_path_buf(),
-                        location,
-                        vec![prompt_path.to_path_buf()],
-                    ),
-                );
+                let request = init_ctx.proxy_request(target, &overlay, location, vec![prompt_path.to_path_buf()]);
                 return Ok(LoopExecutionResult::success(
                     initial_frontmatter,
                     0,
@@ -668,6 +662,7 @@ fn build_loop_stack_context<'a>(
         signal,
         scope: None,
         frontmatter,
+        sender: None,
         // The loop engine fires a single `loop` gate concern per iteration and
         // threads frontmatter across iterations via `apply_actions` /
         // `next_frontmatter`. There is no second lifecycle event within one gate

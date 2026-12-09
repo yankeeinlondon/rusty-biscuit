@@ -16,7 +16,7 @@ fn exercise(frontmatter: serde_json::Value, run: impl FnOnce(&mut ContainerRunne
     };
     let engine = darkmatter::effects::EffectEngine::builder().mutation_root(dir.path()).auto_rehash(false).build();
     let map = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.as_object().unwrap().clone());
-    let stack = StackExecutionContext {
+    let stack = StackExecutionContext { sender: None,
         seq: None, signal: LifecycleSignal::Initialize, scope: None,
         frontmatter: &map, live_frontmatter: None, runtime_state: None,
         err: None, timing: None, current: None, group: None, loop_values: None,

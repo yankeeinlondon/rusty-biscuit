@@ -146,7 +146,7 @@ pub(super) fn run_step_task(
     let frontmatter_view = darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.clone());
     let live = std::sync::Mutex::new(frontmatter_view.clone());
 
-    let stack = StackExecutionContext {
+    let stack = StackExecutionContext { sender: None,
         seq: None,
         signal: claudine::composition::LifecycleSignal::Start,
         scope: None,
@@ -201,6 +201,7 @@ pub(super) fn run_step_task(
         stack: &stack,
         state: &state,
         owning_inputs: None,
+        handoff: false,
         runtime: Some(runtime_state),
         user_setters: run.user_set_overrides.as_ref(),
         overlay: Some(overlay),
@@ -289,7 +290,7 @@ pub(super) fn root_step_guard<'a>(
     let messaging = claudine::messaging::RuntimeMessagingSettings { user: None, repo: None };
     let term = crate::log::terminal();
     let shell = claudine::composition::lifecycle_executor::DisabledShellRunner;
-    let stack = StackExecutionContext {
+    let stack = StackExecutionContext { sender: None,
         seq: None,
         signal: claudine::composition::LifecycleSignal::Start,
         scope: None,
@@ -1257,7 +1258,6 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             suppress_output_commit: true,
             // Carries this task's bar to the thread draining the child's stdout.
             task_frame_writer: request.frame_writer.clone(),
-            proxy_overlay: Default::default(),
             handoff_ledger: Some(Arc::clone(&task_ledger)),
             adopted_handoff: None,
             launch_log: Some(self.launches.clone()),

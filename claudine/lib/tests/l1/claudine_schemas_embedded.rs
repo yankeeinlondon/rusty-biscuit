@@ -1749,23 +1749,26 @@ fn a_shared_lifecycle_helper_reports_each_failing_use_where_it_is_written() {
     bare.assert_untouched();
 }
 
-/// A proxy overlay's lifecycle stack is judged by the flags its author
+/// A proxy `with:` lifecycle stack is judged by the flags its author
 /// wrote, in the schema verdict as in the parser: a stack the overlay
 /// replaces lends it no flag (a `set` the overlay supplies is not refused for
 /// the `no_error` the document wrote at the same place), and the overlay's
 /// own flag beside `then` is refused.
 #[test]
-fn a_proxy_overlays_lifecycle_stack_is_judged_by_its_own_authored_flags() {
+fn a_proxy_with_lifecycle_stack_is_judged_by_its_own_authored_flags() {
     let locations = Locations::new();
     let context = locations.context();
     let prepare = |name: &str, frontmatter: &str, overlay: serde_json::Value| {
         let path = locations.document(name, frontmatter);
         let source = resolve_composition_source_in_context(path.to_str().expect("UTF-8 path"), &context).expect("resolves");
-        let values: indexmap::IndexMap<String, serde_json::Value> = [("start".to_string(), overlay)].into_iter().collect();
-        let options = claudine::composition::PrepareOptions {
-            proxy_overlay: claudine::composition::AnchoredOverlay::new(values, &context.for_source(&path)),
-            ..locations.prepare_options(&context)
-        };
+        let with = serde_json::Map::from_iter([("start".to_string(), overlay)]);
+        let router = context.for_source(&path);
+        let options = claudine::composition::build_child_inputs(
+            &claudine::composition::DocumentInputSnapshot::new(serde_json::Map::new(), router.clone()),
+            claudine::composition::CallInputs::lifecycle("proxy", Some(&with), &router),
+            &claudine::composition::InvocationInputLayers::new(context.clone()),
+        )
+        .apply_to(locations.prepare_options(&context));
         claudine::composition::prepare_direct_with_schema(&source, options).map_err(|error| error.to_string())
     };
 

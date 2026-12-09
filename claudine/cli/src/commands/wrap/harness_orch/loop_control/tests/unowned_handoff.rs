@@ -24,7 +24,7 @@ use super::*;
 fn request_to(source: &Path, target: &Path) -> claudine::composition::EvaluatedProxyRequest {
     claudine::composition::EvaluatedProxyRequest::new(
         target.display().to_string(),
-        indexmap::IndexMap::new(),
+        no_inputs(),
         claudine::composition::ProxyProvenance::new(
             source.to_path_buf(),
             claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(1).field("proxy")),

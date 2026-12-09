@@ -49,6 +49,13 @@ pub struct BootstrapPreparation {
     /// The early-binding snapshot this read composed against; the stabilized
     /// reread extends it rather than recapturing launch state.
     pub compose_context: ComposeContext,
+    /// The source of each value of [`Self::effective_frontmatter`] the
+    /// document did not write, and the keys it never passes to a document it
+    /// calls; see the same fields of
+    /// [`PreparedComposition`](crate::composition::PreparedComposition).
+    pub value_winners: std::sync::Arc<darkmatter::markdown::compose::ValueSources>,
+    #[allow(missing_docs)]
+    pub isolated_keys: std::sync::Arc<std::collections::BTreeSet<String>>,
     /// Document epoch the read was attributed to.
     pub document_epoch: Option<crate::invocation_context::DocumentEpoch>,
     /// The provider attempt the read composed for; see

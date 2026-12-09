@@ -177,6 +177,16 @@ pub struct StackExecutionContext<'a> {
     pub scope: Option<LifecycleScope>,
     /// Composed frontmatter — the base namespace for expression evaluation.
     pub frontmatter: &'a SharedFrontmatter,
+    /// The stack's document as the sender of its `proxy` and `prep` calls:
+    /// its prepared state and the invocation's inputs.
+    ///
+    /// Every production driver supplies one before it fires an event, because
+    /// only the document's preparation knows which keys its schemas isolate
+    /// and which values it took from a fallback. `None` is a context that
+    /// hands nothing on (an isolated unit context): a call from it sends
+    /// `frontmatter` as the document's own values under Darkmatter's baseline
+    /// isolation alone.
+    pub sender: Option<&'a crate::composition::CallSender>,
     /// Shared cross-event live document frontmatter for the current attempt.
     ///
     /// When `Some`, lifecycle frontmatter side effects (`set_frontmatter` and
@@ -260,6 +270,101 @@ pub struct StackExecutionContext<'a> {
     pub settings: &'a GlobalSettings,
 }
 
+/// The views of a document's state a `proxy` or `prep` reads to decide what
+/// the document it reaches receives, as they stand when the directive fires.
+///
+/// [`StackExecutionContext::call_capture`] lends the views of a running
+/// event. A driver that dispatches a returned `proxy` control after the event
+/// builds one from the same cells.
+#[derive(Clone, Copy)]
+pub struct CallCapture<'a> {
+    /// The document as a sender; see [`StackExecutionContext::sender`].
+    pub sender: Option<&'a crate::composition::CallSender>,
+    /// The frontmatter the event started from.
+    pub frontmatter: &'a SharedFrontmatter,
+    /// The document state the event's stack wrote back to, when one is wired.
+    pub live_frontmatter: Option<&'a std::sync::Mutex<SharedFrontmatter>>,
+    /// The runtime cell holding the document's `set` writes.
+    pub runtime_state: Option<&'a super::super::runtime_state::RuntimeState>,
+    /// The file-resolution context of the document that authored the call.
+    pub file_resolution_context: &'a biscuit_file::FileResolutionContext,
+    /// The document that authored the call.
+    pub source_path: &'a Path,
+}
+
+impl CallCapture<'_> {
+    /// The inputs the document a call reaches receives, built from the
+    /// sender's state at this moment.
+    ///
+    /// That state is the sender's prepared snapshot plus every write made
+    /// since: the runtime cell's `set` writes, each from the document that
+    /// wrote it, and what the document state holds beyond the frontmatter
+    /// the event started from. `working` is the running stack's state for a
+    /// call made mid-stack (`prep`); a call made after the stack (`proxy`)
+    /// reads the live cell. A value only one attempt layered over the
+    /// document is in neither the snapshot nor the difference, so it reaches
+    /// the target only where `with` names it.
+    pub fn child_inputs(
+        &self,
+        action: &str,
+        with: &IndexMap<String, Value>,
+        working: Option<&SharedFrontmatter>,
+    ) -> Arc<crate::composition::CallerInputLayers> {
+        use crate::composition::{CallInputs, DocumentInputSnapshot, InvocationInputLayers, runtime_set_supplier};
+        let own = self.file_resolution_context.for_source(self.source_path);
+        let (mut snapshot, invocation) = match self.sender {
+            Some(sender) => (sender.snapshot().clone(), sender.invocation().clone()),
+            None => {
+                let values = self.frontmatter.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+                // No preparation recorded this document's schemas: the registered
+                // contract's lifecycle events and run controls stay with it.
+                (DocumentInputSnapshot::new(values, own.clone()).with_registered_sequence_contract(), InvocationInputLayers::new(own.clone()))
+            }
+        };
+        let (writes, sources) = self.runtime_state
+            .map(super::super::runtime_state::RuntimeState::own_mutations_with_sources)
+            .unwrap_or_default();
+        for (key, value) in &writes {
+            let written_in = sources.get(key).map_or_else(|| own.clone(), |path| self.file_resolution_context.for_source(path));
+            snapshot = snapshot.with_runtime_write(key, value.clone(), runtime_set_supplier(), written_in);
+        }
+        let live = self.live_frontmatter.map(|cell| cell.lock().expect(LIVE_POISONED).clone());
+        for (key, value) in working.or(live.as_ref()).into_iter().flat_map(SharedFrontmatter::iter) {
+            if !writes.contains_key(key) && self.frontmatter.get(key) != Some(value) {
+                snapshot = snapshot.with_runtime_write(key, value.clone(), runtime_set_supplier(), own.clone());
+            }
+        }
+        let with: Map<String, Value> = with.iter().map(|(key, value)| (key.clone(), value.clone())).collect();
+        Arc::new(crate::composition::build_child_inputs(
+            &snapshot,
+            CallInputs::lifecycle(action, Some(&with), &own),
+            &invocation,
+        ))
+    }
+
+    /// The request a returned `proxy` control makes of the coordinator: the
+    /// evaluated `target`, where the directive was authored, and the inputs
+    /// the target receives.
+    ///
+    /// Call it at the event that fired the directive, before the source's
+    /// state is reset or the target is prepared: the inputs are captured from
+    /// the source's state as it stands now. `chain` is the invocation-wide
+    /// proxy chain, oldest first and including this document.
+    pub fn proxy_request(
+        &self,
+        target: String,
+        with: &IndexMap<String, Value>,
+        location: crate::composition::ActionLocation,
+        chain: Vec<std::path::PathBuf>,
+    ) -> crate::composition::EvaluatedProxyRequest {
+        crate::composition::EvaluatedProxyRequest::new(
+            target,
+            self.child_inputs("proxy", with, None),
+            crate::composition::ProxyProvenance::new(self.source_path.to_path_buf(), location, chain),
+        )
+    }
+}
+
 impl StackExecutionContext<'_> {
     /// Run the event's stack.
     pub fn execute_event(&self, config: &LifecycleConfig) -> LifecycleEventOutcome {
@@ -321,6 +426,7 @@ impl StackExecutionContext<'_> {
             signal,
             scope: if signal == self.signal { self.scope } else { None },
             frontmatter: self.frontmatter,
+            sender: self.sender,
             live_frontmatter: self.live_frontmatter,
             runtime_state: self.runtime_state,
             err: self.err,
@@ -363,6 +469,7 @@ impl StackExecutionContext<'_> {
             signal: self.signal,
             scope: self.scope,
             frontmatter: self.frontmatter,
+            sender: self.sender,
             live_frontmatter: self.live_frontmatter,
             runtime_state: self.runtime_state,
             err: Some(err),
@@ -446,6 +553,30 @@ impl StackExecutionContext<'_> {
     pub fn live_frontmatter_snapshot(&self) -> Option<SharedFrontmatter> {
         self.live_frontmatter
             .map(|cell| cell.lock().expect(LIVE_POISONED).clone())
+    }
+
+    /// This context's view of its document as a sender, at this moment.
+    pub fn call_capture(&self) -> CallCapture<'_> {
+        CallCapture {
+            sender: self.sender,
+            frontmatter: self.frontmatter,
+            live_frontmatter: self.live_frontmatter,
+            runtime_state: self.runtime_state,
+            file_resolution_context: self.file_resolution_context,
+            source_path: self.source_path,
+        }
+    }
+
+    /// The request a `proxy` this context's stack returned makes of the
+    /// coordinator; see [`CallCapture::proxy_request`].
+    pub fn proxy_request(
+        &self,
+        target: String,
+        with: &IndexMap<String, Value>,
+        location: crate::composition::ActionLocation,
+        chain: Vec<std::path::PathBuf>,
+    ) -> crate::composition::EvaluatedProxyRequest {
+        self.call_capture().proxy_request(target, with, location, chain)
     }
 
     /// Run `f` against Darkmatter's executor over this context: the neutral
@@ -613,9 +744,10 @@ impl LifecycleHost for StackExecutionContext<'_> {
     /// Runs the target through this thread's installed runner.
     fn prep(&self, call: &PrepRequest<'_>) -> Result<(), PrepError> {
         let runner = super::prep::current().ok_or(PrepError::Unavailable)?;
+        let inputs = self.call_capture().child_inputs("prep", call.overlay, Some(call.frontmatter));
         let call = super::prep::PrepCall {
             target: call.target,
-            overlay: call.overlay,
+            inputs: &inputs,
             caller: call.caller,
             file_resolution_context: call.file_resolution_context,
             property: call.property,

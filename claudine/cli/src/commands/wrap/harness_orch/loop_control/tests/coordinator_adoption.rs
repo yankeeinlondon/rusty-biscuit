@@ -25,7 +25,7 @@ fn request_for_authored(
 ) -> EvaluatedProxyRequest {
     EvaluatedProxyRequest::new(
         target,
-        indexmap::IndexMap::new(),
+        no_inputs(),
         ProxyProvenance::new(
             source.to_path_buf(),
             claudine::composition::ActionLocation::new(LifecycleSignal::Failure, claudine::composition::LifecyclePath::root("failure").index(0).field("proxy")),

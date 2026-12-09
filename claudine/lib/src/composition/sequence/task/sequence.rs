@@ -688,12 +688,6 @@ impl TaskExecution<'_> {
             let owned_runtime = Arc::new(RuntimeState::new_sequence());
             let runtime = self.runtime.unwrap_or(&owned_runtime);
             let _chain = runtime.enter_container_proxy(source, &path, target)?;
-            if let Some(runtime) = self.runtime
-                && let Err(error) = runtime.set_batch_from(self.stack.effect_engine, &overlay, self.state.data(), source)
-            {
-                return Ok(PrimaryOutcome::failed(TaskDiagnostic { stage: TaskStage::Primary,
-                    info: crate::composition::lifecycle::context::LifecycleErrorInfo::from_error_or_action("proxy", &error) }));
-            }
             let caller_isolation = match &self.task.action {
                 PreflightAction::Sequence(sequence) => Arc::clone(&sequence.own_isolation),
                 _ => Arc::clone(&self.task.caller_isolation),
@@ -712,7 +706,7 @@ impl TaskExecution<'_> {
                 task.authored = Default::default();
                 task.action = PreflightAction::Sequence(Box::new(sequence));
                 let PreflightAction::Sequence(sequence) = &task.action else { unreachable!() };
-                let execution = TaskExecution { task: &task, runtime: Some(runtime), ..*self };
+                let execution = TaskExecution { task: &task, runtime: Some(runtime), handoff: true, ..*self };
                 return Ok(execution.run_sequence_with(sequence, explicit));
             }
             if self.graph.prompt_document(&path).is_none() {
@@ -727,7 +721,7 @@ impl TaskExecution<'_> {
             task.isolated_call_keys = caller_isolation.as_ref().clone();
             task.action = PreflightAction::Prompt { path: path.clone(), reference: target.into() };
             task.setup = None; task.teardown = None;
-            let execution = TaskExecution { task: &task, ..*self };
+            let execution = TaskExecution { task: &task, handoff: true, ..*self };
             let request = execution.prompt_request_with(&path, target, explicit)?;
             self.prompt.validate(&request)?;
             Ok(execution.run_prompt_request(&request))

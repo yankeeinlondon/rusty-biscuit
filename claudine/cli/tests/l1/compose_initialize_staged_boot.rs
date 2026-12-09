@@ -584,39 +584,66 @@ mod early_catch_shells_cannot_run_or_enable_another_catch_shell {
 /// shells before any approval. Each entry that reaches the shared staged boot —
 /// direct, an adopted proxy target, and a loop-owning target — must refuse
 /// both, route each catch once, and never launch the provider.
-#[test]
-fn the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path() {
+fn the_reviewed_early_catch_shell_trigger_is_refused(entry: &str, looping: bool, yolo: bool) {
     const LOOP: &str = "phase: 1\nloop:\n  until: 'phase > 1'\n  action: 'increment(phase)'\n  max: 5\n";
-    for (entry, looping) in [("doc.md", false), ("router.md", false), ("doc.md", true), ("router.md", true)] {
-        for yolo in [false, true] {
-            let staged = Staged::new("reviewed-early-catch-shell");
-            staged.install_compose_provider();
-            let blocked = staged.fixture.workspace_path().join("unapproved-blocked");
-            let finalize = staged.fixture.workspace_path().join("unapproved-finalize");
-            staged.write_doc("doc.md", &format!(
-                "---\n{}initialize:\n    - {{ensure_file: marker.md}}\n\
-                 blocked:\n    - {{append_line: ['events.log', 'blocked']}}\n    \
-                 - {{shell: \"touch {}\"}}\n\
-                 finalize:\n    - {{append_line: ['events.log', 'finalize']}}\n    \
-                 - {{shell: \"touch {}\"}}\n---\n::file ./missing.md\n",
-                if looping { LOOP } else { "" }, blocked.display(), finalize.display(),
-            ));
-            staged.write_doc("router.md", "---\ninitialize:\n    - {proxy: './doc.md'}\n---\nRouter\n");
-            let mut args = vec!["compose", entry, "--claude"];
-            if yolo {
-                args.push("-y");
-            }
-
-            let (success, output) = staged.run(&args);
-
-            let case = format!("{entry}, looping={looping}, yolo={yolo}");
-            assert!(!success, "{case}: {output}");
-            assert_eq!(common::report_words(&output).matches("before the shell preflight approved any command").count(), 2, "{case}: {output}");
-            assert!(!blocked.exists() && !finalize.exists(), "{case}: a catch shell ran:\n{output}");
-            assert_eq!(staged.events(), ["blocked", "finalize"], "{case}: {output}");
-            assert!(!staged.prompt.exists(), "{case}: provider launched:\n{output}");
-        }
+    let staged = Staged::new("reviewed-early-catch-shell");
+    staged.install_compose_provider();
+    let blocked = staged.fixture.workspace_path().join("unapproved-blocked");
+    let finalize = staged.fixture.workspace_path().join("unapproved-finalize");
+    staged.write_doc("doc.md", &format!(
+        "---\n{}initialize:\n    - {{ensure_file: marker.md}}\n\
+         blocked:\n    - {{append_line: ['events.log', 'blocked']}}\n    \
+         - {{shell: \"touch {}\"}}\n\
+         finalize:\n    - {{append_line: ['events.log', 'finalize']}}\n    \
+         - {{shell: \"touch {}\"}}\n---\n::file ./missing.md\n",
+        if looping { LOOP } else { "" }, blocked.display(), finalize.display(),
+    ));
+    staged.write_doc("router.md", "---\ninitialize:\n    - {proxy: './doc.md'}\n---\nRouter\n");
+    let mut args = vec!["compose", entry, "--claude"];
+    if yolo {
+        args.push("-y");
     }
+
+    let (success, output) = staged.run(&args);
+
+    assert!(!success, "{output}");
+    assert_eq!(common::report_words(&output).matches("before the shell preflight approved any command").count(), 2, "{output}");
+    assert!(!blocked.exists() && !finalize.exists(), "a catch shell ran:\n{output}");
+    assert_eq!(staged.events(), ["blocked", "finalize"], "{output}");
+    assert!(!staged.prompt.exists(), "provider launched:\n{output}");
+}
+
+// One test per entry path: each spawns the CLI, and eight spawns in one test
+// pass 5 s on a loaded runner.
+macro_rules! early_catch_shell_entries {
+    ($($name:ident: ($entry:literal, $looping:literal, $yolo:literal),)+) => {
+        mod the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path {
+            $(#[test] fn $name() { super::the_reviewed_early_catch_shell_trigger_is_refused($entry, $looping, $yolo); })+
+
+            #[test]
+            fn every_entry_path_has_a_test() {
+                let mut expected = Vec::new();
+                for entry in ["doc.md", "router.md"] {
+                    for looping in [false, true] {
+                        for yolo in [false, true] {
+                            expected.push((entry, looping, yolo));
+                        }
+                    }
+                }
+                assert_eq!(vec![$(($entry, $looping, $yolo)),+], expected);
+            }
+        }
+    };
+}
+early_catch_shell_entries! {
+    direct: ("doc.md", false, false),
+    direct_yolo: ("doc.md", false, true),
+    direct_looping: ("doc.md", true, false),
+    direct_looping_yolo: ("doc.md", true, true),
+    proxied: ("router.md", false, false),
+    proxied_yolo: ("router.md", false, true),
+    proxied_looping: ("router.md", true, false),
+    proxied_looping_yolo: ("router.md", true, true),
 }
 
 #[test]

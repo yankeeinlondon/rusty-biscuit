@@ -244,3 +244,35 @@ fn a_native_model_tail_owns_child_argv_and_model_env() {
     assert_eq!(launches(&fixture), vec![("BODY-STEP".into(), some("tail-model"), some("tail-model"))]);
     assert!(stderr.contains("provider tail supplies its own model"), "{stderr}");
 }
+
+/// `--model` per task as the passive preview names it, sorted.
+fn previewed_models(fixture: &CliProcessFixture, args: &[&str]) -> Vec<String> {
+    let output = fixture.command().args(["sequence", "--dry-run", "--json"]).args(args).output().unwrap();
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .unwrap_or_else(|error| panic!("{error}: {}", String::from_utf8_lossy(&output.stderr)));
+    let mut models: Vec<String> = envelope["models"].as_array().unwrap().iter()
+        .map(|row| row["model"].as_str().unwrap().to_string()).collect();
+    models.sort();
+    models
+}
+
+fn launched_models(fixture: &CliProcessFixture) -> Vec<String> {
+    let mut models: Vec<String> = launches(fixture).into_iter().filter_map(|(_, model, _)| model).collect();
+    models.sort();
+    models
+}
+
+/// The preview names the model each task then launches with: a data
+/// sequence's flag as the fallback beneath a document's own model, and a
+/// Markdown root's flag as the invocation setter above every task input.
+#[rstest::rstest]
+#[case::data_flag(&["seq.yaml", "--claude", "--model", "cli-model"], &["cli-model", "cli-model", "own-model"])]
+#[case::markdown_flag(&["seq.md", "--model", "cli-model"], &["cli-model", "cli-model", "cli-model"])]
+fn the_preview_names_the_model_each_task_launches_with(#[case] args: &[&str], #[case] expected: &[&str]) {
+    let fixture = stage_markdown_root_with_task_models("planned-model-preview");
+    assert_eq!(previewed_models(&fixture, args), expected, "the preview");
+    assert!(!fixture.workspace_path().join("record").read_dir().unwrap().any(|_| true), "the preview launched a provider");
+    let output = fixture.command().arg("sequence").args(args).output().unwrap();
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(launched_models(&fixture), expected, "the launches");
+}

@@ -26,22 +26,26 @@ use super::super::error::{CompositionError, DroppedOptional};
 use super::super::prepare::PrepareOptions;
 use super::super::types::{CallerInputLayers, CompositionMode, LaunchSchema, ResolvedCompositionSource};
 
-/// Carry a sequence document's data defaults into a lifecycle handoff.
-/// Only the source's schema isolates a property from inheritance.
-pub fn handoff_data_defaults(
+/// A root sequence document as the sender of the handoff its own lifecycle
+/// makes: `values` is the state its events read, and `received` the layers
+/// the command handed it.
+pub fn root_call_sender(
     source: &ResolvedCompositionSource,
-    target: &ResolvedCompositionSource,
+    values: &Map<String, Value>,
+    received: &CallerInputLayers,
     resolution: &biscuit_file::FileResolutionContext,
-) -> darkmatter::markdown::compose::CallerInputRecords {
-    let isolated = super::source::caller_isolated_keys(&source.resolved_path, &resolution.for_source(&source.resolved_path));
-    let origin = resolution.for_source(&source.resolved_path);
-    let mut defaults = super::caller_values::defaults_at(source.markdown.frontmatter().as_map().get("default-values"), &origin);
-    defaults.retain(|key, _| !isolated.contains(key));
-    defaults.extend(super::caller_values::defaults_at(
-        target.markdown.frontmatter().as_map().get("default-values"),
-        &resolution.for_source(&target.resolved_path),
-    ));
-    defaults
+) -> crate::composition::CallSender {
+    let context = resolution.for_source(&source.resolved_path);
+    let isolation = super::source::caller_isolated_keys(&source.resolved_path, &context);
+    let sender = super::caller_values::Sender { isolation: &isolation, context: &context, received: Some(received) };
+    let mut snapshot = sender.snapshot(values.iter());
+    let authored = source.markdown.frontmatter().as_map();
+    for key in snapshot.taken_fallbacks() {
+        if authored.get(&key).is_some_and(|value| !value.is_null()) {
+            snapshot = snapshot.owning(&key);
+        }
+    }
+    crate::composition::CallSender::new(snapshot, crate::composition::InvocationInputLayers::from_layers(received))
 }
 
 /// The whole sequence document that declared a plan's step list.

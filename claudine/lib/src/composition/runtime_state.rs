@@ -111,6 +111,9 @@ impl Drop for IsolatedMutations<'_> {
 #[derive(Debug, Default)]
 pub struct RuntimeState {
     inner: Mutex<RuntimeSnapshot>,
+    /// The writes documents made before they handed this run off
+    /// ([`Self::hand_off`]).
+    handed_off: Mutex<FrontmatterMap>,
     /// Whether this cell belongs to a sequence execution, where a write to a
     /// sequence declaration is refused. An ordinary document run's cell keeps
     /// accepting a root `template` or `$state` as plain data.
@@ -132,6 +135,7 @@ impl RuntimeState {
     pub fn from_snapshot(snapshot: RuntimeSnapshot) -> Self {
         Self {
             inner: Mutex::new(snapshot),
+            handed_off: Mutex::default(),
             sequence: false,
         }
     }
@@ -147,8 +151,42 @@ impl RuntimeState {
     pub fn from_sequence_snapshot(snapshot: RuntimeSnapshot) -> Self {
         Self {
             inner: Mutex::new(snapshot),
+            handed_off: Mutex::default(),
             sequence: true,
         }
+    }
+
+    /// Record that the document running in this cell handed the run off to
+    /// another (`proxy`).
+    ///
+    /// The cell outlives the handoff, and the writes made so far stay in it
+    /// for whoever owns it (a sequence step publishes them). To the target
+    /// they are the source's state, which it inherits beneath its own
+    /// frontmatter, so [`Self::own_snapshot`] and
+    /// [`Self::own_mutations_with_sources`] stop reporting each one until it
+    /// is written again with another value.
+    pub fn hand_off(&self) {
+        let mutations = self.mutations();
+        *self.handed_off.lock().expect(POISONED) = mutations;
+    }
+
+    /// [`Self::snapshot`] with only the writes the document now running in
+    /// the cell made ([`Self::hand_off`]).
+    pub fn own_snapshot(&self) -> RuntimeSnapshot {
+        let mut snapshot = self.snapshot();
+        let handed_off = self.handed_off.lock().expect(POISONED);
+        if !handed_off.is_empty() {
+            snapshot.mutations.retain(|key, value| handed_off.get(key) != Some(&*value));
+            snapshot.mutation_sources.retain(|key, _| snapshot.mutations.contains_key(key));
+        }
+        snapshot
+    }
+
+    /// The `set` writes the document now running in the cell made, with the
+    /// file that authored each ([`Self::hand_off`]).
+    pub(crate) fn own_mutations_with_sources(&self) -> (FrontmatterMap, BTreeMap<String, PathBuf>) {
+        let snapshot = self.own_snapshot();
+        (snapshot.mutations, snapshot.mutation_sources)
     }
 
     /// Whether this cell belongs to a sequence execution.
@@ -527,22 +565,6 @@ impl LayeredOverrides {
     pub fn data(values: Option<&Value>) -> Self {
         let mut overrides = Self::new();
         overrides.push(OverrideOrigin::Data, values);
-        overrides
-    }
-
-    /// A `proxy.with:` overlay (with any pending `retry.with:` over it) as
-    /// data, each key naming the action that supplied it.
-    ///
-    /// A `null` overlay value removes the key from the target's frontmatter
-    /// instead (the CLI's `merge_frontmatter_overlay`) and contributes no
-    /// override.
-    pub fn proxy_overlay(overlay: &super::AnchoredOverlay) -> Self {
-        let mut overrides = Self::new();
-        for (key, value) in overlay.values() {
-            if let Some(supplier) = overlay.supplier(key) {
-                overrides.insert_supplied(OverrideOrigin::Data, key.clone(), value.clone(), supplier);
-            }
-        }
         overrides
     }
 

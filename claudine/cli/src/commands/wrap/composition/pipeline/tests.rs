@@ -74,7 +74,7 @@ fn cancelled_initialize_route(control: serde_json::Value, cleanup: serde_json::V
     let mut guard = LifecycleRunGuard::new(&config, &runtime, &emitter);
     let resolution = biscuit_file::FileResolutionContext::new(dir.path());
     let engine = EffectEngine::builder().mutation_root(dir.path()).auto_rehash(false).build();
-    let init = StackExecutionContext {
+    let init = StackExecutionContext { sender: None,
         seq: None, signal: LifecycleSignal::Initialize, scope: None,
         frontmatter: &darkmatter::markdown::compose::SharedFrontmatter::from(frontmatter.as_object().unwrap().clone()), live_frontmatter: None,
         runtime_state: None, err: None, timing: None, current: None, group: None,

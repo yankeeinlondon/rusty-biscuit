@@ -21,7 +21,7 @@ pub enum InlinePromptInput {
     Caller,
     /// An effective task or runtime override whose particular supplier is unknown.
     Overlay,
-    /// An anchored overlay applied during a lifecycle transition.
+    /// A `with:` a lifecycle action (`proxy`, `prep`, `retry`) supplied.
     LifecycleOverlay,
     /// The task's `with.prompt` value, when the passive check can identify it.
     TaskWith,

@@ -1421,9 +1421,27 @@ reference, like an inline list, and never activates the selected file's
 `$schema`, `$state`, `template:`, or lifecycle. Foreign data keeps the
 lenient rules in [Strictness depends on provenance](#strictness-depends-on-provenance).
 
-A YAML sequence root can select executable tasks. For example,
-`sequence: ./data/steps.yaml -> items` can read an item whose
-`sequence: ./child.yaml` calls a child next to the root sequence. A selected
+A YAML sequence root can select executable tasks, and a path written in a
+selected row resolves from the folder of the data file that holds the row,
+whether the root or a nested task selects it. The same holds for a plain list
+file (`sequence: ./data/rows.yaml`) and for rows an operator reshapes:
+
+```yaml
+# root.yaml
+sequence: ./data/steps.yaml -> items
+```
+
+```yaml
+# data/steps.yaml
+items:
+    - name: fan
+      sequence: ./child.yaml      # data/child.yaml, never ./child.yaml beside root.yaml
+```
+
+The rows still read `root.yaml`'s frontmatter. Only an explicit `./` or `../`
+is pinned to the data file's folder: to avoid that, write an implicit relative
+path (`child.yaml`), which is searched for in more than one place, or a
+repository-rooted one (`&` or `^`, see [Source grammar](#source-grammar)). A selected
 row may also contain an inline child sequence, a group, or a `prompt:` call.
 When a selected container starts, Claudine rereads its declaration from the
 data file and keeps its planned child roster and approvals.

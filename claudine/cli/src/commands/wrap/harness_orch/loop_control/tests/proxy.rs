@@ -59,9 +59,9 @@ fn dispatch_proxy_requests_a_handoff_without_touching_active_document() {
     };
     assert_eq!(request.target(), target.display().to_string());
     assert_eq!(
-        request.overlay().get("phase"),
+        supplied(request.inputs(), "phase"),
         Some(&serde_json::json!(2)),
-        "the evaluated overlay rides on the request"
+        "the evaluated `with:` rides on the request"
     );
     assert_eq!(
         request.provenance().source_path(),

@@ -1083,7 +1083,7 @@ fn shell_expansion_failed_via_real_markdown_preserves_rich_diagnostic() {
         data_override_keys: Default::default(),
         value_suppliers: Default::default(),
         sequence_binding: None,
-        proxy_overlay: Default::default(),
+        retry_overlay: Default::default(),
         data_defaults: Default::default(),
         caller_input_records: Default::default(),
         inherited: None,

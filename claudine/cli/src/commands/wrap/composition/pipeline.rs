@@ -313,7 +313,7 @@ fn resolve_selection_and_launch(
             value: request.session_interactive,
             source: request.session_interactive_source,
         };
-        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
         let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
         if let Some(refusal) = interactivity::inline_interactive_refusal(provider, session, is_inline, &document) {
             return Err(refusal.into());
@@ -834,7 +834,7 @@ fn construct_argv_and_system_prompt(
                         claudine::composition::ProviderResolutionReason::FrontmatterSingle
                             | claudine::composition::ProviderResolutionReason::FrontmatterList
                     );
-                    let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
+                    let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
                     let document =
                         interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
                     let origin = chosen_by_document.then(|| document.origin("agent")).flatten();
@@ -980,7 +980,7 @@ fn construct_argv_and_system_prompt(
         // Evaluated against the resolved session mode and the resolved
         // timeout plan: `interactive: true` selects interactive mode as well
         // as `-i`, which clap already refuses beside a timeout flag.
-        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, &request.proxy_overlay, key);
+        let supplier = |key: &str| interactivity::caller_supplier(&request.prepared, key);
         let document = interactivity::LaunchDocument { path: &request.prepared.resolved_path, supplier: &supplier, authored_setting: None };
         if let Some(conflict) = interactivity::interactive_timeout_conflict(
             claudine::composition::ResolvedSessionInteractivity {
@@ -1486,14 +1486,11 @@ pub(super) fn route_initialize(
                 // running the target: its body, frontmatter, harness
                 // pre-checks, and its own `initialize` before
                 // start/terminal/finalize.
-                transition = DocumentTransition::Proxy(EvaluatedProxyRequest::new(
+                transition = DocumentTransition::Proxy(init_ctx.proxy_request(
                     target.clone(),
-                    overlay.clone(),
-                    ProxyProvenance::new(
-                        source_path.to_path_buf(),
-                        location.clone(),
-                        vec![source_path.to_path_buf()],
-                    ),
+                    overlay,
+                    location.clone(),
+                    vec![source_path.to_path_buf()],
                 ));
             }
             Some(RecoveryVerdict::Ignore) => unreachable!("initialize ignores no recovery"),
@@ -1712,16 +1709,23 @@ fn provider_run_handoff(
         None,
         std::time::Instant::now(),
     );
+    let init_sender = claudine::composition::CallSender::from_prepared(&request.prepared);
+    // Single pre-launch `initialize` event; the harness loop owns the
+    // cross-event live cell and re-materializes frontmatter before its own
+    // events fire. This one holds the event's own writes, so a `proxy` it
+    // ends with hands them on.
+    let init_live = std::sync::Mutex::new(frontmatter.clone());
+    // Records which document made each `set`, so a value rewritten unchanged
+    // is handed on as this document's. It ends with the event.
+    let init_writes = claudine::composition::RuntimeState::new();
     let init_ctx = StackExecutionContext {
+        sender: Some(&init_sender),
         seq: None,
         signal: LifecycleSignal::Initialize,
         scope: None,
         frontmatter: &frontmatter,
-        // Single pre-launch `initialize` event; the cross-event live cell is
-        // owned by the harness loop, which re-materializes frontmatter before
-        // its own events fire.
-        live_frontmatter: None,
-        runtime_state: None,
+        live_frontmatter: Some(&init_live),
+        runtime_state: Some(&init_writes),
         err: None,
         timing: Some(&lifecycle_timing),
         current: lifecycle_current

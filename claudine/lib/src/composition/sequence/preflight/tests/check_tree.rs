@@ -677,8 +677,8 @@ fn a_root_source_routes_bad_row_keeps_its_authored_place() {
     assert_eq!(found, [
         vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
         vec!["tasks[0] one sequence[0] child.yaml", "tasks[1] two sequence[1] child.yaml ! composition.failed", "tasks[2] three sequence[2] child.yaml"],
-        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
-        vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
+        vec!["tasks[0] one sequence[0] rows.yaml", "tasks[1] two sequence[1] rows.yaml ! composition.failed", "tasks[2] three sequence[2] rows.yaml"],
+        vec!["tasks[0] one sequence[0] data.yaml", "tasks[1] two sequence[1] data.yaml ! composition.failed", "tasks[2] three sequence[2] data.yaml"],
         vec!["tasks[0] one sequence[0] seq.yaml", "tasks[1] two sequence[1] seq.yaml ! composition.failed", "tasks[2] three sequence[2] seq.yaml"],
     ].map(|rows| rows.into_iter().map(str::to_string).collect::<Vec<_>>()));
     let formal = check_route(&routes[1].1);
@@ -841,7 +841,7 @@ mod load_positions {
     }
 
     /// R1-F10.8: a row a root data selection reads is located in the data
-    /// file, at its own property; it still resolves from the selecting file.
+    /// file, at its own property, and resolves from that file.
     #[test]
     fn a_selected_data_row_names_the_file_and_row_that_wrote_it() {
         let rows = "- name: one\n  prompt: ./ok.md\n- name: two\n  prompt: ./ok.md\n";
@@ -852,7 +852,7 @@ mod load_positions {
             let file = reference.trim_start_matches("./").split(' ').next().unwrap();
             let check = check_files(&[OK, (file, &data), ("seq.yaml", &format!("sequence: \"{reference}\"\n"))]);
             let site = &check.tasks[1].site;
-            assert!(site.file.ends_with("seq.yaml"), "{reference}: resolves from the root");
+            assert!(site.file.ends_with(file), "{reference}: resolves from the data file");
             let (authored, property) = site.authored();
             assert!(authored.ends_with(file), "{reference}: {authored:?}");
             assert_eq!(property, row, "{reference}");

@@ -71,27 +71,20 @@ pub(crate) struct HarnessPromptState {
     /// The original file reference string (for reporting).
     pub(crate) original_ref: String,
     pub(crate) base_prompt: Option<String>,
-    /// The evaluated `proxy.with` mapping for this document — immutable,
-    /// pre-schema, and never written to disk — anchored at the source document
-    /// that authored it.
+    /// This document as the sender of its lifecycle calls, as its latest
+    /// canonical read left it and without the values a `retry.with` layered
+    /// over one attempt.
     ///
-    /// Merged into the target's *authored* frontmatter at every read of it, so
-    /// it participates in frontmatter interpolation, selection hints,
-    /// `initialize` conditions, schema validation, lifecycle parsing, loop
-    /// configuration, and the body alike. Pre-schema is what makes a refresh
-    /// deterministic: schema coercion and invalid-optional drops shape the
-    /// prepared effective frontmatter, and if they could write back here, each
-    /// refresh would reapply a different overlay than the one the source
-    /// authored.
-    ///
-    /// Empty for a directly invoked document. Replaced wholesale — never merged
-    /// — when this document proxies on.
-    pub(crate) overlay: claudine::composition::AnchoredOverlay,
+    /// Retained across reads so a retried attempt's read can restore the keys
+    /// its retry overlay replaced: a document a `proxy` or `prep` reaches
+    /// inherits the document's own state, never the attempt's. `None` until
+    /// the first read, and again once the run is repointed at a proxy target.
+    pub(crate) sender: Option<claudine::composition::CallSender>,
     /// The evaluated `retry.with` mapping of the retry that is re-entering this
     /// document — in memory only, never written to disk.
     ///
-    /// Layered key-wise over [`Self::overlay`] (the retry wins a shared key)
-    /// for the reads of exactly one retried attempt, then consumed by that
+    /// Layered over the inputs this document was called with (the retry wins
+    /// a shared key) for the reads of exactly one retried attempt, then consumed by that
     /// attempt's canonical materialization. Set by the retry dispatch (`None`
     /// for a retry without `with`) and cleared by a resume and by proxy
     /// adoption, so a later retry or resume never sees it.
@@ -237,6 +230,10 @@ pub(crate) struct MaterializedHarnessPrompt {
     /// runs. `None` only for the passthrough seed and the synthesized empty
     /// prompt, neither of which has a document lifecycle.
     pub(crate) lifecycle: Option<claudine::composition::LifecycleConfig>,
+    /// The document as the sender of the `proxy` and `prep` calls this
+    /// materialization's events make. `None` for the passthrough seed and the
+    /// synthesized empty prompt, which have no document lifecycle.
+    pub(crate) sender: Option<claudine::composition::CallSender>,
     /// Shared cross-event live document frontmatter for the current attempt.
     ///
     /// Seeded from `frontmatter` when the prompt is materialized and threaded
@@ -278,6 +275,28 @@ pub(crate) struct MaterializedHarnessPrompt {
 }
 
 impl MaterializedHarnessPrompt {
+    /// The request a `proxy` one of this materialization's events returned
+    /// makes of the coordinator, capturing the target's inputs from the
+    /// document's state as it stands now: before the source is reset.
+    pub(crate) fn proxy_request(
+        &self,
+        source_path: &std::path::Path,
+        target: String,
+        with: &indexmap::IndexMap<String, serde_json::Value>,
+        location: claudine::composition::ActionLocation,
+        chain: Vec<PathBuf>,
+    ) -> claudine::composition::EvaluatedProxyRequest {
+        claudine::composition::lifecycle::executor::CallCapture {
+            sender: self.sender.as_ref(),
+            frontmatter: &self.frontmatter_view,
+            live_frontmatter: Some(&self.live_frontmatter),
+            runtime_state: Some(&self.runtime_state),
+            file_resolution_context: &self.file_resolution_context,
+            source_path,
+        }
+        .proxy_request(target, with, location, chain)
+    }
+
     /// The sorted, deduped MCP tag set of a composed body.
     ///
     /// Single-sources the normalization the invocation pipeline applies when it

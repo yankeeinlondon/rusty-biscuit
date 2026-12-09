@@ -4,10 +4,11 @@
 //! process, through the same entry points `claudine compose`,
 //! `inline-compose`, and `sequence` use: the target is read, schema-checked,
 //! approved, and run with its own `initialize`, runtime layer, and output.
-//! The caller's provider and approval flags carry over; the caller's
-//! setters, loop, sequence, and group roots do not. The `with:` overlay
-//! becomes the target's caller values, as data, anchored at the document that
-//! authored the `prep`.
+//! The caller's provider and approval flags carry over; its loop, sequence,
+//! and group roots do not. The target receives the inputs the call captured,
+//! as any child document does: the invocation's setters, the call's `with:`
+//! anchored at the document that authored the `prep`, and the caller's state
+//! beneath the target's own frontmatter.
 //!
 //! The runner is installed per thread by the top-level composition commands
 //! ([`install_for`]); the library refuses a `prep` on a thread without one.
@@ -45,23 +46,10 @@ impl PrepRunner for CliPrepRunner {
         let _call = prep::enter_call(call, &target).map_err(|error| failure(&color_eyre::eyre::Report::from(error)))?;
         let kind = target_kind(&target).map_err(|error| failure(&error))?;
         let mut shared = self.shared.clone();
-        // The target receives the overlay as its only caller values, authored
-        // by the document whose `prep` fired, so a relative file value
-        // resolves from that document rather than the launch directory.
-        let overlay = call.overlay_as_data();
-        // The target's call inputs take precedence over inherited flags.
-        if overlay.get("agent").is_some() {
-            shared.provider = None;
-        }
-        if overlay.get("model").is_some() {
-            shared.model = None;
-        }
-        shared.set_records = claudine::composition::CallerInputLayers::from_caller_overrides(
-            Some(overlay.clone()),
-            call.file_resolution_context.for_source(call.caller),
-        )
-        .caller_input_records;
-        shared.set = Some(overlay.to_string());
+        // The target's inputs are the ones the call captured; the command's
+        // own setters are among them, at the priority the caller read them.
+        shared.set = None;
+        shared.handed = Some(Arc::clone(call.inputs));
         shared.caller_arguments = Default::default();
         let file = biscuit_file::to_forward_slash_string(&target);
         let status = match kind {

@@ -212,8 +212,8 @@ fn a_target_only_command_prompts_while_a_shared_command_reuses_the_approval() {
 /// A `with:` value that influences a command must be present at approval, so
 /// the approved bytes are the bytes that execute.
 ///
-/// The overlay merges into the authored frontmatter *before* the audit reads
-/// it, which is what makes the approved string the resolved one rather than
+/// The handed `with:` value layers over the authored frontmatter *before* the
+/// audit reads it, which is what makes the approved string the resolved one rather than
 /// the unresolved `$(echo {{ flag }})` template.
 #[test]
 fn approved_bytes_equal_the_bytes_a_with_value_resolves_to() {
@@ -228,10 +228,8 @@ fn approved_bytes_equal_the_bytes_a_with_value_resolves_to() {
     let (context, handler) = recording_context(&target, Some(dir.path()));
 
     let mut state = prompt_state(&target);
-    state.overlay = claudine::composition::AnchoredOverlay::new(
-        [("flag".to_string(), serde_json::Value::String("from-overlay".to_string()))].into_iter().collect(),
-        state.file_resolution_context(),
-    );
+    let handed = call_inputs(&state.input_layers, &[], &[("flag", serde_json::Value::String("from-overlay".to_string()))]);
+    state.input_layers = state.input_layers.adopting(&handed, state.file_resolution_context().clone());
 
     preflight_harness_document(&mut state, context.shell_options(), dir.path())
         .expect("the overlay-influenced command is approved");

@@ -1768,14 +1768,18 @@ impl<'a> Loader<'a> {
         }
         // A whole document's rows resolve their references from the file that
         // declares them, which a root `sequence:` reference makes a file other
-        // than the source; a selection of data rows has no document of its
-        // own and reads as the source's.
+        // than the source. A plain list or a selection of data rows has no
+        // document of its own: its rows read the source's state, and resolve
+        // the explicit relative paths written in them from the data file.
         // Spelled canonically, as every referenced file is, so its context
         // agrees with the tree it resolves in (macOS `/var`, `/private/var`).
         let declaring = plan.document_scope.as_ref().map(|scope| canonical(&scope.declaring_path))
             .filter(|declaring| *declaring != self.source_path);
         let entered = declaring.is_some();
-        let rows_origin = declaring.unwrap_or_else(|| source_path.clone());
+        let rows_origin = declaring.unwrap_or_else(|| match &plan.source {
+            super::model::SequenceSource::DataFile { path, .. } => canonical(path),
+            _ => source_path.clone(),
+        });
         // The referenced document's rows run under the layers the reference
         // hands it, as a called sequence's do. They are built here, from the
         // walk's own inputs: the plan may have been resolved without them.
@@ -1878,7 +1882,8 @@ impl<'a> Loader<'a> {
     /// document that declares the rows ([`Self::owner`]): the invoking
     /// document, or with `entered` the whole document a root `sequence:`
     /// reference names, whose own values lie over the ones the reference
-    /// hands it, as a nested document's do.
+    /// hands it, as a nested document's do. An invoking document a `prep`
+    /// called reads the state that call handed it the same way.
     fn seed_steps(&mut self, entered: bool) -> Result<(), CompositionError> {
         let owner = self.owner.clone();
         let authored: Map<String, Value> = if entered {
@@ -1892,7 +1897,10 @@ impl<'a> Loader<'a> {
             // Composition reads a stored literal token as its text.
             .map(|(k, v)| (k.clone(), crate::composition::closure::stored_text(v)))
             .collect();
-        if let Some(received) = self.caller_layers.as_ref().filter(|_| entered) {
+        // The invoking document reads a command's setters, laid on below. One
+        // a `prep` called is a child like the referenced document: its own
+        // values lie over the state the call handed it.
+        if let Some(received) = self.caller_layers.as_ref().filter(|received| entered || received.inherited.is_some()) {
             seed = received.folded_values(Some(&seed));
         }
         seed.extend(self.caller_setters.iter().map(|(k, v)| (k.clone(), v.clone())));
@@ -2552,9 +2560,19 @@ impl<'a> Loader<'a> {
                 .map(|(key, value)| (key.clone(), crate::composition::closure::stored_text(value))).collect());
             let mut values = layers.folded_values(authored.as_ref());
             // An inline list or selection is its lexical caller's scope, so
-            // it keeps the caller's own fallback declaration for its calls.
-            if let Some(local) = state.data().get("default-values") && frontmatter.is_none() {
-                values.insert("default-values".into(), local.clone());
+            // it keeps the caller's own fallback declaration for its calls,
+            // under the nearer entries its own task declares.
+            if frontmatter.is_none() {
+                let mut local = state.data().get("default-values").cloned();
+                let own: Map<String, Value> = option_map(options, "default-values").into_iter().filter(|(_, value)| !value.is_null()).collect();
+                if !own.is_empty() {
+                    let mut merged = local.as_ref().and_then(Value::as_object).cloned().unwrap_or_default();
+                    merged.extend(own);
+                    local = Some(Value::Object(merged));
+                }
+                if let Some(local) = local {
+                    values.insert("default-values".into(), local);
+                }
             }
             crate::note_work!(PreflightStepFrontmatterNodes, crate::work_counters::value_nodes(values.iter()));
             crate::note_work!(PreflightDeferredScanNodes, crate::work_counters::value_nodes(values.iter()));
@@ -5249,3 +5267,7 @@ mod provider_dependencies_tests;
 #[cfg(test)]
 #[path = "tests/check_tree.rs"]
 mod check_tree_tests;
+
+#[cfg(test)]
+#[path = "tests/declaration_shapes.rs"]
+mod declaration_shapes_tests;

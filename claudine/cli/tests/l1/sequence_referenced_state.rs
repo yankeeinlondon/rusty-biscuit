@@ -1324,3 +1324,318 @@ fn a_side_effect_shell_reading_a_derived_value_is_refused_with_its_hint() {
     assert!(stderr.contains("Run the command in a `shell:` task"), "{stderr}");
     assert!(!stdout.contains("hi "), "{stdout}");
 }
+
+// ============================================================================
+// An inline list and the same list in a file
+// ============================================================================
+//
+// The rows read the same state, isolation, fallbacks, step bindings, and
+// runtime writes, and produce the same outputs, whether the list is written
+// inline or in a plain list file, at the root or in a nested call.
+
+mod extracted_lists {
+    use super::*;
+
+    /// The sender: an ordinary `index`, a key its schema isolates, and a
+    /// fallback.
+    const SENDER: &str = "kind: sequence\n$schema: { guarded: 'string(isolated)' }\ntopic: parent\nindex: 7\nguarded: secret\ndefault-values: { region: fallback }\nsuccess: [{ stdout: \"{{ seq.outputs }}\" }]\n";
+
+    /// Rows reading the sender's state beside their own step binding, with a
+    /// runtime write between two reads.
+    const ROWS: &str = "- { name: show, shell: \"echo {{ topic }} {{ index }} {{ seq.index }}/{{ seq.count }} {{ region }} {{ guarded || 'withheld' }}\" }\n- { name: write, side_effect: { set: { topic: written } } }\n- { name: after, shell: \"echo {{ topic }} {{ seq.name }}\" }\n";
+
+    fn indented(rows: &str, prefix: &str) -> String {
+        rows.lines().map(|line| format!("{prefix}{line}\n")).collect()
+    }
+
+    /// The root's own rows read the key its schema isolates; a nested call's
+    /// rows are sent without it.
+    fn assert_rows(nested: bool, extracted: bool, expected: &str) {
+        let list = match (extracted, nested) {
+            (true, _) => " ./lists/rows.yaml\n".to_string(),
+            (false, true) => format!("\n{}", indented(ROWS, "      ")),
+            (false, false) => format!("\n{}", indented(ROWS, "  ")),
+        };
+        let root = match nested {
+            true => format!("{SENDER}sequence:\n  - name: outer\n    sequence:{list}"),
+            false => format!("{SENDER}sequence:{list}"),
+        };
+        let (stdout, stderr, code) = run_sequence("root.yaml", &[("root.yaml", &root), ("lists/rows.yaml", ROWS)], &[]);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        assert_eq!(stdout.trim(), expected, "{stderr}");
+    }
+
+    const ROOT_ROWS: &str = r#"["parent 7 1/3 fallback secret","{\"topic\":\"parent\"}","written after"]"#;
+    const NESTED_ROWS: &str = r#"[["parent 7 1/3 fallback withheld","{\"topic\":\"parent\"}","written after"]]"#;
+
+    #[test]
+    fn a_root_inline_list_reads_the_senders_state() { assert_rows(false, false, ROOT_ROWS); }
+
+    #[test]
+    fn a_root_extracted_list_reads_the_same_state() { assert_rows(false, true, ROOT_ROWS); }
+
+    #[test]
+    fn a_nested_inline_list_reads_the_senders_state() { assert_rows(true, false, NESTED_ROWS); }
+
+    #[test]
+    fn a_nested_extracted_list_reads_the_same_state() { assert_rows(true, true, NESTED_ROWS); }
+
+    /// A whole document that isolates `topic` and calls a grandchild.
+    const OWNER: &str = "kind: sequence\n$schema: { topic: 'string(isolated)' }\nstart: [{ stdout: \"OWNER [{{ topic }}]\" }]\nsequence:\n  - { name: descend, sequence: ./grandchild.yaml }\n";
+    const GRANDCHILD: &str = "kind: sequence\nstart: [{ stdout: \"GRAND [{{ topic }}]\" }]\nsequence: []\n";
+
+    fn assert_owner(root: &str, owner: (&str, &str), expected: &str) {
+        let root = format!("kind: sequence\ntopic: root-topic\n{root}");
+        assert_root_prints(&[("root.yaml", &root), owner, ("grandchild.yaml", GRANDCHILD)], expected);
+    }
+
+    // A whole document is a sender of its own: it receives the caller's
+    // value and its schema withholds it from the document it calls.
+    #[test]
+    fn a_whole_yaml_owner_sends_under_its_own_schema() {
+        assert_owner("sequence:\n  - { name: call, sequence: ./owner.yaml }\n", ("owner.yaml", OWNER), "OWNER [root-topic]\nGRAND []");
+    }
+
+    #[test]
+    fn a_whole_markdown_owner_receives_the_callers_value_and_keeps_its_own() {
+        let owner = "---\n$schema: { topic: 'string(isolated)' }\nrank: 1\nstart: [{ stdout: \"OWNER [{{ topic }}] {{ rank }}\" }]\nsequence: []\n---\nReview.\n";
+        assert_owner("rank: 2\nsequence:\n  - { name: call, sequence: ./owner.md }\n", ("owner.md", owner), "OWNER [root-topic] 1");
+    }
+
+    // Rows selected out of the same file are data: they run under the
+    // referrer's state and schema, and the file's own declarations and
+    // events stay inactive.
+    #[test]
+    fn rows_selected_at_the_root_send_under_the_referrers_schema() {
+        assert_owner("sequence: ./owner.yaml -> sequence\n", ("owner.yaml", OWNER), "GRAND [root-topic]");
+    }
+
+    #[test]
+    fn rows_selected_in_a_nested_call_send_under_the_referrers_schema() {
+        assert_owner("sequence:\n  - { name: call, sequence: './owner.yaml -> sequence' }\n", ("owner.yaml", OWNER), "GRAND [root-topic]");
+    }
+
+    /// A step's generated fields and the caller's row data stay in the
+    /// caller's plan: the called document reads none of them as frontmatter,
+    /// and its own rows read their own step binding. An ordinary `index`
+    /// property is passed like any other.
+    #[test]
+    fn step_metadata_stays_with_its_plan_and_an_ordinary_index_passes() {
+        let root = "kind: sequence\nindex: 7\nsequence:\n  - { name: first, shell: \"echo PARENT {{ seq.name }} {{ seq.index }} {{ index }}\" }\n  - { name: outer, extra: carried, sequence: ./child.yaml }\n";
+        let child = "kind: sequence\nstart: [{ stdout: \"CHILD [{{ name }}] [{{ id }}] [{{ count }}] [{{ extra }}] [{{ index }}]\" }]\nsuccess: [{ stdout: \"{{ as_json(seq.outputs) }}\" }]\nsequence:\n  - { name: inner, shell: \"echo ROW {{ seq.name }} {{ seq.index }}/{{ seq.count }} {{ index }} [{{ seq.extra || 'none' }}]\" }\n";
+        assert_root_prints(&[("root.yaml", root), ("child.yaml", child)], "CHILD [] [] [] [] [7]\n[\"ROW inner 1/1 7 [none]\"]");
+    }
+}
+
+// ============================================================================
+// Only the sender's schema withholds a value
+// ============================================================================
+//
+// Each row is one sender holding a key Darkmatter's baseline isolates
+// (`change`), one Claudine's shared attributes isolate (`title`), one the
+// registered `kind: sequence` contract isolates (`tags`), one its own
+// `$schema` isolates (`guarded`), and an ordinary `topic`. The called
+// document reads `topic` alone, as live state and as a fallback entry, and
+// reads all five when the call's `with:` names them.
+
+mod sender_isolation {
+    use super::*;
+
+    const READS: &str = "[{{ change }}] [{{ title }}] [{{ tags }}] [{{ guarded }}] [{{ topic }}]";
+
+    fn child() -> String {
+        format!("kind: sequence\nstart: [{{ stdout: \"CHILD {READS}\" }}]\nsequence: []\n")
+    }
+
+    const DECLARES: &str = "$schema: { guarded: 'string(isolated)' }\n";
+
+    fn assert_child_reads(root: &str, expected: &str) {
+        assert_root_prints(&[("root.yaml", root), ("child.yaml", &child())], expected);
+    }
+
+    #[test]
+    fn a_whole_document_withholds_isolated_live_state() {
+        let root = format!("kind: sequence\n{DECLARES}change: live\ntitle: live\ntags: [live]\nguarded: live\ntopic: live\nsequence:\n  - {{ name: call, sequence: ./child.yaml }}\n");
+        assert_child_reads(&root, "CHILD [] [] [] [] [live]");
+    }
+
+    #[test]
+    fn a_whole_document_withholds_isolated_fallback_entries() {
+        let root = format!("kind: sequence\n{DECLARES}default-values: {{ change: fallback, title: fallback, tags: [fallback], guarded: fallback, topic: fallback }}\nsequence:\n  - {{ name: call, sequence: ./child.yaml }}\n");
+        assert_child_reads(&root, "CHILD [] [] [] [] [fallback]");
+    }
+
+    #[test]
+    fn a_whole_documents_call_supplies_isolated_keys_explicitly() {
+        let root = format!("kind: sequence\n{DECLARES}sequence:\n  - name: call\n    sequence: ./child.yaml\n    with: {{ change: input, title: input, tags: [input], guarded: input, topic: input }}\n");
+        assert_child_reads(&root, "CHILD [input] [input] [[\"input\"]] [input] [input]");
+    }
+
+    /// An inline container holding all five through its own `with:`, whose
+    /// `inner` lines are its declarations and events.
+    fn container(inner: &str) -> String {
+        format!("kind: sequence\nsequence:\n  - name: outer\n    {DECLARES}    with: {{ change: input, title: input, tags: [input], guarded: input, topic: input }}\n{inner}")
+    }
+
+    #[test]
+    fn an_inline_container_withholds_isolated_live_state() {
+        let root = container(&format!("    start: [{{ stdout: \"OUTER {READS}\" }}]\n    sequence:\n      - {{ name: call, sequence: ./child.yaml }}\n"));
+        assert_child_reads(&root, "OUTER [input] [input] [[\"input\"]] [input] [input]\nCHILD [] [] [] [] [input]");
+    }
+
+    #[test]
+    fn an_inline_container_withholds_isolated_fallback_entries() {
+        let root = "kind: sequence\nsequence:\n  - name: outer\n    $schema: { guarded: 'string(isolated)' }\n    default-values: { change: fallback, title: fallback, tags: [fallback], guarded: fallback, topic: fallback }\n    sequence:\n      - { name: call, sequence: ./child.yaml }\n";
+        assert_child_reads(root, "CHILD [] [] [] [] [fallback]");
+    }
+
+    #[test]
+    fn an_inline_containers_call_supplies_isolated_keys_explicitly() {
+        let root = container("    sequence:\n      - name: call\n        sequence: ./child.yaml\n        with: { change: again, title: again, tags: [again], guarded: again, topic: again }\n");
+        assert_child_reads(&root, "CHILD [again] [again] [[\"again\"]] [again] [again]");
+    }
+}
+
+// ============================================================================
+// Relative paths written in rows
+// ============================================================================
+//
+// `leaf.md` and `note.md` exist with the same names beside the sender
+// (`sub/`), beside the rows (`sub/lists/`), above both, and in the launch
+// directory. A row's own `./` and `../` are read from the directory of the
+// file that wrote the row, and never found anywhere else; the value the
+// sender authors and the rows inherit is read from the sender's directory.
+// A root's plain list and a root's `->` selection are the exception pinned
+// at the end.
+
+#[cfg(feature = "test-fixtures")]
+mod row_paths {
+    use super::*;
+
+    const ROWS: &str = "- { name: same, prompt: ./leaf.md, with: { direct: ./note.md } }\n- { name: up, prompt: ../leaf.md, with: { direct: ../note.md } }\n";
+
+    /// Stages the colliding files and `sub/root.yaml` as the sender followed
+    /// by `root`, runs it from the fixture root, and returns its stdout.
+    fn ran(root: &str, lists: &[(&str, String)], extra: &[&str]) -> (CliProcessFixture, String) {
+        let fixture = CliProcessFixture::named("sequence-row-paths");
+        fixture.install_fake_provider("goose");
+        let mut files: Vec<(String, String)> = vec![("sub/root.yaml".into(), format!("kind: sequence\ninherited: ./note.md\n{root}"))];
+        for dir in ["", "sub/", "sub/lists/", "lists/"] {
+            files.push((format!("{dir}note.md"), format!("NOTE@/{dir}\n")));
+            files.push((format!("{dir}leaf.md"), format!("---\nagent: goose\n$schema: {{ direct: file, inherited: file }}\n---\nLEAF@/{dir}\n\n::file {{{{ direct }}}}\n\n::file {{{{ inherited }}}}\n")));
+        }
+        files.extend(lists.iter().map(|(name, text)| (name.to_string(), text.clone())));
+        let files: Vec<(&str, &str)> = files.iter().map(|(name, text)| (name.as_str(), text.as_str())).collect();
+        let (stdout, stderr, code) = run_sequence_in(&fixture, "sub/root.yaml", &files, extra);
+        assert_eq!(code, 0, "{stderr}\n{stdout}");
+        (fixture, stdout)
+    }
+
+    fn markers(text: &str) -> Vec<String> {
+        text.split_whitespace().filter(|word| word.starts_with("LEAF@") || word.starts_with("NOTE@")).map(str::to_owned).collect()
+    }
+
+    /// The directory markers each launched prompt holds: its own, its
+    /// `direct` note's, and its `inherited` note's.
+    fn launched(root: &str, lists: &[(&str, String)]) -> Vec<Vec<String>> {
+        let (fixture, _) = ran(root, lists, &[]);
+        (1..).map_while(|n| fs::read_to_string(fixture.cwd().join("launches").join(format!("launch-{n}.txt"))).ok())
+            .map(|prompt| markers(&prompt))
+            .collect()
+    }
+
+    /// The same markers as a dry run previews them, in task order, with
+    /// nothing launched.
+    fn previewed(root: &str, lists: &[(&str, String)]) -> Vec<String> {
+        let (fixture, stdout) = ran(root, lists, &["--dry-run"]);
+        assert!(!fixture.cwd().join("launches").exists());
+        markers(&stdout)
+    }
+
+    fn indented(rows: &str, prefix: &str) -> String {
+        rows.lines().map(|line| format!("{prefix}{line}\n")).collect()
+    }
+
+    /// Rows written in `sub/lists/`.
+    const BESIDE_THE_ROWS: [[&str; 3]; 2] = [["LEAF@/sub/lists/", "NOTE@/sub/lists/", "NOTE@/sub/"], ["LEAF@/sub/", "NOTE@/sub/", "NOTE@/sub/"]];
+
+    /// Rows written in `sub/root.yaml` itself.
+    const BESIDE_THE_SENDER: [[&str; 3]; 2] = [["LEAF@/sub/", "NOTE@/sub/", "NOTE@/sub/"], ["LEAF@/", "NOTE@/", "NOTE@/sub/"]];
+
+    fn whole_document() -> (&'static str, String) {
+        ("sub/lists/rows.yaml", format!("kind: sequence\nsequence:\n{}", indented(ROWS, "  ")))
+    }
+
+    #[test]
+    fn inline_rows_resolve_beside_the_document_that_wrote_them() {
+        assert_eq!(launched(&format!("sequence:\n{}", indented(ROWS, "  ")), &[]), BESIDE_THE_SENDER);
+    }
+
+    #[test]
+    fn a_root_referenced_documents_rows_resolve_beside_that_document() {
+        assert_eq!(launched("sequence: ./lists/rows.yaml\n", &[whole_document()]), BESIDE_THE_ROWS);
+    }
+
+    #[test]
+    fn a_nested_documents_rows_resolve_beside_that_document() {
+        assert_eq!(launched("sequence:\n  - { name: outer, sequence: ./lists/rows.yaml }\n", &[whole_document()]), BESIDE_THE_ROWS);
+    }
+
+    #[test]
+    fn a_nested_plain_lists_rows_resolve_beside_the_list_file() {
+        assert_eq!(launched("sequence:\n  - { name: outer, sequence: ./lists/rows.yaml }\n", &[("sub/lists/rows.yaml", ROWS.to_string())]), BESIDE_THE_ROWS);
+    }
+
+    fn selection() -> (&'static str, String) {
+        ("sub/lists/rows.yaml", format!("items:\n{}", indented(ROWS, "  ")))
+    }
+
+    #[test]
+    fn nested_selected_rows_resolve_beside_the_file_they_were_selected_from() {
+        assert_eq!(launched("sequence:\n  - { name: outer, sequence: './lists/rows.yaml -> items' }\n", &[selection()]), BESIDE_THE_ROWS);
+    }
+
+    #[test]
+    fn a_root_plain_lists_rows_resolve_beside_the_list_file() {
+        assert_eq!(launched("sequence: ./lists/rows.yaml\n", &[("sub/lists/rows.yaml", ROWS.to_string())]), BESIDE_THE_ROWS);
+    }
+
+    #[test]
+    fn rows_selected_at_the_root_resolve_beside_the_file_they_were_selected_from() {
+        assert_eq!(launched("sequence: ./lists/rows.yaml -> items\n", &[selection()]), BESIDE_THE_ROWS);
+    }
+
+    #[test]
+    fn a_dry_run_previews_a_root_plain_lists_rows_beside_the_list_file() {
+        assert_eq!(previewed("sequence: ./lists/rows.yaml\n", &[("sub/lists/rows.yaml", ROWS.to_string())]), BESIDE_THE_ROWS.concat());
+    }
+
+    #[test]
+    fn a_dry_run_previews_rows_selected_at_the_root_beside_the_file_they_were_selected_from() {
+        assert_eq!(previewed("sequence: ./lists/rows.yaml -> items\n", &[selection()]), BESIDE_THE_ROWS.concat());
+    }
+
+    /// An operator reshapes the selected rows without moving them: the paths
+    /// they write still resolve beside the file they were selected from.
+    fn reshaped(executable: &str, name: &str) -> (&'static str, String) {
+        ("sub/lists/rows.yaml", format!("items:\n{}", indented(&ROWS.replace("prompt:", executable).replace("name:", name), "  ")))
+    }
+
+    #[test]
+    fn rows_a_root_selection_maps_resolve_beside_the_file_they_were_selected_from() {
+        assert_eq!(launched("sequence: './lists/rows.yaml -> items::map(doc, prompt)'\n", &[reshaped("doc:", "name:")]), BESIDE_THE_ROWS);
+    }
+
+    #[test]
+    fn rows_a_root_selection_names_by_template_resolve_beside_the_file_they_were_selected_from() {
+        assert_eq!(launched("sequence: \"./lists/rows.yaml -> items::template(label + '-row')\"\n", &[reshaped("prompt:", "label:")]), BESIDE_THE_ROWS);
+    }
+
+    #[test]
+    fn rows_a_nested_selection_maps_resolve_beside_the_file_they_were_selected_from() {
+        assert_eq!(
+            launched("sequence:\n  - { name: outer, sequence: './lists/rows.yaml -> items::map(doc, prompt)' }\n", &[reshaped("doc:", "name:")]),
+            BESIDE_THE_ROWS,
+        );
+    }
+}

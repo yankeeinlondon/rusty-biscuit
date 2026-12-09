@@ -1599,6 +1599,7 @@ fn empty_materialized_prompt(
         live_frontmatter: MaterializedHarnessPrompt::live_cell_from(&serde_json::Value::Null),
         runtime_state: std::sync::Arc::new(claudine::composition::RuntimeState::new()),
         lifecycle: None,
+        sender: None,
         loop_values,
         mcp_body_tags: Vec::new(),
         attempt_pid,

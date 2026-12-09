@@ -452,14 +452,9 @@ pub(super) fn run_composition_body(
         source_path: request.prepared.resolved_path.clone(),
         original_ref: request.file_ref.clone(),
         base_prompt: None,
-        // The immediate proxy overlay for a proxied target (empty for a directly
-        // invoked document). Re-applied on every re-materialization by
-        // `materialize_harness_prompt`, so a retry/resume of a proxied target
-        // keeps the pre-schema handoff input rather than losing it once the first
-        // prepared composition is spent (AC26). The first attempt uses the seed
-        // built from `request.prepared` (overlay already baked in during canonical
-        // preparation), so the overlay is applied exactly once per attempt.
-        overlay: request.proxy_overlay.clone(),
+        // The document this request prepared, as the sender of its own
+        // lifecycle calls until its first harness read replaces it.
+        sender: Some(claudine::composition::CallSender::from_prepared(&request.prepared)),
         pending_retry_overlay: None,
         prompt_tail: Vec::new(),
         runtime_state: std::sync::Arc::clone(&runtime_state),

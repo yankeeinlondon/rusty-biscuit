@@ -29,12 +29,22 @@ mod tests;
 /// The frontmatter key that declares a document's fallback values.
 const DEFAULT_VALUES: &str = "default-values";
 
-/// What a preparation's report says about the document as a sender: the
-/// source of each value it did not write, and the keys it never passes on.
-pub(super) fn sender_authority(report: &ComposeReport) -> (Arc<ValueSources>, Arc<BTreeSet<String>>) {
-    let isolated = report.isolated_keys().cloned().unwrap_or_else(|| {
-        Arc::clone(darkmatter::markdown::schemas::darkmatter_baseline_isolated_keys())
-    });
+/// What a preparation decided about `source` as a sender: the source of each
+/// value it did not write, and the keys it never passes on.
+///
+/// The report names the keys the schemas it assembled isolate. A document no
+/// schema was assembled for is still governed by Claudine's registration and
+/// its triggers, which isolate its lifecycle events and run controls, so the
+/// two are joined.
+pub(super) fn sender_authority(
+    report: &ComposeReport,
+    source: &super::ResolvedCompositionSource,
+    context: &FileResolutionContext,
+) -> (Arc<ValueSources>, Arc<BTreeSet<String>>) {
+    let mut isolated = super::schema::document_isolated_keys(&source.markdown, &source.resolved_path, context);
+    if let Some(reported) = report.isolated_keys().filter(|reported| !reported.is_subset(&isolated)) {
+        Arc::make_mut(&mut isolated).extend(reported.iter().cloned());
+    }
     (Arc::clone(report.value_winners()), isolated)
 }
 
@@ -100,18 +110,46 @@ impl DocumentInputSnapshot {
     /// optional) is dropped with it. A whole YAML document also isolates what
     /// Claudine's registered sequence contract isolates.
     pub fn from_prepared(prepared: &PreparedComposition) -> Self {
-        let values = prepared.effective_frontmatter.as_object().cloned().unwrap_or_default();
-        let context = prepared.input_layers.file_resolution_context.for_source(&prepared.resolved_path);
-        let mut winners = prepared.value_winners.as_ref().clone();
+        Self::of_preparation(
+            &prepared.effective_frontmatter,
+            &prepared.input_layers,
+            &prepared.resolved_path,
+            &prepared.value_winners,
+            &prepared.isolated_keys,
+        )
+    }
+
+    /// [`Self::from_prepared`] for the read a document's `initialize` runs
+    /// against, which composed its frontmatter only.
+    pub fn from_bootstrap(bootstrap: &super::BootstrapPreparation) -> Self {
+        Self::of_preparation(
+            &bootstrap.effective_frontmatter,
+            &bootstrap.input_layers,
+            &bootstrap.resolved_path,
+            &bootstrap.value_winners,
+            &bootstrap.isolated_keys,
+        )
+    }
+
+    fn of_preparation(
+        effective_frontmatter: &Value,
+        input_layers: &CallerInputLayers,
+        resolved_path: &std::path::Path,
+        value_winners: &ValueSources,
+        isolated_keys: &Arc<BTreeSet<String>>,
+    ) -> Self {
+        let values = effective_frontmatter.as_object().cloned().unwrap_or_default();
+        let context = input_layers.file_resolution_context.for_source(resolved_path);
+        let mut winners = value_winners.clone();
         winners.retain_present(&values);
         let declared_in = winners.source_of(DEFAULT_VALUES).map_or(&context, ValueSource::context).clone();
         let local_defaults = defaults_declared(values.get(DEFAULT_VALUES), &declared_in);
         let mut snapshot = Self::new(values, context)
             .with_winners(Arc::new(winners))
-            .with_isolation(Arc::clone(&prepared.isolated_keys))
+            .with_isolation(Arc::clone(isolated_keys))
             .with_local_defaults(local_defaults)
-            .with_received_defaults(prepared.input_layers.data_defaults.clone());
-        if !super::sequence::data::is_markdown(&prepared.resolved_path) {
+            .with_received_defaults(input_layers.data_defaults.clone());
+        if !super::sequence::data::is_markdown(resolved_path) {
             snapshot = snapshot.with_registered_sequence_contract();
         }
         snapshot
@@ -265,6 +303,37 @@ impl DocumentInputSnapshot {
         self
     }
 
+    /// This snapshot with top-level `key` as `retained` holds it, or without
+    /// it where `retained` has none: a value one attempt layered over the
+    /// document (a prompt's `retry.with`) is not the document's live state.
+    #[must_use]
+    pub fn without_attempt_value(mut self, key: &str, retained: Option<&Self>) -> Self {
+        let path = [ValuePathSegment::Key(key.to_string())];
+        let mut winners = ValueSources::new();
+        for (recorded, source) in self.winners.iter() {
+            if !recorded.starts_with(&path) {
+                winners.record(recorded.to_vec(), source.clone());
+            }
+        }
+        let values = Arc::make_mut(&mut self.values);
+        match retained.and_then(|retained| retained.values.get(key).map(|value| (retained, value))) {
+            Some((retained, value)) => {
+                values.insert(key.to_string(), value.clone());
+                if let Some(source) = retained.winners.source_of(key) {
+                    winners.record(path.to_vec(), source.clone());
+                }
+                for (below, source) in retained.winners.below(&path) {
+                    winners.record(below.to_vec(), source.clone());
+                }
+            }
+            None => {
+                values.remove(key);
+            }
+        }
+        self.winners = Arc::new(winners);
+        self
+    }
+
     /// The sender's live values, before isolation.
     pub fn values(&self) -> &Map<String, Value> {
         &self.values
@@ -359,6 +428,11 @@ impl<'a> CallInputs<'a> {
         self
     }
 
+    /// The file context the call was written in.
+    pub fn context(&self) -> &'a FileResolutionContext {
+        self.context
+    }
+
     fn supplier(&self, key: &str) -> Supplier {
         self.suppliers.and_then(|suppliers| suppliers.get(key).cloned()).unwrap_or_else(|| match self.site {
             CallSite::Task => Supplier::task_with(key),
@@ -451,6 +525,65 @@ impl InvocationInputLayers {
     /// The context the invocation was launched in.
     pub fn launch_context(&self) -> &FileResolutionContext {
         &self.launch
+    }
+}
+
+/// A document as the sender of the calls its lifecycle makes (`proxy`,
+/// `prep`): its state as its preparation left it, and the invocation's own
+/// inputs, which every document the invocation reaches receives unchanged.
+///
+/// A driver builds one when it prepares the document and lends it to each
+/// event's [`StackExecutionContext`], which adds the writes made since.
+///
+/// [`StackExecutionContext`]: super::lifecycle::executor::StackExecutionContext
+#[derive(Debug, Clone)]
+pub struct CallSender {
+    snapshot: DocumentInputSnapshot,
+    invocation: InvocationInputLayers,
+}
+
+impl CallSender {
+    #[allow(missing_docs)]
+    pub fn new(snapshot: DocumentInputSnapshot, invocation: InvocationInputLayers) -> Self {
+        Self { snapshot, invocation }
+    }
+
+    /// The sender a prepared document is: its prepared state, and the
+    /// invocation's inputs as the layers it was prepared with carry them.
+    pub fn from_prepared(prepared: &PreparedComposition) -> Self {
+        Self::new(
+            DocumentInputSnapshot::from_prepared(prepared),
+            InvocationInputLayers::from_layers(&prepared.input_layers),
+        )
+    }
+
+    /// [`Self::from_prepared`] for a document's `initialize` read.
+    pub fn from_bootstrap(bootstrap: &super::BootstrapPreparation) -> Self {
+        Self::new(
+            DocumentInputSnapshot::from_bootstrap(bootstrap),
+            InvocationInputLayers::from_layers(&bootstrap.input_layers),
+        )
+    }
+
+    /// This sender without the values one attempt layered over the document
+    /// under `keys`: each is as `retained`, the same document's sender before
+    /// that attempt, holds it.
+    #[must_use]
+    pub fn without_attempt_values<'k>(mut self, keys: impl IntoIterator<Item = &'k String>, retained: Option<&Self>) -> Self {
+        for key in keys {
+            self.snapshot = self.snapshot.without_attempt_value(key, retained.map(|retained| &retained.snapshot));
+        }
+        self
+    }
+
+    #[allow(missing_docs)]
+    pub fn snapshot(&self) -> &DocumentInputSnapshot {
+        &self.snapshot
+    }
+
+    #[allow(missing_docs)]
+    pub fn invocation(&self) -> &InvocationInputLayers {
+        &self.invocation
     }
 }
 

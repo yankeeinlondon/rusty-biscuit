@@ -8,7 +8,7 @@ fn compose_state(source_path: &Path, input_layers: CallerInputLayers) -> Harness
         source_path: source_path.to_path_buf(),
         original_ref: source_path.display().to_string(),
         base_prompt: None,
-        overlay: Default::default(),
+        sender: None,
         pending_retry_overlay: None,
         prompt_tail: Vec::new(),
         input_layers,
