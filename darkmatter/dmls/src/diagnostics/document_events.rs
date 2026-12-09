@@ -30,6 +30,15 @@ pub(crate) fn unavailable_global(
     project(ctx, diagnostic, |finding| darkmatter::markdown::compose::report_diagnostics::document_events::expression(finding, &error, false))
 }
 
+/// A lifecycle grammar refusal, with the library's own typed facts.
+pub(crate) fn lifecycle(
+    ctx: &DocumentContext,
+    diagnostic: Diagnostic,
+    error: &darkmatter::lifecycle::error::LifecycleError,
+) -> Diagnostic {
+    project(ctx, diagnostic, |finding| darkmatter::user_events::execution::lifecycle_error(finding, error))
+}
+
 pub(crate) fn problem(
     ctx: &DocumentContext,
     diagnostic: Diagnostic,

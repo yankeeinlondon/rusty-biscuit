@@ -68,7 +68,7 @@ fn a_resume_followup_recorded_on_the_model_overrides_the_composed_body() {
 
     let outcome = outcome_with(StackControl::Resume {
         message: "RESUME FOLLOW-UP INPUT".to_string(),
-        max_attempts: 2,
+        max_attempts: 2, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
         LifecycleSignal::Finalize,
@@ -120,10 +120,9 @@ fn the_model_session_decides_whether_the_launch_resumes() {
         resume_capable_profile(),
         &base_args,
         &claudine::composition::ProviderTail::default(),
-        &base_env,
+        base_env.clone(),
         None,
         &materialized,
-        &[],
         true,
         None,
         None,
@@ -144,10 +143,9 @@ fn the_model_session_decides_whether_the_launch_resumes() {
         resume_capable_profile(),
         &base_args,
         &claudine::composition::ProviderTail::default(),
-        &base_env,
+        base_env.clone(),
         Some("sess-77"),
         &materialized,
-        &[],
         true,
         None,
         None,
@@ -181,7 +179,7 @@ fn a_retry_after_a_resume_drops_the_live_session() {
     // A resume adopts the live session onto the new attempt slice.
     let resume = outcome_with(StackControl::Resume {
         message: "keep going".to_string(),
-        max_attempts: 3,
+        max_attempts: 3, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     dispatch_terminal_control(
         LifecycleSignal::Failure,
@@ -206,7 +204,7 @@ fn a_retry_after_a_resume_drops_the_live_session() {
     let retry = outcome_with(StackControl::Retry {
         max_attempts: 3,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: indexmap::IndexMap::new(),
     });
     dispatch_terminal_control(

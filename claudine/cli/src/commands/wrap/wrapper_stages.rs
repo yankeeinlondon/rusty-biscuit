@@ -470,6 +470,8 @@ fn passthrough_launch_intent(
     // facet is refused rather than replayed from slices this path never
     // recorded — see [`launch_plan::LaunchPlanInputs::recorded_only`].
     harness_base_args: &[String],
+    // The forwarded passthrough `harness_base_args` already contains.
+    provider_tail: &claudine::composition::ProviderTail,
     codex_last_message: Option<PathBuf>,
     env_plan: &env::EnvPlan,
     // The passthrough's one document environment, captured at launch.
@@ -504,6 +506,7 @@ fn passthrough_launch_intent(
                 mcp_body_tags: Vec::new(),
                 writable_document: None,
             },
+            provider_tail.clone(),
             harness_base_args.to_vec(),
             codex_last_message,
             env_plan.overlay.clone(),
@@ -520,6 +523,7 @@ pub(crate) fn run_execution_stage(
     profile: &dyn WrapperProfile,
     binary_path: &Path,
     child_args: &[String],
+    provider_tail: &claudine::composition::ProviderTail,
     env_plan: &env::EnvPlan,
     child_cwd: &Path,
     effective_non_interactive: bool,
@@ -623,6 +627,7 @@ pub(crate) fn run_execution_stage(
                     effective_non_interactive,
                     args,
                     &harness_base_args,
+                    provider_tail,
                     structured_codex_output.map(|output| output.last_message_path.clone()),
                     env_plan,
                     invocation.document_environment().clone(),

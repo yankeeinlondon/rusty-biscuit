@@ -36,7 +36,7 @@ fn container_retry_keeps_initialize_once_and_finalizes_only_exhausted_attempt() 
     exercise(json!({
         "initialize": {"stderr": "initialize"},
         "start": {"stderr": "start"},
-        "failure": [{"stderr": "failure"}, {"retry": {"max_attempts": 1, "delay": "0s", "with": {"note": "second"}}}],
+        "failure": [{"stderr": "failure"}, {"retry": {"max_attempts": 1, "with": {"note": "second"}}}],
         "finalize": {"stderr": "finalize"}
     }), |runner, stack, emitter| {
         assert_eq!(runner.execute_event(LifecycleSignal::Initialize, stack).decision, Decision::Continue);
@@ -80,7 +80,7 @@ fn container_skip_has_no_cleanup_and_resume_has_no_session() {
         assert!(!runner.guard_mut().finalize_emitted());
     });
     exercise(json!({}), |runner, _, _| {
-        let outcome = LifecycleEventOutcome { control: Some(StackControl::Resume { message: "again".into(), max_attempts: 1 }), ..Default::default() };
+        let outcome = LifecycleEventOutcome { control: Some(StackControl::Resume { message: "again".into(), max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed }), ..Default::default() };
         assert_eq!(runner.record_outcome(LifecycleSignal::Failure, &outcome), Decision::Abort(crate::composition::lifecycle::runtime::LifecycleTransitionAbort::ResumeWithoutSession));
     });
 }
@@ -88,7 +88,7 @@ fn container_skip_has_no_cleanup_and_resume_has_no_session() {
 #[test]
 fn container_preflight_retry_is_refused_and_initialize_proxy_skips_cleanup() {
     exercise(json!({}), |runner, _, _| {
-        let outcome = LifecycleEventOutcome { control: Some(StackControl::Retry { max_attempts: 1, backoff: crate::composition::lifecycle::actions::RetryBackoff::Fixed, delay: "0s".into(), overlay: Default::default() }), ..Default::default() };
+        let outcome = LifecycleEventOutcome { control: Some(StackControl::Retry { max_attempts: 1, backoff: crate::composition::lifecycle::actions::RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: Default::default() }), ..Default::default() };
         assert_eq!(runner.record_outcome(LifecycleSignal::Blocked, &outcome), Decision::SetupRecoveryUnsupported { event: LifecycleSignal::Blocked, action: "retry" });
     });
     exercise(json!({"initialize": [{"proxy": "@target.md"}], "finalize": {"stderr": "must not run"}}), |runner, stack, emitter| {
@@ -143,8 +143,8 @@ fn cancellation_refuses_every_recovery_and_retains_cleanup_timeout() {
     use crate::composition::lifecycle::cancellation::CancellationCause;
     let controls = [
         StackControl::Retry { max_attempts:1, backoff:crate::composition::lifecycle::actions::RetryBackoff::Fixed,
-            delay:"0s".into(), overlay:Default::default() },
-        StackControl::Resume {message:"again".into(), max_attempts:1},
+            delay: std::time::Duration::ZERO, overlay:Default::default() },
+        StackControl::Resume {message:"again".into(), max_attempts:1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed},
         StackControl::Proxy {target:"must-not-load.md".into(), overlay:Default::default(),
             location:crate::composition::ActionLocation::new(LifecycleSignal::Finalize,
                 crate::composition::lifecycle::actions::LifecyclePath::root("finalize"))},

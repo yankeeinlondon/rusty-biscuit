@@ -388,6 +388,9 @@ impl LaunchPlanInputs {
     /// here is refused with [`LaunchPlanError::ReplayUnavailable`].
     pub(crate) fn recorded_only(
         facets: DocumentLaunchFacets,
+        // The forwarded tail `args` already contains; a resume replays the
+        // injections around it and appends it once.
+        provider_tail: claudine::composition::ProviderTail,
         args: Vec<String>,
         // The invocation's `--output-last-message` sink, when Codex
         // structured-output capture is part of the recorded plan. Carried as
@@ -399,7 +402,7 @@ impl LaunchPlanInputs {
     ) -> Self {
         let structured_codex = codex_last_message.is_some();
         Self {
-            provider_tail: claudine::composition::ProviderTail::default(),
+            provider_tail,
             system_prompt_args: Vec::new(),
             system_prompt_opencode_config: None,
             system_prompt: None,

@@ -764,6 +764,54 @@ mod lifecycle_refusals {
         assert!(message.contains("the system prompt") && message.contains("the provider overlay"), "{message}");
         assert!(message.contains("`retry`"), "{message}");
     }
+
+    #[test]
+    fn an_unsupported_resume_setting_names_the_provider_and_settings_and_no_value() {
+        let error = CompositionError::LifecycleResumeSettingUnsupported {
+            source_path: "prompt.md".into(),
+            provider: "opencode".into(),
+            settings: vec!["system_prompt".into()],
+        };
+        let occurrence = delivered(&error, "lifecycle/not-allowed/resume-setting");
+        assert_eq!(occurrence.facts().detail(), &json!({
+            "reason": "resume_setting_unsupported", "action": "resume", "provider": "opencode", "settings": ["system_prompt"],
+            "certain": true,
+        }));
+        assert_eq!(occurrence.facts().location.as_ref().map(|location| location.file.as_str()), Some("prompt.md"));
+        let event = occurrence.finished();
+        assert_eq!(event.title(), "Resume Refused for an Unsupported Launch Setting");
+        let message = event.message().to_string();
+        assert!(message.contains("opencode cannot keep these launch settings") && message.contains("- the system prompt"), "{message}");
+        assert!(message.contains("Use `retry` instead of `resume`"), "{message}");
+        // The refusal is its own leaf: a handler for the compatibility refusal
+        // does not match it, while a subtype guard for the family does.
+        use darkmatter::user_events::inspection::matches_selection;
+        let value = LifecycleErrorInfo::from_composition_error(&error).to_value();
+        assert_eq!(value["code"], "lifecycle/not-allowed/resume-setting");
+        assert!(!matches_selection("lifecycle/not-allowed/resume-setting", "code", "lifecycle/not-allowed/resume"));
+        assert!(matches_selection("lifecycle/not-allowed/resume-setting", "subtype", "not-allowed"));
+        assert!(matches_selection("lifecycle/not-allowed/resume-setting", "kind", "resume-setting"));
+    }
+
+    #[test]
+    fn a_prepared_delay_refusal_is_the_duration_child_of_invalid_value() {
+        let error = parse_lifecycle_config(
+            &json!({"failure": [{"resume": {"message": "continue", "delay": "2 mins"}}]}),
+            std::path::Path::new("prompt.md"),
+        )
+        .unwrap_err();
+        let occurrence = delivered(&error, "lifecycle/invalid-value/duration");
+        assert_eq!(occurrence.facts().detail(), &json!({
+            "reason": "malformed", "property": "failure[0].resume.delay", "event": "failure",
+            "duration_fault": "unknown_unit", "unit": "mins", "certain": true,
+        }));
+        assert_eq!(occurrence.facts().location.as_ref().map(|location| location.file.as_str()), Some("prompt.md"));
+        let message = occurrence.finished().message().to_string();
+        assert!(message.contains("Its unit (mins) is not seconds, minutes, or hours."), "{message}");
+        assert!(message.contains("`failure` event"), "{message}");
+        assert!(darkmatter::user_events::inspection::matches_selection("lifecycle/invalid-value/duration", "subtype", "invalid-value"));
+        assert!(darkmatter::user_events::inspection::matches_selection("lifecycle/invalid-value/duration", "kind", "duration"));
+    }
 }
 
 mod parameter_facts_proofs {

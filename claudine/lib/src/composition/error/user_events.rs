@@ -185,6 +185,14 @@ impl CompositionError {
             Self::ShellExpansionFailed { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error.as_ref()),
             Self::SequenceList { error, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(error),
             Self::LifecycleCallRejected { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
+            // Darkmatter's projection of its own refusal is the one event builder
+            // for a bad delay, whether preparation or the executor found it.
+            Self::LifecycleInvalidDuration { source_path, property, event, source } => {
+                darkmatter::markdown::compose::report_diagnostics::error_diagnostics(
+                    &darkmatter::lifecycle::error::LifecycleError::LifecycleInvalidDuration {
+                        source_path: source_path.clone(), property: property.clone(), event: event.clone(), source: source.clone(),
+                    })
+            }
             Self::SequenceDeclarationLoad { source, .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::MarkdownLoad { source: MarkdownLoadCause::Parse(source), .. } => darkmatter::markdown::compose::report_diagnostics::error_diagnostics(source.as_ref()),
             Self::SequenceShellLateValue { source, .. } | Self::SequenceShellResolution { source: Some(source), .. }
@@ -444,7 +452,13 @@ impl CompositionError {
         if let Self::LoopRateLimited { reset_at, .. } = error { facts.retry_at = *reset_at; }
         let mut event = EventOccurrence::new(facts).expect("execution facts have action metadata")
             .with_evidence(occurrence.evidence().clone());
-        if let Some(cause) = std::error::Error::source(error).and_then(crate::diagnostics::user_events::selected) {
+        let cause = match error {
+            // The child document already delivered this occurrence; sharing it
+            // keeps that delivery claim, so forwarding never prints it again.
+            Self::SequenceTaskPromptFailed { cause, .. } => cause.occurrence().cloned(),
+            _ => std::error::Error::source(error).and_then(crate::diagnostics::user_events::selected),
+        };
+        if let Some(cause) = cause {
             event = event.with_cause(cause);
         }
         record.event = event.into();
@@ -570,6 +584,9 @@ fn lifecycle_refusal(error: &CompositionError) -> Option<(serde_json::Value, &st
         }
         E::LifecycleResumeWithoutSession { source_path } => (json!({"reason": "no_live_session", "action": "resume"}), source_path),
         E::LifecycleResumeIncompatible { source_path, changed } => (json!({"reason": "resume_incompatible", "changed": changed}), source_path),
+        E::LifecycleResumeSettingUnsupported { source_path, provider, settings } => {
+            (json!({"reason": "resume_setting_unsupported", "action": "resume", "provider": provider, "settings": settings}), source_path)
+        }
         E::LifecycleSetupPhaseRecoveryUnsupported { source_path, event, action } => {
             (json!({"reason": "setup_recovery_unsupported", "action": action, "event": event}), source_path)
         }
@@ -869,6 +886,8 @@ fn classification(error: &CompositionError) -> &'static str {
     match error {
         E::LifecycleActionPlacement { action, event, .. } if action == "shell" && event == "initialize" => "lifecycle/not-allowed/shell",
         E::LifecycleResumeIncompatible { .. } => "lifecycle/not-allowed/resume",
+        E::LifecycleResumeSettingUnsupported { .. } => "lifecycle/not-allowed/resume-setting",
+        E::LifecycleInvalidDuration { .. } => "lifecycle/invalid-value/duration",
         E::LifecycleActionFailed { .. } => "lifecycle/failed",
         E::ShellApprovalUnavailable { failure: ShellApprovalFailure::Blacklisted(_), .. } => "shell/not-approved/rejected",
         E::MarkdownLoad { source: MarkdownLoadCause::Read(_), .. } => "system/file/not-readable",

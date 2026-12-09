@@ -52,7 +52,7 @@ use crate::commands::schema_interactive::{
     resolve_supplied_file_inputs,
 };
 use crate::commands::wrap::composition::{
-    CompositionPrepContext, eagerly_resolve_target, execute_composition_attempt,
+    CompletedDocumentRun, CompositionPrepContext, eagerly_resolve_target, execute_composition_attempt,
     execute_composition_request_inner, execute_staged_composition,
     install_agent_env_for_composition, staged_boot,
 };
@@ -99,12 +99,7 @@ pub(crate) fn layered_keys(set_overrides: Option<&serde_json::Value>) -> BTreeSe
 /// directly (R7).
 pub(crate) enum ActiveDocumentOutcome {
     /// The active document (and any loop it owned) ran to completion.
-    Done {
-        exit_code: i32,
-        /// The final provider run's captured text, when one completed. A
-        /// `prompt:` task publishes it itself, after `teardown`.
-        final_output: Option<String>,
-    },
+    Done(CompletedDocumentRun),
     /// A proxy handed the run off to a target. The coordinator re-prepares the
     /// target through the canonical launch pipeline and reruns loop-vs-single on
     /// it.
@@ -118,10 +113,7 @@ pub(crate) enum ActiveDocumentOutcome {
 
 impl ActiveDocumentOutcome {
     fn done(exit_code: i32) -> Self {
-        Self::Done {
-            exit_code,
-            final_output: None,
-        }
+        Self::Done(CompletedDocumentRun::status(exit_code))
     }
 }
 
@@ -514,7 +506,7 @@ pub(crate) fn run_composition_inner(
         )?;
 
         match outcome {
-            ActiveDocumentOutcome::Done { exit_code, .. } => return Ok(exit_code),
+            ActiveDocumentOutcome::Done(completed) => return Ok(completed.exit_code),
             ActiveDocumentOutcome::Handoff(surfaced) => {
                 // Resolve the surfaced handoff to a committed one against the one
                 // invocation ledger. An `initialize`-route request is committed
@@ -1905,10 +1897,10 @@ fn execute_loop_or_single(
             // error block inline, then return `Ok(75)` so the outer
             // process exits with the right code.
             if matches!(error, CompositionError::LoopRateLimited { .. }) {
-                emit_rate_limit_halt(&error);
-                return Ok(ActiveDocumentOutcome::done(
-                    claudine::composition::LOOP_RATE_LIMITED_EXIT_CODE,
-                ));
+                return Ok(ActiveDocumentOutcome::Done(CompletedDocumentRun {
+                    failed_exit_cause: emit_rate_limit_halt(&error),
+                    ..CompletedDocumentRun::status(claudine::composition::LOOP_RATE_LIMITED_EXIT_CODE)
+                }));
             }
             // A late-binding evaluation error surfaced by the loop engine
             // (`initialize` / `loop` gate) has no stderr renderer in the
@@ -1940,11 +1932,13 @@ fn execute_loop_or_single(
                 exit_code = i32::from(broken.code);
             }
         }
-        return Ok(ActiveDocumentOutcome::Done {
-            exit_code,
+        // A loop that ended without an error succeeded or was broken; either
+        // way no failed pass decided its status.
+        return Ok(ActiveDocumentOutcome::Done(CompletedDocumentRun {
             // A loop a `break` ended before any pass ran published nothing.
             final_output: (loop_result.iteration_count > 0).then_some(loop_result.last_output),
-        });
+            ..CompletedDocumentRun::status(exit_code)
+        }));
     }
 
     if let Some(staged) = staged {
@@ -2022,12 +2016,10 @@ fn execute_loop_or_single(
     // (for a terminal-recovery / target-initialize-chain route) hoists it here
     // rather than adopting it in place, so the coordinator re-prepares the target
     // through the canonical launch pipeline and reruns loop-vs-single (R6/R7).
+    let completed = outcome.completed();
     match outcome.handoff {
         Some(handoff) => Ok(ActiveDocumentOutcome::Handoff(handoff)),
-        None => Ok(ActiveDocumentOutcome::Done {
-            exit_code: outcome.exit_code,
-            final_output: outcome.final_output,
-        }),
+        None => Ok(ActiveDocumentOutcome::Done(completed)),
     }
 }
 
@@ -2328,12 +2320,10 @@ fn run_staged_single(
         shared.perf,
         &mut guard,
     )?;
+    let completed = outcome.completed();
     match outcome.handoff {
         Some(handoff) => Ok(ActiveDocumentOutcome::Handoff(handoff)),
-        None => Ok(ActiveDocumentOutcome::Done {
-            exit_code: outcome.exit_code,
-            final_output: outcome.final_output,
-        }),
+        None => Ok(ActiveDocumentOutcome::Done(completed)),
     }
 }
 

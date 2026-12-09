@@ -299,6 +299,7 @@ fn typed_expression_diagnostics(
         }
     };
     let guarded = GuardedStackCalls::for_document(ctx, lifecycle);
+    refused_delay_diagnostic(ctx, ast, &guarded, out);
     expression_diagnostics(ctx, ast, report, values, lifecycle, &guarded, out);
     let stacks = std::cell::OnceCell::new();
     stack_expression_diagnostics(ctx, ast, values, (lifecycle, &stacks), &guarded, out);
@@ -306,6 +307,20 @@ fn typed_expression_diagnostics(
     if !ctx.overlay.is_some_and(|overlay| overlay.yaml_document.is_some()) {
         interpolation_call_diagnostics(ctx, ast, lifecycle, out);
     }
+}
+
+/// The parser's refusal of a recovery delay literal, at the `delay` key it
+/// names, with the library's typed `lifecycle/invalid-value/duration` facts.
+fn refused_delay_diagnostic(ctx: &DocumentContext, ast: &FrontmatterAst, guarded: &GuardedStackCalls, out: &mut Vec<Diagnostic>) {
+    let Some(error @ darkmatter::lifecycle::error::LifecycleError::LifecycleInvalidDuration { property, .. }) = &guarded.refused_delay else {
+        return;
+    };
+    let Some(span) = ast.entry_by_dotted(property).and_then(|entry| entry.key_span.clone()) else {
+        return;
+    };
+    let range = ctx.source_map.byte_range_to_lsp(span).unwrap_or_else(zero_range);
+    let found = diagnostic(range, DiagnosticSeverity::ERROR, source::FRONTMATTER, code::LIFECYCLE_INVALID_DELAY, error.to_string());
+    out.push(document_events::lifecycle(ctx, found, error));
 }
 
 /// A registration warning's secondary locations (the earlier declaration a
@@ -1484,19 +1499,31 @@ fn error_code_diagnostics<'a>(
 /// and never carried across events, exactly as the host's composition types
 /// it.
 ///
-/// Empty when the lifecycle does not parse under the host (the parser's
-/// error to report); a stack scalar the library does not check (a `set`
-/// shell value) keeps the unguarded per-expression check.
+/// Empty when the lifecycle does not parse under the host; a stack scalar
+/// the library does not check (a `set` shell value) keeps the unguarded
+/// per-expression check.
 struct GuardedStackCalls {
     surfaces: std::collections::HashMap<Vec<darkmatter::lifecycle::AuthoredSegment>, darkmatter::lifecycle::LifecycleSurfaceCalls>,
+    /// The parser's refusal of a recovery delay literal. The schema types a
+    /// delay as any string, so only the parser's duration grammar sees it;
+    /// the parser's other refusals repeat what schema validation reports.
+    refused_delay: Option<darkmatter::lifecycle::error::LifecycleError>,
 }
 
 impl GuardedStackCalls {
     fn for_document(ctx: &DocumentContext, host: &crate::overlay::event_views::LifecycleHost) -> Self {
         let mut surfaces = std::collections::HashMap::new();
-        if let Some(bundle) = ctx.overlay.and_then(|overlay| overlay.bundle())
-            && let Ok(lifecycle) = host.parse_lifecycle(&bundle.frontmatter_json, ctx.path)
-        {
+        let parsed = ctx.overlay.and_then(|overlay| overlay.bundle())
+            .map(|bundle| (bundle, host.parse_lifecycle(&bundle.frontmatter_json, ctx.path)));
+        if let Some((bundle, parsed)) = parsed {
+            let lifecycle = match parsed {
+                Ok(lifecycle) => lifecycle,
+                Err(error) => {
+                    let refused_delay = matches!(error, darkmatter::lifecycle::error::LifecycleError::LifecycleInvalidDuration { .. })
+                        .then_some(error);
+                    return Self { surfaces, refused_delay };
+                }
+            };
             let found = darkmatter::lifecycle::lifecycle_call_checks_with_event_types(
                 &bundle.frontmatter_json,
                 &lifecycle,
@@ -1508,7 +1535,7 @@ impl GuardedStackCalls {
                 surfaces.insert(surface.location.clone(), surface);
             }
         }
-        Self { surfaces }
+        Self { surfaces, refused_delay: None }
     }
 
     /// The library's surface at the frontmatter entry `index`.

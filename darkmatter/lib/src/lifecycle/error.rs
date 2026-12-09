@@ -604,6 +604,24 @@ pub enum LifecycleError {
         /// The grammar rule broken.
         fault: ShapeFault,
     },
+
+    /// A `retry` or `resume` delay is not a positive duration. Raised while
+    /// preparing a literal and when a computed delay is evaluated, so the bad
+    /// action never becomes a recovery.
+    #[error(
+        "`{property}` in the `{event}` event is not a usable delay ({source_path}): {source}",
+        source_path = biscuit_file::to_forward_slash_string(source_path)
+    )]
+    LifecycleInvalidDuration {
+        /// The prompt file whose lifecycle frontmatter held the action.
+        source_path: PathBuf,
+        /// The authored path of the delay operand (e.g. `failure[0].resume.delay`).
+        property: String,
+        /// The lifecycle event holding the action, as authored.
+        event: String,
+        /// Why the value is not a positive duration.
+        source: super::duration::PositiveDurationError,
+    },
 }
 
 impl LifecycleError {
@@ -711,6 +729,9 @@ pub enum LifecycleValueRule {
     NotANumber { value: String },
     /// A control argument that is negative or fractional.
     NotAWholeNumber { value: String },
+    /// A control argument that takes text, such as a delay, evaluated to
+    /// another type; `value` is what it became.
+    NotAString { value: String },
     /// Template syntax `found` in the `with` key `key`, which becomes the
     /// target's lifecycle configuration.
     TemplateInConfiguration { key: String, found: String },
@@ -723,6 +744,7 @@ impl LifecycleValueRule {
             Self::ShellValueOutsideSet { value } => ("shell_value_outside_set", vec![("value", value)]),
             Self::NotANumber { value } => ("not_a_number", vec![("value", value)]),
             Self::NotAWholeNumber { value } => ("not_a_whole_number", vec![("value", value)]),
+            Self::NotAString { value } => ("not_a_string", vec![("value", value)]),
             Self::TemplateInConfiguration { key, found } => ("template_in_configuration", vec![("name", key), ("found", found)]),
         };
         detail.insert("value_rule".to_string(), token.into());

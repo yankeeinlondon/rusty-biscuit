@@ -312,7 +312,8 @@ pub(super) fn run_proxy(
             &mut records, composition::InteractiveSchemaOptions::default(), &Some(resolution.request_cwd().to_path_buf()),
             &cache, &ledger, verbose, None, Vec::new(), std::time::Instant::now(), document, context, Some(&scope), None)?;
         match outcome {
-            ActiveDocumentOutcome::Done { exit_code, .. } => return Ok(exit_code),
+            // The target ends the command, which reports only its status.
+            ActiveDocumentOutcome::Done(completed) => return Ok(completed.exit_code),
             ActiveDocumentOutcome::Handoff(next) => handoff = next,
         }
     }

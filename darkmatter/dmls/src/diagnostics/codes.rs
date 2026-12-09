@@ -109,6 +109,9 @@ pub mod code {
     /// A root key is a host-only lifecycle event of a registered host that
     /// does not identify the document, so it is data here. Ranged at the key.
     pub const LIFECYCLE_UNKNOWN_HOST: &str = "dm.lifecycle.unknown_host";
+    /// A `retry` or `resume` delay literal the duration grammar refuses.
+    /// Ranged at the `delay` key.
+    pub const LIFECYCLE_INVALID_DELAY: &str = darkmatter::markdown::compose::report_diagnostics::LIFECYCLE_FAILURE_CODE;
     /// A recognized standalone SimplifiedSchema envelope is malformed (missing
     /// or non-mapping `types`, unsupported tagged-envelope keys, or an invalid
     /// payload).

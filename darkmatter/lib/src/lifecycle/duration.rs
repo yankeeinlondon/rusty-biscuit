@@ -121,3 +121,64 @@ pub fn parse_duration_secs(input: &str) -> Result<f64, DurationSyntaxError> {
 
     Ok(value * multiplier)
 }
+
+/// Why a value is not a usable positive duration.
+///
+/// [`reason_token`](Self::reason_token) is the `detail.reason` an event sends,
+/// so a variant is renamed only together with the templates that declare it.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum PositiveDurationError {
+    /// The text breaks the duration grammar; a leading minus is one way.
+    #[error("{0}")]
+    Malformed(DurationSyntaxError),
+    /// The value is zero.
+    #[error("the duration must be greater than zero")]
+    NonPositive,
+    /// The value overflows, is not finite, or is too small to count as one
+    /// nanosecond.
+    #[error("the duration is outside the range a delay can wait")]
+    OutOfRange,
+}
+
+impl PositiveDurationError {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn reason_token(&self) -> &'static str {
+        match self {
+            Self::Malformed(_) => "malformed",
+            Self::NonPositive => "non_positive",
+            Self::OutOfRange => "out_of_range",
+        }
+    }
+
+    /// Writes `reason` and, for a malformed value, `duration_fault` and the
+    /// unknown `unit` into an event's `detail`. The parser's sentence is never
+    /// sent.
+    pub fn write_facts(&self, detail: &mut serde_json::Map<String, serde_json::Value>) {
+        detail.insert("reason".to_string(), self.reason_token().into());
+        if let Self::Malformed(syntax) = self {
+            detail.insert("duration_fault".to_string(), syntax.rule.token().into());
+            if let Some(unit) = &syntax.unit {
+                detail.insert("unit".to_string(), unit.clone().into());
+            }
+        }
+    }
+}
+
+/// Parse `input` as a delay that waits at least one nanosecond.
+///
+/// ## Errors
+///
+/// [`PositiveDurationError`]: the grammar's own refusal, a zero value, or a
+/// value no [`Duration`](std::time::Duration) can hold (including a positive
+/// value that rounds to zero).
+pub fn parse_positive_duration(input: &str) -> Result<std::time::Duration, PositiveDurationError> {
+    let secs = parse_duration_secs(input).map_err(PositiveDurationError::Malformed)?;
+    if secs == 0.0 {
+        return Err(PositiveDurationError::NonPositive);
+    }
+    match std::time::Duration::try_from_secs_f64(secs) {
+        Ok(duration) if !duration.is_zero() => Ok(duration),
+        _ => Err(PositiveDurationError::OutOfRange),
+    }
+}

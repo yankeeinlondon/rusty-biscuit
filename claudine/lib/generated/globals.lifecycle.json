@@ -1369,6 +1369,35 @@
       ]
     },
     {
+      "code": "lifecycle/invalid-value/duration",
+      "detail": [
+        "reason",
+        "property",
+        "name",
+        "expression",
+        "event",
+        "target",
+        "action",
+        "owner",
+        "iteration",
+        "action_index",
+        "total_actions",
+        "rule",
+        "actual_type",
+        "value_rule",
+        "value",
+        "found",
+        "subject",
+        "count",
+        "expected_count",
+        "suggestion",
+        "allowed",
+        "certain",
+        "duration_fault",
+        "unit"
+      ]
+    },
+    {
       "code": "lifecycle/not-allowed",
       "detail": [
         "reason",
@@ -1387,6 +1416,18 @@
         "event",
         "certain",
         "changed"
+      ]
+    },
+    {
+      "code": "lifecycle/not-allowed/resume-setting",
+      "detail": [
+        "reason",
+        "property",
+        "action",
+        "event",
+        "certain",
+        "provider",
+        "settings"
       ]
     },
     {

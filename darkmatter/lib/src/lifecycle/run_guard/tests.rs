@@ -211,6 +211,75 @@ fn an_explicit_error_downgrades_a_recorded_success_to_failure_once() {
 }
 
 #[test]
+fn a_recovery_cancellation_takes_the_taken_slot_once_and_keeps_finalize_closed() {
+    let config = LifecycleConfig::default();
+    let effects = Recorded::default();
+    let stack = FakeStack::default();
+    let mut guard = guard(&config, &effects);
+    guard.execute_event(LifecycleSignal::Start, &stack);
+    guard.execute_event(LifecycleSignal::Failure, &stack);
+    guard.execute_event(LifecycleSignal::Finalize, &stack);
+
+    assert!(guard.admit_recovery_cancellation());
+    assert!(!guard.admit_recovery_cancellation(), "admitted once per iteration");
+    assert!(!guard.record_event_emission(LifecycleSignal::Failure), "only `cancelled` is admitted");
+    guard.execute_event(LifecycleSignal::Cancelled, &stack);
+    guard.execute_event(LifecycleSignal::Cancelled, &stack);
+    guard.execute_event(LifecycleSignal::Finalize, &stack);
+
+    assert_eq!(guard.terminal_signal(), Some(LifecycleSignal::Cancelled));
+    assert!(guard.start_emitted(), "cleanup keeps shell access");
+    assert!(!guard.admit_recovery_cancellation(), "spent for this iteration");
+    assert_eq!(
+        stack.runs(),
+        [
+            (LifecycleSignal::Start, false),
+            (LifecycleSignal::Failure, false),
+            (LifecycleSignal::Finalize, false),
+            (LifecycleSignal::Cancelled, false),
+        ]
+    );
+}
+
+#[test]
+fn a_recovery_cancellation_before_finalize_lets_finalize_run_once() {
+    let config = LifecycleConfig::default();
+    let effects = Recorded::default();
+    let stack = FakeStack::default();
+    let mut guard = guard(&config, &effects);
+    guard.execute_event(LifecycleSignal::Start, &stack);
+    guard.execute_event(LifecycleSignal::Failure, &stack);
+
+    assert!(guard.admit_recovery_cancellation());
+    guard.execute_event(LifecycleSignal::Cancelled, &stack);
+    guard.execute_event(LifecycleSignal::Finalize, &stack);
+    guard.execute_event(LifecycleSignal::Finalize, &stack);
+
+    let signals: Vec<_> = stack.runs().into_iter().map(|(signal, _)| signal).collect();
+    assert_eq!(
+        signals,
+        [LifecycleSignal::Start, LifecycleSignal::Failure, LifecycleSignal::Cancelled, LifecycleSignal::Finalize]
+    );
+}
+
+#[test]
+fn a_recovery_cancellation_is_refused_while_the_slot_is_free_and_rearmed_by_the_next_iteration() {
+    let config = LifecycleConfig::default();
+    let effects = Recorded::default();
+    let stack = FakeStack::default();
+    let mut guard = guard(&config, &effects);
+    guard.execute_event(LifecycleSignal::Start, &stack);
+
+    assert!(!guard.admit_recovery_cancellation(), "an ordinary `cancelled` applies");
+    guard.execute_event(LifecycleSignal::Failure, &stack);
+    assert!(guard.admit_recovery_cancellation());
+    guard.reset_for_next_iteration();
+    guard.execute_event(LifecycleSignal::Failure, &stack);
+
+    assert!(guard.admit_recovery_cancellation(), "each iteration has its own admission");
+}
+
+#[test]
 fn dropping_a_started_run_emits_the_safety_net_terminal_stderr() {
     let config = config(json!({
         "blocked": [{ "stderr": "blocked" }, { "message": "sent" }],
@@ -245,7 +314,7 @@ fn cancellation_cleanup_reports_a_recovery_instead_of_running_it() {
         control: Some(StackControl::Retry {
             max_attempts: 1,
             backoff: crate::lifecycle::actions::RetryBackoff::Fixed,
-            delay: "0s".to_string(),
+            delay: std::time::Duration::ZERO,
             overlay: Default::default(),
         }),
         ..LifecycleEventOutcome::default()

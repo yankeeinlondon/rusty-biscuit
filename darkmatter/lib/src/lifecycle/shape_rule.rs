@@ -49,6 +49,7 @@ pub enum ShapeRule {
     PrepTargetType,
     EditFileBlank,
     RetryBackoff,
+    DelayType,
     Arity,
     /// A frontmatter `$( … )` value in a document whose `initialize` runs
     /// before any shell is approved; `value` is the command.
@@ -97,6 +98,7 @@ impl ShapeRule {
             Self::PrepTargetType => "prep_target_type",
             Self::EditFileBlank => "edit_file_blank",
             Self::RetryBackoff => "retry_backoff",
+            Self::DelayType => "delay_type",
             Self::Arity => "arity",
             Self::BootstrapShell => "bootstrap_shell",
         }

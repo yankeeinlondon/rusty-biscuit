@@ -42,7 +42,9 @@ use crate::commands::compose::prep::{
     ActiveDocumentOutcome, HandedInputs, StepScope, prepare_and_run_active_document,
     resolve_composition_source,
 };
-use crate::commands::wrap::composition::{CompositionPrepContext, execute_composition_request_inner};
+use crate::commands::wrap::composition::{
+    CompletedDocumentRun, CompositionPrepContext, execute_composition_request_inner,
+};
 use crate::commands::schema_interactive::{collect_missing_values, resolve_interactive_options};
 use crate::log;
 
@@ -584,46 +586,49 @@ fn run_one_step(
     };
     let execution = execute_composition_request_inner(request, run.verbose, None, run.perf_enabled)
         .and_then(|mut outcome| {
-            if let Some(surfaced) = outcome.handoff.take() {
-                let kind = if run.compose.inline_mode {
-                    CompositionKind::Inline
-                } else {
-                    CompositionKind::Direct
-                };
-                (outcome.exit_code, outcome.final_output) = run_step_proxy_loop(
-                    surfaced,
-                    &step_ledger,
-                    run,
-                    kind,
-                    &step_scope,
-                    run.compose.caller_input_records.clone(),
-                    run.compose.file_resolution_context,
-                )?;
-            }
-            Ok(outcome)
+            let Some(surfaced) = outcome.handoff.take() else {
+                let event = outcome.iteration_signals.as_ref().map(|signals| signals.event.clone()).unwrap_or_default();
+                return Ok((outcome.exit_code, event, outcome));
+            };
+            let kind = if run.compose.inline_mode {
+                CompositionKind::Inline
+            } else {
+                CompositionKind::Direct
+            };
+            // The final target's result supersedes the source attempt's.
+            let completed = run_step_proxy_loop(
+                surfaced,
+                &step_ledger,
+                run,
+                kind,
+                &step_scope,
+                run.compose.caller_input_records.clone(),
+                run.compose.file_resolution_context,
+            )?;
+            Ok((completed.exit_code, completed.failed_exit_cause, outcome))
         });
     match execution {
-        Ok(outcome) if super::run_was_interrupted(outcome.exit_code, run.interrupted) => {
+        Ok((exit_code, _, outcome)) if super::run_was_interrupted(exit_code, run.interrupted) => {
             StepOutcome::Interrupted {
                 agent_perf: outcome.agent_perf,
                 compose_perf,
                 tasks: Vec::new(),
             }
         }
-        Ok(outcome) if outcome.exit_code == 0 => StepOutcome::Succeeded {
+        Ok((0, _, outcome)) => StepOutcome::Succeeded {
             // What spawned, never what was planned: a preview spawns nothing.
             providers: launch_log.attempts(),
             agent_perf: outcome.agent_perf,
             compose_perf,
             tasks: Vec::new(),
         },
-        Ok(outcome) => StepOutcome::Failed {
+        Ok((exit_code, event, outcome)) => StepOutcome::Failed {
             message: format!(
                 "provider {} exited with code {}",
-                launch_log.last().unwrap_or(outcome.provider), outcome.exit_code
+                launch_log.last().unwrap_or(outcome.provider), exit_code
             ),
             snapshot: None,
-            event: outcome.iteration_signals.as_ref().map(|signals| signals.event.clone()).unwrap_or_default(),
+            event,
             agent_perf: outcome.agent_perf,
             compose_perf,
             tasks: Vec::new(),
@@ -960,8 +965,7 @@ fn attempt_chain(providers: &[claudine::provider::Provider]) -> String {
 /// canonical active-document pipeline, so it loops exactly as it does under
 /// `compose`. `scope` keeps everything the step owns, as for a handoff
 /// target; a handoff the document raises continues in
-/// [`run_step_proxy_loop`]. Returns the exit status and the final pass's
-/// output.
+/// [`run_step_proxy_loop`]. Returns the final document's completed result.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn run_step_document(
     source: ResolvedCompositionSource,
@@ -973,7 +977,7 @@ pub(super) fn run_step_document(
     mut caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
     document: claudine::invocation_context::InvocationContext,
     source_context: claudine::invocation_context::SourceContext,
-) -> Result<(i32, Option<String>)> {
+) -> Result<CompletedDocumentRun> {
     let shared = run.shared;
     let system_prompt_args = SystemPromptArgs {
         append_file: shared.append_system_prompt.clone(),
@@ -1008,7 +1012,7 @@ pub(super) fn run_step_document(
         None,
     )?;
     match outcome {
-        ActiveDocumentOutcome::Done { exit_code, final_output } => Ok((exit_code, final_output)),
+        ActiveDocumentOutcome::Done(completed) => Ok(completed),
         ActiveDocumentOutcome::Handoff(next) => run_step_proxy_loop(
             next,
             ledger,
@@ -1022,8 +1026,7 @@ pub(super) fn run_step_document(
 }
 
 /// Drive the handoff chain contained in one sequence step (or one `prompt:`
-/// task) to completion, returning the final target's exit code and captured
-/// output.
+/// task) to completion, returning the final target's completed result.
 ///
 /// Each target is prepared through the canonical compose pipeline, so it
 /// behaves as the same document invoked directly, while everything the step
@@ -1040,7 +1043,7 @@ pub(super) fn run_step_proxy_loop(
     scope: &StepScope,
     mut caller_input_records: darkmatter::markdown::compose::CallerInputRecords,
     file_resolution_context: &biscuit_file::FileResolutionContext,
-) -> Result<(i32, Option<String>)> {
+) -> Result<CompletedDocumentRun> {
     let shared = run.shared;
     let invocation = &run.prep_context.invocation;
     let system_prompt_args = SystemPromptArgs {
@@ -1117,10 +1120,7 @@ pub(super) fn run_step_proxy_loop(
         )?;
 
         match outcome {
-            ActiveDocumentOutcome::Done {
-                exit_code,
-                final_output,
-            } => return Ok((exit_code, final_output)),
+            ActiveDocumentOutcome::Done(completed) => return Ok(completed),
             ActiveDocumentOutcome::Handoff(next) => surfaced = next,
         }
     }

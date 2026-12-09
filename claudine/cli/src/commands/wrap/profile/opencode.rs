@@ -4,6 +4,7 @@ use color_eyre::eyre::{Result, bail};
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use std::io::Write;
 
 pub(crate) struct OpencodeWrapper;
@@ -154,6 +155,27 @@ impl WrapperProfile for OpencodeWrapper {
             "--session".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// MCP, append instructions, and the permission and write overlays are
+    /// folded into `OPENCODE_CONFIG_CONTENT`, which reaches the resumed launch
+    /// through the child environment. `run --session` has no option that
+    /// replaces the system prompt (OpenCode 2.3.2 `run --help`; selecting a
+    /// custom agent replaces one prompt layer and changes the agent), so a
+    /// replacement prompt refuses the resume.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--dangerously-skip-permissions", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--format", Replay::AfterTail),
+            ResumeOption::switch("--print-logs", Replay::AfterTail),
+            ResumeOption::value("--log-level", Replay::AfterTail),
+            ResumeOption::value("--system", Replay::Unsupported("system_prompt")),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 
     // Kept as an override (ratified 2026-07-04): these flags bundle the

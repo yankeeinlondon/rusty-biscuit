@@ -52,6 +52,8 @@ fn control_action_validity_matrix() {
     let resume = A::Resume {
         message: Expr::StringLiteral("please retry".into()),
         max_attempts: None,
+        delay: None,
+        backoff: None,
     };
     let requeue = A::Defer {
         delay: Expr::StringLiteral("5m".into()),

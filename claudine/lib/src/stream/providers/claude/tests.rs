@@ -1140,3 +1140,18 @@ fn original_answer_observation_precedes_display_newline_normalization() {
     parser.feed_line(r#"{"type":"assistant","message":{"content":[{"type":"text","text":"original answer"}]}}"#);
     assert_eq!(parser.snapshot(0).assistant_text, "original answer");
 }
+
+#[test]
+fn an_error_frame_without_content_still_emits_one_terminal_error() {
+    let (sink, mut parser) = new_parser();
+    parser.feed_line(r#"{"type":"assistant","error":"overloaded","session_id":"s1"}"#);
+    parser.feed_line(r#"{"type":"result","is_error":true,"session_id":"s1"}"#);
+    let errors: Vec<_> = sink.snapshot().into_iter()
+        .filter(|event| matches!(event, SemanticEvent::Error { terminal: true, .. }))
+        .collect();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    let summary = parser.finish(0);
+    assert!(summary.is_error);
+    assert_eq!(summary.error_kind.as_deref(), Some(PROVIDER_OVERLOADED));
+    assert_eq!(summary.error_message, None, "no synthesized text stands in for the provider's words");
+}

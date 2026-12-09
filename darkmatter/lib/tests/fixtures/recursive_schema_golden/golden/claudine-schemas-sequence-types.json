@@ -4236,6 +4236,29 @@
                     }
                   ]
                 },
+                "delay": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ]
+                },
+                "backoff": {
+                  "anyOf": [
+                    {
+                      "type": "null"
+                    },
+                    {
+                      "enum": [
+                        "fixed",
+                        "exponential"
+                      ]
+                    }
+                  ]
+                },
                 "no_error": {
                   "anyOf": [
                     {

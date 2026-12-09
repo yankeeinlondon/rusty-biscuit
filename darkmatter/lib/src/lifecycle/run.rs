@@ -141,6 +141,9 @@ pub struct Run {
     cancel_floor: Option<u64>,
     document: u32,
     attempt: u32,
+    /// Resume transitions the live session has completed; see
+    /// [`LifecycleTransitionInput::resumes`].
+    resumes: u32,
     iteration: u32,
     entry: EntryReason,
     epoch: Option<ApprovalEpoch>,
@@ -172,6 +175,7 @@ impl Run {
             cancel_floor: None,
             document: 1,
             attempt: 1,
+            resumes: 0,
             iteration: 1,
             entry: EntryReason::Initial,
             epoch: None,
@@ -546,6 +550,7 @@ impl Run {
             has_session: self.session == SessionAvailability::Available,
             attempt: self.attempt,
             control_budget,
+            resumes: self.resumes,
             // Every document the run has adopted is in the chain, the origin
             // (document 1) included.
             proxy_hops_used: self.document as usize,
@@ -784,6 +789,9 @@ impl Run {
         self.entry = entry;
         if entry == EntryReason::Retry {
             self.session = SessionAvailability::Unavailable;
+            self.resumes = 0;
+        } else {
+            self.resumes = self.resumes.saturating_add(1);
         }
         self.accounting.reset_for_next_iteration();
         self.reset_attempt();
@@ -796,6 +804,7 @@ impl Run {
         self.document += 1;
         self.iteration = 1;
         self.attempt = 1;
+        self.resumes = 0;
         self.entry = EntryReason::Initial;
         self.epoch = None;
         self.session = SessionAvailability::Unavailable;
@@ -809,6 +818,7 @@ impl Run {
     fn iterate(&mut self) {
         self.iteration += 1;
         self.attempt = 1;
+        self.resumes = 0;
         self.entry = EntryReason::Initial;
         self.accounting.reset_for_next_iteration();
         self.reset_attempt();

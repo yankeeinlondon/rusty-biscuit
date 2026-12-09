@@ -294,7 +294,7 @@ pub enum LifecycleControlAction {
         max_attempts: Option<Expr>,
         /// Backoff strategy. `None` defaults to fixed.
         backoff: Option<RetryBackoff>,
-        /// Delay duration expression. `None` defaults to zero.
+        /// Delay duration expression. `None` retries without waiting.
         delay: Option<Expr>,
         /// Transient top-level frontmatter overlay for the fresh re-read of the
         /// same document, for that one transition only. Empty when `with:` was
@@ -311,6 +311,10 @@ pub enum LifecycleControlAction {
         /// Number of additional attempts beyond the original. `None` is the
         /// default (one resume).
         max_attempts: Option<Expr>,
+        /// Delay duration expression. `None` resumes without waiting.
+        delay: Option<Expr>,
+        /// Backoff strategy. `None` defaults to fixed.
+        backoff: Option<RetryBackoff>,
     },
 
     /// `defer('5m')` — push this prompt onto the deferred-execution

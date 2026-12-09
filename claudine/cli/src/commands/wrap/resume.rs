@@ -1,6 +1,120 @@
+use claudine::provider::Provider;
 use color_eyre::eyre::Result;
 
 use super::profile::WrapperProfile;
+
+/// What a provider's resume command needs again from the options Claudine
+/// injected into the fresh launch.
+///
+/// Profile-owned and static: each [`WrapperProfile::resume_settings`] lists
+/// every option its producers inject (entrypoint, permission, write grant,
+/// model, system prompt, sandbox, MCP, and output stages), so the fresh argv
+/// can be read back as whole option/value groups. A value that looks like a
+/// flag, such as a model name or instruction text, is therefore never read as
+/// an option. An injected flag the list omits is read as a switch.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResumeSettings {
+    pub(crate) options: &'static [ResumeOption],
+    /// How the provider records its system prompt with the session, when it
+    /// does so conditionally. Only consulted for [`Replay::UnlessRecorded`].
+    pub(crate) prompt_record: Option<PromptRecord>,
+}
+
+impl ResumeSettings {
+    /// No injected option is replayed.
+    #[cfg(test)]
+    pub(crate) const NONE: Self = Self {
+        options: &[],
+        prompt_record: None,
+    };
+}
+
+/// One option a wrapper producer injects into the fresh launch.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ResumeOption {
+    pub(crate) flag: &'static str,
+    pub(crate) arity: Arity,
+    pub(crate) replay: Replay,
+}
+
+impl ResumeOption {
+    pub(crate) const fn switch(flag: &'static str, replay: Replay) -> Self {
+        Self {
+            flag,
+            arity: Arity::Switch,
+            replay,
+        }
+    }
+
+    pub(crate) const fn value(flag: &'static str, replay: Replay) -> Self {
+        Self {
+            flag,
+            arity: Arity::Value,
+            replay,
+        }
+    }
+}
+
+/// How many argv items one injected option spans when it is not written as
+/// `--flag=value`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Arity {
+    Switch,
+    Value,
+}
+
+/// What the resume command does with one injected option group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Replay {
+    /// The session keeps the setting, or the provider's resume delivery
+    /// supplies it some other way; the group is not repeated.
+    Retained,
+    /// Repeated after the forwarded tail.
+    AfterTail,
+    /// Repeated inside the resume entrypoint, immediately before the first
+    /// argument equal to this token (Codex reads `--sandbox` and `--add-dir`
+    /// only ahead of its `resume` subcommand).
+    BeforeToken(&'static str),
+    /// Repeated after the tail unless the session recorded its system prompt;
+    /// see [`PromptRecord`].
+    UnlessRecorded,
+    /// The resume command cannot carry it. The resume is refused before spawn
+    /// with this stable setting name.
+    Unsupported(&'static str),
+}
+
+/// A provider that records the system prompt with the session by default and
+/// lets the caller turn that off.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PromptRecord {
+    /// The option whose `on`/`off` value decides it explicitly.
+    pub(crate) flag: &'static str,
+    /// A switch that turns the default off when the option is absent.
+    pub(crate) default_off_with: &'static str,
+}
+
+impl PromptRecord {
+    /// Whether the session recorded its system prompt, judged from the
+    /// caller's forwarded tail (the only place either option can come from).
+    fn recorded(&self, tail: &[String]) -> bool {
+        match option_value(tail, self.flag) {
+            Some("off") => false,
+            Some("on") => true,
+            _ => !tail.iter().any(|arg| arg == self.default_off_with),
+        }
+    }
+}
+
+/// A resume whose provider would lose a setting the fresh launch delivered.
+///
+/// Carries only stable setting names, never their values or artifact paths.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{provider} cannot resume with these launch settings: {}", settings.join(", "))]
+pub(crate) struct UnsupportedResumeSettings {
+    pub(crate) provider: Provider,
+    /// Sorted and unique; nonempty.
+    pub(crate) settings: Vec<String>,
+}
 
 pub(crate) fn normalize_resume_args(
     profile: &dyn WrapperProfile,
@@ -13,43 +127,94 @@ pub(crate) fn normalize_resume_args(
 }
 
 /// Assemble a resume launch's argv: the resume entrypoint's own arguments,
-/// then the forwarded provider tail exactly once, then the transport and
-/// safety flags Claudine injected into the fresh launch.
+/// then the forwarded provider tail exactly once, then the option groups
+/// Claudine injected into the fresh launch that the profile's
+/// [`ResumeSettings`] replays.
 ///
 /// `base_args` is the fresh launch's argv, which already contains
-/// `provider_tail`. The allowlist reads only Claudine's injections (the base
-/// argv with the tail's one contiguous run removed), so a user-supplied
-/// `--json` or `--format` in the tail is neither dropped nor doubled. The tail
+/// `provider_tail`. Only Claudine's injections are read for replay, so a
+/// user-supplied flag in the tail is neither dropped nor doubled. The tail
 /// keeps its authored order and repetitions, and is not filtered per
-/// entrypoint: a resume entrypoint that rejects it fails natively.
+/// entrypoint: a resume entrypoint that rejects it fails natively. An injected
+/// group is suppressed only when the entrypoint itself supplies that option.
+///
+/// ## Errors
+///
+/// [`UnsupportedResumeSettings`] naming every injected setting the profile
+/// marks [`Replay::Unsupported`].
 pub(crate) fn assemble_resume_args(
-    entrypoint_args: Vec<String>,
+    profile: &dyn WrapperProfile,
+    mut entrypoint_args: Vec<String>,
     base_args: &[String],
     provider_tail: &[String],
-) -> Vec<String> {
+) -> Result<Vec<String>, UnsupportedResumeSettings> {
+    let settings = profile.resume_settings();
     let injected = without_provider_tail(base_args, provider_tail);
-    let carried = carried_injections(&entrypoint_args, &injected);
+    let prompt_recorded = settings
+        .prompt_record
+        .is_some_and(|record| record.recorded(provider_tail));
+
+    // Suppression reads the entrypoint as the profile built it, before any
+    // placed group, so repeated grants all survive.
+    let native_entrypoint = entrypoint_args.clone();
+    let mut unsupported: Vec<String> = Vec::new();
+    let mut after_tail: Vec<String> = Vec::new();
+    for (option, group) in option_groups(&settings, &injected) {
+        let Some(option) = option else { continue };
+        if carries_option(&native_entrypoint, option.flag) {
+            continue;
+        }
+        match option.replay {
+            Replay::Retained => {}
+            Replay::UnlessRecorded if prompt_recorded => {}
+            Replay::AfterTail | Replay::UnlessRecorded => after_tail.extend_from_slice(group),
+            Replay::BeforeToken(token) => {
+                // Each group lands immediately before the token, so groups
+                // keep their injection order ahead of it.
+                let at = entrypoint_args
+                    .iter()
+                    .position(|arg| arg == token)
+                    .unwrap_or(entrypoint_args.len());
+                entrypoint_args.splice(at..at, group.iter().cloned());
+            }
+            Replay::Unsupported(setting) => unsupported.push(setting.to_string()),
+        }
+    }
+    if !unsupported.is_empty() {
+        unsupported.sort();
+        unsupported.dedup();
+        return Err(UnsupportedResumeSettings {
+            provider: profile.provider(),
+            settings: unsupported,
+        });
+    }
     let mut args = entrypoint_args;
     args.extend(provider_tail.iter().cloned());
-    args.extend(carried);
-    args
+    args.extend(after_tail);
+    Ok(args)
 }
 
-/// `base_args` with the first contiguous run equal to `provider_tail`
-/// removed.
+/// `base_args` with the forwarded tail's one contiguous run removed.
 ///
-/// Every launch plan seeds its argv with the tail and later stages only
-/// prepend the entrypoint subcommand or append flags, so the tail is one
-/// contiguous run. When it is not found that invariant broke; the base argv
-/// is returned whole so no Claudine injection is lost.
+/// Every launch plan seeds its argv with the tail, and later stages only
+/// insert the entrypoint subcommand at index zero or append, so the tail
+/// starts at index zero when the caller supplied the entrypoint and at index
+/// one when a stage inserted it. Anywhere else that invariant broke (legacy
+/// recorded input); the base argv is returned whole so no Claudine injection
+/// is lost.
 fn without_provider_tail(base_args: &[String], provider_tail: &[String]) -> Vec<String> {
     if provider_tail.is_empty() {
         return base_args.to_vec();
     }
-    match base_args
-        .windows(provider_tail.len())
-        .position(|window| window == provider_tail)
-    {
+    let at = |start: usize| base_args.get(start..start + provider_tail.len()) == Some(provider_tail);
+    let start = if at(0) {
+        Some(0)
+    } else if base_args.first().is_some_and(|first| !first.starts_with('-')) && at(1) {
+        Some(1)
+    } else {
+        None
+    };
+    match start {
         Some(start) => base_args[..start]
             .iter()
             .chain(&base_args[start + provider_tail.len()..])
@@ -58,48 +223,61 @@ fn without_provider_tail(base_args: &[String], provider_tail: &[String]) -> Vec<
         None => {
             tracing::warn!(
                 tail_len = provider_tail.len(),
-                "provider tail not found as one run in the launch argv; resume reads the whole argv"
+                "provider tail not found after the entrypoint in the launch argv; resume reads the whole argv"
             );
             base_args.to_vec()
         }
     }
 }
 
-/// The allowlisted flags (and their values) in `injected` that `entrypoint`
-/// does not already carry, each at most once.
-fn carried_injections(entrypoint: &[String], injected: &[String]) -> Vec<String> {
-    let mut carried: Vec<String> = Vec::new();
-    let present = |flag: &String, carried: &[String]| {
-        entrypoint.iter().chain(carried).any(|arg| arg == flag)
-    };
+/// `injected` split into whole option groups, each with the profile option it
+/// spells. Positional arguments (an injected entrypoint subcommand) and flags
+/// the profile does not list come back with `None`.
+fn option_groups<'a>(
+    settings: &ResumeSettings,
+    injected: &'a [String],
+) -> Vec<(Option<&'static ResumeOption>, &'a [String])> {
+    let lookup = |flag: &str| settings.options.iter().find(|option| option.flag == flag);
+    let mut groups = Vec::new();
     let mut index = 0;
     while index < injected.len() {
-        let flag = &injected[index];
-        match flag.as_str() {
-            // `--print-logs` (with its `--log-level` below) keeps a resumed
-            // OpenCode structured run on the stderr-bridge contract: without
-            // it the relaunch loses the progress signal the
-            // stalled-generation backstop reads.
-            // `--approve`/`--no-approve` is Pi's per-run project-trust
-            // decision, which the resumed run must repeat.
-            "--json" | "--verbose" | "--print-logs" | "--approve" | "--no-approve"
-                if !present(flag, &carried) =>
-            {
-                carried.push(flag.clone());
-            }
-            // `--mode` selects Pi's structured interface (RPC or JSON).
-            "--output-format" | "--format" | "--output-last-message" | "--log-level" | "--mode" => {
-                if index + 1 < injected.len() && !present(flag, &carried) {
-                    carried.push(flag.clone());
-                    carried.push(injected[index + 1].clone());
+        let token = injected[index].as_str();
+        let (option, span) = match token.split_once('=') {
+            Some((flag, _)) if flag.starts_with('-') && lookup(flag).is_some() => (lookup(flag), 1),
+            _ => match lookup(token) {
+                Some(option) if option.arity == Arity::Value => {
+                    (Some(option), 2.min(injected.len() - index))
                 }
-                index += 1;
-            }
-            _ => {}
-        }
-        index += 1;
+                option => (option, 1),
+            },
+        };
+        groups.push((option, &injected[index..index + span]));
+        index += span;
     }
-    carried
+    groups
+}
+
+/// Whether `args` already supply `flag`, as `flag` or `flag=value`.
+fn carries_option(args: &[String], flag: &str) -> bool {
+    args.iter().any(|arg| {
+        arg == flag
+            || arg
+                .strip_prefix(flag)
+                .is_some_and(|rest| rest.starts_with('='))
+    })
+}
+
+/// The value of the last `option` in `args`, in either spelling.
+fn option_value<'a>(args: &'a [String], option: &str) -> Option<&'a str> {
+    let mut found = None;
+    for (index, arg) in args.iter().enumerate() {
+        if arg == option {
+            found = args.get(index + 1).map(String::as_str);
+        } else if let Some(value) = arg.strip_prefix(option).and_then(|rest| rest.strip_prefix('=')) {
+            found = Some(value);
+        }
+    }
+    found
 }
 
 /// Validates that a lifecycle `Resume` control can proceed for the given
@@ -126,81 +304,4 @@ pub(crate) fn check_resume_support(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn carries_opencode_structured_stream_flags() {
-        let base = args(&["run", "--format", "json", "--print-logs", "--log-level", "info"]);
-        assert_eq!(
-            assemble_resume_args(args(&["run", "--session", "ses_123"]), &base, &[]),
-            args(&[
-                "run", "--session", "ses_123", "--format", "json", "--print-logs", "--log-level",
-                "info",
-            ])
-        );
-    }
-
-    /// A resumed Pi run keeps its structured interface and trust decision;
-    /// without them Pi reads the piped follow-up as a plain-text print run.
-    #[test]
-    fn carries_pi_mode_and_trust() {
-        let base = args(&["--extension", "./x.ts", "--no-approve", "--mode", "rpc"]);
-        assert_eq!(
-            assemble_resume_args(args(&["--session-id", "abc"]), &base, &[]),
-            args(&["--session-id", "abc", "--no-approve", "--mode", "rpc"])
-        );
-    }
-
-    #[test]
-    fn does_not_duplicate_flags_the_entrypoint_already_carries() {
-        let entry = args(&["--json", "--output-format", "stream-json"]);
-        let base = args(&["--json", "--output-format", "stream-json"]);
-        assert_eq!(assemble_resume_args(entry.clone(), &base, &[]), entry);
-    }
-
-    /// The tail follows the entrypoint once, with its authored repetitions;
-    /// the allowlist carries only Claudine's own injections, so a user
-    /// `--json`/`--format` in the tail is neither dropped nor doubled.
-    #[test]
-    fn appends_the_tail_once_and_carries_only_injections() {
-        let tail = args(&["--add-dir", "a", "--add-dir", "a", "--json", "--format", "text"]);
-        let mut base = args(&["exec"]);
-        base.extend(tail.iter().cloned());
-        base.extend(args(&["--output-last-message", "/tmp/last"]));
-
-        assert_eq!(
-            assemble_resume_args(args(&["exec", "resume", "s-1"]), &base, &tail),
-            args(&[
-                "exec", "resume", "s-1", "--add-dir", "a", "--add-dir", "a", "--json", "--format",
-                "text", "--output-last-message", "/tmp/last",
-            ])
-        );
-    }
-
-    /// When Claudine injected the same flag the user also forwarded, the
-    /// injection is still carried: both reached the fresh launch.
-    #[test]
-    fn an_injection_matching_a_tail_flag_is_still_carried() {
-        let tail = args(&["--json"]);
-        let base = args(&["exec", "--json", "--json"]);
-        assert_eq!(
-            assemble_resume_args(args(&["exec", "resume", "s-1"]), &base, &tail),
-            args(&["exec", "resume", "s-1", "--json", "--json"])
-        );
-    }
-
-    #[test]
-    fn a_tail_missing_from_the_base_reads_the_whole_base() {
-        let base = args(&["--json"]);
-        let tail = args(&["-c", "x=y"]);
-        assert_eq!(
-            assemble_resume_args(args(&["resume"]), &base, &tail),
-            args(&["resume", "-c", "x=y", "--json"])
-        );
-    }
-}
+mod tests;

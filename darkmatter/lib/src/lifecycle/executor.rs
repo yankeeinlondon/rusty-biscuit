@@ -1641,10 +1641,7 @@ impl<'a> StackExecutor<'a> {
                     .map_err(classify)?
                     .unwrap_or(1),
                 backoff: backoff.unwrap_or(RetryBackoff::Fixed),
-                delay: self
-                    .eval_opt_string(delay.as_ref(), fm)
-                    .map_err(classify)?
-                    .unwrap_or_else(|| "0s".to_string()),
+                delay: self.resolve_delay(verb, delay.as_ref(), &location, fm)?,
                 // A retry's target is the fresh re-read of this same document.
                 overlay: self.resolve_with_overlay(
                     with,
@@ -1653,12 +1650,14 @@ impl<'a> StackExecutor<'a> {
                     fm,
                 )?,
             },
-            C::Resume { message, max_attempts } => StackControl::Resume {
+            C::Resume { message, max_attempts, delay, backoff } => StackControl::Resume {
                 message: self.render_message(message, fm).map_err(classify)?,
                 max_attempts: self
                     .eval_opt_u32(max_attempts.as_ref(), fm)
                     .map_err(classify)?
                     .unwrap_or(1),
+                delay: self.resolve_delay(verb, delay.as_ref(), &location, fm)?,
+                backoff: backoff.unwrap_or(RetryBackoff::Fixed),
             },
             C::Defer { delay, reason } => StackControl::Defer {
                 delay: self.render_message(delay, fm).map_err(classify)?,
@@ -1681,6 +1680,46 @@ impl<'a> StackExecutor<'a> {
                 StackControl::Break { reason, code: *code }
             }
             C::Prep { .. } => unreachable!("`prep` is a returning action, run by `run_prep`"),
+        })
+    }
+
+    /// Evaluate a `retry` or `resume` delay with its real value type and
+    /// check it with the grammar's positive-duration rule. An omitted delay is
+    /// no wait.
+    ///
+    /// A refusal is an evaluation failure of the event, so the control is
+    /// never returned and no retry or resume budget is spent.
+    fn resolve_delay(
+        &self,
+        verb: &str,
+        delay: Option<&Expr>,
+        location: &ActionLocation,
+        fm: &SharedFrontmatter,
+    ) -> Result<std::time::Duration, LifecycleErrorInfo> {
+        let Some(expr) = delay else {
+            return Ok(std::time::Duration::ZERO);
+        };
+        let value = self.evaluate_operand(expr, fm).map_err(|error| self.expr_error(verb, error))?;
+        let Value::String(text) = &value else {
+            return Err(self.expr_error(
+                verb,
+                LifecycleExprError::rule(
+                    format!("`{verb}.delay` must evaluate to a duration string such as \"30s\", got {value}"),
+                    LifecycleValueRule::NotAString { value: value.to_string() },
+                ),
+            ));
+        };
+        super::duration::parse_positive_duration(text).map_err(|source| {
+            let property = location.path().field("delay").to_string();
+            let error = super::error::LifecycleError::LifecycleInvalidDuration {
+                source_path: self.inputs.source_path.to_path_buf(),
+                property: property.clone(),
+                event: self.inputs.signal.property_name().to_string(),
+                source,
+            };
+            let mut info = self.error_or_action(verb, &error);
+            info.property = Some(property);
+            info
         })
     }
 

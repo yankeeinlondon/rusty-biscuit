@@ -73,6 +73,7 @@ impl BlockError for CompositionError {
             | CompositionError::LifecycleMultipleLifecycleActions { .. }
             | CompositionError::LifecycleActionOrder { .. }
             | CompositionError::LifecycleInvalidArgs { .. }
+            | CompositionError::LifecycleInvalidDuration { .. }
             | CompositionError::LifecycleErrNotAvailable { .. }
             | CompositionError::InvalidFileReference { .. } => lifecycle::status_block(self),
             | CompositionError::LifecycleWithNotMapping { .. }
@@ -84,6 +85,7 @@ impl BlockError for CompositionError {
             | CompositionError::LifecycleProxyTargetBootstrapFailed { .. }
             | CompositionError::LifecycleProxyWithoutOwningCoordinator { .. }
             | CompositionError::LifecycleResumeIncompatible { .. }
+            | CompositionError::LifecycleResumeSettingUnsupported { .. }
             | CompositionError::LifecycleTransitionUnownedAtStage { .. } => {
                 lifecycle::status_block(self)
             }
@@ -673,6 +675,7 @@ impl Diagnostic for CompositionError {
             | CompositionError::LifecycleActionOrder { .. }
             | CompositionError::LifecycleMultipleLifecycleActions { .. }
             | CompositionError::LifecycleInvalidArgs { .. }
+            | CompositionError::LifecycleInvalidDuration { .. }
             | CompositionError::LifecycleErrNotAvailable { .. }
             | CompositionError::LifecycleWithNotMapping { .. }
             | CompositionError::LifecycleWithWholeMapping { .. }
@@ -1100,6 +1103,12 @@ impl Diagnostic for CompositionError {
             } => {
                 base["property"] = json!(property);
                 base["message"] = json!(message);
+            }
+            CompositionError::LifecycleInvalidDuration {
+                property, source, ..
+            } => {
+                base["property"] = json!(property);
+                base["message"] = json!(source.to_string());
             }
             CompositionError::LifecycleUnknownVerb {
                 property, verb, ..

@@ -295,6 +295,11 @@ pub struct PromptRunOutcome {
     /// `initialize` skipped, or a `break` ended it before it launched. A
     /// withheld success appends nothing to `seq.outputs`.
     pub withheld: bool,
+    /// The classified occurrence that decided an unsuccessful,
+    /// non-interrupted exit, after the document's own recovery and any
+    /// handoff. Empty for a success, a cancellation, or a plain exit whose
+    /// only verdict is the generic `agent/exited`.
+    pub failed_exit_cause: darkmatter::user_events::catalog::EventAttachment,
 }
 
 /// Composes and launches a `prompt:` task's document.
@@ -1097,6 +1102,7 @@ impl TaskExecution<'_> {
                     task: self.label(),
                     path: request.path.clone(),
                     code: run.exit_code,
+                    cause: run.failed_exit_cause.clone(),
                     site: Box::new(self.task.error_site()),
                 },
             )),

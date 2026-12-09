@@ -47,7 +47,7 @@ fn file(occurrence: &EventOccurrence) -> Option<&str> {
 fn a_failed_task_prompt_names_the_task_target_and_exit_code() {
     let error = CompositionError::SequenceTaskPromptFailed {
         task: "task 2 of the review group".into(), path: PathBuf::from("/work/review.md"), code: 3,
-        site: site(Path::new("/work/flow.md"), "tasks[1]"),
+        cause: Default::default(), site: site(Path::new("/work/flow.md"), "tasks[1]"),
     };
     let (occurrence, message) = proven(&error, "agent/exited", "sequence_task_prompt_failed");
     let detail = occurrence.facts().detail();
@@ -55,6 +55,38 @@ fn a_failed_task_prompt_names_the_task_target_and_exit_code() {
         (Some("task 2 of the review group"), Some("/work/review.md"), Some(3)));
     assert!(message.contains("The prompt `/work/review.md` in task 2 of the review group ran"), "{message}");
     assert!(message.contains("Its exit code was 3."), "{message}");
+}
+
+#[test]
+fn a_failed_task_prompt_attaches_the_document_cause_and_shares_its_delivery() {
+    let cause = crate::diagnostics::user_events::from_runtime_kind(
+        "timeout", json!({"provider": "claude", "exit_code": 124, "session_id": "session-1"}), chrono::Utc::now(),
+    ).expect("a wall-clock timeout is registered");
+    let error = CompositionError::SequenceTaskPromptFailed {
+        task: "agent-task".into(), path: PathBuf::from("/work/task.md"), code: 124,
+        cause: cause.clone().into(), site: site(Path::new("/work/flow.yaml"), "sequence[0]"),
+    };
+    let (occurrence, _) = proven(&error, "agent/exited", "sequence_task_prompt_failed");
+    assert_eq!(occurrence.facts().detail()["exit_code"], 124, "the outer verdict keeps the final status");
+    let attached = occurrence.cause().expect("the document's classified failure is the cause");
+    assert_eq!(attached.facts().classification.as_str(), "session/timed-out/wall-clock");
+    assert_eq!(attached.facts().disposition, Some(darkmatter::user_events::EventDisposition::Transient));
+    let finished = occurrence.finished();
+    let projected = finished.cause.as_ref().expect("`err.cause` holds the attached occurrence");
+    assert_eq!(projected.facts().classification.as_str(), "session/timed-out/wall-clock");
+    assert!(cause.claim_terminal_delivery(), "the child document delivers its occurrence first");
+    assert!(!attached.claim_terminal_delivery(), "forwarding the cause never delivers it a second time");
+}
+
+#[test]
+fn a_failed_task_prompt_without_a_classified_failure_has_no_cause() {
+    let error = CompositionError::SequenceTaskPromptFailed {
+        task: "agent-task".into(), path: PathBuf::from("/work/task.md"), code: 7,
+        cause: Default::default(), site: site(Path::new("/work/flow.yaml"), "sequence[0]"),
+    };
+    let (occurrence, _) = proven(&error, "agent/exited", "sequence_task_prompt_failed");
+    assert!(occurrence.cause().is_none());
+    assert!(occurrence.finished().cause.is_none());
 }
 
 #[test]

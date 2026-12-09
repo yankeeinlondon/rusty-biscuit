@@ -1165,9 +1165,13 @@ impl StackParser<'_> {
                 }
                 continue;
             }
-            // An `edit` target is text: `file: 5` names the file `5`.
+            // An `edit` target is text: `file: 5` names the file `5`. A
+            // recovery `delay` or `backoff` is judged as written, since a
+            // completing schema may already have turned `delay: 5` into text.
             let value = if verb == "edit" && key == "file" {
                 edit_file_value(value)
+            } else if matches!(verb, "retry" | "resume") && matches!(key.as_str(), "delay" | "backoff") {
+                std::borrow::Cow::Borrowed(source.as_written(map, key).unwrap_or(value))
             } else {
                 std::borrow::Cow::Borrowed(value)
             };
@@ -1823,6 +1827,18 @@ impl<'v> AuthoredSource<'v> {
                     authored.and_then(|value| value.get(key)).filter(|value| !value.is_null())?;
                 Some(parsed_value.unwrap_or(authored))
             }
+        }
+    }
+
+    /// The value of `key` in the current node as the author wrote it, `null`
+    /// included; the parsed value where the authored one is not known.
+    fn as_written<'p>(self, parsed: &'p serde_json::Map<String, serde_json::Value>, key: &str) -> Option<&'p serde_json::Value>
+    where
+        'v: 'p,
+    {
+        match self {
+            Self::Input => parsed.get(key),
+            Self::At(authored) => authored.and_then(|value| value.get(key)).or_else(|| parsed.get(key)),
         }
     }
 

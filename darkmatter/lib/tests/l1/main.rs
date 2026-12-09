@@ -237,6 +237,7 @@ mod lifecycle_edit_schema_parity;
 mod lifecycle_event_binding;
 mod lifecycle_generated_operands;
 mod lifecycle_operand_validation;
+mod lifecycle_recovery_delay;
 mod lifecycle_run_protocol;
 mod link_interpolation_integration;
 mod literal_token;

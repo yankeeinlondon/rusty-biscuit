@@ -344,6 +344,7 @@ pub struct ProviderAttempt {
     resume_followup: Option<String>,
     started: Option<Instant>,
     compat_key: Option<SessionCompatibilityKey>,
+    resumes: u32,
 }
 
 impl ProviderAttempt {
@@ -355,7 +356,15 @@ impl ProviderAttempt {
             resume_followup: None,
             started: None,
             compat_key: None,
+            resumes: 0,
         }
+    }
+
+    /// How many resume transitions the live session has completed: zero on a
+    /// fresh attempt, one more on each resume. It paces an exponential resume
+    /// delay and never changes a budget.
+    pub fn resumes(&self) -> u32 {
+        self.resumes
     }
 
     #[allow(missing_docs)]
@@ -493,6 +502,7 @@ impl DocumentIteration {
             // A retry opens a fresh session, so there is no prior-session key to
             // carry forward — the retried attempt records its own on launch.
             compat_key: None,
+            resumes: 0,
         };
     }
 
@@ -501,10 +511,12 @@ impl DocumentIteration {
     ///
     /// The compatibility key of the session-producing attempt travels forward
     /// with the session it belongs to, so the resumed attempt can compare its
-    /// refreshed launch plan against the plan that opened the session.
+    /// refreshed launch plan against the plan that opened the session, and the
+    /// session's resume count advances by one.
     pub fn resume_attempt(&mut self, session: String, message: Option<String>) {
         let number = self.attempt.number.saturating_add(1);
         let compat_key = self.attempt.compat_key.clone();
+        let resumes = self.attempt.resumes.saturating_add(1);
         self.attempt = ProviderAttempt {
             number,
             last_outcome: None,
@@ -512,6 +524,7 @@ impl DocumentIteration {
             resume_followup: message,
             started: None,
             compat_key,
+            resumes,
         };
     }
 }

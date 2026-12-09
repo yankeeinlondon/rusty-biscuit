@@ -289,6 +289,7 @@ list alone. See [DMLS Indexing](../../docs/lsp/indexing.md).
 | `schema/conflict` | **Error**, on the document's frontmatter: two of the selected host's triggers that match it declare a property, or the root rules, in ways that cannot be layered as one host layer ([When two triggers declare one property](../../docs/topics/host-registration.md#when-two-triggers-declare-one-property)). The message names the host, the property or "the root rules", and both trigger files, and each trigger file is related information. No schema applies to the document until the bundle is fixed; a higher layer does not clear it. Source `darkmatter.schema`. |
 | `integration/ambiguous` | **Warning**, at the top of the document: two or more registered hosts identify it. It is analyzed as an `md` document; no host's schemas, globals, functions, or lifecycle apply. Source `darkmatter.schema`. |
 | `lifecycle/unknown` | **Warning**, at the key. A root key is a lifecycle event only a registered host has (Claudine's `success`, say), but that host does not identify the document, so the key is ordinary data here and its stack never runs as one. The message names the host. A key no registered host uses as an event is never reported. Source `darkmatter.schema`. |
+| `lifecycle/invalid-value/duration` | **Error**, at the `delay` key. A `retry` or `resume` long form's `delay` is a literal the duration grammar refuses (`delay: "2 mins"`, `delay: 0s`), so the host refuses the document before its recovery can run. A value is a number with a unit of seconds, minutes, or hours (`30s`, `0.5s`, `2 min`, `1 hour`); a `{{ … }}` delay is checked only when the action fires. `detail.reason` is `malformed`, `non_positive`, or `out_of_range`, `detail.property` names the authored path (`failure[0].resume.delay`), and a malformed value's `detail.duration_fault` says which rule it breaks. Checked by the host's own lifecycle parser, in Markdown frontmatter and YAML sequences alike. Source `darkmatter.frontmatter`. |
 | `style/unknown` | A `style:` key the style schema does not recognize. |
 | `style/deprecated` | A deprecated `style:` key (a canonical replacement exists). |
 | `expression/malformed` | An `expression`-typed value that does not parse. Emitted only for untagged single-line plain and quoted scalars; block and tagged values keep the schema problem. Pending `{{ … }}` / `$(…)` values are deferred. |
@@ -493,6 +494,7 @@ The expression family follows one ladder: a **warning** means the construct
 | `expression/arguments/invalid-value` | Warning (the call is valid but can only return `false`) |
 | `dm.expression.incomplete_analysis` | Warning (nothing is known about the call; it may still be right) |
 | `lifecycle/unknown` | Warning (the key is data here, which may be what the author meant) |
+| `lifecycle/invalid-value/duration` | Error (the host refuses the document) |
 | `integration/conflict`, `integration/malformed`, or `integration/missing-file`, `integration/always-true`, `integration/ambiguous` | Warning (analysis continues as `md`) |
 | `schema/conflict` | Error (the host's schema cannot be prepared; `md` refuses the document too) |
 

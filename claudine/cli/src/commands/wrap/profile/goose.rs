@@ -4,6 +4,7 @@ use color_eyre::eyre::Result;
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 
 pub(crate) struct GooseWrapper;
 
@@ -66,6 +67,20 @@ impl WrapperProfile for GooseWrapper {
             "--session-id".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// An explicit `--session-id` restores the session's saved provider and
+    /// model, so the model flag is not repeated. `GOOSE_MODE` and
+    /// `GOOSE_MODEL` reach the resumed launch through the child environment.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::value("--model", Replay::Retained),
+            ResumeOption::value("--system", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 
     fn prompt_delivery(

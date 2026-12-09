@@ -205,6 +205,7 @@ Expression diagnostics follow one severity policy:
 | `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` | Error | Darkmatter's design-time call check proves no value of the argument's type can bind (or the argument count is wrong), so `md compose` rejects the document. |
 | `expression/arguments/ambiguous`, `expression/arguments/invalid-type`, `expression/arguments/missing`, `expression/arguments/too-many` | Warning | The argument may not convert to the parameter's type for some values; with `expressions.strict`, also an argument that may be `null` or whose type is unknown. |
 | `lifecycle/unknown` | Warning | A root key is a lifecycle event only a registered host has, but that host does not identify the document, so the key is data here; the message names the host. |
+| `lifecycle/invalid-value/duration` | Error | A `retry` or `resume` `delay` literal is not a positive duration (`"2 mins"`), so the host refuses the document; ranged at the `delay` key. |
 | `integration/conflict`, `integration/malformed`, `integration/missing-file`, `expression/unknown`, `integration/always-true`, `integration/ambiguous` | Warning | A registration cannot be used, or two registered hosts identify the document; analysis continues as `md`. |
 
 The authoritative per-code list is [DMLS diagnostics — Severity](../../dmls/docs/diagnostics.md#severity). A new diagnostic takes its severity from this policy rather than from a neighboring code.

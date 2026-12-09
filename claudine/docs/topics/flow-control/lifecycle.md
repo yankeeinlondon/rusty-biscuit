@@ -2140,6 +2140,7 @@ Code using the guard can:
 - Call `emit_blocked_or_failure()` to emit `Blocked` (pre-launch) or `Failure` (post-launch)
 - Call `emit_finalize_once()` to emit `finalize` once after a terminal signal
 - Call `reset_for_next_iteration()` to reset per-iteration state for the next loop iteration
+- Call `admit_recovery_cancellation()` when the run is cancelled while a `retry` or `resume` waits: it lets `cancelled` take the already-taken terminal slot once in that iteration, while `start` keeps shells unlocked and a `finalize` that already ran stays closed
 - Call `defuse()` to suppress the drop safety-net without emitting anything
 
 ## Validation

@@ -91,7 +91,7 @@ types:
         - "count -> re-read and re-run the document at most this many times"
     retry-long: "{ max_attempts: count, delay: string, backoff: enum(fixed, exponential), with: object, no_error: boolean(default(false)) }(operands(retry-long))"
     resume-short: "string(operands(resume-short)) -> send this follow-up message into the live session"
-    resume-long: "{ message: string(required), max_attempts: count, no_error: boolean(default(false)) }(operands(resume-long))"
+    resume-long: "{ message: string(required), max_attempts: count, delay: string, backoff: enum(fixed, exponential), no_error: boolean(default(false)) }(operands(resume-long))"
     defer-short: "string(operands(defer-short)) -> planned: defer the run by this delay; the parser accepts it but the runtime does not run it yet"
     defer-long: "{ delay: string(required), reason: string, no_error: boolean(default(false)) }(operands(defer-long))"
     break-short:

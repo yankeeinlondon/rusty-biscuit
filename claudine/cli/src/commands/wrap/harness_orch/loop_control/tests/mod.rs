@@ -323,6 +323,7 @@ mod lifecycle_ordering;
 mod overlay_layering;
 mod proxy;
 mod recovery_identity;
+mod recovery_wait;
 mod requeue;
 mod retry_resume;
 mod shell_approval;

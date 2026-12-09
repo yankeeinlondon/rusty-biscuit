@@ -3,14 +3,176 @@ kind: plan
 total-phases: 4
 created: 2026-12-07
 status: planned
-phase: 2
+phase: 3
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1: []
 docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
-packages: []
+packages:
+    - darkmatter
+    - claudine
+    - claudine-cli
+    - darkmatter-lsp
+source_files_during_phase_2:
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/coordinator/active.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/lifecycle_authoring.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/render/lifecycle.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/tests.rs
+    - claudine/lib/src/composition/lifecycle/control/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/action_dispatch.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/mod.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/retry_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/sequence/task/container_regressions.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/tests/l1/agent_errors_fleet.rs
+    - claudine/lib/tests/l1/lifecycle_control_flow_spike.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/lifecycle/action_shape.rs
+    - darkmatter/lib/src/lifecycle/actions.rs
+    - darkmatter/lib/src/lifecycle/actions/tests.rs
+    - darkmatter/lib/src/lifecycle/control.rs
+    - darkmatter/lib/src/lifecycle/control/tests.rs
+    - darkmatter/lib/src/lifecycle/duration.rs
+    - darkmatter/lib/src/lifecycle/error.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/outcome.rs
+    - darkmatter/lib/src/lifecycle/parse.rs
+    - darkmatter/lib/src/lifecycle/policy/tests.rs
+    - darkmatter/lib/src/lifecycle/run.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+    - darkmatter/lib/src/lifecycle/runtime.rs
+    - darkmatter/lib/src/lifecycle/shape_rule.rs
+    - darkmatter/lib/src/lifecycle/validate.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-action.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-claudine.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-lifecycle.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence-types.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-sequence.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/lifecycle_boundary/replay.rs
+    - darkmatter/lib/tests/l1/lifecycle_run_protocol.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/schemas/partials/classification.yaml
+    - darkmatter/schemas/partials/lifecycle.yaml
+    - darkmatter/user-events/expression/arguments/invalid-value/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/shell/event.md
+    - claudine/cli/tests/l1/recovery_delay_entry_points.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/recovery_delay.rs
+    - darkmatter/lib/tests/l1/lifecycle_recovery_delay.rs
+    - darkmatter/user-events/lifecycle/invalid-value/duration/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume-setting/event.md
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+    - claudine/cli/src/commands/compose/loop_run.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/wrap/composition/mod.rs
+    - claudine/cli/src/commands/wrap/exec/codex_app_server/launch.rs
+    - claudine/cli/src/commands/wrap/exec/codex_app_server/tests.rs
+    - claudine/cli/src/commands/wrap/flags.rs
+    - claudine/cli/src/commands/wrap/harness_orch/launch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/error_routing.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/session_key.rs
+    - claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs
+    - claudine/cli/src/commands/wrap/launch_plan.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/profile/antigravity.rs
+    - claudine/cli/src/commands/wrap/profile/claude.rs
+    - claudine/cli/src/commands/wrap/profile/codex.rs
+    - claudine/cli/src/commands/wrap/profile/gemini.rs
+    - claudine/cli/src/commands/wrap/profile/goose.rs
+    - claudine/cli/src/commands/wrap/profile/kilo.rs
+    - claudine/cli/src/commands/wrap/profile/kimi.rs
+    - claudine/cli/src/commands/wrap/profile/mod.rs
+    - claudine/cli/src/commands/wrap/profile/opencode.rs
+    - claudine/cli/src/commands/wrap/profile/pi.rs
+    - claudine/cli/src/commands/wrap/profile/qwen.rs
+    - claudine/cli/src/commands/wrap/profile/tests/sandbox.rs
+    - claudine/cli/src/commands/wrap/resume.rs
+    - claudine/cli/src/commands/wrap/resume/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/src/commands/wrap/wrapper_stages.rs
+    - claudine/cli/src/commands/wrap/wrapper_stages/tests.rs
+    - claudine/cli/tests/bin/fake_goose/main.rs
+    - claudine/cli/tests/common/fake_claude.rs
+    - claudine/cli/tests/common/mod.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/provider_overload_recovery.rs
+    - claudine/cli/tests/l1/resume_settings.rs
+    - claudine/cli/tests/l1/sequence_task_causes.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/agent_facts/tests.rs
+    - claudine/lib/src/composition/lifecycle/runtime.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/stream/providers/claude.rs
+    - claudine/lib/src/stream/providers/claude/tests.rs
+    - darkmatter/dmls/src/diagnostics/codes.rs
+    - darkmatter/dmls/src/diagnostics/document_events.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/tests/l1/lifecycle_host_profile.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/user_event_migration.rs
+    - darkmatter/lib/src/lifecycle/run_guard.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+docs_updated_during_phase_3:
+    - claudine/docs/topics/error-architecture.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/non-interactive-sessions.md
+    - claudine/docs/topics/testing.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/docs/lsp/features.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/architecture.md
+    - .claude/skills/darkmatter/lifecycle.md
 ---
 
 # Preserve permissions and failure context during recovery
@@ -354,9 +516,9 @@ the starting tree too.
 
 ### Tasks
 
-- [ ] **Register recovery errors**
+- [x] **Register recovery errors**
   - Add both error leaves, templates, typed detail, and producer contracts from Rules 5, 7, and 13. Retain `lifecycle/invalid-value` as a raisable base code when adding the new child. Extend the typed projections and source matching in `claudine/lib/src/composition/error/{mod.rs,lifecycle_authoring.rs,user_events.rs}` and `darkmatter/lib/src/user_events/execution.rs`. Generate and verify the user-event catalog. Producer tests assert the public code, source, detail, and template message.
-- [ ] **Validate recovery pacing**
+- [x] **Validate recovery pacing**
   - Implement Rules 6–8 in the lifecycle action and executor types, short- and long-form constructors, policy/protocol inputs, and control dispatcher. Update every constructor of `StackControl::{Retry, Resume}` and every `LifecycleTransitionInput`, including the sequence container and CLI dispatch. Add the per-session counter to `coordinator/active.rs` in this phase so every caller compiles with the extended decision input. Preserve `coordinator::DocumentTransition` as a transition record carrying session and message, since it does not own the wait. Regenerate shipped schemas once the grammar and catalog changes are present.
   - Test through document preparation and lifecycle evaluation. The default for an invalid shape is a located error with no recovery action or result publication. Omitted `delay` is immediate, and omitted `backoff` is fixed. Walk the shared delay validator once with a valid control, omitted/null/wrong-type/empty values, `"2 mins"`, zero, negative, underflow-to-zero, overflow, and valid fractional and spelled-out unit forms. Use `"2s"`, `"0.5s"`, `"5 min"`, and `"1 hour"` as valid controls. Exercise a computed valid string, malformed string, null, and wrong type. Give each verb a control and one invalid wiring case (plus the required literal and computed cases for each). Cover fixed, exponential, omitted, unknown, empty, null, and computed `backoff` through the shared literal enum check. These are scalar fields. Markdown frontmatter and YAML sequence actions use the same lifecycle validators. Use a positive and located negative through each document entry point, and the existing loader conformance tests for duplicate keys, trailing content, and YAML syntax, since this change adds no loader. Check for values being dropped before validation, especially null and numeric text coercion.
 
@@ -364,21 +526,21 @@ the starting tree too.
 
 ### Wave 1
 
-- [ ] **Deliver resume settings**
+- [x] **Deliver resume settings**
   - Implement Rules 2–5 in `wrap/resume.rs`, the ten profiles, `harness_orch/{launch.rs,session_key.rs}`, `loop_control.rs::execute_attempt_phase`, and the Codex managed mapper. Keep the provider-free command matrix at the real `build_harness_launch` boundary with both the recorded and replayed launch plans. Cover CLI and document bypass, ordinary permissions, OpenCode/Kilo mode-specific behavior, Pi's unapplied request, Goose environment delivery, and inline grants. Assert forwarded ordering, duplicate authored flags, value boundaries, output/transport settings, and precise command paths including Codex's managed params and native fallback.
   - Use the existing `retry_resume.rs` incompatibility harness and lifecycle traces for a `yolo:` edit that changes effective permission. Assert `err.detail.changed[*].property == 'permission_mode'`, `failure` then one `finalize`, and a launch count of one. Add the OpenCode replacement refusal with a recognizable sentinel value, an unchanged canonical plan, `settings == ['system_prompt']`, no leaked value, and a launch count of one. Test a cleanup error's existing precedence.
-- [ ] **Preserve task causes**
+- [x] **Preserve task causes**
   - Implement Rules 11–12 from the completed attempt through the public prompt runner and sequence reports. Update all `PromptRunOutcome` producers and fixture constructors, the staged and unstaged prep paths, `run_one_step`, the prompt runner's proxy and loop callers, and the container proxy consumer in `sequence/container.rs`. Use presence/content assertions for `EventAttachment`, whose `PartialEq` ignores metadata.
   - Add a provider-free sequence regression using `CliProcessFixture` and scratch versions of the timeout reproduction. Extend the compiled `claudine-fake-goose` test binary with an opt-in `FAKE_CLAUDE_EVENTS_DIR` fixture mode that emits `launch-<n>.jsonl` from that directory, flushes the session header, and uses the existing exit/hang plan. Install it as `claude` using `install_fake_provider`. Save argv and follow-up for assertions in the same mode. Assert the outer task/document/exit status, `err.cause.code`, transient disposition, typed cause detail, and the same cause in the report. Exercise direct and inline tasks, `prompt:` alias resolution, timeout followed by authorization failure on retry, proxy to a separately failing prompt, plain process exit, successful recovery, cancellation, and typed preparation/launch/authored errors with task trail. Count the original child diagnostic once and show that an authored `error` never matches the guarded example retry. Prove replay of a previously successful task with a bounded marker-based container retry.
-- [ ] **Verify editor recovery**
+- [x] **Verify editor recovery**
   - Following Rule 13, extend `darkmatter/dmls/tests/l1/{lifecycle_host_profile.rs,registered_error_codes.rs}`. Assert completion of `delay` and `backoff` under resume and `fixed`/`exponential` under `backoff`. Cover a malformed literal at the `delay` token, both new code completions, all declared detail fields, and an unknown detail field diagnostic. Narrow `err.detail` to `agent/exited` and `err.cause.detail` independently to `session/timed-out/wall-clock`. Complete `task` under `err.detail` and `limit_ms` under `err.cause.detail`, and reject each under the other. Both templates declare `exit_code`, so it cannot be the crossed field. Check the registered Claudine host view and YAML sequence kind using the already assembled host bundle.
 
-- [ ] **Classify Claude overloads**
+- [x] **Classify Claude overloads**
   - Implement Rule 10 in the parser and `claudine/lib/src/composition/lifecycle/runtime.rs`. Test the registered `failure` inputs from structured Claude events, including a terminal result that reports failure despite process exit zero. A successful final result after an interim retry notice is the negative control. Wave 2 adds the wait and resume assertions.
 
 ### Wave 2
 
-- [ ] **Schedule cancellable resumes**
+- [x] **Schedule cancellable resumes**
   - Implement Rules 8–9 in `harness_orch/loop_control/control_dispatch.rs`, the terminal recovery callers in `loop_control.rs`, `error_routing.rs`, and Darkmatter's guard accounting. This wave follows the launch change because both edit `loop_control.rs` and its recovery tests. Use existing finalize and blocked dispatch paths for cancellation cleanup boundaries.
   - Record no wait with omitted delay, fixed waits, and exponential waits of 2, 4, and 8 seconds for the same session. Include fresh retry resetting the resume delay index while retaining its documented budget semantics. Exhaustion, missing session, and unsupported provider return before the waiter is called. Assert wait before reread and next `start` using the test waiter to edit a lifecycle field. Test both invocation interrupt and parent token cancellation, including a wait entered from `finalize`. Verify no new attempt, no new `start`, exit 130, once-only `cancelled`, and a total of one `finalize`. Assert malformed computed delays spend neither retry nor resume budget.
   - Exercise the overload recovery through the shared wait path, using the compiled Claude fixture from Wave 1. The terminal overload exits zero. Use the waiter to observe the requested delay and capture the next launch's exact resume session ID. Show that a terminal overload without a session ID reaches the same classification and can dispatch a fresh retry. Run the combined Claudine L1 slice.

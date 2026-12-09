@@ -166,6 +166,9 @@ fn rebuilt_missing_binary_shares_provider_evidence_with_the_lifecycle_handler() 
     impl WrapperProfile for MissingBinary {
         fn provider(&self) -> Provider { Provider::Codex }
         fn binary(&self) -> &'static str { "biscuit-test-provider-binary-unavailable-4981" }
+        fn resume_settings(&self) -> crate::commands::wrap::profile::ResumeSettings {
+            crate::commands::wrap::profile::ResumeSettings::NONE
+        }
         fn prompt_delivery(&self, _: &[String], _: &str, _: bool) -> color_eyre::eyre::Result<crate::commands::wrap::profile::PromptDelivery> {
             unreachable!("binary resolution cannot deliver a prompt")
         }

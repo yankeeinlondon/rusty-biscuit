@@ -6,6 +6,8 @@ use super::*;
 
 use claudine::composition::DocumentIteration;
 
+use super::recovery_wait::{RecoveryWait, wait_before_reentry};
+
 /// What the loop should do after dispatching a terminal-event control.
 #[derive(Debug)]
 pub(super) enum TerminalControlAction {
@@ -22,6 +24,10 @@ pub(super) enum TerminalControlAction {
     Proxy(EvaluatedProxyRequest),
     /// A control could not be honored; abort the run with this error.
     Abort(color_eyre::eyre::Report),
+    /// The invocation was cancelled while a `retry` or `resume` waited. No
+    /// attempt state changed; the caller runs cancellation cleanup and exits
+    /// with the interrupt status.
+    Cancelled,
 }
 
 /// Translate **any** lifecycle event's stack [`StackControl`] into a loop
@@ -33,6 +39,12 @@ pub(super) enum TerminalControlAction {
 /// pre-scan's job, so this function does not branch on the event; it derives
 /// `Retry` re-entry from the guard's `provider_launched()` state, not the
 /// signal. The caller's actual signal is retained as failure display context.
+///
+/// A retry or resume first waits its computed delay
+/// ([`wait_before_reentry`]), after every eligibility check (budget, session,
+/// provider support) and before any attempt state changes, so the next
+/// attempt's reread and `start` follow the wait and a cancellation during it
+/// leaves the attempt untouched ([`TerminalControlAction::Cancelled`]).
 ///
 /// A retry replaces the active document's provider-attempt slice with a fresh
 /// one (new attempt number, no session), stages its evaluated `with:` overlay
@@ -98,6 +110,7 @@ pub(super) fn dispatch_terminal_control(
         has_session: session_id.is_some(),
         attempt,
         control_budget: budget,
+        resumes: iteration.attempt().resumes(),
         proxy_hops_used,
         proxy_target_seen: false,
         finalize_emitted: lifecycle_guard.finalize_emitted(),
@@ -124,8 +137,8 @@ pub(super) fn dispatch_terminal_control(
                     term,
                 );
             }
-            if !delay.is_zero() {
-                std::thread::sleep(delay);
+            if wait_before_reentry(delay) == RecoveryWait::Cancelled {
+                return TerminalControlAction::Cancelled;
             }
             prompt_state.entry = claudine::composition::DocumentEntryReason::Retry;
             // This retry's `with:` overlay, for the retried attempt's fresh read
@@ -153,7 +166,7 @@ pub(super) fn dispatch_terminal_control(
             lifecycle_guard.reset_for_next_iteration();
             TerminalControlAction::Continue
         }
-        LifecycleTransitionDecision::Reenter(ControlDispatch::Resume { message }) => {
+        LifecycleTransitionDecision::Reenter(ControlDispatch::Resume { message, delay }) => {
             // Honor the provider's resume capability. The CLI-side resume gate
             // surfaces a clear error when the provider cannot resume or the
             // session id is missing.
@@ -166,6 +179,9 @@ pub(super) fn dispatch_terminal_control(
                 // fresh report carrying only the `Display` string, discarding
                 // the cause chain the renderer walks.
                 return TerminalControlAction::Abort(e);
+            }
+            if wait_before_reentry(delay) == RecoveryWait::Cancelled {
+                return TerminalControlAction::Cancelled;
             }
             prompt_state.entry = claudine::composition::DocumentEntryReason::Resume;
             // `resume` takes no `with:`, and an earlier retry's overlay is not
@@ -269,7 +285,8 @@ pub(super) fn dispatch_terminal_control(
 /// not actually done (typically guarded by `when: "err"`) can recover exactly
 /// as the `failure` event can. The returned [`TerminalControlAction`] tells the
 /// caller whether to re-enter the loop (`Continue`), propagate a hard error
-/// (`Abort`), or proceed to its normal terminal return (`Fallthrough`).
+/// (`Abort`), settle a cancellation that arrived during the recovery's wait
+/// (`Cancelled`), or proceed to its normal terminal return (`Fallthrough`).
 ///
 /// On a recovery re-entry the dispatch resets the guard's per-iteration state,
 /// so the next attempt emits its own `start`/terminal/`finalize` signals.
@@ -353,6 +370,11 @@ pub(super) enum TerminalRecovery {
     /// The terminal event and `finalize` completed without recovery: the
     /// caller proceeds to its own terminal return (exit code or typed error).
     Completed,
+    /// The invocation was cancelled while a recovery from the terminal event
+    /// or `finalize` waited. The caller rolls back, runs cancellation cleanup
+    /// ([`run_cancelled_recovery_cleanup`]), and exits with the
+    /// interrupt status, without a handoff or a result.
+    Cancelled,
 }
 
 /// Run one terminal lifecycle event through the full recovery sequence:
@@ -442,6 +464,7 @@ pub(super) fn drive_terminal_recovery(
         TerminalControlAction::Proxy(request) => {
             return Ok(TerminalRecovery::Proxy(request));
         }
+        TerminalControlAction::Cancelled => return Ok(TerminalRecovery::Cancelled),
         TerminalControlAction::Abort(err) => {
             let finalize_outcome = run_lifecycle_event(
                 lifecycle_guard,
@@ -492,6 +515,7 @@ pub(super) fn drive_terminal_recovery(
     ) {
         TerminalControlAction::Continue => Ok(TerminalRecovery::NextAttempt),
         TerminalControlAction::Proxy(request) => Ok(TerminalRecovery::Proxy(request)),
+        TerminalControlAction::Cancelled => Ok(TerminalRecovery::Cancelled),
         TerminalControlAction::Abort(err) => Err(err),
         // An unrecovered `error()` downgrade is the run's outcome, reported the
         // way the same `error` raised from `start` or `finalize` is: the

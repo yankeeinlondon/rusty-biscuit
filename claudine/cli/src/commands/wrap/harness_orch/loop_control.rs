@@ -38,7 +38,7 @@ use super::{
     CachedHarnessLoopContext, HarnessPromptState, LoopPassPreparation, MaterializedHarnessPrompt,
     RetainedLoopSource, build_harness_launch,
     bootstrap_harness_prompt, execute_harness_attempt, harness_prompt_mode_label,
-    preflight_harness_document, session_compat_key, HarnessPromptMode,
+    preflight_harness_document, resolve_launch_env, session_compat_key, HarnessPromptMode,
 };
 #[cfg(test)]
 use super::materialize_harness_prompt;
@@ -132,6 +132,7 @@ mod coordinator;
 mod error_routing;
 mod lifecycle_events;
 mod proxy;
+mod recovery_wait;
 mod requeue;
 mod target_launch;
 
@@ -827,6 +828,13 @@ fn start_lifecycle_phase(
                         );
                     }
                     return Err(err);
+                }
+                TerminalControlAction::Cancelled => {
+                    run_cancelled_recovery_cleanup(
+                        lifecycle_guard, materialized, &prompt_state.source_path,
+                        repo_root, term, effect_engine, loop_start,
+                    );
+                    return Ok(Some(LoopStep::Return((130, None, None, None))));
                 }
                 TerminalControlAction::Fallthrough => {}
                 }
@@ -2136,24 +2144,106 @@ fn execute_attempt_phase(
     let effective_non_interactive = rebuilt.non_interactive;
     let use_structured = rebuilt.use_structured;
     let base_args = rebuilt.args.as_slice();
+    // R8 — one effective environment for the key and the launch, so the resume
+    // the comparison admits is the resume that runs.
+    let child_env = resolve_launch_env(base_env, &rebuilt.launch_env, &materialized.env_overrides);
+
+    // R8 — the session-compatibility key describes the bundle this attempt's own
+    // fresh read produced, and is compared before the provider is spawned.
+    //
+    // Both sides of the comparison come from `rebuild_launch_identity` rather
+    // than from the invocation-fixed `state.run` values. That is what makes the
+    // key movable: a refreshed document that changes `agent:`, `model:`,
+    // `yolo:`, or `interactive:`, or that changes the `#tag` set the body
+    // selects MCP servers with, resolves to a different provider / binary /
+    // resume protocol / permission mode / interactivity / structured-output
+    // mode, and the resume is refused naming exactly those facets. `child_cwd`
+    // alone stays invocation-read — it has no document surface for a refresh to
+    // move.
+    let launch_key = session_compat_key(
+        rebuilt.provider,
+        rebuilt.profile,
+        &rebuilt.binary_path,
+        child_cwd,
+        rebuilt.yolo,
+        rebuilt.non_interactive,
+        rebuilt.use_structured,
+        rebuilt.codex_output.is_some(),
+        base_args,
+        &rebuilt.mcp_tags,
+        &child_env,
+        rebuilt.write_posture.as_deref(),
+        rebuilt.overlay.as_ref(),
+    );
+    // A resume carries the key of the session-producing attempt forward with the
+    // live session. If the canonical refresh changed a launch property the
+    // provider fixed when it opened the session, refuse the resume with a typed
+    // diagnostic before launching the provider under the stale session — never
+    // mix a live session with a newly prepared launch plan. This runs before the
+    // resume's argv is assembled, so a changed setting is always reported as a
+    // change rather than as a setting the provider cannot carry.
+    //
+    // The refusal is post-`start` and pre-spawn, so it owes the same lifecycle
+    // tail as every other failure in that window: `failure` then exactly one
+    // `finalize`, both carrying the incompatibility as `err.*`.
+    if resume_session.is_some()
+        && let Some(prior) = state.active.iteration().attempt().compat_key()
+    {
+        let changed = prior.incompatibilities(&launch_key);
+        if !changed.is_empty() {
+            return Err(route_resume_refusal(
+                inline.as_mut(),
+                lifecycle_guard,
+                &materialized,
+                &prompt_state.source_path,
+                repo_root,
+                term,
+                effect_engine,
+                CompositionError::LifecycleResumeIncompatible {
+                    source_path: prompt_state.source_path.clone(),
+                    changed,
+                },
+                loop_start,
+            ));
+        }
+    }
 
     let launch = build_harness_launch(
         provider,
         profile,
         base_args,
         &rebuilt.provider_tail,
-        base_env,
+        child_env,
         resume_session.as_deref(),
         &materialized,
-        &rebuilt.launch_env,
         effective_non_interactive,
         cli_timeout.clone(),
         plan.timeout,
         cli_step_timeout.clone(),
         plan.step_timeout,
         cli_stall_timeout.clone(),
-    )
-    .map_err(|e| {
+    );
+    if let Err(e) = &launch
+        && let Some(unsupported) =
+            e.downcast_ref::<super::super::resume::UnsupportedResumeSettings>()
+    {
+        return Err(route_resume_refusal(
+            inline.as_mut(),
+            lifecycle_guard,
+            &materialized,
+            &prompt_state.source_path,
+            repo_root,
+            term,
+            effect_engine,
+            CompositionError::LifecycleResumeSettingUnsupported {
+                source_path: prompt_state.source_path.clone(),
+                provider: unsupported.provider.as_slug().to_string(),
+                settings: unsupported.settings.clone(),
+            },
+            loop_start,
+        ));
+    }
+    let launch = launch.map_err(|e| {
         let err_info = LifecycleErrorInfo::from_error_or_action("harness_launch", e.as_ref());
         // Post-`start` launch construction can fail after the provider may
         // already have been given the document, so the guard is restored before
@@ -2193,61 +2283,6 @@ fn execute_attempt_phase(
     )
     .entered();
 
-    // R8 — the session-compatibility key describes the bundle this attempt's own
-    // fresh read produced, and is compared before the provider is spawned.
-    //
-    // Both sides of the comparison come from `rebuild_launch_identity` rather
-    // than from the invocation-fixed `state.run` values. That is what makes the
-    // key movable: a refreshed document that changes `agent:`, `model:`, or
-    // `interactive:`, or that changes the `#tag` set the body selects MCP servers
-    // with, resolves to a different provider / binary / resume protocol /
-    // permission mode / interactivity / structured-output mode, and the resume is
-    // refused naming exactly those facets. `child_cwd` alone stays invocation-read
-    // — it has no document surface for a refresh to move.
-    let launch_key = session_compat_key(
-        rebuilt.provider,
-        rebuilt.profile,
-        &rebuilt.binary_path,
-        child_cwd,
-        rebuilt.yolo,
-        rebuilt.non_interactive,
-        rebuilt.use_structured,
-        rebuilt.codex_output.is_some(),
-        base_args,
-        &rebuilt.mcp_tags,
-        &launch,
-        rebuilt.write_posture.as_deref(),
-        rebuilt.overlay.as_ref(),
-    );
-    // A resume carries the key of the session-producing attempt forward with the
-    // live session. If the canonical refresh changed a launch property the
-    // provider fixed when it opened the session, refuse the resume with a typed
-    // diagnostic before launching the provider under the stale session — never
-    // mix a live session with a newly prepared launch plan.
-    //
-    // The refusal is post-`start` and pre-spawn, so it owes the same lifecycle
-    // tail as every other failure in that window: `failure` then exactly one
-    // `finalize`, both carrying the incompatibility as `err.*`.
-    if resume_session.is_some()
-        && let Some(prior) = state.active.iteration().attempt().compat_key()
-    {
-        let changed = prior.incompatibilities(&launch_key);
-        if !changed.is_empty() {
-            return Err(route_incompatible_resume(
-                lifecycle_guard,
-                &materialized,
-                &prompt_state.source_path,
-                repo_root,
-                term,
-                effect_engine,
-                CompositionError::LifecycleResumeIncompatible {
-                    source_path: prompt_state.source_path.clone(),
-                    changed,
-                },
-                loop_start,
-            ));
-        }
-    }
     // Record the key of the launch this attempt runs with, so a subsequent
     // resume can compare its refreshed plan against it.
     state
@@ -2531,6 +2566,12 @@ fn classify_attempt_phase(
                     iteration_signals,
                 );
             }
+            TerminalRecovery::Cancelled => {
+                return Ok(settle_cancelled_recovery(
+                    inline.as_mut(), lifecycle_guard, &materialized, prompt_state,
+                    repo_root, term, effect_engine, loop_start, harness_perf.take(), iteration_signals,
+                ));
+            }
             TerminalRecovery::Completed => {}
         }
         // Quiet failures keep the final forwarded-argument explanation after recovery settles.
@@ -2696,6 +2737,12 @@ fn classify_attempt_phase(
                     iteration_signals,
                 );
             }
+            TerminalRecovery::Cancelled => {
+                return Ok(settle_cancelled_recovery(
+                    inline.as_mut(), lifecycle_guard, &materialized, prompt_state,
+                    repo_root, term, effect_engine, loop_start, harness_perf.take(), iteration_signals,
+                ));
+            }
             TerminalRecovery::Completed => {}
         }
         // Nothing recovered, so the verdict is the run's outcome: propagate the
@@ -2756,6 +2803,12 @@ fn classify_attempt_phase(
                 iteration_signals,
             );
         }
+        TerminalRecovery::Cancelled => {
+            return Ok(settle_cancelled_recovery(
+                inline.as_mut(), lifecycle_guard, &materialized, prompt_state,
+                repo_root, term, effect_engine, loop_start, harness_perf.take(), iteration_signals,
+            ));
+        }
         TerminalRecovery::Completed => {}
     }
     Ok(LoopStep::Return((
@@ -2766,6 +2819,32 @@ fn classify_attempt_phase(
     )))
 }
 
+
+/// End an attempt whose recovery wait was cancelled: restore an inline
+/// document's baseline, run cancellation cleanup, and return the interrupt
+/// status with no handoff and no final output. Exit 130 carries no
+/// failed-exit cause to an enclosing sequence.
+#[allow(clippy::too_many_arguments)]
+fn settle_cancelled_recovery(
+    inline: Option<&mut InlineOperation>,
+    lifecycle_guard: &mut claudine::composition::LifecycleRunGuard<'_>,
+    materialized: &MaterializedHarnessPrompt,
+    prompt_state: &mut HarnessPromptState,
+    repo_root: Option<&Path>,
+    term: &Terminal,
+    effect_engine: &EffectEngine,
+    loop_start: std::time::Instant,
+    harness_perf: Option<crate::perf::AgentExecutionPerf>,
+    iteration_signals: Option<IterationSummarySignals>,
+) -> LoopStep {
+    rollback_inline_document(inline, term);
+    run_cancelled_recovery_cleanup(
+        lifecycle_guard, materialized, &prompt_state.source_path,
+        repo_root, term, effect_engine, loop_start,
+    );
+    prompt_state.last_final_output = None;
+    LoopStep::Return((130, harness_perf, iteration_signals, None))
+}
 
 #[cfg(test)]
 mod tests;

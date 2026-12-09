@@ -2,6 +2,8 @@
 
 use super::*;
 
+mod resume_delivery;
+
 /// Inputs modelling a Goose invocation: non-interactive, no `--yolo`, no MCP.
 fn inputs() -> LaunchPlanInputs {
     inputs_for(Provider::Goose)
@@ -960,7 +962,13 @@ fn recorded_only_inputs_refuse_a_moved_facet() {
         writable_document: None,
     };
     let inputs =
-        LaunchPlanInputs::recorded_only(facets.clone(), vec!["recorded".to_string()], None, None);
+        LaunchPlanInputs::recorded_only(
+            facets.clone(),
+            claudine::composition::ProviderTail::default(),
+            vec!["recorded".to_string()],
+            None,
+            None,
+        );
 
     // Unchanged facets still work: the recorded plan is all this path needs.
     assert_eq!(

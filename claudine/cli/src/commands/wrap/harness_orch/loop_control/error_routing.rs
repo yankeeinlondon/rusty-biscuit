@@ -336,21 +336,26 @@ pub(super) fn route_unowned_handoff(
 /// Route a refused `resume` through the post-`start` `failure` + `finalize`
 /// transition and return the error to propagate.
 ///
-/// A resume re-enters at `start`, so the session-compatibility refusal is a
-/// post-`start`, pre-spawn failure — the same lifecycle shape as a failed
-/// launch construction, never a pre-flight `blocked`. It therefore takes
-/// `emit_failure_finalize_with_err` rather than the `blocked`-selecting
-/// hand-off route: the terminal slot was reset when the resume re-entered, so
-/// `failure` and `finalize` each fire exactly once with the incompatibility
-/// snapshot as `err.*`, and a `failure`/`finalize` stack authored for the
-/// active document can release its locks and branch on `err.code`.
+/// Both resume refusals take this route: a refreshed launch plan that no
+/// longer matches the session (`lifecycle/not-allowed/resume`) and a setting
+/// the provider's resume command cannot carry
+/// (`lifecycle/not-allowed/resume-setting`).
 ///
-/// Refusing before the spawn is the whole point of the comparison, and routing
-/// does not weaken it: nothing here launches a provider, and the resume control
-/// action a re-run `failure` stack may return is not dispatched — the run halts
-/// on the returned error.
+/// A resume re-enters at `start`, so a refusal is a post-`start`, pre-spawn
+/// failure — the same lifecycle shape as a failed launch construction, never
+/// a pre-flight `blocked`. Like that path it restores the inline document
+/// first and then takes `emit_failure_finalize_with_err`: the terminal slot
+/// was reset when the resume re-entered, so `failure` and `finalize` each fire
+/// exactly once with the refusal as `err.*`, and a `failure`/`finalize` stack
+/// authored for the active document can release its locks and branch on
+/// `err.code`.
+///
+/// Nothing here launches a provider, and the recovery control a re-run
+/// `failure` stack may return is discarded — the run halts on the returned
+/// error. A sequence container's own `failure` stack can still retry the task.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn route_incompatible_resume(
+pub(super) fn route_resume_refusal(
+    inline: Option<&mut InlineOperation>,
     guard: &mut claudine::composition::LifecycleRunGuard<'_>,
     materialized: &MaterializedHarnessPrompt,
     source_path: &Path,
@@ -360,6 +365,7 @@ pub(super) fn route_incompatible_resume(
     error: CompositionError,
     loop_start: std::time::Instant,
 ) -> color_eyre::eyre::Report {
+    rollback_inline_document(inline, term);
     let error = error.capture_user_event();
     let info = LifecycleErrorInfo::from_composition_error(&error);
     let raised = emit_failure_finalize_with_err(
@@ -620,4 +626,25 @@ pub(super) fn run_cancelled_prompt_cleanup(
             } else { guard.emitter().emit_warn(info.msg.as_str(), term); }
         }
     }
+}
+
+/// Cancellation cleanup for a run cancelled while a `retry` or `resume`
+/// waited ([`TerminalRecovery::Cancelled`]).
+///
+/// The terminal event (and perhaps `finalize`) already ran for this attempt,
+/// so `cancelled` is admitted into the taken slot once; a `finalize` that
+/// already ran does not run again. Before a terminal event, as for a `start`
+/// recovery, this is the ordinary cleanup.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn run_cancelled_recovery_cleanup(
+    guard: &mut claudine::composition::LifecycleRunGuard<'_>,
+    materialized: &MaterializedHarnessPrompt,
+    source_path: &Path,
+    repo_root: Option<&Path>,
+    term: &Terminal,
+    effect_engine: &EffectEngine,
+    loop_start: std::time::Instant,
+) {
+    guard.admit_recovery_cancellation();
+    run_cancelled_prompt_cleanup(guard, materialized, source_path, repo_root, term, effect_engine, loop_start);
 }

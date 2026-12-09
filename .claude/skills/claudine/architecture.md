@@ -1036,6 +1036,14 @@ process details remain in `harness_orch/{launch,attempt}.rs`; lifecycle event
 execution remains in `loop_control/lifecycle_events.rs`; and
 `drive_terminal_recovery` in `loop_control/control_dispatch.rs` remains the
 single terminal-tail executor for retry, resume, proxy, and finalize recovery.
+A retry or resume waits in `loop_control/recovery_wait.rs` after its
+eligibility checks and before any attempt state changes; a cancellation during
+that wait returns `TerminalRecovery::Cancelled`, and the caller runs
+`run_cancelled_recovery_cleanup` (the guard's `admit_recovery_cancellation`
+lets `cancelled` fire once after the terminal event) and exits 130. Tests
+replace the wait with `recovery_wait::test_waiter` (unit) or the
+`test-fixtures` seam `CLAUDINE_TEST_RECOVERY_WAITS` (spawned CLI); never sleep
+through a real delay.
 Attempt preparation exposes separate prompt-preparation,
 lifecycle-execution, and retry/proxy-control contracts so each transition can
 mutate only the state family it owns.

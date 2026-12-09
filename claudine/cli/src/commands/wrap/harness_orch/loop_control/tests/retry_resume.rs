@@ -107,7 +107,7 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     let retry = outcome_with(StackControl::Retry {
         max_attempts: 2,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: indexmap::IndexMap::new(),
     });
     assert!(matches!(
@@ -192,7 +192,7 @@ fn canonical_retry_and_resume_reentry_each_produce_exact_epoch_work() {
     guard.mark_provider_launched();
     let resume = outcome_with(StackControl::Resume {
         message: "continue".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     assert!(matches!(
         dispatch_terminal_control(
@@ -297,7 +297,7 @@ fn dispatch_retry_from_failure_continues_and_resets_guard() {
     let outcome = outcome_with(StackControl::Retry {
         max_attempts: 2,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: indexmap::IndexMap::new(),
     });
     let action = dispatch_terminal_control(
@@ -350,7 +350,7 @@ fn dispatch_retry_from_finalize_continues_and_resets_guard() {
     let outcome = outcome_with(StackControl::Retry {
         max_attempts: 1,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: indexmap::IndexMap::new(),
     });
     let action = dispatch_terminal_control(
@@ -397,7 +397,7 @@ fn dispatch_resume_from_finalize_seeds_prompt_state() {
 
     let outcome = outcome_with(StackControl::Resume {
         message: "finish the task".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
         LifecycleSignal::Finalize,
@@ -446,7 +446,7 @@ fn dispatch_retry_exhausts_after_budget() {
     let outcome = outcome_with(StackControl::Retry {
         max_attempts: 1,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: indexmap::IndexMap::new(),
     });
     // attempt 2 has reached the ceiling → fall through (no continue).
@@ -487,7 +487,7 @@ fn dispatch_resume_with_session_seeds_prompt_state() {
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let outcome = outcome_with(StackControl::Resume {
         message: "please finish the task".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
         LifecycleSignal::Finalize,
@@ -533,7 +533,7 @@ fn dispatch_resume_without_session_aborts_typed() {
     let mut active = claudine::composition::ActiveDocumentState::initial();
     let outcome = outcome_with(StackControl::Resume {
         message: "x".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
         LifecycleSignal::Blocked,
@@ -596,7 +596,8 @@ fn a_refused_resume_routes_through_failure_then_finalize_with_err() {
     // was reset by `reset_for_next_iteration`, so the slot is free again.
     assert!(guard.record_event_emission(LifecycleSignal::Start));
 
-    let report = route_incompatible_resume(
+    let report = route_resume_refusal(
+        None,
         &mut guard,
         &fx.materialized,
         &fx.source_path,
@@ -660,17 +661,7 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
             [OverlayReason::Mcp, OverlayReason::RepoResources].into_iter().collect(),
         )
         .unwrap();
-    let launch = crate::commands::wrap::harness_orch::AttemptLaunch {
-        args: Vec::new(),
-        provider_tail: claudine::composition::ProviderTail::default(),
-        env: std::collections::HashMap::new(),
-        stdin_seed: None,
-        wire_prompt: None,
-        timeout_config: Default::default(),
-        step_timeout_user_configured: false,
-        stall_timeout: None,
-        stall_timeout_user_configured: false,
-    };
+    let launch = std::collections::HashMap::new();
     let key = |overlay| {
         crate::commands::wrap::harness_orch::session_key::session_compat_key(
             Provider::Codex,
@@ -714,7 +705,8 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
     let eng = engine(fx._dir.path());
     assert!(guard.record_event_emission(LifecycleSignal::Start));
 
-    let report = route_incompatible_resume(
+    let report = route_resume_refusal(
+        None,
         &mut guard,
         &fx.materialized,
         &fx.source_path,
@@ -738,6 +730,62 @@ fn a_resume_whose_only_moved_facet_is_the_overlay_is_refused() {
         report
             .downcast_ref::<CompositionError>()
             .is_some_and(|e| matches!(e.presented(), CompositionError::LifecycleResumeIncompatible { .. })),
+    );
+}
+
+/// The refusal for a setting the provider cannot carry takes the same route as
+/// an incompatible plan. A raise inside the catch stacks supersedes it, as it
+/// supersedes every post-`start` launch failure; without one the typed
+/// refusal propagates.
+#[test]
+fn a_resume_setting_refusal_routes_like_a_launch_failure_and_yields_to_a_cleanup_raise() {
+    let route = |finalize: serde_json::Value| {
+        let fx = fixture(serde_json::json!({
+            "failure": [{"when": "err", "then": [{"append_line": ["events.log",
+                "{{ err.code }} {{ err.detail.provider }} {{ err.detail.settings[0] }}"]}]}],
+            "finalize": finalize,
+        }));
+        let emitter = RecordingEmitter::default();
+        let ctx = LifecycleRuntimeContext {
+            settings: &fx.settings,
+            messaging: &fx.messaging,
+            term: &fx.term,
+            source_path: &fx.source_path,
+            repo_root: Some(fx._dir.path()),
+            launch_area: None,
+            context: None,
+        };
+        let mut guard = LifecycleRunGuard::new(&fx.config, &ctx, &emitter);
+        let eng = engine(fx._dir.path());
+        assert!(guard.record_event_emission(LifecycleSignal::Start));
+        let report = route_resume_refusal(
+            None,
+            &mut guard,
+            &fx.materialized,
+            &fx.source_path,
+            Some(fx._dir.path()),
+            &fx.term,
+            &eng,
+            CompositionError::LifecycleResumeSettingUnsupported {
+                source_path: fx.source_path.clone(),
+                provider: "opencode".to_string(),
+                settings: vec!["system_prompt".to_string()],
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(guard.terminal_signal(), Some(LifecycleSignal::Failure));
+        assert!(guard.finalize_emitted(), "the owed `finalize` fired");
+        let log = std::fs::read_to_string(&fx.log_path).unwrap();
+        assert_eq!(log.lines().next(), Some("lifecycle/not-allowed/resume-setting opencode system_prompt"), "{log}");
+        report
+            .downcast_ref::<CompositionError>()
+            .is_some_and(|e| matches!(e.presented(), CompositionError::LifecycleResumeSettingUnsupported { .. }))
+    };
+
+    assert!(route(serde_json::json!([])), "without a raise the typed refusal propagates");
+    assert!(
+        !route(serde_json::json!([{"append_line": ["events.log", "{{ missing_root() }}"]}])),
+        "a raise in the cleanup stack supersedes the refusal"
     );
 }
 
@@ -847,7 +895,7 @@ fn assert_document_recovery_event_order(control: serde_json::Value) {
 
 #[test]
 fn document_retry_reenters_directly_without_finalizing_failed_attempt() {
-    assert_document_recovery_event_order(serde_json::json!({"retry": {"max_attempts": 1, "delay": "0s"}}));
+    assert_document_recovery_event_order(serde_json::json!({"retry": {"max_attempts": 1}}));
 }
 
 #[test]

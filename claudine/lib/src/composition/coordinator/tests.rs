@@ -313,6 +313,27 @@ mod active_document_state {
         assert_eq!(state.iteration().attempt().resume_followup(), Some("keep going"));
     }
 
+    #[test]
+    fn the_resume_count_follows_the_live_session_and_restarts_with_a_new_one() {
+        let mut state = ActiveDocumentState::initial();
+        let resumes = |state: &ActiveDocumentState| state.iteration().attempt().resumes();
+        assert_eq!(resumes(&state), 0);
+        for expected in 1..=3 {
+            state.iteration_mut().resume_attempt("s-1".into(), None);
+            assert_eq!(resumes(&state), expected);
+        }
+        // A retry opens a new session, so its first resume starts the
+        // exponential sequence again.
+        state.iteration_mut().retry_attempt();
+        assert_eq!(resumes(&state), 0);
+        state.iteration_mut().resume_attempt("s-2".into(), None);
+        assert_eq!(resumes(&state), 1);
+        // A new iteration and a proxied document start from a fresh attempt.
+        state.advance_iteration();
+        assert_eq!(resumes(&state), 0);
+        assert_eq!(resumes(&ActiveDocumentState::initial()), 0);
+    }
+
     fn a_key(provider: &str) -> SessionCompatibilityKey {
         SessionCompatibilityKey {
             provider: provider.to_string(),

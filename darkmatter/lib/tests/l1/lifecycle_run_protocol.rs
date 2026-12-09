@@ -82,11 +82,11 @@ fn evaluation_error(code: &str) -> LifecycleEventOutcome {
 }
 
 fn retry() -> StackControl {
-    StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: "0s".to_string(), overlay: IndexMap::new() }
+    StackControl::Retry { max_attempts: 1, backoff: RetryBackoff::Fixed, delay: std::time::Duration::ZERO, overlay: IndexMap::new() }
 }
 
 fn resume() -> StackControl {
-    StackControl::Resume { message: "continue".to_string(), max_attempts: 1 }
+    StackControl::Resume { message: "continue".to_string(), max_attempts: 1, delay: std::time::Duration::ZERO, backoff: RetryBackoff::Fixed }
 }
 
 fn proxy(from: LifecycleSignal, target: &str) -> StackControl {

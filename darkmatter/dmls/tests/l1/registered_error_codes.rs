@@ -27,11 +27,19 @@ impl<'w> Session<'w> {
         Self { fixture, lsp }
     }
 
-    /// Opens `text` as `name` in the registering repository and returns it
-    /// with its published diagnostics.
+    /// Opens `text` as `name` (a YAML sequence when it ends in `.yaml`) in
+    /// the registering repository and returns it with its published
+    /// diagnostics.
     fn open(&mut self, name: &str, text: &str) -> (Document, Vec<Value>) {
         let uri = uri_of(&self.fixture.document(name, text));
-        open(&self.lsp, &uri, text);
+        if name.ends_with(".yaml") {
+            self.lsp.notify(
+                "textDocument/didOpen",
+                serde_json::json!({ "textDocument": { "uri": uri, "languageId": "yaml", "version": 1, "text": text } }),
+            );
+        } else {
+            open(&self.lsp, &uri, text);
+        }
         let diagnostics = self.lsp.wait_for_diagnostics(&uri);
         (Document { uri, text: text.to_string() }, diagnostics)
     }
@@ -401,7 +409,7 @@ fn routine_cancellation_completes_and_narrows_without_inventing_classification_f
 mod nested_event_fields {
     use super::*;
 
-    fn check_fields(
+    pub(super) fn check_fields(
         session: &mut Session<'_>, name: &str, guard: &str, parent: &str, members: &[&str],
     ) {
         let parent = format!("{parent}.");
@@ -604,5 +612,113 @@ mod nested_event_fields {
             item["label"] == field && item["detail"].as_str().is_some_and(|detail| detail.contains("string") && detail.contains("null"))
         }), "{items:#?}");
         session.lsp.shutdown();
+    }
+}
+
+/// The two recovery codes: a delay the duration grammar refuses and a
+/// `resume` refused for a launch setting the provider cannot keep.
+mod recovery_codes {
+    use super::*;
+
+    const DURATION: &str = "lifecycle/invalid-value/duration";
+    const RESUME_SETTING: &str = "lifecycle/not-allowed/resume-setting";
+
+    /// [`HANDLER`]'s `failure` stack in a YAML sequence.
+    const SEQUENCE_HANDLER: &str = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\nfailure:\n  - when: \"{GUARD}\"\n    then:\n      - append_line: [events.log, \"{{ {READ} }}\"]\n";
+
+    /// Every detail field `template` declares under `$schema.detail`.
+    fn declared_fields(template: &str) -> Vec<String> {
+        let frontmatter = template.strip_prefix("---\n").and_then(|rest| rest.split_once("\n---\n")).unwrap().0;
+        let parsed: serde_yaml_ng::Value = serde_yaml_ng::from_str(frontmatter).unwrap();
+        let detail = parsed["$schema"]["detail"].as_mapping().unwrap();
+        detail.keys().filter_map(|key| key.as_str()).filter(|key| !key.starts_with('$')).map(str::to_string).collect()
+    }
+
+    /// The range of the last segment of the first `read` in `text`.
+    fn member(text: &str, read: &str) -> Range {
+        let end = text.find(read).unwrap_or_else(|| panic!("`{read}` in {text:?}")) + read.len();
+        let start = end - read.rsplit('.').next().unwrap().len();
+        (position(text, start), position(text, end))
+    }
+
+    #[test]
+    fn both_codes_complete_wherever_codes_are_completed() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let mut failures = Vec::new();
+        for (code, typed) in [(DURATION, "'lifecycle/invalid-value/du"), (RESUME_SETTING, "'lifecycle/not-allowed/resume-s")] {
+            let sites = [
+                ("guard", handler(&format!("err.code == '{code}'"), "err.message")),
+                ("cause guard", handler(&format!("err.cause.code == '{code}'"), "err.message")),
+                ("operand", stack(&[&format!("say: \"{{{{ err.code == '{code}' ? 'x' : 'y' }}}}\"")])),
+            ];
+            for (index, (site, text)) in sites.into_iter().enumerate() {
+                let labels = session.labels(&format!("recovery-code-{index}.md"), &text, typed);
+                if !labels.iter().any(|label| label == code) {
+                    failures.push(format!("{site}: `{code}` not offered: {labels:?}"));
+                }
+                let (_, diagnostics) = session.open(&format!("recovery-code-clean-{index}.md"), &text);
+                if !ranges(&diagnostics, UNKNOWN_CODE).is_empty() {
+                    failures.push(format!("{site}: `{code}` flagged as unknown: {diagnostics:#?}"));
+                }
+            }
+        }
+        session.lsp.shutdown();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// Every field each template declares completes under its guard, and a
+    /// field it does not declare is flagged.
+    #[test]
+    fn both_codes_complete_every_declared_detail_field_and_flag_an_undeclared_one() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        for (code, template) in [
+            (DURATION, include_str!("../../../user-events/lifecycle/invalid-value/duration/event.md")),
+            (RESUME_SETTING, include_str!("../../../user-events/lifecycle/not-allowed/resume-setting/event.md")),
+        ] {
+            let fields = declared_fields(template);
+            assert!(fields.len() > 3, "{code}: {fields:?}");
+            let members: Vec<&str> = fields.iter().map(String::as_str).collect();
+            let name = format!("{}-fields.md", code.replace('/', "-"));
+            super::nested_event_fields::check_fields(&mut session, &name, &format!("err.code == '{code}'"), "err.detail", &members);
+        }
+        session.lsp.shutdown();
+    }
+
+    /// `err.detail` narrowed to `agent/exited` and `err.cause.detail` to
+    /// `session/timed-out/wall-clock` each type only their own side: `task`
+    /// belongs to the first and `limit_ms` to the second (both declare
+    /// `exit_code`), in a Markdown document and a YAML sequence.
+    #[test]
+    fn the_outer_detail_and_the_cause_detail_narrow_independently() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let guard = "err.code == 'agent/exited' && err.cause.code == 'session/timed-out/wall-clock'";
+        let mut failures = Vec::new();
+        for (extension, template) in [("md", HANDLER), ("yaml", SEQUENCE_HANDLER)] {
+            let fill = |read: &str| template.replace("{GUARD}", guard).replace("{READ}", read);
+            let valid = fill("err.detail.task == null && err.cause.detail.limit_ms == null");
+            let outer = session.labels(&format!("narrow-outer.{extension}"), &valid, "{{ err.detail.");
+            let cause = session.labels(&format!("narrow-cause.{extension}"), &valid, "&& err.cause.detail.");
+            if !outer.iter().any(|label| label == "err.detail.task") || outer.iter().any(|label| label == "err.detail.limit_ms") {
+                failures.push(format!("{extension}: err.detail. offers {outer:?}"));
+            }
+            if !cause.iter().any(|label| label == "err.cause.detail.limit_ms") || cause.iter().any(|label| label == "err.cause.detail.task") {
+                failures.push(format!("{extension}: err.cause.detail. offers {cause:?}"));
+            }
+            let (_, clean) = session.open(&format!("narrow-valid.{extension}"), &valid);
+            if !ranges(&clean, UNKNOWN_CODE).is_empty() || !ranges(&clean, UNDECLARED).is_empty() {
+                failures.push(format!("{extension}: the valid reads are flagged: {clean:#?}"));
+            }
+            let crossed = fill("err.detail.limit_ms == null && err.cause.detail.task == null");
+            let (_, diagnostics) = session.open(&format!("narrow-crossed.{extension}"), &crossed);
+            let expected = [member(&crossed, "err.detail.limit_ms"), member(&crossed, "err.cause.detail.task")];
+            if ranges(&diagnostics, UNDECLARED) != expected {
+                failures.push(format!("{extension}: the crossed reads: {diagnostics:#?}"));
+            }
+        }
+        session.lsp.shutdown();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
     }
 }

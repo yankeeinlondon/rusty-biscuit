@@ -37,6 +37,7 @@ fn editor_codes_have_exact_replacements_and_no_table_entry_is_unchecked() {
         code::SCHEMA_INVALID_FILE_REFERENCE,
         code::SCHEMA_INVALID_SUGGESTION,
         code::LIFECYCLE_UNKNOWN_HOST,
+        code::LIFECYCLE_INVALID_DELAY,
         code::SCHEMA_DOCUMENT_MALFORMED,
         code::STYLE_UNKNOWN_KEY,
         code::STYLE_DEPRECATED_KEY,

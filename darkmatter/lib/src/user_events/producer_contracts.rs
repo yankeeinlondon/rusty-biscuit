@@ -32,8 +32,8 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
     ProducerContract {
         id: "darkmatter.lifecycle_error",
         owner: "darkmatter/lib/src/user_events/execution.rs::lifecycle_error",
-        codes: &["lifecycle/not-allowed", "lifecycle/not-allowed/shell"],
-        supplies: &["reason", "property", "action", "event", "certain"],
+        codes: &["lifecycle/not-allowed", "lifecycle/not-allowed/shell", "lifecycle/invalid-value/duration"],
+        supplies: &["reason", "property", "action", "event", "certain", "duration_fault", "unit"],
     },
     ProducerContract {
         id: "darkmatter.attach_run_failure",
@@ -50,9 +50,20 @@ pub const PRODUCER_CONTRACTS: &[ProducerContract] = &[
     ProducerContract {
         id: "claudine.composition_error",
         owner: "claudine/lib/src/composition/error/user_events.rs::attach_user_event",
-        codes: &["lifecycle/not-allowed", "lifecycle/not-allowed/shell", "lifecycle/not-allowed/resume"],
+        codes: &["lifecycle/not-allowed", "lifecycle/not-allowed/shell", "lifecycle/not-allowed/resume",
+            "lifecycle/not-allowed/resume-setting", "lifecycle/invalid-value/duration"],
         supplies: &["reason", "property", "action", "event", "certain",
-            "changed[].property", "changed[].before", "changed[].after"],
+            "changed[].property", "changed[].before", "changed[].after", "provider", "settings", "duration_fault", "unit"],
+    },
+    // A `lifecycle/invalid-value/duration` template repeats every fact of its
+    // parent; the family's producers between them send the parent's facts.
+    ProducerContract {
+        id: "lifecycle.invalid_value_family",
+        owner: "darkmatter/lib/src/user_events/execution.rs::{lifecycle_error,attach_run_failure} and claudine/lib/src/composition/error/user_events.rs::attach_user_event",
+        codes: &["lifecycle/invalid-value", "lifecycle/invalid-value/duration"],
+        supplies: &["reason", "property", "name", "expression", "event", "target", "action", "owner", "iteration",
+            "action_index", "total_actions", "rule", "actual_type", "value_rule", "value", "found", "subject", "count",
+            "expected_count", "suggestion", "allowed", "certain", "duration_fault", "unit"],
     },
     // phase-2:schema-list-frontmatter (entries for schema/*, list/*, frontmatter/* go below this line)
     ProducerContract {

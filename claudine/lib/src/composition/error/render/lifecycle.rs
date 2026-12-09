@@ -634,6 +634,27 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                      the changed propert(ies) stable across the resume.",
                 )
         }
+        CompositionError::LifecycleResumeSettingUnsupported {
+            source_path,
+            provider,
+            settings,
+        } => {
+            let file_link = render_file_link(source_path);
+            let rendered = settings
+                .iter()
+                .map(|setting| format!("<cyan>`{setting}`</cyan>"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let body = format!(
+                "A lifecycle <cyan>`resume`</cyan> in {file_link} would continue a \
+                 <cyan>`{provider}`</cyan> session, but the provider cannot keep these launch \
+                 settings on resume: {rendered}."
+            );
+            StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("CompositionError", "resume cannot keep launch settings"))
+                .body(body)
+                .hint("Use `retry` instead of `resume` to open a new session with the original settings.")
+        }
         CompositionError::LifecycleProxyTargetBootstrapFailed {
             target_path,
             source_path,
@@ -800,6 +821,22 @@ pub(super) fn status_block(err: &CompositionError) -> StatusBlock {
                     "invalid lifecycle action arguments",
                 ))
                 .body(body)
+        }
+        CompositionError::LifecycleInvalidDuration {
+            source_path,
+            property,
+            event,
+            source,
+        } => {
+            let file_link = render_file_link(source_path);
+            let body = format!(
+                "The delay at <cyan>`{property}`</cyan> in the <cyan>`{event}`</cyan> event in \
+                 {file_link} is not a usable duration: {source}."
+            );
+            StatusBlock::new(StatusState::Error)
+                .error_header(ErrorHeader::new("CompositionError", "invalid recovery delay"))
+                .body(body)
+                .hint("Write a positive number with a unit, such as `30s`, `2 min`, or `1 hour`.")
         }
         CompositionError::LifecycleErrNotAvailable {
             source_path,

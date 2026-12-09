@@ -9,7 +9,7 @@ $schema:
         reason: enum(contract_violation, function_error, arity, always_false, evaluation_failed, nullable_match, uncertain, unknown, incompatible, invalid_arguments, wrong_arity, invalid_args, invalid_glob, malformed_prefix, no_positive_pattern; required) -> which check refused the call, as a token a lifecycle handler can match
         name: string -> the function called
         action: string -> the lifecycle action whose arguments are invalid
-        rule: enum(arity, single_string, break_code, break_reason, prep_target_empty, prep_target_type, edit_file_blank, retry_backoff, missing_parameter, flag_type) -> which rule of the action grammar the arguments break
+        rule: enum(arity, single_string, break_code, break_reason, prep_target_empty, prep_target_type, edit_file_blank, retry_backoff, delay_type, missing_parameter, flag_type) -> which rule of the action grammar the arguments break
         subject: string -> the flag the rule is about
         parameters: string[] -> the parameter names the rule lists
         value: string -> the authored literal the rule refuses
@@ -276,7 +276,11 @@ The `{{ err.detail.action }}` action takes one string, and a list is written. Wr
 ::end-block
 
 ::block when="err.detail.rule == 'retry_backoff'"
-`retry.backoff` is `{{ err.detail.value }}`, and it takes `fixed` or `exponential`. Write one of the two.
+`{{ err.detail.action }}.backoff` is `{{ err.detail.value }}`, and it takes `fixed` or `exponential` written out. Write one of the two.
+::end-block
+
+::block when="err.detail.rule == 'delay_type'"
+`{{ err.detail.action }}.delay` takes a duration written as text, and a {{ err.detail.actual_type }} is written. Write a number with its unit, such as `delay: "30s"` or `delay: "2 min"`.
 ::end-block
 
 ::block when="err.detail.rule == 'missing_parameter'"

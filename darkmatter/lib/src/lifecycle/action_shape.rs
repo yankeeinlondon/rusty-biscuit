@@ -149,6 +149,8 @@ pub(super) fn validate_positional_arity_and_build(
             A::Resume {
                 message: args.into_iter().next().expect("arity checked"),
                 max_attempts: None,
+                delay: None,
+                backoff: None,
             }
         }
         "defer" => {
@@ -583,7 +585,7 @@ fn parse_lifecycle_control_long(
     verb: &str,
     params: &mut std::collections::HashMap<String, Expr>,
     with: Option<WithOverlay>,
-    _signal: LifecycleSignal,
+    signal: LifecycleSignal,
     source_file: &Path,
     property: &str,
 ) -> Result<Option<LifecycleControlAction>, LifecycleError> {
@@ -611,34 +613,19 @@ fn parse_lifecycle_control_long(
             // overlay.
             with: with.unwrap_or_default(),
         },
-        "retry" => {
-            let max_attempts = params.remove("max_attempts");
-            let backoff = match params.remove("backoff") {
-                Some(expr) => {
-                    let raw = expr_to_string(&expr);
-                    let parsed = RetryBackoff::parse(&raw).ok_or_else(|| {
-                        invalid_args(
-                            format!("`retry.backoff` must be `fixed` or `exponential`, got `{raw}`"),
-                            ShapeFault::of(ShapeRule::RetryBackoff).value(raw.as_str()),
-                        )
-                    })?;
-                    Some(parsed)
-                }
-                None => None,
-            };
-            let delay = params.remove("delay");
-            A::Retry {
-                max_attempts,
-                backoff,
-                delay,
-                with: with.unwrap_or_default(),
-            }
-        }
+        "retry" => A::Retry {
+            max_attempts: params.remove("max_attempts"),
+            backoff: recovery_backoff(verb, params.remove("backoff"), source_file, property)?,
+            delay: recovery_delay(verb, params.remove("delay"), signal, source_file, property)?,
+            with: with.unwrap_or_default(),
+        },
         "resume" => A::Resume {
             message: params.remove("message").ok_or_else(|| {
                 invalid_args("`resume` requires a `message` parameter".to_string(), missing("message"))
             })?,
             max_attempts: params.remove("max_attempts"),
+            delay: recovery_delay(verb, params.remove("delay"), signal, source_file, property)?,
+            backoff: recovery_backoff(verb, params.remove("backoff"), source_file, property)?,
         },
         "defer" => A::Defer {
             delay: params.remove("delay").ok_or_else(|| {
@@ -676,6 +663,73 @@ fn parse_lifecycle_control_long(
         _ => return Ok(None),
     };
     Ok(Some(control))
+}
+
+/// A `retry` or `resume` backoff: the literal `fixed` or `exponential`. A
+/// computed value is refused, since the strategy is fixed when the document is
+/// prepared.
+fn recovery_backoff(
+    verb: &str,
+    backoff: Option<Expr>,
+    source_file: &Path,
+    property: &str,
+) -> Result<Option<RetryBackoff>, LifecycleError> {
+    let Some(expr) = backoff else {
+        return Ok(None);
+    };
+    let parsed = match &expr {
+        Expr::StringLiteral(text) if !super::executor::is_template_operand(&expr) => RetryBackoff::parse(text),
+        _ => None,
+    };
+    let raw = match &expr {
+        Expr::StringLiteral(text) => text.clone(),
+        Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => expr.to_string(),
+        other => format!("{{{{ {other} }}}}"),
+    };
+    parsed.map(Some).ok_or_else(|| LifecycleError::LifecycleInvalidArgs {
+        source_path: source_file.to_path_buf(),
+        property: property.to_string(),
+        action: verb.to_string(),
+        message: format!("`{verb}.backoff` must be `fixed` or `exponential`, got `{raw}`"),
+        fault: ShapeFault::of(ShapeRule::RetryBackoff).value(raw.as_str()),
+    })
+}
+
+/// A `retry` or `resume` delay: a positive duration literal, checked here, or
+/// an interpolation, checked when the action fires. A number or boolean is
+/// refused, since a delay names its unit.
+fn recovery_delay(
+    verb: &str,
+    delay: Option<Expr>,
+    signal: LifecycleSignal,
+    source_file: &Path,
+    property: &str,
+) -> Result<Option<Expr>, LifecycleError> {
+    let Some(expr) = delay else {
+        return Ok(None);
+    };
+    match &expr {
+        Expr::StringLiteral(text) if !super::executor::is_template_operand(&expr) => {
+            super::duration::parse_positive_duration(text).map_err(|source| LifecycleError::LifecycleInvalidDuration {
+                source_path: source_file.to_path_buf(),
+                property: format!("{property}.delay"),
+                event: signal.property_name().to_string(),
+                source,
+            })?;
+        }
+        Expr::NumberLiteral(_) | Expr::BoolLiteral(_) => {
+            let actual = if matches!(expr, Expr::NumberLiteral(_)) { "number" } else { "boolean" };
+            return Err(LifecycleError::LifecycleInvalidArgs {
+                source_path: source_file.to_path_buf(),
+                property: property.to_string(),
+                action: verb.to_string(),
+                message: format!("`{verb}.delay` must be a duration string such as \"30s\", got a {actual}"),
+                fault: ShapeFault::of(ShapeRule::DelayType).actual_type(actual),
+            });
+        }
+        _ => {}
+    }
+    Ok(Some(expr))
 }
 
 /// A `break` reason is text: a literal (`""` included) or an interpolation.
@@ -884,16 +938,6 @@ fn reject_extra_params(
         fault: ShapeFault::of(ShapeRule::UnknownParameter).names(keys.iter().copied()),
         source: None,
     })
-}
-
-/// Render an [`Expr`] back to a string for cases where a parameter is parsed
-/// from an expression but needs a known domain (e.g. `backoff: "fixed"`).
-fn expr_to_string(expr: &Expr) -> String {
-    match expr {
-        Expr::StringLiteral(s) => s.clone(),
-        Expr::Variable(v) => v.clone(),
-        other => other.to_string(),
-    }
 }
 
 use super::*;

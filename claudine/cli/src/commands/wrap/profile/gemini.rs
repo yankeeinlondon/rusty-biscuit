@@ -9,6 +9,7 @@ use super::{
     PromptDelivery, WrapperProfile, has_any_flag, has_flag, option_value,
     prompt_delivery_append_flags,
 };
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 use std::io::Write;
 
 pub(crate) struct GeminiWrapper;
@@ -160,5 +161,21 @@ impl WrapperProfile for GeminiWrapper {
             "--resume".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// `--resume` shares the launch's option surface. The system prompt
+    /// travels in `GEMINI_SYSTEM_MD` through the child environment.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::value("--approval-mode", Replay::AfterTail),
+            ResumeOption::value("--include-directories", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--output-format", Replay::AfterTail),
+            ResumeOption::value("--allowed-mcp-server-names", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

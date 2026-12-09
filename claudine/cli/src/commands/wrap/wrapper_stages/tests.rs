@@ -282,6 +282,7 @@ fn passthrough_launch_intent_mcp_tracks_wrapper_switches() {
             true,
             &args,
             &[],
+            &claudine::composition::ProviderTail::default(),
             None,
             &env::EnvPlan::default(),
             claudine::invocation_context::DocumentEnvironment::default(),
@@ -308,12 +309,34 @@ fn passthrough_launch_intent_records_the_child_model() {
             true,
             &args,
             &[],
+            &claudine::composition::ProviderTail::default(),
             None,
             &env_plan,
             claudine::invocation_context::DocumentEnvironment::default(),
         );
         assert_eq!(intent.launch_plan_inputs.invocation.facets.model.as_deref(), model);
     }
+}
+
+/// A passthrough resume appends the forwarded tail once and replays the
+/// injections around it, so the recorded-only inputs carry the actual tail.
+#[test]
+fn passthrough_launch_intent_records_the_forwarded_tail() {
+    let tail = claudine::composition::ProviderTail::new(vec!["--add-dir".into(), "x".into()], None);
+    let base: Vec<String> = ["--add-dir", "x", "--dangerously-skip-permissions"].map(String::from).to_vec();
+    let intent = passthrough_launch_intent(
+        Provider::Claude,
+        Path::new("/usr/local/bin/claude"),
+        true,
+        &wrapper_args_from(&[]),
+        &base,
+        &tail,
+        None,
+        &env::EnvPlan::default(),
+        claudine::invocation_context::DocumentEnvironment::default(),
+    );
+    assert!(intent.launch_plan_inputs.provider_tail == tail, "the recorded inputs carry the forwarded tail");
+    assert_eq!(intent.launch_plan_inputs.invocation.args, base);
 }
 
 const KEY: &str = "OPENCODE_CONFIG_CONTENT";

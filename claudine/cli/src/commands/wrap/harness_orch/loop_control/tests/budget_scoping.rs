@@ -42,7 +42,7 @@ fn retry(max_attempts: u32) -> LifecycleEventOutcome {
     outcome_with(StackControl::Retry {
         max_attempts,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: indexmap::IndexMap::new(),
     })
 }
@@ -50,7 +50,7 @@ fn retry(max_attempts: u32) -> LifecycleEventOutcome {
 fn resume(max_attempts: u32) -> LifecycleEventOutcome {
     outcome_with(StackControl::Resume {
         message: "finish the task".to_string(),
-        max_attempts,
+        max_attempts, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     })
 }
 

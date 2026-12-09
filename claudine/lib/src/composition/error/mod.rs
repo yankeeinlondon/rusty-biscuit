@@ -1406,6 +1406,22 @@ pub enum CompositionError {
         fault: ShapeFault,
     },
 
+    /// A `retry` or `resume` delay literal is not a positive duration.
+    #[error(
+        "`{property}` in the `{event}` event is not a usable delay ({source_path}): {source}",
+        source_path = biscuit_file::to_forward_slash_string(source_path)
+    )]
+    LifecycleInvalidDuration {
+        /// The prompt file whose lifecycle frontmatter held the action.
+        source_path: PathBuf,
+        /// The authored path of the delay operand (e.g. `failure[0].resume.delay`).
+        property: String,
+        /// The lifecycle event holding the action, as authored.
+        event: String,
+        /// Why the value is not a positive duration.
+        source: darkmatter::lifecycle::duration::PositiveDurationError,
+    },
+
     /// A reference to the lifecycle-stack-only `err` global appeared in a
     /// no-error event (`initialize`, `start`, `success`, `loop`).
     ///
@@ -1546,6 +1562,28 @@ pub enum CompositionError {
         /// The launch facets that changed across the refresh, in comparison
         /// order; nonempty.
         changed: Vec<crate::composition::SessionCompatibilityChange>,
+    },
+
+    /// A provider cannot carry a launch setting the opening session used
+    /// across a resume, so continuing it would run under different settings.
+    ///
+    /// Raised at runtime after the compatibility check passes and before any
+    /// provider attempt. `settings` holds stable setting names only, never
+    /// their values or artifact paths.
+    #[error(
+        "lifecycle `resume` cannot keep launch setting{plural} ({settings}) for provider \
+         `{provider}`; retry instead to open a fresh session ({source_path})",
+        plural = if settings.len() == 1 { "" } else { "s" },
+        settings = settings.join(", "),
+        source_path = biscuit_file::to_forward_slash_string(source_path)
+    )]
+    LifecycleResumeSettingUnsupported {
+        /// The prompt file whose stack requested resume.
+        source_path: PathBuf,
+        /// The provider whose session would continue.
+        provider: String,
+        /// The settings the provider cannot keep, sorted and unique; nonempty.
+        settings: Vec<String>,
     },
 
     /// A flow-control action is valid in the event (placement is universal),
@@ -2873,6 +2911,9 @@ pub enum CompositionError {
         path: PathBuf,
         /// The provider's exit code.
         code: i32,
+        /// The document's classified failure that decided this exit, attached
+        /// as the event's one-level `err.cause`; empty for a plain exit.
+        cause: darkmatter::user_events::catalog::EventAttachment,
         /// Where it was authored.
         site: Box<SequenceSite>,
     },
@@ -5319,6 +5360,7 @@ impl CompositionError {
             | CompositionError::LifecycleMultipleLifecycleActions { property, .. }
             | CompositionError::LifecycleActionOrder { property, .. }
             | CompositionError::LifecycleInvalidArgs { property, .. }
+            | CompositionError::LifecycleInvalidDuration { property, .. }
             | CompositionError::LifecycleErrNotAvailable { property, .. }
             | CompositionError::LifecycleWithUnsupported { property, .. }
             // The target failed, but the `proxy` that named it is the line the

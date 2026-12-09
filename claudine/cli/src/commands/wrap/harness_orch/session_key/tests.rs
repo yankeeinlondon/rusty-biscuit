@@ -13,22 +13,6 @@ fn claude() -> &'static dyn WrapperProfile {
     profile_for_provider(Provider::Claude).expect("claude profile exists")
 }
 
-/// A minimal launch bundle carrying `args`/`env`; every other field is inert for
-/// the key computation, which reads only [`AttemptLaunch::env`].
-fn launch_with(args: Vec<String>, env: HashMap<OsString, OsString>) -> AttemptLaunch {
-    AttemptLaunch {
-        args,
-        provider_tail: claudine::composition::ProviderTail::default(),
-        env,
-        stdin_seed: None,
-        wire_prompt: None,
-        timeout_config: Default::default(),
-        step_timeout_user_configured: false,
-        stall_timeout: None,
-        stall_timeout_user_configured: false,
-    }
-}
-
 /// A representative launch state and the knobs a test flips.
 struct Inputs {
     provider: Provider,
@@ -69,7 +53,6 @@ impl Default for Inputs {
 }
 
 fn key_of(inputs: &Inputs) -> SessionCompatibilityKey {
-    let launch = launch_with(inputs.canonical_args.clone(), inputs.child_env.clone());
     session_compat_key(
         inputs.provider,
         claude(),
@@ -81,7 +64,7 @@ fn key_of(inputs: &Inputs) -> SessionCompatibilityKey {
         inputs.structured_codex,
         &inputs.canonical_args,
         &inputs.document_mcp_tags,
-        &launch,
+        &inputs.child_env,
         inputs.write_posture.as_deref(),
         inputs.overlay.as_ref(),
     )
@@ -202,7 +185,7 @@ fn toggling_structured_output_projects_the_structured_facet() {
 #[test]
 fn swapping_the_provider_changes_provider_binary_and_resume_protocol() {
     let base = key_of(&Inputs::default());
-    let launch = launch_with(Vec::new(), HashMap::new());
+    let launch = HashMap::new();
     let codex = session_compat_key(
         Provider::Codex,
         profile_for_provider(Provider::Codex).expect("codex profile"),
@@ -335,13 +318,10 @@ fn resume_only_differences_do_not_change_the_key() {
         ..Inputs::default()
     });
 
-    // The resume attempt's *bundle* argv differs (resume entrypoint, dropped
+    // The resume attempt's launched argv differs (resume entrypoint, dropped
     // system-prompt flag) and its stdin follow-up differs, but the canonical
     // argv and effective env are identical — so the key is unchanged.
-    let resume_launch = launch_with(
-        vec!["-r".to_string(), "sess-123".to_string()],
-        env_with(&[("MODEL", "claude-sonnet")]),
-    );
+    let resume_launch = env_with(&[("MODEL", "claude-sonnet")]);
     let resume_key = session_compat_key(
         Provider::Claude,
         claude(),

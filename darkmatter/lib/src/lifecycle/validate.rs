@@ -482,10 +482,15 @@ fn walk_action<'a>(
             LifecycleControlAction::Resume {
                 message,
                 max_attempts,
+                delay,
+                ..
             } => {
                 operand(prefix.field("message"), message);
                 if let Some(max_attempts) = max_attempts {
                     operand(prefix.field("max_attempts"), max_attempts);
+                }
+                if let Some(delay) = delay {
+                    operand(prefix.field("delay"), delay);
                 }
             }
             LifecycleControlAction::Defer { delay, reason } => {

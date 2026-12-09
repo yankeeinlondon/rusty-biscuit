@@ -591,7 +591,7 @@ impl<'a> WrapperPromptRunner<'a> {
             source.resolved_path.clone(),
             Arc::clone(&self.run.compose.approval_cache),
         )));
-        let (exit_code, final_output) = super::iterate::run_step_document(
+        let completed = super::iterate::run_step_document(
             source,
             &request.reference,
             &task_ledger,
@@ -604,10 +604,11 @@ impl<'a> WrapperPromptRunner<'a> {
         )
         .map_err(|error| self.launch_failure(request, &error))?;
         Ok(PromptRunOutcome {
-            withheld: final_output.is_none(),
-            stdout: final_output.unwrap_or_default(),
-            exit_code,
-            interrupted: super::run_was_interrupted(exit_code, self.run.interrupted),
+            withheld: completed.final_output.is_none(),
+            stdout: completed.final_output.unwrap_or_default(),
+            exit_code: completed.exit_code,
+            interrupted: super::run_was_interrupted(completed.exit_code, self.run.interrupted),
+            failed_exit_cause: completed.failed_exit_cause,
         })
     }
 
@@ -1288,15 +1289,16 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
             operation: request.operation.clone(),
             launch_log: Some(self.launches.clone()),
         };
-        let outcome = execute_composition_request_inner(
+        let (outcome, completed) = execute_composition_request_inner(
             execution,
             self.run.verbose,
             None,
             self.run.perf_enabled,
         )
         .and_then(|mut outcome| {
-            if let Some(surfaced) = outcome.handoff.take() {
-                (outcome.exit_code, outcome.final_output) = super::iterate::run_step_proxy_loop(
+            let completed = match outcome.handoff.take() {
+                // The final target's result supersedes the source attempt's.
+                Some(surfaced) => super::iterate::run_step_proxy_loop(
                     surfaced,
                     &task_ledger,
                     self.run,
@@ -1304,9 +1306,10 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
                     &task_scope,
                     task_caller_input_records,
                     &task_file_resolution_context,
-                )?;
-            }
-            Ok(outcome)
+                )?,
+                None => outcome.completed(),
+            };
+            Ok((outcome, completed))
         })
         .map_err(|error| self.launch_failure(request, &error))?;
 
@@ -1317,10 +1320,11 @@ impl PromptTaskRunner for WrapperPromptRunner<'_> {
         Ok(PromptRunOutcome {
             // Nothing launched and nothing was captured: an `initialize`
             // `skip`, or a `break` before launch.
-            withheld: outcome.final_output.is_none() && outcome.terminal_signal.is_none(),
-            stdout: outcome.final_output.unwrap_or_default(),
-            exit_code: outcome.exit_code,
-            interrupted: super::run_was_interrupted(outcome.exit_code, self.run.interrupted),
+            withheld: completed.final_output.is_none() && outcome.terminal_signal.is_none(),
+            stdout: completed.final_output.unwrap_or_default(),
+            exit_code: completed.exit_code,
+            interrupted: super::run_was_interrupted(completed.exit_code, self.run.interrupted),
+            failed_exit_cause: completed.failed_exit_cause,
         })
         })().map_err(|error| self.document_failure(error))
     }

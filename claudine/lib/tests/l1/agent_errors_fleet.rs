@@ -337,7 +337,7 @@ fn exhausted_remediation_fails_finalize_and_preserves_findings() {
             other => panic!("expected resume control, got {other:?}"),
         };
         let budget = *resume_budget.get_or_insert_with(|| control_budget_for(attempt, max_attempts));
-        let dispatch = decide_control(&control, attempt, budget, true, true);
+        let dispatch = decide_control(&control, attempt, budget, 0, true, true);
         if attempt < 3 {
             assert!(
                 matches!(dispatch, ControlDispatch::Resume { .. }),

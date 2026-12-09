@@ -600,6 +600,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         | LifecycleActionPlacement { property, source_path, .. }
         | LifecycleActionOrder { property, source_path, .. } => ("lifecycle/not-allowed", property.as_str(), Some(source_path.as_path())),
         LifecycleMultipleLifecycleActions { property, source_path, .. } => ("lifecycle/conflict", property.as_str(), Some(source_path.as_path())),
+        LifecycleInvalidDuration { property, source_path, .. } => ("lifecycle/invalid-value/duration", property.as_str(), Some(source_path.as_path())),
         LifecycleCallRejected { .. } => unreachable!("rejected calls keep their classified record"),
     };
     if record.source.is_none() { record.source = file.map(|file| DiagnosticSource::file_only(Some(file.to_path_buf()))); }
@@ -638,6 +639,7 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleSetInvalidKey { .. } => Some("set_dynamic_key"),
         LifecycleWithWholeMapping { .. } => Some("with_whole_mapping"),
         LifecycleWithDynamicKey { .. } => Some("with_dynamic_key"),
+        LifecycleInvalidDuration { source, .. } => Some(source.reason_token()),
         LifecycleCallRejected { .. } => None,
     };
     let reason = reason.expect("rejected calls keep their classified record");
@@ -715,6 +717,10 @@ pub fn lifecycle_error(record: &mut Diagnostic, error: &LifecycleError) {
         LifecycleWrongArity { verb: action, fault, .. } | LifecycleInvalidArgs { action, fault, .. } => {
             detail["action"] = action.clone().into();
             shape_facts(fault, &mut detail);
+        }
+        LifecycleInvalidDuration { event, source, .. } => {
+            detail["event"] = event.clone().into();
+            if let Some(detail) = detail.as_object_mut() { source.write_facts(detail); }
         }
         _ => {}
     }

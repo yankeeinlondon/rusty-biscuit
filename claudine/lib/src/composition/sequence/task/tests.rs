@@ -908,6 +908,7 @@ impl FakePrompt {
             exit_code: 0,
             interrupted: false,
             withheld: false,
+            failed_exit_cause: Default::default(),
         })
     }
     fn with(outcome: PromptRunOutcome) -> Self {
@@ -3648,6 +3649,7 @@ mod prompt_tasks {
             exit_code: 4,
             interrupted: false,
             withheld: false,
+            failed_exit_cause: Default::default(),
         });
         let runtime = Arc::new(RuntimeState::new());
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -3676,6 +3678,7 @@ mod prompt_tasks {
             exit_code: 130,
             interrupted: true,
             withheld: false,
+            failed_exit_cause: Default::default(),
         });
         let runtime = Arc::new(RuntimeState::new());
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -3709,6 +3712,7 @@ mod prompt_tasks {
                 exit_code,
                 interrupted: true,
                 withheld: false,
+                failed_exit_cause: Default::default(),
             });
             let runtime = Arc::new(RuntimeState::new());
             let mut wiring = Wiring::new(&recorder, &shell);
@@ -3747,6 +3751,7 @@ mod prompt_tasks {
             exit_code: 130,
             interrupted: false,
             withheld: false,
+            failed_exit_cause: Default::default(),
         });
         let runtime = Arc::new(RuntimeState::new());
         let mut wiring = Wiring::new(&recorder, &shell);
@@ -6500,7 +6505,7 @@ mod nested_sequences {
         let source = one_step_source(dir.path(), json!({"name":"outer","sequence":[
             {"name":"first","shell":"first"}, {"name":"second","shell":"second"}
         ], "initialize":[{"notify":"initialize"}], "start":[{"notify":"start"}],
-           "failure":[{"notify":"failure"},{"retry":{"max_attempts":1,"delay":"0s","with":{"retry_value":7}}}],
+           "failure":[{"notify":"failure"},{"retry":{"max_attempts":1,"with":{"retry_value":7}}}],
            "success":[{"notify":"success {{ retry_value }}"}], "finalize":[{"notify":"finalize"}]}));
         let fixture = Fixture::build(dir, &source).unwrap();
         let recorder = Recorder::default();

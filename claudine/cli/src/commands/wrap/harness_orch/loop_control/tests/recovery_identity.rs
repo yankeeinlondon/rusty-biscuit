@@ -24,7 +24,7 @@ use super::*;
 /// therefore latent today — reachable the moment any provider is added without
 /// resume, or any existing one is downgraded — and a double is the only way to
 /// hold the seam honest until then.
-struct NonResumableProfile(Provider);
+pub(super) struct NonResumableProfile(pub(super) Provider);
 
 impl crate::commands::wrap::profile::WrapperProfile for NonResumableProfile {
     fn provider(&self) -> Provider {
@@ -32,6 +32,9 @@ impl crate::commands::wrap::profile::WrapperProfile for NonResumableProfile {
     }
     fn supports_resume(&self) -> bool {
         false
+    }
+    fn resume_settings(&self) -> crate::commands::wrap::profile::ResumeSettings {
+        crate::commands::wrap::profile::ResumeSettings::NONE
     }
     /// Never reached: no row here delivers a prompt. Delegating to a real
     /// profile keeps the double from encoding a second prompt-placement policy
@@ -78,7 +81,7 @@ fn dispatch_resume_under(
 
     let outcome = outcome_with(StackControl::Resume {
         message: "keep going".to_string(),
-        max_attempts: 1,
+        max_attempts: 1, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
     });
     let action = dispatch_terminal_control(
         LifecycleSignal::Success,

@@ -82,11 +82,15 @@ impl Drop for TriggerWarningDrain {
     }
 }
 
-/// Deliver the `LoopRateLimited` occurrence before exiting with `EX_TEMPFAIL`.
-pub(crate) fn emit_rate_limit_halt(error: &claudine::composition::CompositionError) {
-    if let Some(occurrence) = error.user_event_occurrence() {
-        crate::output::error_walker::emit_user_event(&occurrence, &crate::log::stderr_terminal());
-    }
+/// Deliver the `LoopRateLimited` occurrence before exiting with `EX_TEMPFAIL`,
+/// returning the delivered occurrence so a caller that forwards it shares its
+/// delivery claim.
+pub(crate) fn emit_rate_limit_halt(
+    error: &claudine::composition::CompositionError,
+) -> darkmatter::user_events::catalog::EventAttachment {
+    let Some(occurrence) = error.user_event_occurrence() else { return Default::default() };
+    crate::output::error_walker::emit_user_event(&occurrence, &crate::log::stderr_terminal());
+    occurrence.into()
 }
 
 /// Translate a [`SingleCompositionOutcome`] into a

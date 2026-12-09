@@ -365,3 +365,133 @@ fn library_lines(host: Host, text: &str) -> Vec<u64> {
     lines.sort_unstable();
     lines
 }
+
+/// A `resume` long form's `delay` and `backoff` under the registered Claudine
+/// host view, in a Markdown document and in a YAML sequence: completion
+/// offers both keys and `backoff`'s two values, and a delay literal the
+/// duration grammar refuses is flagged at its `delay` key.
+mod resume_pacing {
+    use serde_json::{Value, json};
+
+    use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of};
+    use crate::common::{LspFixture, LspWorkspace};
+    use crate::union_item_editor::{Document, position, request};
+
+    /// A Markdown document whose `failure` stack holds one `resume` with
+    /// `{FIELDS}` below its message.
+    const MARKDOWN: &str = "---\nagent: claude\nfailure:\n  - resume:\n      message: continue\n{FIELDS}---\n\nBody\n";
+    /// The same stack in a YAML sequence.
+    const SEQUENCE: &str = "kind: sequence\nsequence:\n  - name: one\n    prompt: ./task.md\nfailure:\n  - resume:\n      message: continue\n{FIELDS}";
+
+    /// One session over Claudine's installed registration.
+    struct Session<'w> {
+        fixture: Fixture,
+        lsp: LspFixture<'w>,
+    }
+
+    impl<'w> Session<'w> {
+        fn start(workspace: &'w LspWorkspace) -> Self {
+            let fixture = Fixture::new(workspace.path());
+            let mut lsp = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+            lsp.initialize(initialize_params(&fixture.repo()));
+            Self { fixture, lsp }
+        }
+
+        fn open(&mut self, name: &str, text: &str) -> (Document, Vec<Value>) {
+            let uri = uri_of(&self.fixture.document(name, text));
+            if name.ends_with(".yaml") {
+                self.lsp.notify(
+                    "textDocument/didOpen",
+                    json!({ "textDocument": { "uri": uri, "languageId": "yaml", "version": 1, "text": text } }),
+                );
+            } else {
+                open(&self.lsp, &uri, text);
+            }
+            let diagnostics = self.lsp.wait_for_diagnostics(&uri);
+            (Document { uri, text: text.to_string() }, diagnostics)
+        }
+
+        /// The completion labels at the end of the first `after` in `text`.
+        fn labels(&mut self, name: &str, text: &str, after: &str) -> Vec<String> {
+            let (document, _) = self.open(name, text);
+            let at = text.find(after).unwrap_or_else(|| panic!("`{after}` in {text:?}")) + after.len();
+            let completion = request(&mut self.lsp, "textDocument/completion", &document, at);
+            let items = completion.get("items").unwrap_or(&completion).as_array().cloned().unwrap_or_default();
+            items.iter().filter_map(|item| item["label"].as_str().map(str::to_string)).collect()
+        }
+    }
+
+    const DURATION: &str = "lifecycle/invalid-value/duration";
+
+    /// Both document kinds, by file name and template.
+    const KINDS: [(&str, &str); 2] = [("md", MARKDOWN), ("yaml", SEQUENCE)];
+
+    fn document(template: &str, fields: &str) -> String {
+        template.replace("{FIELDS}", fields)
+    }
+
+    #[test]
+    fn resume_completes_delay_backoff_and_backoff_values() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let mut failures = Vec::new();
+        for (extension, template) in KINDS {
+            let keys = document(template, "      \n");
+            let labels = session.labels(&format!("resume-keys.{extension}"), &keys, "message: continue\n      ");
+            for key in ["delay", "backoff"] {
+                if !labels.iter().any(|label| label == key) {
+                    failures.push(format!("{extension}: `{key}` under resume: {labels:?}"));
+                }
+            }
+            let values = document(template, "      backoff: \n");
+            let labels = session.labels(&format!("resume-backoff.{extension}"), &values, "backoff: ");
+            let mut offered: Vec<&str> = labels.iter().map(String::as_str).collect();
+            offered.sort_unstable();
+            if offered != ["exponential", "fixed"] {
+                failures.push(format!("{extension}: backoff values {labels:?}"));
+            }
+        }
+        session.lsp.shutdown();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    #[test]
+    fn a_malformed_resume_delay_is_flagged_at_its_delay_key() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let mut failures = Vec::new();
+        for (extension, template) in KINDS {
+            let valid = document(template, "      delay: 2s\n      backoff: exponential\n");
+            let (_, clean) = session.open(&format!("resume-valid.{extension}"), &valid);
+            if !duration_ranges(&clean).is_empty() {
+                failures.push(format!("{extension}: a valid delay is flagged: {clean:#?}"));
+            }
+            let malformed = document(template, "      delay: \"2 mins\"\n");
+            let (_, diagnostics) = session.open(&format!("resume-malformed.{extension}"), &malformed);
+            let at = malformed.find("delay:").unwrap();
+            let expected = (position(&malformed, at), position(&malformed, at + "delay".len()));
+            if duration_ranges(&diagnostics) != [expected] {
+                failures.push(format!("{extension}: expected one duration diagnostic at `delay`: {diagnostics:#?}"));
+                continue;
+            }
+            let found = diagnostics.iter().find(|diagnostic| diagnostic["data"]["user_event"]["code"] == DURATION).unwrap();
+            let detail = &found["data"]["user_event"]["detail"];
+            let facts = [&detail["reason"], &detail["property"], &detail["event"], &detail["duration_fault"], &detail["unit"]];
+            if facts != [&json!("malformed"), &json!("failure[0].resume.delay"), &json!("failure"), &json!("unknown_unit"), &json!("mins")] {
+                failures.push(format!("{extension}: duration facts {detail:#}"));
+            }
+            crate::common::assert_claimed("darkmatter.lifecycle_error", found);
+        }
+        session.lsp.shutdown();
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+
+    /// The ranges of every `lifecycle/invalid-value/duration` diagnostic.
+    fn duration_ranges(diagnostics: &[Value]) -> Vec<(Value, Value)> {
+        diagnostics
+            .iter()
+            .filter(|diagnostic| diagnostic["data"]["user_event"]["code"] == DURATION)
+            .map(|diagnostic| (diagnostic["range"]["start"].clone(), diagnostic["range"]["end"].clone()))
+            .collect()
+    }
+}

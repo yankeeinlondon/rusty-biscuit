@@ -83,8 +83,18 @@ impl IterationSummarySignals {
             "provider_message":summary.error_message, "exit_code":summary.exit_code, "model":summary.model, "session_id":summary.session_id,
             "reset_at":summary.rate_limit.as_ref().and_then(|limit| limit.reset_at).map(|time| time.to_rfc3339()),
             "retry_after_ms":summary.rate_limit.as_ref().and_then(|limit| limit.retry_after_ms)});
-        let event = summary.error_kind.as_deref()
-            .and_then(|kind| crate::diagnostics::user_events::from_runtime_kind(kind, detail.clone(), at))
+        // A terminal overload is the provider's HTTP 529 refusal, the same
+        // verdict its typed signal carries.
+        let overloaded = summary.error_kind.as_deref().filter(|kind| *kind == "provider_overloaded").and_then(|_| {
+            let signal = claudine_catalog_types::SignalEvent::ProviderOverloaded {
+                status_code: Some(529),
+                message: summary.error_message.clone(),
+            };
+            crate::diagnostics::user_events::from_signal(&signal, Some(summary.provider.as_slug()), at)
+        });
+        let event = overloaded
+            .or_else(|| summary.error_kind.as_deref()
+                .and_then(|kind| crate::diagnostics::user_events::from_runtime_kind(kind, detail.clone(), at)))
             .or_else(|| (summary.is_error || summary.exit_code != 0).then(||
                 crate::diagnostics::user_events::from_runtime_kind("agent_failure", detail, at).expect("registered provider exit")))
             .map(Into::into).unwrap_or_default();

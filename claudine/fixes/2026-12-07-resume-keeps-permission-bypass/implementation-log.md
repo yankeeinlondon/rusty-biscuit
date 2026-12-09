@@ -7,14 +7,204 @@ source_files_during_phase_1: []
 docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
-packages: []
-message-to-agent: |-
-    Phase 1 recorded the baseline only and changed no source; see "## Phase 1" in this log for the exact argv and event traces to reverse.
-    Facts worth knowing before Phase 2/3:
-    - A frontmatter `timeout:` fires on the watchdog poll interval (default 5 s, `CLAUDINE_WATCHDOG_INTERVAL`), so a `timeout: 3s` fixture takes about 5 s. For fast L1 tests, shorten that interval or use an authored error instead of a timeout as the re-entry trigger.
-    - The resumed Claude argv also drops `--model` and `--append-system-prompt-file` (not just the bypass), with or without `yolo`.
-    - The Claude zero-exit overload already reaches `failure` as transient `agent/exited` with `detail.reason = agent_failure` and exit 1 without a handler. An assistant frame with `error` but no `message.content` is dropped by the early `return` in the Claude parser's assistant handler, before `error` is read.
-    - The working tree still holds the uncommitted results of 2026-12-06-one-state-passing-rule; treat them as the starting tree.
+packages:
+    - darkmatter
+    - claudine
+    - claudine-cli
+    - darkmatter-lsp
+source_files_during_phase_2:
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/coordinator/active.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/lifecycle_authoring.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/render/lifecycle.rs
+    - claudine/lib/src/composition/error/render/mod.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/tests.rs
+    - claudine/lib/src/composition/lifecycle/control/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/action_dispatch.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/mod.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/retry_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/sequence/task/container_regressions.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/tests/l1/agent_errors_fleet.rs
+    - claudine/lib/tests/l1/lifecycle_control_flow_spike.rs
+    - darkmatter/lib/generated/shipped.json
+    - darkmatter/lib/src/lifecycle/action_shape.rs
+    - darkmatter/lib/src/lifecycle/actions.rs
+    - darkmatter/lib/src/lifecycle/actions/tests.rs
+    - darkmatter/lib/src/lifecycle/control.rs
+    - darkmatter/lib/src/lifecycle/control/tests.rs
+    - darkmatter/lib/src/lifecycle/duration.rs
+    - darkmatter/lib/src/lifecycle/error.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/outcome.rs
+    - darkmatter/lib/src/lifecycle/parse.rs
+    - darkmatter/lib/src/lifecycle/policy/tests.rs
+    - darkmatter/lib/src/lifecycle/run.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+    - darkmatter/lib/src/lifecycle/runtime.rs
+    - darkmatter/lib/src/lifecycle/shape_rule.rs
+    - darkmatter/lib/src/lifecycle/validate.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/classification.rs
+    - darkmatter/lib/src/user_events/classification_table.rs
+    - darkmatter/lib/src/user_events/embedded_templates.rs
+    - darkmatter/lib/src/user_events/execution.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-action.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-claudine.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-lifecycle.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence-types.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/claudine-schemas-sequence.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-inline-compose.digest
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-sequence.json
+    - darkmatter/lib/tests/fixtures/recursive_schema_golden/golden/effective-trigger-with-document-schema.digest
+    - darkmatter/lib/tests/fixtures/user_event_gallery.md
+    - darkmatter/lib/tests/l1/lifecycle_boundary/replay.rs
+    - darkmatter/lib/tests/l1/lifecycle_run_protocol.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/schemas/partials/classification.yaml
+    - darkmatter/schemas/partials/lifecycle.yaml
+    - darkmatter/user-events/expression/arguments/invalid-value/event.md
+    - darkmatter/user-events/lifecycle/invalid-value/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/shell/event.md
+    - claudine/cli/tests/l1/recovery_delay_entry_points.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/recovery_delay.rs
+    - darkmatter/lib/tests/l1/lifecycle_recovery_delay.rs
+    - darkmatter/user-events/lifecycle/invalid-value/duration/event.md
+    - darkmatter/user-events/lifecycle/not-allowed/resume-setting/event.md
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+decisions-for-review:
+    - |-
+        A constant interpolation counts as the literal it produces, for both recovery parameters. `delay: "{{ '2 mins' }}"` is refused while the document is prepared, just as `delay: "2 mins"` is. `backoff: "{{ 'fixed' }}"` is accepted as `fixed`, and `backoff: "{{ 'linear' }}"` is refused. A `backoff` that reads state (`{{ mode }}`) is refused, because backoff is a literal choice. The spec only says computed backoff values are refused. The alternative is to refuse every interpolated backoff, constants included. That needs the parser to remember that a folded constant was written as a template, which it does not track today. Reversing this means adding that flag in `action_shape.rs::recovery_backoff` and changing one test row in `recovery_delay.rs`.
+    - |-
+        The new `lifecycle/invalid-value/duration` child repeats the parent's detail fields, as the catalog requires. It declares the fields its message never reads in `detail-usage`. A new producer contract, `lifecycle.invalid_value_family`, vouches for those fields. The alternatives were to read every inherited field in the template body, which produces a cluttered message, or to make `duration` a sibling leaf rather than a child of `invalid-value`, which breaks `when: "err.subtype == 'invalid-value'"` matching for delay errors. Reversing this means moving the template and editing the classification table, the catalog, and the producer contracts.
+    - |-
+        A computed delay that evaluates to something other than a string (null, a number, a list) is reported as the parent `lifecycle/invalid-value`, with a new value rule `not_a_string`. A computed string that is not a valid delay is reported as the `duration` child. The alternative is to put every bad delay under `duration` with an extra reason. That would mix type errors into the duration reasons that authors match on. Reversing this touches `executor.rs::resolve_delay`, the two templates, and the computed-delay test.
+    - |-
+        A literal number or boolean `delay` (for example `delay: 5`) is refused while the document is prepared, under `expression/arguments/invalid-value` with a new rule `delay_type`. A delay must name its unit, so a bare 5 is never read as five seconds. `null` and lists keep the existing `lifecycle/invalid-type` refusal, which applies to every action parameter. The alternative is to report these under the `duration` child as `malformed`. That would need a new `duration_fault` value for a value that is not text at all.
+    - |-
+        The duration event reports `property` (for example `failure[0].resume.delay`) and `event`, but no separate `action` field. The property path already names the verb. Adding `action` would be one more field in the producer, the template, and the contract.
+    - |-
+        Darkmatter's own `Run` protocol tracks the resume count but does not show it in its progress text. Nothing reads that text for resumes today. Adding it later is a one-line change in `run.rs`.
+    - |-
+        `compute_backoff_delay` now saturates at `Duration::MAX`, as its documentation already said. Before this, a large exponent capped the multiplier at about 4.3 billion and returned a finite delay. A zero base delay stays zero at any exponent. Only very long recovery chains could notice the difference.
+    - |-
+        Unsupported resume settings are found while the resumed launch is built. `build_harness_launch` returns a typed `UnsupportedResumeSettings` error, and the attempt loop turns it into `lifecycle/not-allowed/resume-setting`. The plan did not say where the check lives. The alternative is a separate check before the launch call, which would read the fresh argument list twice. Reversing this moves the check out of `launch.rs` and into `loop_control.rs::execute_attempt_phase`.
+    - |-
+        Both resume refusals now roll back an inline document's edits before cleanup runs, inside the renamed `route_resume_refusal`. Before this change, the changed-settings refusal did not roll back; the plan asked to keep the launch-failure path's rollback, and one route now serves both refusals. The alternative is to roll back only for the new setting refusal, which leaves the two refusals behaving differently. Reversing this means passing a flag into `route_resume_refusal`.
+    - |-
+        Some wrapper options are not replayed on resume. For Goose, `--model` is left out because `--session-id` restores the session's saved model. For Pi, `-p`/`--print` is left out, as before. For Claude, whether the system prompt was recorded is read only from the forwarded arguments, ignoring the help text's exception for cloud and background sessions. The plan's table did not settle these three points. Changing them means editing one `ResumeOption` row in the provider's profile file and its `resume_delivery` test.
+    - |-
+        When a recorded argument list is read back, the caller's forwarded arguments are looked for at position 0, then position 1 (after an injected entrypoint), before the existing whole-list recovery. The old search tried every position. Trying every position could match a wrapper value that happens to equal the start of the tail. Restoring the wider search is a change to one function in `wrap/resume.rs`.
+    - |-
+        The universal `--sandbox` switch now becomes `--sandbox workspace-write` for Codex. It used to inject a bare `--sandbox`, which Codex reads together with the next argument as its mode. The plan assumed a mode was present. `workspace-write` is the mode the write-grant path already pins. `read-only` would be the stricter choice; changing it is a one-word edit in `profile/codex.rs` and its test.
+    - |-
+        A Claude assistant frame that carries an `error` but no `message.content` now always produces a terminal error, not only for `overloaded`. A 529 'Overloaded' text in an error result overrides another error kind such as `server_error`. The plan asked only for the overload. Narrowing it back means checking for `overloaded` before the early return in `stream/providers/claude.rs`.
+    - |-
+        DMLS now shows the lifecycle parser's error in the editor only when it is a refused `delay` (`lifecycle/invalid-value/duration`). Its other refusals repeat what schema validation already reports. Because the parser stops at its first error, only the first bad delay in a document is flagged. Surfacing every parser error would duplicate diagnostics; the filter is in `darkmatter/dmls/src/diagnostics/frontmatter.rs`.
+    - |-
+        A task's failed-exit cause is withheld for a cancelled run, which is recognized by exit 130 or a `session/interrupted` occurrence rather than by the runner's interrupted flag. After a proxy handoff, a sequence step reports the final document's cause only; a handoff that ends in a plain exit therefore shows no event, only the exit message. The alternatives are to pass the interrupted flag into `SingleCompositionOutcome::completed()`, and to add a separate event field to `CompletedDocumentRun`.
+    - |-
+        `retry` waits through the same cancellable wait as `resume`. Its delay computation and timing are unchanged, but a cancellation now ends the wait at once instead of sleeping through it and cancelling at the next `start`. The plan said the retry computation keeps its current behavior; it did not settle whether the sleep itself should be cancellable. Reverting restores `std::thread::sleep` in the retry arm of `control_dispatch.rs`.
+    - |-
+        The test waiter for recovery waits is installed per thread (`#[cfg(test)]`) and per process (`CLAUDINE_TEST_RECOVERY_WAITS`, behind the `test-fixtures` feature and read from the request snapshot). `dispatch_terminal_control` keeps its signature. The alternative, a waiter argument, would have changed about 30 call sites. Switching means threading a waiter through `dispatch_terminal_control` and its callers.
+source_files_during_phase_3:
+    - claudine/cli/src/commands/compose/loop_run.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/wrap/composition/mod.rs
+    - claudine/cli/src/commands/wrap/exec/codex_app_server/launch.rs
+    - claudine/cli/src/commands/wrap/exec/codex_app_server/tests.rs
+    - claudine/cli/src/commands/wrap/flags.rs
+    - claudine/cli/src/commands/wrap/harness_orch/launch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/error_routing.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_wait.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/session_key.rs
+    - claudine/cli/src/commands/wrap/harness_orch/session_key/tests.rs
+    - claudine/cli/src/commands/wrap/launch_plan.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests.rs
+    - claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/profile/antigravity.rs
+    - claudine/cli/src/commands/wrap/profile/claude.rs
+    - claudine/cli/src/commands/wrap/profile/codex.rs
+    - claudine/cli/src/commands/wrap/profile/gemini.rs
+    - claudine/cli/src/commands/wrap/profile/goose.rs
+    - claudine/cli/src/commands/wrap/profile/kilo.rs
+    - claudine/cli/src/commands/wrap/profile/kimi.rs
+    - claudine/cli/src/commands/wrap/profile/mod.rs
+    - claudine/cli/src/commands/wrap/profile/opencode.rs
+    - claudine/cli/src/commands/wrap/profile/pi.rs
+    - claudine/cli/src/commands/wrap/profile/qwen.rs
+    - claudine/cli/src/commands/wrap/profile/tests/sandbox.rs
+    - claudine/cli/src/commands/wrap/resume.rs
+    - claudine/cli/src/commands/wrap/resume/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/src/commands/wrap/wrapper_stages.rs
+    - claudine/cli/src/commands/wrap/wrapper_stages/tests.rs
+    - claudine/cli/tests/bin/fake_goose/main.rs
+    - claudine/cli/tests/common/fake_claude.rs
+    - claudine/cli/tests/common/mod.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/provider_overload_recovery.rs
+    - claudine/cli/tests/l1/resume_settings.rs
+    - claudine/cli/tests/l1/sequence_task_causes.rs
+    - claudine/lib/src/composition/error/mod.rs
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/agent_facts/tests.rs
+    - claudine/lib/src/composition/lifecycle/runtime.rs
+    - claudine/lib/src/composition/lifecycle/runtime/tests.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/stream/providers/claude.rs
+    - claudine/lib/src/stream/providers/claude/tests.rs
+    - darkmatter/dmls/src/diagnostics/codes.rs
+    - darkmatter/dmls/src/diagnostics/document_events.rs
+    - darkmatter/dmls/src/diagnostics/frontmatter.rs
+    - darkmatter/dmls/tests/l1/lifecycle_host_profile.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/user_event_migration.rs
+    - darkmatter/lib/src/lifecycle/run_guard.rs
+    - darkmatter/lib/src/lifecycle/run_guard/tests.rs
+docs_updated_during_phase_3:
+    - claudine/docs/topics/error-architecture.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/non-interactive-sessions.md
+    - claudine/docs/topics/testing.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/docs/lsp/features.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/architecture.md
+    - .claude/skills/darkmatter/lifecycle.md
 ---
 
 # Implementation Log for 2026-12-07-resume-keeps-permission-bypass (4 phases)
@@ -182,3 +372,153 @@ checked in.
 - Cross-OS: this phase adds no OS-specific code and does not change path
   handling, file access, or process spawning, so the cross-OS check is left
   to the final phase.
+
+## Phase 2
+
+Phase 2 builds the shared contracts: the two new error leaves and the
+validated, typed recovery delay. Nothing waits on a resume delay yet; the
+cancellable wait is Phase 3 Wave 2 (the CLI dispatcher binds `delay: _`).
+
+### What changed
+
+- **Delay validator (Rule 6).** `darkmatter::lifecycle::duration` gained
+  `parse_positive_duration` and `PositiveDurationError { Malformed, NonPositive,
+  OutOfRange }`; `Malformed` keeps the grammar's `rule` and `unit`.
+  `control::parse_delay` and its silent zero fallback are gone (also its
+  re-export from `claudine::composition`).
+- **Authored grammar.** `LifecycleControlAction::Resume` gained `delay` and
+  `backoff`; `StackControl::{Retry,Resume}` now carry `delay: Duration` and
+  `backoff`. A long-form literal delay is checked at preparation
+  (`action_shape.rs::recovery_delay`), a number or boolean is refused with the
+  new arguments rule `delay_type`, and `backoff` must be the literal `fixed`
+  or `exponential` (a computed value is refused). `parse_long_form` judges
+  `delay`/`backoff` by the authored value (`AuthoredSource::as_written`) so a
+  completing schema cannot turn `delay: 5` into text first.
+- **Handler-time check (Rule 7).** `StackExecutor::resolve_delay` evaluates a
+  computed delay with its real type: a non-string is `lifecycle/invalid-value`
+  with the new value rule `not_a_string`; a bad string is
+  `LifecycleError::LifecycleInvalidDuration`, projected by Darkmatter's
+  `lifecycle_error`. Either way the stack returns no control, so no budget is
+  spent, and `no_error` cannot hide it.
+- **Resume pacing input (Rule 8).** `decide_control` takes a zero-based
+  `resumes` count and returns `ControlDispatch::Resume { message, delay }`
+  from `compute_backoff_delay`. `LifecycleTransitionInput::resumes` carries it;
+  Darkmatter's `Run` and Claudine's `ProviderAttempt::resumes()` count it
+  (reset on retry, proxy, and new iteration; containers send 0).
+- **Error leaves (Rules 5, 7, 13).** `lifecycle/invalid-value` is now raisable
+  with child `duration`; `lifecycle/not-allowed` gained child
+  `resume-setting`. Templates, classification table, `ACTIVE_CLASSIFICATIONS`,
+  producer contracts, and the generated catalog, gallery, classification
+  schema, and shipped schemas are updated. Claudine gained
+  `CompositionError::{LifecycleInvalidDuration, LifecycleResumeSettingUnsupported}`
+  with status blocks, codes, and facts; the refusal producer itself is wired in
+  Phase 3.
+- **Schema.** `resume-long` declares `delay: string` and
+  `backoff: enum(fixed, exponential)`; `validate.rs::walk_action` walks a
+  resume delay as an operand.
+- **Backoff saturation (defect found).** `compute_backoff_delay` claimed to
+  saturate at `Duration::MAX` but capped the multiplier at `u32::MAX`, so a
+  long exponential chain returned a finite delay of about 490,000 years. It
+  now saturates as documented, and a zero base stays zero.
+- **Existing fixtures.** Four claudine fixtures used `retry.delay: "0s"`,
+  which Rule 6 now refuses. They now omit `delay`, which means the same thing
+  (retry immediately). The Darkmatter `recursive_schema_golden` goldens were
+  re-blessed (`DARKMATTER_BLESS_RECURSIVE_GOLDEN=1`); the diff only adds
+  `resume-long`'s `delay`/`backoff`.
+
+### Departures from the plan
+
+- A constant interpolation `backoff: "{{ 'fixed' }}"` is accepted as its
+  literal, the same way `delay` is treated. Only an interpolation that reads
+  state is refused (see decisions-for-review).
+- The user-facing docs listed in the plan's Phase 4 doc task are left to that
+  task. This phase made no `docs/` or skill changes.
+
+### Requirement-to-test mapping
+
+| Requirement | Test(s) |
+| --- | --- |
+| Omitted `delay` runs at once; omitted `backoff` is `fixed` (both verbs) | `recovery_delay::an_omitted_delay_resumes_and_retries_at_once_with_fixed_backoff` |
+| Valid literal delays `2s`, `0.5s`, `5 min`, `1 hour`; both backoffs | `recovery_delay::valid_literal_delays_and_both_backoffs_reach_the_resume` |
+| Retry control plus its wiring case `2 mins` | `recovery_delay::the_retry_control_and_its_invalid_wiring_case_share_the_validator` |
+| Literal refusals: `2 mins` (the original input), empty, `-2s`, `2`, `1.2.3s`, `0s`, underflow `1e-10s`, overflow, `inf`; each located at its operand | `recovery_delay::every_refused_literal_delay_is_located_at_its_operand` |
+| A delay in a branch that is not taken is still refused | `recovery_delay::a_literal_delay_in_an_untaken_branch_is_still_refused_when_prepared` |
+| Wrong type: number, float, bool → `delay_type`; null, list → `lifecycle/invalid-type` | `recovery_delay::a_delay_of_the_wrong_type_is_refused_before_it_can_become_text` |
+| Schema completion cannot turn `delay: 5` into text first | `recovery_delay::a_completed_schema_value_cannot_hide_the_authored_delay_type` |
+| A constant interpolation is judged as its literal | `recovery_delay::a_constant_interpolation_is_judged_like_the_literal_it_is` |
+| `backoff` enum on both verbs: unknown, empty, computed, number, bool, null; a constant is accepted | `recovery_delay::backoff_is_a_literal_enum_on_both_verbs` |
+| Computed delay: valid, mixed text, malformed, zero, null, number, list; no control is returned and no budget spent | `recovery_delay::a_computed_delay_is_validated_with_its_real_type_when_the_handler_runs` |
+| `no_error` does not hide a refused computed delay | `recovery_delay::no_error_cannot_hide_a_refused_computed_delay` |
+| Exponential resume waits 2/4/8 s, fixed stays constant, saturation, resume count does not change the retry budget, resume needs a session | `darkmatter lifecycle::control::tests::*` |
+| Resume count follows the live session and restarts with a new one | `coordinator::tests::the_resume_count_follows_the_live_session_and_restarts_with_a_new_one` |
+| `lifecycle/not-allowed/resume-setting`: code, detail, location, template, and the selection rules | `execution_user_events::lifecycle_refusals::an_unsupported_resume_setting_names_the_provider_and_settings_and_no_value` |
+| `lifecycle/invalid-value/duration` from preparation: code, detail, subtype selection | `execution_user_events::lifecycle_refusals::a_prepared_delay_refusal_is_the_duration_child_of_invalid_value` |
+| Darkmatter producer facts and template per reason; validator walks the resume delay | `darkmatter::l1 lifecycle_recovery_delay::*` |
+| Entry points (F3, spawned CLI, `--dry-run --json`, nothing launched): Markdown `compose` control plus `2 mins`; YAML `sequence` retry control plus `0s` | `claudine-cli::l1 recovery_delay_entry_points::*` |
+| Catalog, schema, and template wiring | `user_events::classification::tests::generated_schema_is_shipped_and_valid`, `just user-event-catalog`, the gallery, `recursive_schema_golden::*` |
+
+Input Robustness Matrix: `delay` and `backoff` are scalar fields, each with one
+validator shared by both verbs. That validator's shapes are walked once on
+`resume`, and `retry` keeps a control and a wiring case. Absent and null
+differ: absent means the default, and null is refused. Numeric text is never
+coerced to a delay, because the parser reads the authored value. No loader was
+added, so document-shape coverage stays with the existing loader conformance
+tests.
+
+### Test brackets and gates (Linux)
+
+- **Bracket 1:** the targeted slices above. A full `hug blast-radius` set was
+  skipped: the change to `decide_control`'s signature and to `StackControl`
+  reaches well over 200 tests, so the work went straight to bracket 2.
+- **Bracket 2, first full runs:**
+  - darkmatter: 20201 run, 8 failed. All 8 were `recursive_schema_golden`,
+    fixed by re-blessing.
+  - claudine: 17629 run, 7 failed, in two groups:
+    - `certain` missing from two new test expectations;
+    - four fixtures using the now-refused `delay: "0s"` (five tests).
+- **Bracket 3:** skipped. The seam did change, but its only consumers are the
+  claudine area, which bracket 2 ran in full. The only other match in the
+  workspace, `queue`'s `parse_delay`, is an unrelated function of its own.
+- `just lint` passes in darkmatter and claudine.
+- `just user-event-catalog` passes (158 templates, 172 active
+  classifications).
+- `just shipped-schemas` reports every artifact current.
+- `just check-tier-coverage darkmatter claudine` reports 0 stranded tests.
+- `git diff --check` is clean.
+- **Cross-OS:** not needed in this phase. No `#[cfg]`, path, file-system, or
+  process-spawning code changed, so it is left to the final phase.
+- **Bracket 2, final full runs after the fixes:**
+  - claudine: 17629 run, 17629 passed (16 skipped by design).
+  - darkmatter: 20201 run, 20201 passed (10 skipped by design).
+  - Neither run had a test at or above 5 s, so there are no slow tests to
+    report.
+- No failures were already present before this phase.
+- **Scope calculator:** `affected_scope.py` over this phase's changes lists
+  `claudine`, `claudine-cli`, `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`,
+  `simplified-schema`, and `test-toolkit`, with `change_class` `package`. The
+  last two are scheduled because their tests read files this phase changed.
+  Their own L1 suites both pass:
+  - `simplified-schema`: 2810 passed.
+  - `tools` (including `test-toolkit`): 591 passed and 4 skipped.
+  - Neither suite has a slow test.
+
+## Phase 3
+
+- 2026-12-09: Phase 3 started from `5104d355a`, with Phase 2's changes still uncommitted in the working tree. The Wave 1 tasks share the Claudine CLI and library sources, so they ran in two batches to keep every slice build compiling: (1) resume settings, editor recovery, and Claude overload classification in parallel; (2) task-cause preservation. Wave 2 (cancellable resumes) ran after both.
+
+### Wave 1
+
+- **Deliver resume settings (Rules 2–5).** Built by one effective environment map shared by `session_compat_key` and `build_harness_launch`. The compatibility check now runs before the resume argv is assembled. The required `WrapperProfile::resume_settings()` with types in `wrap/resume.rs` reads the fresh argv back as whole option/value groups (`--f v` and `--f=v`), and each provider's replay row lives in its profile file. The Codex app-server mapper reads options on both sides of `resume`, and `--add-dir` still falls back to native `exec`. `route_incompatible_resume` is now `route_resume_refusal`, and both refusals use it. The setting refusal comes back from `build_harness_launch` as a typed `UnsupportedResumeSettings` that the caller turns into `LifecycleResumeSettingUnsupported`. Claude's snapshot rule was read from the installed Claude Code 2.1.340 `--help` (the plan cites 2.1.337). Tests: `launch_plan::tests::resume_delivery::*` (10, recorded and replayed plans at `build_harness_launch`), `resume::tests::*` (15), `codex_app_server::tests::a_resumed_launch_selects_the_same_transport_as_its_opener`, `retry_resume::a_resume_setting_refusal_routes_like_a_launch_failure_and_yields_to_a_cleanup_raise`, `wrapper_stages::tests::passthrough_launch_intent_records_the_forwarded_tail`, and end to end with the real binary `resume_settings::*` (CLI bypass, document bypass, ordinary permissions, `yolo:` edit → `permission_mode` in `err.detail.changed` with one `finalize` and one launch, OpenCode replacement refusal → `settings == ['system_prompt']` with no sentinel leak and one launch).
+- **Found and fixed: Codex `--sandbox` had no mode.** `CodexWrapper::apply_sandbox` pushed a bare `--sandbox`, which Codex (`-s, --sandbox <SANDBOX_MODE>`) reads together with the next argument as its value; the app-server mapper treated it as `MissingValue` and fell back to native exec. The resume replay would copy the malformed pair, so the profile now injects `--sandbox workspace-write` (the mode the write-grant path already pins). Tests: `profile::tests::sandbox::{codex_sandbox_injects_the_flag_with_its_required_mode,codex_sandbox_keeps_a_caller_chosen_mode}`.
+- **Classify Claude overloads (Rule 10).** An assistant frame with an `error` field is no longer dropped when `message.content` is absent. `overloaded`, or an error result whose text is Claude's `API Error … 529 … Overloaded`, sets the summary kind `provider_overloaded`. `from_summary` projects that through `from_signal(SignalEvent::ProviderOverloaded { status_code: Some(529) })` → `system/network/error-response`, `reason=provider_overloaded`, transient. The regression tests failed with `agent/exited` with the new branch disabled and pass with it. Tests: `composition::lifecycle::runtime::tests::claude_*` (6, including the `api_retry` then success negative control and the prose control), `stream::providers::claude::tests::an_error_frame_without_content_still_emits_one_terminal_error`.
+- **Verify editor recovery (Rule 13).** Writing the tests exposed a DMLS gap: `GuardedStackCalls::for_document` discarded the host lifecycle parser's error, so `delay: "2 mins"` produced no editor diagnostic. DMLS now publishes `LifecycleInvalidDuration` (new editor code `LIFECYCLE_INVALID_DELAY`, reusing `dm.lifecycle.failure`) at the `delay` key, with facts built by `user_events::execution::lifecycle_error`. Tests: `lifecycle_host_profile::resume_pacing::*` (2, in Markdown and YAML sequence documents) and `registered_error_codes::recovery_codes::*` (3: code completion, every declared detail field plus an undeclared field diagnostic, and independent outer/cause narrowing with `task`/`limit_ms` crossed). DMLS docs `darkmatter/dmls/docs/diagnostics.md` and `darkmatter/docs/lsp/features.md` gained the new row.
+- **Preserve task causes (Rules 11–12).** Added `CompletedDocumentRun` (status, output, `failed_exit_cause`), carried through `prep.rs`, `iterate.rs`, `task_run.rs`, and `container.rs`, and `SequenceTaskPromptFailed.cause` attached with `with_cause`, sharing the child's delivery claim so it prints once. The compiled `claudine-fake-goose` binary gained a Claude stream mode (`FAKE_CLAUDE_EVENTS_DIR`, `launch-<n>.jsonl`), wrapped by `tests/common/fake_claude.rs`. Tests: `sequence_task_causes::*` (14, covering direct, inline, and `prompt:` alias tasks; timeout then authorization on retry; proxy; plain exit; recovery; cancellation; loop rate-limit; marker-proven container replay; authored error not matching the guarded retry; launch and preparation errors keeping their code and trail) and two library tests in `composition::error::user_events::agent_facts::tests`.
+- Wave 1 slices all passed. No new test reached 5 s; the slowest was about 2.7 s.
+- Known and left alone: a `session/timed-out/wall-clock` cause carries no `session_id` even after the session header. This predates the change and sits in the timeout producer.
+
+### Wave 2
+
+- **Schedule cancellable resumes (Rules 8–9).** New `loop_control/recovery_wait.rs`: `wait_before_reentry` checks cancellation on entry and immediately before re-entry, and a zero delay never reaches the waiter. It measures elapsed time from a monotonic start, polling `cancellation::requested()` every 100 ms, and never adds the delay to a start instant, so `Duration::MAX` cannot overflow. `dispatch_terminal_control` checks exhaustion, the session, and `supports_resume()` before waiting, and returns `TerminalControlAction::Cancelled` / `TerminalRecovery::Cancelled` (including from `finalize`). `settle_cancelled_recovery` rolls back the inline document, runs `run_cancelled_prompt_cleanup` through `error_routing.rs::run_cancelled_recovery_cleanup`, and exits 130 with no handoff, result, or failed-exit cause. Darkmatter's `RunAccounting`/`LifecycleRunGuard` gained `admit_recovery_cancellation()`, which lets `cancelled` take an already-taken terminal slot once per iteration and keeps `start`/`finalize` recorded.
+- Test seams: a per-thread `test_waiter` (`#[cfg(test)]`), and the process-level `CLAUDINE_TEST_RECOVERY_WAITS` (gated by `test-fixtures` and read from the request snapshot, so no context-guard entry was needed). The waiter records the requested duration and returns immediately, so no test sleeps through a real wait.
+- Tests: `loop_control::tests::recovery_wait::*` (omitted delay never waits; fixed 2/2/2; exponential 2/4/8 for one session; a retry resets the delay index but not the resume budget; exhaustion, missing session and unsupported provider return before the waiter; interrupt and parent-token cancellation; cancellation already requested on entry; wait entered from `finalize` runs `cancelled` once and no second `finalize`), `provider_overload_recovery::*` (a zero-exit overload resumes `session-1` after the recorded 120 s request, and the waiter's edit to `start` takes effect, proving wait-before-reread; an overload without a session dispatches a fresh retry; an interrupt during the wait exits 130 with one launch and events `start, failure, cancelled, finalize`; a malformed computed delay spends no budget on either verb; a malformed literal is refused before launch), and `lifecycle::run_guard::tests::a_recovery_cancellation_*` (3).
+- The overload handler in the end-to-end test uses `delay: "2 min"`. The plan's prose says `2 mins`, which the duration grammar refuses (it is the spec's own malformed example).

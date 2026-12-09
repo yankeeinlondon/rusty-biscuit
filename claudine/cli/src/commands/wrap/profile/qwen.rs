@@ -4,6 +4,7 @@ use color_eyre::eyre::Result;
 use std::path::Path;
 
 use super::{PromptDelivery, WrapperProfile, has_flag, option_value, prompt_delivery_append_flags};
+use crate::commands::wrap::resume::{Replay, ResumeOption, ResumeSettings};
 
 pub(crate) struct QwenWrapper;
 
@@ -95,5 +96,25 @@ impl WrapperProfile for QwenWrapper {
             "--resume".to_string(),
             session_id.to_string(),
         ])
+    }
+
+    /// Qwen resolves its flags at call time over the restored transcript, so
+    /// every per-process setting is repeated.
+    fn resume_settings(&self) -> ResumeSettings {
+        const OPTIONS: &[ResumeOption] = &[
+            ResumeOption::switch("--yolo", Replay::AfterTail),
+            ResumeOption::value("--approval-mode", Replay::AfterTail),
+            ResumeOption::value("--include-directories", Replay::AfterTail),
+            ResumeOption::switch("--sandbox", Replay::AfterTail),
+            ResumeOption::value("--model", Replay::AfterTail),
+            ResumeOption::value("--output-format", Replay::AfterTail),
+            ResumeOption::value("--input-format", Replay::AfterTail),
+            ResumeOption::value("--append-system-prompt", Replay::AfterTail),
+            ResumeOption::value("--system-prompt", Replay::AfterTail),
+        ];
+        ResumeSettings {
+            options: OPTIONS,
+            prompt_record: None,
+        }
     }
 }

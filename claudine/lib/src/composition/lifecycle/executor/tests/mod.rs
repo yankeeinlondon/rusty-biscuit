@@ -330,4 +330,5 @@ mod guarded_shell_sites;
 mod interrupt_stops;
 mod proxy_with_evaluation;
 mod recovery;
+mod recovery_delay;
 mod retry_with_evaluation;

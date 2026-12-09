@@ -833,7 +833,7 @@ fn retry_with(overlay: &[(&str, serde_json::Value)]) -> StackControl {
     StackControl::Retry {
         max_attempts: 5,
         backoff: RetryBackoff::Fixed,
-        delay: "0s".to_string(),
+        delay: std::time::Duration::ZERO,
         overlay: overlay
             .iter()
             .map(|(key, value)| ((*key).to_string(), value.clone()))
@@ -904,7 +904,7 @@ fn a_resume_never_sees_a_retry_overlay() {
         &mut active,
         StackControl::Resume {
             message: "keep going".to_string(),
-            max_attempts: 3,
+            max_attempts: 3, delay: std::time::Duration::ZERO, backoff: darkmatter::lifecycle::actions::RetryBackoff::Fixed,
         },
     );
     assert!(matches!(action, TerminalControlAction::Continue), "{action:?}");

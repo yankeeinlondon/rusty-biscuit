@@ -93,6 +93,9 @@ mod dry_run_authored_trails;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_launch_hints;
+// Installs the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod recovery_delay_entry_points;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod dry_run_later_state;
@@ -325,6 +328,9 @@ mod lifecycle_literal_escapes;
 // POSIX `sh`.
 #[cfg(unix)]
 mod lifecycle_traces;
+// Records launches with the Unix-only `launch_recorder`.
+#[cfg(unix)]
+mod resume_settings;
 mod lifecycle_message_drain;
 mod lifecycle_mutation_root;
 // Installs the `claudine-fake-editor` and `claudine-fake-goose` fixture
@@ -392,6 +398,10 @@ mod propagated_context_fixtures;
 mod prose_escape_guard;
 mod protect_cli;
 mod provider_error_finalize;
+// Installs the compiled fake Claude and reads the `CLAUDINE_TEST_RECOVERY_WAITS`
+// seam, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod provider_overload_recovery;
 mod provider_tail_launch;
 mod provider_tail_notice;
 mod provider_tail_ownership;
@@ -448,6 +458,9 @@ mod sequence_sources_cli;
 mod sequence_list_parity;
 #[cfg(unix)]
 mod sequence_task_providers;
+// Installs the compiled fake Claude, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod sequence_task_causes;
 mod shipped_prompts;
 mod skills_integration;
 mod spawn_site_guard;

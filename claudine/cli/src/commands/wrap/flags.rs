@@ -393,7 +393,8 @@ fn consume_passthrough_separator_at(args: &mut Vec<String>, dash_boundary: Optio
     Some(boundary.protected_from())
 }
 
-/// Describe the direct wrapper's forwarded passthrough for reporting.
+/// Describe the direct wrapper's forwarded passthrough, for reporting and for
+/// resume assembly.
 ///
 /// `args` is the passthrough after wrapper-flag and prompt extraction;
 /// `dash_boundary` is [`ExtractedWrapperFlags::dash_boundary`] already

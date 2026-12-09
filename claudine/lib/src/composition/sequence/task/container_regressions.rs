@@ -222,7 +222,7 @@ macro_rules! repeated_retry {
                     {"name":"third", "shell":"third"}
                 ], "initialize":[{"info":"initialize"}],
                 "start":[{"info":"start={{ length(seq.outputs) }};retained={{ retained }};recovered={{ recovered }}"}],
-                "failure":[{"set":{"recovered":"yes"}}, {"retry":{"max_attempts":2,"delay":"0s","with":{"attempt_note":"second"}}}],
+                "failure":[{"set":{"recovered":"yes"}}, {"retry":{"max_attempts":2,"with":{"attempt_note":"second"}}}],
                 "finalize":[{"info":"finalize={{ attempt_note }}"}]}]))
             ]);
             let original = fs::read_to_string(&source).unwrap();

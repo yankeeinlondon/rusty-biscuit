@@ -7,7 +7,7 @@ mod shell_options;
 mod types;
 
 pub(crate) use attempt::execute_harness_attempt;
-pub(crate) use launch::build_harness_launch;
+pub(crate) use launch::{build_harness_launch, resolve_launch_env};
 pub(crate) use session_key::session_compat_key;
 pub(crate) use loop_control::{LaunchRebuildIntent, planned_fallback_model, run_harness_loop};
 pub(crate) use prompt::{

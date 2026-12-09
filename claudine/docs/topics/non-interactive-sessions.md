@@ -425,6 +425,28 @@ In the lifecycle stack the same failure uses `session/incomplete`, with `type: s
 
 `session_end.extra.subagent_outcomes` is the stable machine contract for this data. Each entry carries the provider task ID and name when known, the normalized outcome, and the provider's raw status string preserved verbatim. The list stays complete regardless of how many entries the rendered diagnostic displays, and it is omitted entirely on a clean run — summaries written before the field existed deserialize to an empty list.
 
+A second shape is a provider overload. Claude Code can give up on an
+overloaded API (HTTP 529), report it in its final frames, and still exit 0. The
+stream layer treats either of these as a failure:
+
+- an `assistant` frame whose `error` is `overloaded`, with or without
+  `message.content`
+- a `result` frame with `is_error: true` whose text is Claude's
+  `API Error: … 529 … Overloaded` report
+
+The summary records `error_kind: "provider_overloaded"`, and the `failure`
+stack receives `system/network/error-response` with `status_code: 529`,
+`reason: provider_overloaded`, and `disposition: transient`:
+
+```yaml
+failure:
+  - when: "err.detail.reason == 'provider_overloaded'"
+    resume: "continue"
+```
+
+A `system`/`api_retry` notice that Claude sends while it is still retrying is
+not a failure, and neither is assistant prose that mentions an overload.
+
 ### Timeout
 
 The harness supports two independent timeouts, both parsed from human-readable

@@ -93,7 +93,7 @@ fn an_omitted_or_empty_retry_overlay_is_empty_and_the_other_parameters_are_uncha
             Some(StackControl::Retry {
                 max_attempts: 2,
                 backoff: RetryBackoff::Exponential,
-                delay: "1s".to_string(),
+                delay: std::time::Duration::from_secs(1),
                 overlay: IndexMap::new(),
             }),
             "{config}"

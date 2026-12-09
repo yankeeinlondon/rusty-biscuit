@@ -6,7 +6,7 @@ detail-usage:
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(invalid_property, empty_action, set_empty_key, set_dynamic_key, with_whole_mapping, with_dynamic_key, lifecycle_expression, evaluation_failed, with_evaluation_failed, cancellation_recovery, loop_invalid, rate_limit_policy_not_accepted, invalid_loop_action; required) -> what is wrong with the value, as a token a lifecycle handler can match
+        reason: enum(invalid_property, empty_action, set_empty_key, set_dynamic_key, with_whole_mapping, with_dynamic_key, lifecycle_expression, evaluation_failed, with_evaluation_failed, cancellation_recovery, loop_invalid, rate_limit_policy_not_accepted, invalid_loop_action, malformed, non_positive, out_of_range; required) -> what is wrong with the value, as a token a lifecycle handler can match
         property: string -> the authored path of the invalid value
         name: string -> the key as written
         expression: string -> the authored interpolation given in place of a mapping, or the `max` template whose result is refused
@@ -19,7 +19,7 @@ $schema:
         total_actions: number -> how many loop actions the pass held
         rule: enum(loop_type, missing_authored_source, loop_condition_conflict, loop_condition_missing, loop_condition_empty, loop_condition_type, loop_action_aliases, loop_actions_type, loop_action_type, loop_action_empty, loop_action_syntax, loop_action_unknown_op, loop_action_arity, loop_action_missing_field, loop_action_field_type, loop_action_field_empty, loop_max_type, loop_max_zero, loop_max_too_large, loop_max_unresolved, loop_max_resolved_null, loop_max_resolved_empty, loop_max_resolved_invalid, loop_rate_limit_type, loop_rate_limit_value, loop_unknown_key, loop_merge_value_type, loop_merge_target_type, loop_reserved_property) -> which lifecycle or loop grammar rule the value breaks
         actual_type: string -> the type that was written
-        value_rule: enum(shell_value_outside_set, not_a_number, not_a_whole_number, template_in_configuration) -> for `lifecycle_expression`, the rule the evaluated value breaks
+        value_rule: enum(shell_value_outside_set, not_a_number, not_a_whole_number, not_a_string, template_in_configuration) -> for `lifecycle_expression`, the rule the evaluated value breaks
         value: string -> the value the rule refuses, as written or as it evaluated
         found: string -> the template syntax found in the value
         subject: string -> the loop key, action operation, action field, or property the rule is about
@@ -82,6 +82,10 @@ A lifecycle value could not be used where it was written: a control action recei
 
 ::block when="err.detail.value_rule == 'not_a_number' || err.detail.value_rule == 'not_a_whole_number'"
 This control argument takes a whole number of zero or more, and it evaluated to `{{ err.detail.value }}`{{ err.detail.value_rule == "not_a_number" ? ", which is not a number" : "" }}. Write a whole number, or an expression that evaluates to one.
+::end-block
+
+::block when="err.detail.value_rule == 'not_a_string'"
+This control argument takes text, such as a delay written as `"30s"`, and it evaluated to `{{ err.detail.value }}`. Write the value as text, or an expression that evaluates to text.
 ::end-block
 
 ::block when="err.detail.value_rule == 'template_in_configuration'"

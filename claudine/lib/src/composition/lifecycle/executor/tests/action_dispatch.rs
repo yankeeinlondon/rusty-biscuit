@@ -385,7 +385,7 @@ fn retry_count_shorthand_resolves_max_attempts() {
         Some(StackControl::Retry {
             max_attempts: 3,
             backoff: RetryBackoff::Fixed,
-            delay: "0s".to_string(),
+            delay: std::time::Duration::ZERO,
             overlay: indexmap::IndexMap::new(),
         })
     );

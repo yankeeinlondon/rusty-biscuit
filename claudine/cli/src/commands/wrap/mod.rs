@@ -349,9 +349,10 @@ fn run_provider_wrapper_inner(
     let (extracted_args, mut prompt_source, prompt_indices) =
         profile::extract_prompt_source_from_passthrough(profile, &child_args, has_piped_stdin)?;
     child_args = extracted_args;
-    // The user's forwarded arguments, before any Claudine injection, for the
-    // forwarding notice. Reporting only: the child argv is never rebuilt
-    // from it.
+    // The user's forwarded arguments, before any Claudine injection. The
+    // forwarding notice reports it, and a resume reads it to tell the
+    // injections it replays from the tail it appends once; the fresh child
+    // argv is never rebuilt from it.
     let provider_tail = flags::passthrough_provider_tail(
         &child_args,
         dash_boundary.map(|at| {
@@ -861,6 +862,7 @@ fn run_provider_wrapper_inner(
         profile,
         &binary_path,
         &child_args,
+        &provider_tail,
         &env_plan,
         child_cwd,
         effective_non_interactive,

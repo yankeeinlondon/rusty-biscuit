@@ -6913,6 +6913,102 @@ The `err` view is the classified record shared by public handlers and machine re
 }
 ````
 
+## Catalog: lifecycle/invalid-value/duration
+
+### Terminal
+
+````text
+■ Error: Invalid Delay: failure[0].resume.delay (lifecycle/invalid-value/duration)
+  02:34:00 -07:00
+┃ `failure[0].resume.delay` is not a duration. Its unit (mins) is not seconds, minutes,
+┃ or hours. Write a number with a unit, such as `30s`, `2 min`, or `1 hour`.
+┃
+┃ The delay belongs to a recovery in the `failure` event, so that recovery did not run.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Invalid Delay: failure[0].resume.delay (lifecycle/invalid-value/duration) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>failure[0].resume.delay</code> is not a duration. Its unit (mins) is not seconds, minutes, or hours. Write a number with a unit, such as <code>30s</code>, <code>2 min</code>, or <code>1 hour</code>.</p><p>The delay belongs to a recovery in the <code>failure</code> event, so that recovery did not run.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Invalid Delay: failure\[0\].resume.delay (lifecycle/invalid-value/duration) 02:34:00 -07:00
+> `failure[0].resume.delay` is not a duration. Its unit (mins) is not seconds, minutes, or hours. Write a number with a unit, such as `30s`, `2 min`, or `1 hour`.
+>
+> The delay belongs to a recovery in the `failure` event, so that recovery did not run.
+````
+
+### Plain hover
+
+````text
+■ Error: Invalid Delay: failure[0].resume.delay (lifecycle/invalid-value/duration) 02:34:00 -07:00
+┃ `failure[0].resume.delay` is not a duration. Its unit (mins) is not seconds, minutes, or hours. Write a number with a unit, such as `30s`, `2 min`, or `1 hour`.
+┃
+┃ The delay belongs to a recovery in the `failure` event, so that recovery did not run.
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/invalid-value/duration",
+  "type": "lifecycle",
+  "subtype": "invalid-value",
+  "kind": "duration",
+  "severity": "error",
+  "app": "md",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "malformed",
+    "property": "failure[0].resume.delay",
+    "event": "failure",
+    "duration_fault": "unknown_unit",
+    "unit": "mins",
+    "certain": true
+  },
+  "title": "Invalid Delay: failure[0].resume.delay",
+  "message": "`failure[0].resume.delay` is not a duration. Its unit (mins) is not seconds, minutes, or hours. Write a number with a unit, such as `30s`, `2 min`, or `1 hour`.\n\nThe delay belongs to a recovery in the `failure` event, so that recovery did not run."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/invalid-value/duration",
+    "type": "lifecycle",
+    "subtype": "invalid-value",
+    "kind": "duration",
+    "severity": "error",
+    "app": "md",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "malformed",
+      "property": "failure[0].resume.delay",
+      "event": "failure",
+      "duration_fault": "unknown_unit",
+      "unit": "mins",
+      "certain": true
+    },
+    "title": "Invalid Delay: failure[0].resume.delay",
+    "message": "`failure[0].resume.delay` is not a duration. Its unit (mins) is not seconds, minutes, or hours. Write a number with a unit, such as `30s`, `2 min`, or `1 hour`.\n\nThe delay belongs to a recovery in the `failure` event, so that recovery did not run."
+  }
+}
+````
+
 ## Catalog: lifecycle/not-allowed
 
 ### Terminal
@@ -7113,6 +7209,113 @@ The `err` view is the classified record shared by public handlers and machine re
     },
     "title": "Resume Refused After Launch Settings Changed",
     "message": "`resume` was refused: the refreshed document no longer matches the session it would continue, because these launch settings changed:\n\n- the model: `claude-sonnet` became `claude-opus`\n- the system prompt\n\nA live session keeps the settings it was opened with, so it cannot continue under these. Use `retry` instead of `resume` to start a new session with the refreshed settings."
+  }
+}
+````
+
+## Catalog: lifecycle/not-allowed/resume-setting
+
+### Terminal
+
+````text
+■ Error: Resume Refused for an Unsupported Launch Setting
+  (lifecycle/not-allowed/resume-setting)
+  02:34:00 -07:00
+┃ `resume` was refused: opencode cannot keep these launch settings when it continues a
+┃ session:
+┃
+┃ - the system prompt
+┃
+┃ Continuing the session without them would run it under different settings than it was
+┃ opened with. Use `retry` instead of `resume` to open a new session with the original
+┃ settings.
+````
+
+### HTML
+
+````html
+<div class="status-block status-block--error" style="margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:0;padding-right:0;white-space:nowrap"><p class="status-block__header"><span class="status-block__marker" style="color:rgb(251, 44, 54)">■</span> Error: Resume Refused for an Unsupported Launch Setting (lifecycle/not-allowed/resume-setting) <span class="status-block__timestamp">02:34:00 -07:00</span></p>
+<blockquote class="status-block__body" style="box-sizing:content-box;margin-top:0;margin-bottom:0;margin-left:0;margin-right:0;padding-top:0;padding-bottom:0;padding-left:1ch;padding-right:0;white-space:nowrap;border-left-width:3px;border-left-style:solid;border-left-color:rgb(251, 44, 54)"><p><code>resume</code> was refused: opencode cannot keep these launch settings when it continues a session:</p><ul><li>the system prompt</li></ul><p>Continuing the session without them would run it under different settings than it was opened with. Use <code>retry</code> instead of <code>resume</code> to open a new session with the original settings.</p></blockquote></div>
+````
+
+### Markdown
+
+````markdown
+■ Error: Resume Refused for an Unsupported Launch Setting (lifecycle/not-allowed/resume-setting) 02:34:00 -07:00
+> `resume` was refused: opencode cannot keep these launch settings when it continues a session:
+>
+> - the system prompt
+>
+> Continuing the session without them would run it under different settings than it was opened with. Use `retry` instead of `resume` to open a new session with the original settings.
+````
+
+### Plain hover
+
+````text
+■ Error: Resume Refused for an Unsupported Launch Setting (lifecycle/not-allowed/resume-setting) 02:34:00 -07:00
+┃ `resume` was refused: opencode cannot keep these launch settings when it continues a session:
+┃
+┃ - the system prompt
+┃
+┃ Continuing the session without them would run it under different settings than it was opened with. Use `retry` instead of `resume` to open a new session with the original settings.
+````
+
+### JSON
+
+````json
+{
+  "code": "lifecycle/not-allowed/resume-setting",
+  "type": "lifecycle",
+  "subtype": "not-allowed",
+  "kind": "resume-setting",
+  "severity": "error",
+  "app": "claudine",
+  "at": "2026-11-30T09:34:00Z",
+  "origin": "author",
+  "disposition": "correctable",
+  "trail": [],
+  "related": [],
+  "detail": {
+    "reason": "resume_setting_unsupported",
+    "action": "resume",
+    "provider": "opencode",
+    "settings": [
+      "system_prompt"
+    ],
+    "certain": true
+  },
+  "title": "Resume Refused for an Unsupported Launch Setting",
+  "message": "`resume` was refused: opencode cannot keep these launch settings when it continues a session:\n\n- the system prompt\n\nContinuing the session without them would run it under different settings than it was opened with. Use `retry` instead of `resume` to open a new session with the original settings."
+}
+````
+
+### err
+
+````json
+{
+  "err": {
+    "code": "lifecycle/not-allowed/resume-setting",
+    "type": "lifecycle",
+    "subtype": "not-allowed",
+    "kind": "resume-setting",
+    "severity": "error",
+    "app": "claudine",
+    "at": "2026-11-30T09:34:00Z",
+    "origin": "author",
+    "disposition": "correctable",
+    "trail": [],
+    "related": [],
+    "detail": {
+      "reason": "resume_setting_unsupported",
+      "action": "resume",
+      "provider": "opencode",
+      "settings": [
+        "system_prompt"
+      ],
+      "certain": true
+    },
+    "title": "Resume Refused for an Unsupported Launch Setting",
+    "message": "`resume` was refused: opencode cannot keep these launch settings when it continues a session:\n\n- the system prompt\n\nContinuing the session without them would run it under different settings than it was opened with. Use `retry` instead of `resume` to open a new session with the original settings."
   }
 }
 ````

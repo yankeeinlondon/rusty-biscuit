@@ -54,8 +54,8 @@ pub enum StackControl {
         max_attempts: u32,
         /// Backoff strategy (default [`RetryBackoff::Fixed`]).
         backoff: RetryBackoff,
-        /// Evaluated delay duration (default `"0s"`).
-        delay: String,
+        /// The validated base delay before backoff; zero when omitted.
+        delay: std::time::Duration,
         /// The evaluated `retry.with` overlay, empty when `with:` was omitted
         /// or authored as `{}`. Resolved data, never templates, evaluated by
         /// the same path as [`StackControl::Proxy`]'s overlay. It applies to the
@@ -70,6 +70,10 @@ pub enum StackControl {
         message: String,
         /// Additional attempts beyond the original (default `1`).
         max_attempts: u32,
+        /// The validated base delay before backoff; zero when omitted.
+        delay: std::time::Duration,
+        /// Backoff strategy (default [`RetryBackoff::Fixed`]).
+        backoff: RetryBackoff,
     },
 
     /// End the nearest enclosing loop after the interrupted pass's cleanup.

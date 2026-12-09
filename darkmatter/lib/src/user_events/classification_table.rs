@@ -224,13 +224,16 @@ macro_rules! classification_table {
                     Conflict => "conflict",
                     Failed => "failed",
                     InvalidType => "invalid-type",
-                    InvalidValue => "invalid-value",
                     Removed => "removed",
                     Unknown => "unknown",
                 }
                 optional {
+                    InvalidValue(LifecycleInvalidValueKind) => "invalid-value" {
+                        Duration => "duration",
+                    }
                     NotAllowed(LifecycleRefusalKind) => "not-allowed" {
                         Resume => "resume",
+                        ResumeSetting => "resume-setting",
                         Shell => "shell",
                     }
                 }

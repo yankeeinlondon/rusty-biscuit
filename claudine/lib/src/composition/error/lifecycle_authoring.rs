@@ -313,6 +313,17 @@ impl From<LifecycleError> for CompositionError {
                 message,
                 fault,
             },
+            LifecycleError::LifecycleInvalidDuration {
+                source_path,
+                property,
+                event,
+                source,
+            } => Self::LifecycleInvalidDuration {
+                source_path,
+                property,
+                event,
+                source,
+            },
         }
     }
 }

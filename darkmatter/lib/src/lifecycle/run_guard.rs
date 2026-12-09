@@ -157,14 +157,26 @@ pub struct RunAccounting {
     terminal_emitted: bool,
     finalize_emitted: bool,
     terminal_signal: Option<LifecycleSignal>,
+    recovery_cancellation: RecoveryCancellation,
+}
+
+/// Where an iteration stands with its one late `cancelled`
+/// ([`RunAccounting::admit_recovery_cancellation`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum RecoveryCancellation {
+    #[default]
+    Unused,
+    Admitted,
+    Spent,
 }
 
 impl RunAccounting {
     /// Record that `signal` is about to run and return whether it may.
     ///
     /// `initialize` and `start` run once; the terminal events share one slot,
-    /// the first wins; `finalize` runs once and only after the slot is taken;
-    /// `loop` always runs.
+    /// the first wins (except one admitted `cancelled`, see
+    /// [`Self::admit_recovery_cancellation`]); `finalize` runs once and only
+    /// after the slot is taken; `loop` always runs.
     pub fn record_event_emission(&mut self, signal: LifecycleSignal) -> bool {
         match signal {
             LifecycleSignal::Initialize => !std::mem::replace(&mut self.initialize_emitted, true),
@@ -174,7 +186,12 @@ impl RunAccounting {
             | LifecycleSignal::Failure
             | LifecycleSignal::Cancelled => {
                 if self.terminal_emitted {
-                    return false;
+                    if signal != LifecycleSignal::Cancelled
+                        || self.recovery_cancellation != RecoveryCancellation::Admitted
+                    {
+                        return false;
+                    }
+                    self.recovery_cancellation = RecoveryCancellation::Spent;
                 }
                 self.terminal_emitted = true;
                 self.terminal_signal = Some(signal);
@@ -198,6 +215,24 @@ impl RunAccounting {
             return false;
         }
         self.terminal_signal = Some(LifecycleSignal::Failure);
+        true
+    }
+
+    /// Let `cancelled` take the terminal slot once more, after a terminal
+    /// event already holds it, and return whether it was admitted.
+    ///
+    /// For a cancellation that arrives while a recovery waits: the terminal
+    /// event (and possibly `finalize`) already ran, yet `cancelled` must still
+    /// fire. `start` and `finalize` keep their recorded state, so cleanup keeps
+    /// shell access and a `finalize` that already ran stays closed; a full
+    /// [`Self::reset_for_next_iteration`] would reopen both. Refused (`false`)
+    /// when the slot is still free, where an ordinary `cancelled` applies, and
+    /// after the first admission in this iteration.
+    pub fn admit_recovery_cancellation(&mut self) -> bool {
+        if !self.terminal_emitted || self.recovery_cancellation != RecoveryCancellation::Unused {
+            return false;
+        }
+        self.recovery_cancellation = RecoveryCancellation::Admitted;
         true
     }
 
@@ -425,6 +460,11 @@ impl<'a, H: LifecycleRunHost> LifecycleRunGuard<'a, H> {
         if self.accounting.record_event_emission(LifecycleSignal::Finalize) {
             self.emit_signal(LifecycleSignal::Finalize);
         }
+    }
+
+    /// See [`RunAccounting::admit_recovery_cancellation`].
+    pub fn admit_recovery_cancellation(&mut self) -> bool {
+        self.accounting.admit_recovery_cancellation()
     }
 
     /// Reset per-iteration state so the guard can drive the next loop
