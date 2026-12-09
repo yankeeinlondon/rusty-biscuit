@@ -13,8 +13,9 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-07
-review-iterations: 0
-implemented: false
+review-iterations: 2
+implemented: true
+implemented-by: claude/opus
 related:
     - 2026-12-05-event-templates-own-their-messages
 $schema:
@@ -38,6 +39,8 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+ready: true
+human-review: false
 ---
 
 # A resumed session keeps its permission bypass
