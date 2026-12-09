@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 3
+phase: 5
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -100,6 +100,133 @@ docs_updated_during_phase_2:
 docs_created_during_phase_2: []
 skills_files_updated_during_phase_2:
     - .claude/skills/claudine/SKILL.md
+source_files_during_phase_3:
+    - claudine/cli/src/commands/compose/loop_run.rs
+    - claudine/cli/src/commands/compose/mod.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/compose/prep/tests.rs
+    - claudine/cli/src/commands/prep_target.rs
+    - claudine/cli/src/commands/sequence.rs
+    - claudine/cli/src/commands/wrap/composition/interactivity.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline/tests.rs
+    - claudine/cli/src/commands/wrap/composition/preflight.rs
+    - claudine/cli/src/commands/wrap/composition/runner.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/coordinator.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/coordinator_adoption.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/shell_approval.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/unowned_handoff.rs
+    - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/types.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/overlay.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/phase1c.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/src/commands/wrap/wrapper_stages.rs
+    - claudine/cli/src/main.rs
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/coordinator/document.rs
+    - claudine/lib/src/composition/coordinator/handoff.rs
+    - claudine/lib/src/composition/coordinator/mod.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/empty_prompt.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/filesystem_lookup.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/mod.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/prep.rs
+    - claudine/lib/src/composition/lifecycle/prep/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/audio_emission.rs
+    - claudine/lib/src/composition/lifecycle/tests/break_prep.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/lifecycle/tests/guard_runtime.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/looping/engine/tests/gate_action_errors.rs
+    - claudine/lib/src/composition/looping/engine/tests/gate_ambient.rs
+    - claudine/lib/src/composition/looping/engine/tests/iteration_actions.rs
+    - claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs
+    - claudine/lib/src/composition/looping/engine/tests/mod.rs
+    - claudine/lib/src/composition/looping/engine/tests/pass_order.rs
+    - claudine/lib/src/composition/looping/seed.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/bootstrap.rs
+    - claudine/lib/src/composition/prepare/tests.rs
+    - claudine/lib/src/composition/runtime_state.rs
+    - claudine/lib/src/composition/runtime_state/tests.rs
+    - claudine/lib/src/composition/sequence/caller_values.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/test_support.rs
+    - claudine/lib/tests/l1/agent_errors_fleet.rs
+    - claudine/lib/tests/l1/boundary_lint.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/collection_host_compat.rs
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/host.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/claudine/SKILL.md
+source_files_during_phase_4:
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+    - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+    - claudine/cli/tests/l1/sequence_child_inputs_agreement.rs
+    - claudine/cli/tests/l1/sequence_list_parity.rs
+    - claudine/cli/tests/l1/sequence_planned_model.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/sequence_schema.rs
+    - claudine/cli/tests/l1/sequence_selected_source.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs
+    - claudine/lib/src/composition/child_inputs/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/declaration_shapes.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/tests/file_interpolate.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/compose/util.rs
+    - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+docs_updated_during_phase_4:
+    - claudine/docs/topics/flow-control/sequences.md
+    - darkmatter/docs/topics/frontmatter-recursion.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4: []
 packages:
     - darkmatter
     - claudine
@@ -440,7 +567,7 @@ explicitly exclude a performance spike.
 
 ## Phase 3 — Migrate lifecycle handoffs
 
-- [ ] **Dispatch Capture**
+- [x] **Dispatch Capture**
   - Extend `StackExecutionContext` with the prepared sender snapshot and original invocation inputs.
     For synchronous `prep`, add the executor's current `SharedFrontmatter` to Darkmatter's neutral
     `lifecycle::executor::host::PrepRequest`, supplied by `StackExecutor::run_prep`. In the
@@ -463,7 +590,7 @@ explicitly exclude a performance spike.
 
 ### Wave 1
 
-- [ ] **Document Handoffs**
+- [x] **Document Handoffs**
   - Wire the captured layers through `wrap/composition/pipeline.rs` bootstrap dispatch,
     `wrap/harness_orch/loop_control/control_dispatch.rs::dispatch_terminal_control`,
     `loop_control/proxy.rs::run_target_initialize`, and
@@ -477,7 +604,7 @@ explicitly exclude a performance spike.
     dispatch. Pass `PrepCall`'s layers to the Phase 2 child entries and let the target prepare,
     validate, and run against its own source context. Return only the result to the caller.
 
-- [ ] **Container Handoffs**
+- [x] **Container Handoffs**
   - Wire the same dispatch method into `wrap/sequence/container.rs::RootRun::event` and `run_proxy`, both root dispatch branches in `wrap/sequence/mod.rs`, `iterate.rs::run_step_proxy_loop`,
     `task_run.rs`'s surfaced handoff consumer, and the nested sequence and group dispatchers in
     `sequence/task/{sequence,group}.rs` that call `run_container_proxy`. Preserve existing admitted
@@ -490,7 +617,7 @@ explicitly exclude a performance spike.
 
 ### Integration
 
-- [ ] **Handoff Checkpoint**
+- [x] **Handoff Checkpoint**
   - Integrate Wave 1, delete `merge_frontmatter_overlay` and the obsolete retained `AnchoredOverlay`
     transport after their last production callers are replaced. Keep attempt-only retry overlay
     representation at its recovery seam. Search `EvaluatedProxyRequest::new`, `StackControl::Proxy`, `commit_proxy`, `PrepCall`, and `ContainerEventDecision::Proxy` and account for every
@@ -508,7 +635,7 @@ explicitly exclude a performance spike.
 
 ### Wave 2
 
-- [ ] **Lifecycle Regressions**
+- [x] **Lifecycle Regressions**
   - Extend `claudine/cli/tests/l1/{handoff_owners,lifecycle_prep}.rs` with temp-directory
     router/helper fixtures and the existing fake providers. Assert launched provider, model, and
     prompt for initialization and terminal proxy, looping document, root and task handoff, and
@@ -524,7 +651,7 @@ explicitly exclude a performance spike.
     Use its focus-safe terminal harness to prove the inherited value reaches the target's output
     under the correct task stream owner. Keep other launch checks in L1 with `CliProcessFixture`.
 
-- [ ] **Sequence Regressions**
+- [x] **Sequence Regressions**
   - Extend `sequence_referenced_state.rs`, `sequence_list_parity.rs`, and `sequence_schema.rs`
     with root and nested inline/extracted pairs, a whole Markdown/YAML owner and a selected-row
     control, and a baseline/registered/document isolation matrix. Assert generated metadata remains
@@ -553,7 +680,7 @@ explicitly exclude a performance spike.
     any new masking of load-bearing input. For each matrix defect found during review, report the
     other shapes of the validator and the other validators using that shape.
 
-- [ ] **Compatibility Regressions**
+- [x] **Compatibility Regressions**
   - In Darkmatter's compose tests, assert the common merge still implements nested child-first
     order, child-authored null yield, scalar/list replacement, local explicit inclusion overrides
     including null, and HTTP omission of ambient state with explicit options still active. Keep the
@@ -568,7 +695,7 @@ explicitly exclude a performance spike.
 
 ### Integration
 
-- [ ] **Regression Checkpoint**
+- [x] **Regression Checkpoint**
   - Run targeted slices for the modified modules serially within each area. Inspect test output for
     adopted paths, real fake-provider launches, and no leaked providers or windows. Use the
     consolidated test binaries already declared in the Cargo manifests.

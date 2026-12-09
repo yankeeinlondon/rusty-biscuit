@@ -97,6 +97,101 @@ docs_updated_during_phase_2:
 docs_created_during_phase_2: []
 skills_files_updated_during_phase_2:
   - .claude/skills/claudine/SKILL.md
+source_files_during_phase_3:
+  - claudine/cli/src/commands/compose/loop_run.rs
+  - claudine/cli/src/commands/compose/mod.rs
+  - claudine/cli/src/commands/compose/prep.rs
+  - claudine/cli/src/commands/compose/prep/tests.rs
+  - claudine/cli/src/commands/prep_target.rs
+  - claudine/cli/src/commands/sequence.rs
+  - claudine/cli/src/commands/wrap/composition/interactivity.rs
+  - claudine/cli/src/commands/wrap/composition/pipeline.rs
+  - claudine/cli/src/commands/wrap/composition/pipeline/tests.rs
+  - claudine/cli/src/commands/wrap/composition/preflight.rs
+  - claudine/cli/src/commands/wrap/composition/runner.rs
+  - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/coordinator.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/coordinator_adoption.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/shell_approval.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/unowned_handoff.rs
+  - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+  - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+  - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+  - claudine/cli/src/commands/wrap/harness_orch/types.rs
+  - claudine/cli/src/commands/wrap/mod.rs
+  - claudine/cli/src/commands/wrap/overlay.rs
+  - claudine/cli/src/commands/wrap/sequence/container.rs
+  - claudine/cli/src/commands/wrap/sequence/iterate.rs
+  - claudine/cli/src/commands/wrap/sequence/mod.rs
+  - claudine/cli/src/commands/wrap/sequence/phase1c.rs
+  - claudine/cli/src/commands/wrap/sequence/task_run.rs
+  - claudine/cli/src/commands/wrap/wrapper_stages.rs
+  - claudine/cli/src/main.rs
+  - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+  - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+  - claudine/cli/tests/l1/main.rs
+  - claudine/lib/src/composition/child_inputs.rs
+  - claudine/lib/src/composition/coordinator/document.rs
+  - claudine/lib/src/composition/coordinator/handoff.rs
+  - claudine/lib/src/composition/coordinator/mod.rs
+  - claudine/lib/src/composition/coordinator/tests.rs
+  - claudine/lib/src/composition/error/empty_prompt.rs
+  - claudine/lib/src/composition/error/tests.rs
+  - claudine/lib/src/composition/lifecycle/executor.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/filesystem_lookup.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/mod.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+  - claudine/lib/src/composition/lifecycle/prep.rs
+  - claudine/lib/src/composition/lifecycle/prep/tests.rs
+  - claudine/lib/src/composition/lifecycle/tests/audio_emission.rs
+  - claudine/lib/src/composition/lifecycle/tests/break_prep.rs
+  - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+  - claudine/lib/src/composition/lifecycle/tests/guard_runtime.rs
+  - claudine/lib/src/composition/looping/engine.rs
+  - claudine/lib/src/composition/looping/engine/tests/gate_action_errors.rs
+  - claudine/lib/src/composition/looping/engine/tests/gate_ambient.rs
+  - claudine/lib/src/composition/looping/engine/tests/iteration_actions.rs
+  - claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs
+  - claudine/lib/src/composition/looping/engine/tests/mod.rs
+  - claudine/lib/src/composition/looping/engine/tests/pass_order.rs
+  - claudine/lib/src/composition/looping/seed.rs
+  - claudine/lib/src/composition/mod.rs
+  - claudine/lib/src/composition/prepare.rs
+  - claudine/lib/src/composition/prepare/bootstrap.rs
+  - claudine/lib/src/composition/prepare/tests.rs
+  - claudine/lib/src/composition/runtime_state.rs
+  - claudine/lib/src/composition/runtime_state/tests.rs
+  - claudine/lib/src/composition/sequence/caller_values.rs
+  - claudine/lib/src/composition/sequence/document.rs
+  - claudine/lib/src/composition/sequence/preflight/mod.rs
+  - claudine/lib/src/composition/sequence/task/mod.rs
+  - claudine/lib/src/composition/sequence/task/sequence.rs
+  - claudine/lib/src/composition/sequence/task/tests.rs
+  - claudine/lib/src/composition/types.rs
+  - claudine/lib/src/test_support.rs
+  - claudine/lib/tests/l1/agent_errors_fleet.rs
+  - claudine/lib/tests/l1/boundary_lint.rs
+  - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+  - claudine/lib/tests/l1/collection_host_compat.rs
+  - darkmatter/lib/src/lifecycle/executor.rs
+  - darkmatter/lib/src/lifecycle/executor/host.rs
+  - darkmatter/lib/src/lifecycle/executor/tests.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+  - .claude/skills/claudine/SKILL.md
 packages:
   - darkmatter
   - claudine
@@ -223,42 +318,208 @@ decisions-for-review:
     affected: they are built later from the root's composed state. Known limit: on that planning
     path a root value containing `{{ ... }}` reaches a `$state` default as text. If rejected,
     always compose the root there and accept the changed error on that route.
+  - |-
+    A cleared value now reads as empty rather than being removed. When a handoff says
+    `with: { topic: null }`, the target used to behave as if it had never written `topic`. It now
+    holds `topic` with an empty value, which is what a sequence task's `with:` already did, so every
+    kind of call agrees. A fallback (`default-values`, a schema default) still fills it. A document
+    that tests whether the key exists, rather than whether it has a value, sees a difference.
+    Alternative: remove the key for handoffs only. If rejected, the change is in how
+    `PrepareOptions` applies a null override, and the two `overlay_layering` tests renamed
+    `…_clears_…` would go back to expecting an absent key.
+  - |-
+    A document's lifecycle events, timeouts, `yolo`, and other run controls never pass to a
+    document it calls, even when the calling document has no `$schema`. Before this phase the list
+    of keys a document keeps to itself came from the schemas assembled while preparing it, and a
+    document without a schema reported only Darkmatter's short list; its `start` stack then reached
+    the target and ran there. The list is now always joined with Claudine's registered schemas.
+    This costs one extra schema lookup per preparation and was not measured. Alternative: have
+    Darkmatter report the registered keys itself. If rejected, the join is
+    `child_inputs::sender_authority` and Darkmatter's `PreparedSchemas` would need the fix.
+  - |-
+    A lifecycle context may still be built without the caller's snapshot. The plan asked every
+    context to carry one. Production paths that prepare a document do; the bare contexts used by
+    unit tests, by a plain wrapped launch, and by sequence tasks pass none, and a handoff from one
+    is built from the frontmatter the event started with, keeping back the registered run controls.
+    Alternative: make the snapshot mandatory. If rejected, `StackExecutionContext::sender` loses
+    its `Option` and about thirty test fixtures need a snapshot.
+  - |-
+    Values a document wrote with `set` before handing off stay in the shared run state and are also
+    passed down. A sequence step's run state outlives a handoff inside it, so the source's writes
+    could not simply be dropped: the step still publishes them. They are marked as handed off, so
+    the target reads them beneath its own frontmatter instead of above it. Alternative: give each
+    target a fresh run state and copy results back at the end. If rejected, see
+    `RuntimeState::hand_off` and its three callers.
+  - |-
+    A command-line provider or model flag now outranks a `prep` call's `with: { agent: … }`. The
+    old runner dropped the flag whenever the call named an agent or a model, so the call won. The
+    spec puts invocation inputs first, so the flag wins and the call's value is ignored for that
+    run. Alternative: keep the call winning for `prep` only. If rejected, restore the two flag
+    resets in `commands/prep_target.rs`.
+  - |-
+    A value the first handoff passes with `with:` now reaches a third document when the middle one
+    hands off again without naming it, unless the third writes its own. The existing test
+    `a_second_proxy_hop_drops_the_first_overlay_but_keeps_caller_records` asserted the opposite and
+    was rewritten and renamed. This is the spec's fourth acceptance criterion; it is listed because
+    an existing router chain that relied on a value being dropped at the second hop now behaves
+    differently.
+  - |-
+    A handoff out of an inline or referenced sequence task no longer adds that task's
+    `default-values` to what the target receives. The target gets the sequence's state and the
+    fallbacks the sequence itself received, as a document-level handoff does. Alternative: treat
+    the task's fallbacks as the call's own. If rejected, `Sender::handoff` in
+    `sequence/caller_values.rs` would take the task's defaults as `Sender::call` does.
+  - |-
+    A sequence started by `prep` reads the caller's state through the same route a command's
+    setters use, with the caller's state added beneath. The plan described "child entries" that
+    accept the captured inputs; none existed for sequences, so the captured inputs ride on the
+    command arguments (`SharedComposeArgs::handed`) and four places in the root sequence code read
+    them. Alternative: a dedicated entry function for a called sequence. If rejected, that
+    function replaces `CallerInputLayers::called_with` and its call sites.
+  - |-
+    Two requests or handoffs now count as equal only when they are the same captured object, not
+    when they hold equal values. The captured inputs have no value comparison, and nothing in
+    production compares requests by value. Alternative: add a value comparison to the inputs.
+  - |-
+    Whether a preview (`--dry-run`) of a routing document reports the same inputs as the real run
+    was not tested in this phase. The real run is covered for `proxy` and `prep`. Alternative:
+    none; this is a gap to close in Phase 4.
+  - |-
+    Rows written in a list file or selected from a data file now resolve their `./` and `../`
+    paths beside that file when the sequence root references it, as nested references already
+    did. Before, a root `sequence: ./lists/rows.yaml` or `sequence: ./data.yaml -> items`
+    resolved them beside the referring document, and three existing tests and one docs passage
+    stated that. The spec's ruling 5 and acceptance criterion 8 ask for one rule; the spec also
+    says selected rows "keep their existing interpretation", which was read as their state and
+    schema, not their paths. Two things moved with it: a row's implicit write target (for
+    example `append_line: [ran.trace, ...]`) now lands beside the data file, and a check finding
+    for such a row names the data file. Alternative: keep root selections on the referring
+    document's directory and move only whole list files, or move only explicit `./` paths and
+    keep implicit targets. Reversing means restoring two code sites in the sequence preflight,
+    the renamed tests in `sequence_selected_source.rs`, `check_tree.rs`, and
+    `sequence_referenced_state.rs`, and the passage in `docs/topics/flow-control/sequences.md`.
+  - |-
+    A prompt document that writes `default-values: null`, or a reserved name such as `seq`
+    inside it, is still accepted and treated as having no fallbacks; a sequence refuses both.
+    The plan says a null at that position is invalid everywhere. A scalar or list there is
+    already refused on every route with `parameters/invalid-type`. The null case was left
+    because the shared schema cannot refuse null while accepting an omitted key and `{}`, so a
+    fix needs a hand-written check on four routes and a choice between reusing
+    `parameters/invalid-type`, putting `sequence/invalid-type` on a prompt document, or changing
+    the schema language. The behavior is unchanged from `main` and is pinned by
+    `preparation_accepts_a_prompts_malformed_default_values`. Related, found while probing and
+    also unchanged: a real sequence run refuses a task prompt's malformed declaration at that
+    task's turn, after earlier tasks have launched; a document that proxies away in
+    `initialize` never has its own declaration judged; and a preview of a routing document
+    reports no error where the real run fails on the target.
+  - |-
+    In Darkmatter, a document included with `::file` that is the first to declare an inherited
+    string as a file now reads it beside the document that originally supplied it, when the
+    including document itself inherited that string. A string the including document authored
+    itself still resolves beside the included child, as before. Alternative: resolve the
+    parent-authored case beside the parent too, which would change plain Darkmatter transclusion
+    for every caller. Reversing the change made here means removing the carried origins in
+    `transclusion/engine.rs` and three Claudine tests that depend on it.
+  - |-
+    In Darkmatter, `set.KEY=null` on a `::file` inclusion hides the child's value but the
+    including document's value for that key then fills in, whereas a Claudine `with: {key: null}`
+    never lets the sender's value back in. The Darkmatter behavior was left and asserted as it
+    is, because it is the documented "set, then inherit" order. Alternative: make the inclusion
+    null final; that changes one test and the Darkmatter recursion page.
+  - |-
+    Inherited text that looks like a command substitution (`$(...)`) used to fail the target as
+    an unapproved command; it now stays text. The fix marks every value taken from a lower layer
+    as data when a document is prepared a second time, which also covers fallback values, not
+    only inherited ones. Alternative: mark inherited values only and leave fallbacks scanned.
+  - |-
+    A `set` in `initialize` that writes the value a document already received now makes that
+    document the value's supplier, so a relative file path in it resolves beside the writer. It
+    was fixed by giving the two `initialize` contexts in the CLI their own write record, not by
+    changing how the library infers writes. A write in `initialize` still does not reach the
+    same document's later events unless the document loops; that was already so and is not
+    documented for the `start` event. Alternative: one fix inside the library's `initialize`
+    routing, or making `initialize` writes last for the whole run, which is a behavior change.
+  - |-
+    A root `sequence: ./doc.yaml` naming a whole document did not pass the root's state to that
+    document's rows at run time, though the same reference as a task did. It now does. Only the
+    inherited values and fallbacks were replaced; the step's other layers were kept, so a root
+    `initialize` write still outranks the referenced document's authored value at run time.
+    Alternative: build every layer through the one builder, which changes
+    `a_root_reference_rows_read_their_documents_values_not_the_roots`.
+  - |-
+    An inline container's own `default-values` now outrank its enclosing document's for the
+    container's tasks; before, the enclosing document's won. It was done by merging the caller's
+    declaration under the container's own entries. Alternative: stop re-inserting the caller's
+    declaration and rely on the received layers; not tried.
+  - |-
+    A preview (`--dry-run`) does not follow a handoff into its target. The tests added here
+    show only that a routing document's preview names the provider and model that a target
+    authoring nothing then launches with. Where the target authors its own agent, the preview
+    shows the router's. This answers the gap the Phase 3 item above left open. Alternative:
+    preview through the handoff, which is new behavior outside this fix.
+source_files_during_phase_4:
+  - claudine/cli/src/commands/wrap/composition/pipeline.rs
+  - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+  - claudine/cli/src/commands/wrap/sequence/iterate.rs
+  - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+  - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+  - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+  - claudine/cli/tests/l1/sequence_child_inputs_agreement.rs
+  - claudine/cli/tests/l1/sequence_list_parity.rs
+  - claudine/cli/tests/l1/sequence_planned_model.rs
+  - claudine/cli/tests/l1/sequence_referenced_state.rs
+  - claudine/cli/tests/l1/sequence_schema.rs
+  - claudine/cli/tests/l1/sequence_selected_source.rs
+  - claudine/cli/tests/l1/sequence_task_providers.rs
+  - claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs
+  - claudine/lib/src/composition/child_inputs/tests.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+  - claudine/lib/src/composition/sequence/preflight/inputs.rs
+  - claudine/lib/src/composition/sequence/preflight/mod.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/declaration_shapes.rs
+  - darkmatter/lib/src/markdown/compose/context/options.rs
+  - darkmatter/lib/src/markdown/compose/tests/file_interpolate.rs
+  - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+  - darkmatter/lib/src/markdown/compose/util.rs
+  - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+  - darkmatter/lib/tests/l1/user_event_catalog.rs
+docs_updated_during_phase_4:
+  - claudine/docs/topics/flow-control/sequences.md
+  - darkmatter/docs/topics/frontmatter-recursion.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4: []
 message-to-agent: |-
-  Phase 2 moved every sequence call onto `build_child_inputs`. `called_layers` is gone. What a
-  Phase 3 implementer needs:
-  - The sequence side is `claudine/lib/src/composition/sequence/caller_values.rs::Sender`
-    (`snapshot`, then `call`). Lifecycle `proxy`/`prep` still use `proxy_overlay` and
-    `merge_frontmatter_overlay`; move them to `build_child_inputs` with
-    `CallInputs::lifecycle(..)` and do not add a third path.
-  - `CallerInputLayers` gained `invocation: Option<InvocationInputLayers>`.
-    `InvocationInputLayers::from_layers` returns it when set, else recovers the setters from
-    `value_tiers` (`SourceTier::Invocation`). `RootPlanRequest::layers`
-    (`claudine/cli/src/commands/wrap/sequence/phase1c.rs`) sets it when a root runtime write
-    shares the override map with a setter. A handoff must keep it, or a setter is lost after a
-    write of the same key.
-  - Everything that judges a document from "frontmatter plus overrides" must also read
-    `inherited`, or the dry run and the launch disagree. Fixed so far: provider prediction,
-    `schema::pre_validate_layered_for_mode` (new `inherited` argument), the passive preview, and
-    the CLI step path (`StepScope`, `StepComposeContext`, `PromptTaskRequest` carry `inherited`
-    and `value_tiers`). `compose/prep.rs` (`inherited_selection`, near the `read_selection_hints`
-    call) reads the overlay and `data_defaults` only; check it when proxy/prep carry `inherited`.
-  - `sequence/document.rs::handoff_data_defaults` is still used by the container proxy
-    (`wrap/sequence/container.rs::run_proxy`). The earlier attempt already made it filter by the
-    source's isolation only. The plan (rule 8) deletes it once handoffs carry fallbacks in the
-    layers.
-  - `container.rs::run_proxy` builds its `StepScope` with `inherited: None` and empty
-    `value_tiers`; that is the Phase 3 gap, not an oversight.
-  - Not done, recorded in decisions-for-review: `wrap/sequence/providers.rs::enclosing_target`
-    still reads raw enclosing hints, and `wrap/sequence/jit.rs::step_set_overrides` still folds
-    setters and runtime writes for the root's own body steps (in-document behavior).
-  - Tests: the plan says to run the proxy cases of `sequence_referenced_state.rs` after Phase 3
-    adopts the layers; they were left untouched and pass today on the old overlay. The new
-    agreement tests are `claudine/cli/tests/l1/sequence_child_inputs_agreement.rs`; copy their
-    dry/live helper shape for proxy and prep.
-  - `claudine/docs/` still describes the old precedence (docs are Phase 5). Only the repo skill
-    `.claude/skills/claudine/SKILL.md` ("Sequence call inputs and provider evidence") is current.
-  - A full `just test` in `claudine/` takes about 11 minutes and was green (17,222 tests, none
-    slow) at the end of Phase 2.
+  Phase 4 added the regression tests and fixed six defects they exposed. Behavior Phase 5's
+  docs must describe as it now is:
+
+  - Rows in a list file or selected with `-> items` resolve `./` and `../` beside the file they
+    are written in, at the root as well as nested; implicit write targets in those rows follow
+    the same file, and a check finding names the data file. `docs/topics/flow-control/
+    sequences.md` ("Data selections are not documents") is already corrected; the plan's
+    "extracted-row origin behavior" and the `CLAUDE.md` clarification should say the same.
+  - An inline container's own `default-values` outrank its enclosing document's.
+  - A root `sequence: ./doc.yaml` passes the root's state to the referenced document's rows.
+  - Inherited or fallback text shaped like `$(...)` or `{{ ... }}` stays text in the target.
+  - A same-value `set` in `initialize` makes the writer the value's supplier.
+  - In Darkmatter, an included child reads an inherited file string beside the document that
+    first supplied it; `darkmatter/docs/topics/frontmatter-recursion.md` has one sentence on it.
+
+  Known and left as they are (see decisions-for-review): a prompt document's
+  `default-values: null` and reserved names are accepted; a preview does not follow a handoff;
+  an `initialize` write does not reach the same document's `start` event unless it loops. Do not
+  document these as intended without saying so plainly.
+
+  Practical notes:
+  - `lifecycle_handoff_state.rs` runs Codex stub cases without `--yolo`; with it Claudine waits
+    60 s on `codex app-server`.
+  - Never probe `claudine` by hand from the repository root with `HOME=~` quoted: it creates a
+    literal `~/` directory in the worktree.
+  - `just test-slice` can hang in `nextest list` while holding the host lock; one such hang was
+    cleared by stopping the listed test binary.
+  - The working tree still holds Phase 3's uncommitted files beside this phase's; the
+    `*_during_phase_4` lists name only this phase's.
+---
 ---
 
 # Implementation Log for 2026-12-06-one-state-passing-rule (6 phases)
@@ -546,3 +807,332 @@ Not used. `python3 scripts/ci/affected_scope.py` over the doc and skill edits al
   `dry_run_later_state::with_literal_under_a_write_of_its_key_passes_both_runs`. That comment was
   edited after the full gate run; `just test-slice 'test(/^dry_run_later_state::/)'` was rerun
   on it.
+
+## Phase 3
+
+Lifecycle `proxy` and `prep` now pass state to their target by the same rule as every other
+call. The directive's inputs are captured once, where it fires, and one object carries them to
+the target's preparation. No target frontmatter is edited.
+
+### What changed
+
+- **Capture.** `StackExecutionContext` carries the calling document as a sender
+  (`CallSender`: its prepared snapshot plus the invocation's inputs). `CallCapture` adds the
+  writes made since (the runtime cell's own `set` writes and whatever the live frontmatter cell
+  holds beyond the event's frontmatter) and calls `build_child_inputs`.
+  `StackExecutionContext::proxy_request` and `MaterializedHarnessPrompt::proxy_request` build
+  the request from it. Darkmatter's `PrepRequest` gained the running stack's working
+  frontmatter, so a `set` before a `prep` in the same stack is captured.
+- **Transport.** `EvaluatedProxyRequest`, `ProxyHandoff`, `PreparedDocument`, and `PrepCall`
+  hold one `Arc<CallerInputLayers>`. `AnchoredOverlay`, `DocumentOverlay`,
+  `merge_frontmatter_overlay`, `sequence::document::handoff_data_defaults`,
+  `PrepareOptions::proxy_overlay`, `CompositionExecutionRequest::proxy_overlay`, and
+  `LayeredOverrides::proxy_overlay` are deleted. `RetryOverlay` remains for `retry.with` only.
+- **Document handoffs.** The setup pipeline's `initialize` route, the staged bootstrap, the
+  harness's terminal and target-initialize routes, and the loop engine all build the request
+  with `proxy_request`. The command loop (`compose/prep.rs`), the harness coordinator
+  (`repoint_prompt_state`), and every reread, retry, resume, and loop pass prepare the target
+  with the captured inputs (`HandedInputs`, `CallerInputLayers::adopting`).
+- **Container handoffs.** `RootRun::event` captures the root sequence's request with a
+  root sender (`sequence::document::root_call_sender`); `run_proxy`, `run_step_proxy_loop`, and
+  the nested `run_container_proxy` adopt the captured inputs instead of merging an overlay or
+  writing it into the runtime cell.
+- **`prep` targets.** `commands/prep_target.rs` passes the call's inputs to the compose and
+  sequence entries (`SharedComposeArgs::handed`, replacing `set_records`), with no JSON round
+  trip and no clearing of provider or model flags. A sequence a `prep` calls reads the handed
+  state through `CallerInputLayers::called_with` and `Loader::seed_steps`.
+
+### Defects found and fixed while implementing
+
+- A prepared document with no `$schema` reported only Darkmatter's baseline isolation, so its
+  `start`/`success` stacks were inherited by a handoff target (the target ran the source's
+  `start`, and a source that proxies from `start` produced a false cycle).
+  `child_inputs::sender_authority` now joins `schema::document_isolated_keys`. Found by
+  `handoff_owners::loop_start_proxy_hands_off_before_the_iteration_runs` and
+  `handoff_owners::bounded_group_members_adopt_the_same_target_independently`.
+- A `prep` whose target is a sequence passed its `with:` but not the caller's state. Found by
+  the new `a_prep_to_a_sequence_passes_the_callers_state_to_its_rows`.
+
+### Departures from the plan
+
+- `StackExecutionContext::sender` is optional (see decisions-for-review).
+- A null `with:` value leaves the key present and null instead of removing it (see
+  decisions-for-review).
+- `execute_loop_with_lifecycle` gained a `sender` parameter and `LoopSeed` a `sender` field.
+- The two CLI `initialize` contexts (`pipeline.rs`, `staged_boot.rs`) were given a live
+  frontmatter cell so a `set` before a `proxy` in the same stack is handed on.
+- `a_second_hop_replaces_the_overlay_rather_than_merging_it` was replaced, as the plan asked, by
+  `a_first_hops_values_reach_the_next_target_at_inherited_priority`;
+  `a_hop_that_omits_with_installs_an_empty_overlay_rather_than_forwarding` was replaced by
+  `a_hop_that_omits_with_passes_its_state_beneath_the_targets_own`.
+- No `docs/` page changed: the plan puts them in Phase 5. `claudine/docs/` still describes the
+  old handoff behavior.
+
+### Requirement-to-test mapping
+
+| Requirement | Test |
+| --- | --- |
+| The spec's router/target pair runs on the router's agent, model, and topic (`proxy` and `prep`) | `lifecycle_handoff_state::a_target_that_authors_nothing_runs_on_its_routers_agent_model_and_topic` |
+| Every dispatch path captures the same state (`initialize`, `start`, terminal, loop) | `lifecycle_handoff_state::every_dispatch_path_hands_the_sources_state_to_its_target` |
+| Omitted and empty `with:` agree | `lifecycle_handoff_state::an_omitted_and_an_empty_with_agree` |
+| Setter > `with:` > target's own > inherited | `lifecycle_handoff_state::each_input_outranks_the_one_beneath_it`, `overlay_layering::caller_set_override_beats_a_conflicting_with_key`, `overlay_layering::a_hop_that_omits_with_passes_its_state_beneath_the_targets_own` |
+| Null `with:` clears and leaves the fallback | `lifecycle_handoff_state::a_null_with_value_clears_the_key_and_leaves_the_fallback`, `overlay_layering::overlay_null_clears_the_targets_authored_property` |
+| Earlier state and a runtime write reach the third document at inherited priority | `lifecycle_handoff_state::a_chain_passes_earlier_state_and_writes_beneath_the_last_documents_own`, `overlay_layering::a_first_hops_values_reach_the_next_target_at_inherited_priority`, `compose_caller_file_provenance::a_second_proxy_hop_inherits_the_first_hops_input_and_keeps_caller_records` |
+| `retry.with` is attempt-only and not passed on | `lifecycle_handoff_state::a_retry_overlay_is_not_part_of_the_state_a_handoff_passes`, `overlay_layering::a_retry_overlay_layers_over_the_retained_handed_inputs`, `overlay_layering::a_retry_overlay_applies_to_its_own_fresh_read_only`, `prepare::tests::a_retry_overlay_anchors_its_values_and_names_only_its_keys` |
+| A `prep` target reads the caller's state (with same-stack writes) and its writes stay private | `lifecycle_handoff_state::a_prep_target_reads_its_callers_state_and_keeps_its_own_writes`, `lifecycle_prep::prep_returns_disk_only_with_isolated_runtime_roots` |
+| `prep` to a sequence passes the caller's state | `lifecycle_handoff_state::a_prep_to_a_sequence_passes_the_callers_state_to_its_rows`, `lifecycle_prep::prep_runs_a_yaml_sequence_with_its_own_runtime_and_output_ledger` |
+| Root sequence and step handoffs | `lifecycle_handoff_state::a_root_sequence_handoff_passes_its_state_and_writes`, `lifecycle_handoff_state::a_step_handoff_passes_the_steps_state_with_what_the_sequence_gave_it` |
+| Nested container handoffs | `sequence_referenced_state::child_scope::{inline,referenced}_proxy_has_folded_values`, `…_proxy_passes_its_explicit_input` |
+| Lifecycle stacks and run controls are not inherited; hop and cycle counting unchanged | `handoff_owners` (all), `overlay_layering::an_overlay_does_not_create_a_distinct_identity_for_cycle_detection`, `terminal_routing` (all) |
+| A `with:` file value resolves from the file that wrote it | `prepare::tests::a_proxy_with_file_value_resolves_from_its_authoring_file`, `overlay_layering::a_file_valued_overlay_property_resolves_from_the_router_that_authored_it` |
+| Original document bytes are unchanged | `lifecycle_handoff_state::a_handoff_leaves_both_documents_as_authored`, `overlay_layering::an_overlay_never_writes_to_disk` |
+| Requests, handoffs, `PrepCall`, and `PrepRequest` print keys only | `coordinator::tests::an_evaluated_request_debug_names_properties_but_never_values`, `…_never_prints_inherited_or_invocation_values`, `a_committed_handoff_debug_…`, `a_prepared_document_debug_…`, `lifecycle::prep::tests::a_call_debug_names_its_inputs_but_never_their_values`, Darkmatter `lifecycle::executor::tests::a_prep_request_debug_names_overlay_properties_but_never_a_value` |
+| Route sources build requests only through the shared capture | `boundary_lint::every_proxy_route_uses_the_shared_resolver_and_typed_error` |
+
+Not covered in this phase: `--dry-run` agreement for a routing document, the L2 stream-capture
+case, and the Phase 4 matrix items listed in `message-to-agent`.
+
+### Comment drift
+
+Found and resolved (the code was taken as correct): the module header of
+`loop_control/tests/overlay_layering.rs`, the header of `commands/prep_target.rs`, the
+`handed` comments in `compose/prep.rs`, `authored_lifecycle_values` in `prepare.rs`,
+`EmptyPromptSupplier::LifecycleOverlay`, and the test docs in `coordinator/tests.rs` all
+described the removed overlay.
+
+### Behavior confirmed as already present
+
+A document's own `initialize` `set` does not change its own rendered body. The installed binary
+behaves the same way, so the new tests observe such a write through a `trace.log` side effect
+instead of the body. This phase did not change it.
+
+### Gates
+
+Run once, on Linux, after the last source edit (2026-12-08):
+
+| Gate | Area | Result |
+| --- | --- | --- |
+| `just test` | `claudine/` | 17235 run, 17235 passed, 16 skipped (637.6 s) |
+| `just lint` | `claudine/` | passed |
+| `just test` | `darkmatter/` | 20183 run, 20183 passed, 10 skipped (136.1 s) |
+| `just lint` | `darkmatter/` | passed |
+| `just check-tier-coverage claudine darkmatter` | repository root | passed, 0 stranded |
+
+`check-tier-coverage` is a root recipe; neither area's justfile has it, so it was run from the
+root with both areas named.
+
+An earlier full `claudine` run in this phase ended 17219 passed, 3 failed
+(`boundary_lint::every_proxy_route_uses_the_shared_resolver_and_typed_error`, the
+file-resolution-context guard on `RetryOverlay`, and the multi-hop provenance test that pinned
+the old behavior). All three were fixed before the run recorded above.
+
+**Slow tests.** No test in either full run took 5 s or longer, so no second attempt was needed.
+
+### Test scope (brackets 1 to 3)
+
+`hug blast-radius --json` in `claudine/lib` reported 208 changed declarations (79 modified, 71
+added, 46 removed) and 0 dangling references. The change reaches the composition pipeline, the
+harness loop, the sequence runner, and Darkmatter's lifecycle executor, so the narrow brackets
+would not have been a smaller run: both areas' full L1 suites were run instead. While
+iterating, the checkpoint slice
+`test(handoff_owners) | test(lifecycle_prep) | test(terminal_routing) | test(overlay_layering) | test(/sequence_referenced_state::.*_proxy_/)`
+was used.
+
+### Cross-OS check
+
+Left to the final phase. None of the criteria for an earlier check applied: this phase changed
+no path handling, no process spawning, and no `cfg` gate. The one new test module,
+`cli/tests/l1/lifecycle_handoff_state.rs`, is `#[cfg(unix)]` like its sibling `lifecycle_prep`,
+because its fixtures are shell scripts; it therefore gives no Windows evidence.
+
+## Phase 4
+
+Phase 4 adds the boundary regression tests for the lifecycle, sequence, and compatibility
+surfaces. The tests exposed six production defects, which were fixed here, and three behaviors
+that were left and recorded in `decisions-for-review`.
+
+Note on the working tree: Phase 3's files were still uncommitted when this phase ran, so
+`git status` shows both phases. The `*_during_phase_4` lists name only what this phase touched.
+
+### How the work was split
+
+Three subagents ran in parallel on disjoint files (lifecycle, sequence, compatibility). The
+sequence agent ended its turn while waiting on a slice, so a fourth agent audited and finished
+its work. Two more agents then fixed defects the first round had only pinned: the same-value
+`initialize` write, and the root row-path rule. Each agent verified with `just test-slice` only;
+the full gates ran once, afterwards.
+
+### Production defects found and fixed
+
+| Defect | Fix | Test that pins it |
+| --- | --- | --- |
+| Inherited or fallback text shaped like `$(...)` failed the target as an unapproved command (`internal/bug`), because the pre-approval pass re-prepared an already-merged root and read inherited leaves as authored | `darkmatter/lib/src/markdown/compose/util.rs`: leaves taken from an underlay, and recorded data-default leaves, stay marked as data on a second preparation | `lifecycle_handoff_state::an_inherited_command_substitution_stays_text_and_runs_nothing` and its `prep`, sequence-task, and second-hop variants; `inherited_frontmatter::authored_leaves_are_scanned_and_run_while_inherited_leaves_stay_data` |
+| A `::file` child that was first to type a caller-inherited string as a file read it beside itself | `darkmatter/lib/src/markdown/compose/transclusion/engine.rs`: an included child carries the origins of strings its parent inherited, less isolated keys | `inherited_frontmatter::an_included_leaf_reads_an_inherited_file_beside_the_caller_that_wrote_it`; `compose_caller_file_provenance::an_included_leaf_reads_an_inherited_file_beside_the_router_in_one` / `_in_two` |
+| A same-value `set` in `initialize` did not make the writer the value's supplier | `claudine/cli/src/commands/wrap/composition/{staged_boot,pipeline}.rs`: each `initialize` context gets an event-local runtime state, so the write is recorded and not inferred from a value difference | `lifecycle_handoff_state::a_same_value_rewrite_in_initialize_moves_where_the_value_resolves` and its `prep`, step-document, sequence-root, and loop siblings |
+| A root `sequence: ./doc.yaml` naming a whole document did not pass the root's state to that document's rows at run time | `claudine/cli/src/commands/wrap/sequence/iterate.rs::judge_referenced_root_document` builds the call with `build_child_inputs` | `sequence_referenced_state::row_paths::a_root_referenced_documents_rows_resolve_beside_that_document` |
+| An inline container's own `default-values` lost to its enclosing document's | `claudine/lib/src/composition/sequence/preflight/mod.rs::load_sequence_with` | `sequence_task_providers::preview_and_launch::an_inline_containers_fallback_outranks_its_enclosing_documents` |
+| Rows in a root-referenced list file or root `->` selection resolved `./` and `../` beside the referring document; nested references used the rows' own file | `preflight/mod.rs` and `preflight/inputs.rs`: root rows walk from the data file | `sequence_referenced_state::row_paths::{a_root_plain_lists_rows_resolve_beside_the_list_file, rows_selected_at_the_root_resolve_beside_the_file_they_were_selected_from}` plus dry-run and operator-reshaped variants |
+
+The last fix reversed a contract that three existing tests and one docs passage stated:
+`sequence_selected_source::selected_reference_uses_the_consumers_directory` and
+`selected_schema_reference_uses_the_consumers_directory` were renamed to
+`…_uses_the_selected_files_directory`, two `check_tree` expectations now name the data file, and
+`claudine/docs/topics/flow-control/sequences.md` was corrected.
+
+### Drift between comments and code
+
+- `preflight/inputs.rs` said a root selection "runs as the root's rows, from the root's
+  directory". The code changed in this phase, and the comment was rewritten to match.
+- The plan names `darkmatter/lib/tests/l1/file_interpolate.rs`; the file is the unit module
+  `darkmatter/lib/src/markdown/compose/tests/file_interpolate.rs`.
+- The plan names `sequence_planned_model.rs::…_yields_to_a_task_input`; Phase 2 had already
+  renamed it `…_outranks_task_inputs`, with invocation-first precedence.
+
+### Requirement-to-test mapping
+
+**Lifecycle Regressions** (`claudine/cli/tests/l1/lifecycle_handoff_state.rs`, 50 tests; boundary:
+CLI process and filesystem, L1 with recording provider stubs)
+
+| Requirement | Tests |
+| --- | --- |
+| Launched provider, model, and prompt per path, with the spec's exact input (`codex`, `gpt-6.2-sol`, `Review auth.`) | `the_specs_router_launches_its_target_on_codex_with_its_model_and_topic`, `a_terminal_proxy_launches_…`, `a_looping_documents_proxy_launches_…`, `a_root_sequence_handoff_launches_…`, `a_step_handoff_launches_…`, `a_returning_prep_launches_its_target_and_then_its_caller_on_the_callers_provider`, `a_target_that_authors_its_agent_still_inherits_the_routers_model` |
+| Direct, inline, and YAML `prep` targets | `a_returning_prep_…`, `an_inline_prep_target_launches_on_the_callers_provider_with_its_state`, `a_prep_to_a_sequence_launches_its_rows_on_the_callers_provider_and_model` |
+| Three-document route: retained `with:`, same-value rewrite elsewhere, child override | `a_first_hops_with_reaches_the_last_document_beneath_its_own_values`, `a_first_hops_with_is_explicit_for_the_middle_document_and_inherited_by_its_prep_target`, `the_last_document_loses_only_what_the_middle_document_passes_again`, `a_same_value_rewrite_in_another_directory_moves_where_the_value_resolves` |
+| Retained inputs across reread, retry, resume, later loop passes | `a_{proxy,prep}_targets_reread_after_initialize_keeps_its_captured_inputs`, `a_{proxy,prep}_targets_retry_reads_its_captured_inputs_again`, `a_{proxy,prep}_targets_later_loop_passes_read_its_captured_inputs`, `a_resumed_target_keeps_its_captured_inputs`, `a_resumed_prep_target_keeps_its_captured_inputs` |
+| `retry.with` withheld; container retry writes exported | `a_retry_overlay_is_not_part_of_the_state_a_handoff_passes`, `…_a_prep_passes`, `a_containers_retry_overlay_is_state_its_steps_and_their_targets_inherit`, `a_groups_retry_overlay_is_state_its_legs_and_their_targets_inherit` |
+| Interpolation- and shell-shaped state stays literal, no side effect | `inherited_text_shaped_like_an_interpolation_stays_text`, `inherited_text_shaped_like_a_shell_directive_stays_text_and_runs_nothing`, the four command-substitution tests |
+| Preview agrees for a routing document | `a_routers_dry_run_names_the_provider_and_model_its_target_launches_with`, `a_sequence_preview_names_the_provider_and_model_a_steps_target_launches_with` |
+| L2: inherited value under the right task stream owner | `level2_sequence_task_stream_capture::level2_mega_merge_s10_parallel_proxy_failure_task_integrity` (extended; passed on tmux, 2.9 s) |
+
+**Sequence Regressions** (boundary: CLI process for launch and preview, in-process for the
+shape matrix)
+
+| Requirement | Tests |
+| --- | --- |
+| Root and nested inline/extracted pairs | `sequence_referenced_state::extracted_lists::*` (four state tests), `sequence_list_parity::an_extracted_list_launches_as_its_inline_list_does` (`root_inline`, `root_extracted`, `nested_inline`, `nested_extracted`) |
+| Whole owner and selected-row control | `extracted_lists::{a_whole_yaml_owner_sends_under_its_own_schema, a_whole_markdown_owner_receives_the_callers_value_and_keeps_its_own, rows_selected_at_the_root_send_under_the_referrers_schema, rows_selected_in_a_nested_call_send_under_the_referrers_schema}` |
+| Baseline, registered, and document isolation | `sender_isolation::*` (six tests, each with a baseline, shared, registered, and document-declared key and an ordinary control) |
+| Lexical metadata; ordinary `index` passes | `extracted_lists::step_metadata_stays_with_its_plan_and_an_ordinary_index_passes` |
+| `./` and `../` from the authoring row; inherited leaves from the sender | `sequence_referenced_state::row_paths::*` (root and nested; list, selection, mapped and templated selection; preview and run) |
+| Invocation-first precedence, preview equals launch | `sequence_planned_model::the_preview_names_the_model_each_task_launches_with`, `sequence_task_providers::preview_and_launch::*` (flags as fallbacks on YAML, invocation versus task model and null, provider switch, fallback after clear, taken fallback versus authored versus later write, conflicting fallbacks and null entries at every scope) |
+| Declaration shapes | `declaration_shapes_tests::*` (43 in-process tests), `sequence_schema::declaration_shapes::*` (CLI routes) |
+
+Declaration-shape matrix. Default outcome: an invalid shape gives a typed failure (registered
+code and `detail.reason`) at the writing file and property, with nothing launched and nothing
+written. Exceptions:
+
+- omitted `default-values`, `{}`, and a null entry in a valid map pass, and contribute nothing;
+- omitted `with`, `{}`, and a null entry pass; the null entry clears that input;
+- a list or scalar `default-values` on a sequence draws two findings, the validator's and the
+  `kind: sequence` contract's `parameters/invalid-type`;
+- an empty typed list is accepted by its receiving schema; one invalid element is refused at
+  that element, and a list of invalid elements at its first (the check) or each (preparation);
+- on a prompt document, a null `default-values` and a reserved key are accepted (see
+  `decisions-for-review`). Other cells of that row: omitted, `{}`, and a null entry behave as
+  specified; a scalar and a list are refused by CLI admission with `parameters/invalid-type` on
+  direct compose, handoff target, and sequence task routes. Other readers with the same
+  `and_then(Value::as_object)` shape: `prepare.rs` (unchanged from `main`),
+  `child_inputs.rs::defaults_declared` (new, same lenient reading), `caller_values.rs::defaults_at`
+  and `preflight/mod.rs::option_map` (both behind a validator that runs first).
+
+Code-smell search of the new input path (non-test code, lines this branch added): no
+`#[serde(default)]`; every `unwrap_or_default()` covers an absent layer, record set, runtime
+cell, or diagnostic default, none a load-bearing input; `.ok()` at
+`preflight/mod.rs::owner_authors` masks a re-read failure of an already-admitted owner (worst
+case a value is classed as a taken fallback), left as is; `CallInputs.with: Option<&Map>` treats
+omitted and `{}` alike, as the spec says, and keeps a null entry as a value. No new masking of
+load-bearing input was found.
+
+**Compatibility Regressions** (boundary: Darkmatter's public compose API in-process; Claudine
+CLI for the call-then-transclude case; HTTP through the crate's in-process fake)
+
+| Requirement | Tests (new unless marked) |
+| --- | --- |
+| Child-first order, child null yields, scalar and list replacement | `inherited_frontmatter::an_included_child_and_a_called_document_merge_the_same_state_alike`; existing `the_document_wins_and_a_gap_takes_the_inherited_value_in_child_first_order` |
+| Inclusion setters, including null | `inherited_frontmatter::an_inclusion_setter_outranks_the_child_and_its_null_masks_the_childs_value` |
+| HTTP omits ambient state, explicit options stay | `file_interpolate::set_overlay::a_remote_{file,url}_child_takes_no_ambient_state_and_keeps_its_set_values` |
+| Equal values, different suppliers | `inherited_frontmatter::an_included_leaf_reads_an_inherited_file_beside_the_caller_that_wrote_it`, `child_inputs::tests::equal_values_from_two_senders_resolve_beside_each_sender` |
+| Missing inherited file: typed reference error with supplier path | `inherited_frontmatter::a_missing_inherited_file_is_a_typed_reference_error_naming_its_suppliers_folder`, `child_inputs::tests::a_missing_inherited_file_is_the_typed_reference_error_naming_the_callers_folder`, `compose_caller_file_provenance::a_missing_inherited_file_is_refused_with_the_routers_folder_as_its_base` |
+| Claudine call, then a transclusion that first types the string as a file | `child_inputs::tests::a_leaf_the_called_document_includes_reads_an_inherited_file_beside_the_caller`, the two `compose_caller_file_provenance` leaf tests |
+| Authored leaves scanned, inherited leaves data | `inherited_frontmatter::authored_leaves_are_scanned_and_run_while_inherited_leaves_stay_data`, `child_inputs::tests::an_authored_leaf_is_interpolated_and_shell_scanned_while_inherited_text_stays_data` |
+
+### Test scope and gates on Linux
+
+- Bracket 1 was skipped: the changed code is reached mostly by spawned binaries and fixture
+  files, which a symbol search does not see, and each subagent's module slices already covered
+  the changed modules.
+- Bracket 2, to completion with `--no-fail-fast`: `darkmatter/` `just test` ran 20190 tests, all
+  passed, none at or above 5 s. `claudine/` `just test` ran 17381 tests, all passed, none at or
+  above 5 s. Test files edited after those runs (the cross-OS fixes below) were rerun as slices:
+  `user_event_catalog` and `inherited_frontmatter` (62 passed), `child_inputs::tests` (17
+  passed), `sequence_child_inputs_agreement` (16 passed).
+- Bracket 3 was skipped: `hug blast-radius --base HEAD --exported --exclude-tests
+  --no-dependents` in `darkmatter/` reported no changes for `--class signature` and for
+  `--change added --change removed`, no existing Darkmatter test needed a new expected value,
+  and Claudine, the dependent that reads inherited leaves, ran in full.
+- `just lint` passed in `darkmatter/` and `claudine/`. `just check-tier-coverage` passed for both
+  areas with no stranded test. `git diff --check` is clean.
+- One incident: a `just test-slice` hung for over ten minutes in `nextest list` while holding the
+  host slice lock; stopping the listed test binary released it and the rerun passed in 2 s.
+- A subagent's manual probe left a literal `~/.claudine/` directory (a default config) in the
+  worktree root. It was removed, and it did not reappear after the full runs.
+
+### Cross-OS check
+
+The check was required: this phase changed path handling (where inherited file values and root
+rows resolve). All three rigs ran `darkmatter`, `claudine`, and `claudine-cli`.
+
+**Round 1** ran the three rigs at the same time, as the brief asks.
+
+- Windows: 7 failures, all test-only.
+    - Expected paths were built as `root.join("router/spec.md")` and compared as strings, so
+      they kept a `/` on Windows: 4 in `inherited_frontmatter`, 3 in `child_inputs::tests`.
+      Fixed by normalizing the expected path through `Path::components`.
+    - `inherited_frontmatter::a_missing_inherited_file_is_reported_from_its_supplier` searched
+      `Debug` output, which doubles backslashes. It now searches the diagnostic messages.
+    - `sequence_child_inputs_agreement::an_inherited_missing_target_is_refused_on_both_runs`
+      failed on Windows and macOS: the event reports a canonical path with `/` separators (on
+      macOS under `/private/var`). The expected path is now canonical and uses `/`.
+- macOS: 1 failure (the agreement test above).
+- WSL: no failures.
+- Windows and WSL `claudine-cli` reported 645 and 1109 tests at or above 5 s. They were run
+  concurrently, and the two rigs appear to share one machine.
+
+**Round 2** ran the rigs one at a time:
+
+| OS | What ran | Result | Slow (≥ 5 s) |
+| --- | --- | --- | --- |
+| Windows | `darkmatter` full | 14304 passed | none |
+| Windows | `claudine` full | 8067 passed | none |
+| Windows | `claudine-cli` full | 7656 passed | 5 |
+| macOS | `claudine-cli` full | 8893 passed | 1 (split below, then 0 in a module run) |
+| macOS | changed modules: `inherited_frontmatter`, `user_event_catalog`, `child_inputs::tests`, `executor::tests::runtime_set`, `compose_initialize_staged_boot` | 62 + 36 + 29 passed | none |
+| WSL | `claudine-cli` full | 8902 passed | none |
+| WSL | changed modules plus `shared_type_validation_baseline` | 62 + 57 passed | none |
+
+Round 1's full macOS `darkmatter` (14367) and `claudine` (8166) runs and WSL `darkmatter`
+(14366) and `claudine` (8166) runs passed. Only test files changed after them, and those modules
+were rerun above.
+
+Cross-check tooling defect, found and not fixed (it is outside this fix):
+`just cross-check <pkg> -E '<filterset with parentheses>'` breaks the remote command line
+(`syntax error near unexpected token '('`), runs no tests, and still reports `pass`. Plain
+positional name filters work. Two runs in this phase were invalidated this way and rerun.
+
+### Slow tests
+
+| Test | OS | Before | After | Attempts |
+| --- | --- | --- | --- | --- |
+| `darkmatter::l1 user_event_catalog::the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate` | Windows | 6.5 s in the package run (3.8 s Linux) | split into four shard tests plus a coverage guard and the catalog test; largest shard 1.7 s on macOS; Windows `darkmatter` full run has none ≥ 5 s | 1: split the loop over all templates into shards |
+| `claudine-cli::l1 compose_initialize_staged_boot::the_reviewed_early_catch_shell_trigger_is_refused_on_every_entry_path` | macOS | 5.5–5.6 s in the package run (2.6 s Linux) | eight tests, one per entry path, plus a guard; each 0.3–0.4 s on Linux; macOS module run has none ≥ 5 s | 1: one test per spawn |
+| `claudine::l1 shared_type_validation_baseline::shipped_routes::{imported_task_invalid, sequence_malformed_with}` | WSL | 6.0 / 5.8 s with Windows running at the same time | under 5 s with WSL running alone | 1: measured alone; no code change, as the cause was the concurrent Windows run |
+| WSL `claudine-cli` (1109 tests) and Windows `claudine-cli` (645 tests) | WSL, Windows | ≥ 5 s with both rigs running at once | WSL alone: none; Windows alone: the 5 below | 1: run the two rigs one at a time |
+| `claudine-cli::l1 dry_run_body_mode::selection_data_on_containers_points_to_the_child_prompt` | Windows | 8.4 s concurrent; 3.7 s Linux | 5.5 s alone, 5.5 s in the package run | measured only, no code change; not code this phase touched |
+| `claudine-cli::l1 dry_run_body_sections::task_file_references_rewritten_sequence` | Windows | 7.0 s concurrent; 3.3 s Linux | 5.4 s alone, 5.3 s in the package run | measured only, as above |
+| `claudine-cli::l1 dry_run_body_mode::rejected_standalone_task_group_does_not_register` | Windows | 6.8 s concurrent; 3.5 s Linux | 5.3 s alone, 5.0 s in the package run | measured only, as above |
+| `claudine-cli::l1 doctor::a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing` | Windows | 7.3 s concurrent; 3.5 s Linux | 4.9 s alone, 5.7 s in the package run | measured only, as above |
+| `claudine-cli::l1 registrations_command::setup_and_doctor_fix_keep_the_format_4_registration_publish_installed` | Windows | 6.1 s concurrent; 2.4 s Linux | 4.6 s alone, 5.2 s in the package run | measured only, as above |
+
+The last five are still slow on Windows. They sit in code this phase did not change. No code
+change was attempted for them; the measurement shows the time is in the tests themselves, not
+in contention.
