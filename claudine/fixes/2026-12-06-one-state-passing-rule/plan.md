@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-07
 status: planned
-phase: 5
+phase: 7
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -231,6 +231,231 @@ packages:
     - darkmatter
     - claudine
     - claudine-cli
+source_files_during_phase_5:
+    - claudine/cli/tests/prompts/shipped_prompts.rs
+    - claudine/registration/sequence.yaml
+    - claudine/registration/shared.yaml
+    - claudine/lib/generated/shipped.json
+    - prompts/_prompt.md
+    - prompts/_pr/dirty.md
+docs_updated_during_phase_5:
+    - CLAUDE.md
+    - claudine/README.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/flow-control.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/frontmatter-properties.md
+    - claudine/docs/topics/schemas.md
+    - darkmatter/docs/topics/frontmatter-recursion.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/claudine/architecture.md
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/module-map.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/errors.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/library.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+source_files_during_phase_6: []
+docs_updated_during_phase_6: []
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6: []
+source-code:
+    - claudine/cli/src/commands/compose/loop_run.rs
+    - claudine/cli/src/commands/compose/mod.rs
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/compose/prep/tests.rs
+    - claudine/cli/src/commands/compose/setters.rs
+    - claudine/cli/src/commands/document_check/mod.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/src/commands/document_check/tasks.rs
+    - claudine/cli/src/commands/document_check/tasks/tests.rs
+    - claudine/cli/src/commands/prep_target.rs
+    - claudine/cli/src/commands/sequence.rs
+    - claudine/cli/src/commands/wrap/composition/interactivity.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline/tests.rs
+    - claudine/cli/src/commands/wrap/composition/preflight.rs
+    - claudine/cli/src/commands/wrap/composition/runner.rs
+    - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/coordinator.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/coordinator_adoption.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/shell_approval.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/unowned_handoff.rs
+    - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+    - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+    - claudine/cli/src/commands/wrap/harness_orch/types.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/overlay.rs
+    - claudine/cli/src/commands/wrap/sequence/container.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/phase1c.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+    - claudine/cli/src/commands/wrap/wrapper_stages.rs
+    - claudine/cli/src/main.rs
+    - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+    - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+    - claudine/cli/tests/l1/dry_run_collection_deferrals.rs
+    - claudine/cli/tests/l1/dry_run_interactive_session.rs
+    - claudine/cli/tests/l1/dry_run_later_state.rs
+    - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/provider_tail_ownership.rs
+    - claudine/cli/tests/l1/sequence_child_inputs_agreement.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_jit.rs
+    - claudine/cli/tests/l1/sequence_list_parity.rs
+    - claudine/cli/tests/l1/sequence_planned_model.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/sequence_schema.rs
+    - claudine/cli/tests/l1/sequence_selected_source.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/l1/supplied_launch_origin.rs
+    - claudine/cli/tests/l1/task_input_precedence.rs
+    - claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs
+    - claudine/cli/tests/prompts/shipped_prompts.rs
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/child_inputs.rs
+    - claudine/lib/src/composition/child_inputs/tests.rs
+    - claudine/lib/src/composition/coordinator/document.rs
+    - claudine/lib/src/composition/coordinator/handoff.rs
+    - claudine/lib/src/composition/coordinator/mod.rs
+    - claudine/lib/src/composition/coordinator/tests.rs
+    - claudine/lib/src/composition/error/empty_prompt.rs
+    - claudine/lib/src/composition/error/tests.rs
+    - claudine/lib/src/composition/lifecycle/executor.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/filesystem_lookup.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/mod.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+    - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+    - claudine/lib/src/composition/lifecycle/prep.rs
+    - claudine/lib/src/composition/lifecycle/prep/tests.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/sequence.rs
+    - claudine/lib/src/composition/lifecycle/prewarm/sequence/tests.rs
+    - claudine/lib/src/composition/lifecycle/tests/audio_emission.rs
+    - claudine/lib/src/composition/lifecycle/tests/break_prep.rs
+    - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+    - claudine/lib/src/composition/lifecycle/tests/guard_runtime.rs
+    - claudine/lib/src/composition/looping/engine.rs
+    - claudine/lib/src/composition/looping/engine/tests/gate_action_errors.rs
+    - claudine/lib/src/composition/looping/engine/tests/gate_ambient.rs
+    - claudine/lib/src/composition/looping/engine/tests/iteration_actions.rs
+    - claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs
+    - claudine/lib/src/composition/looping/engine/tests/mod.rs
+    - claudine/lib/src/composition/looping/engine/tests/pass_order.rs
+    - claudine/lib/src/composition/looping/seed.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/prepare/bootstrap.rs
+    - claudine/lib/src/composition/prepare/tests.rs
+    - claudine/lib/src/composition/runtime_state.rs
+    - claudine/lib/src/composition/runtime_state/tests.rs
+    - claudine/lib/src/composition/schema/mod.rs
+    - claudine/lib/src/composition/schema/tests.rs
+    - claudine/lib/src/composition/select/tests.rs
+    - claudine/lib/src/composition/sequence/caller_values.rs
+    - claudine/lib/src/composition/sequence/document.rs
+    - claudine/lib/src/composition/sequence/document/tests.rs
+    - claudine/lib/src/composition/sequence/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs.rs
+    - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/providers.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/providers/tests/literal_hints.rs
+    - claudine/lib/src/composition/sequence/preflight/shape.rs
+    - claudine/lib/src/composition/sequence/preflight/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/declaration_shapes.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/source.rs
+    - claudine/lib/src/composition/sequence/task/container_regressions.rs
+    - claudine/lib/src/composition/sequence/task/mod.rs
+    - claudine/lib/src/composition/sequence/task/sequence.rs
+    - claudine/lib/src/composition/sequence/task/tests.rs
+    - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+    - claudine/lib/src/composition/types.rs
+    - claudine/lib/src/pipeline_spike/tests.rs
+    - claudine/lib/src/test_support.rs
+    - claudine/lib/tests/l1/agent_errors_fleet.rs
+    - claudine/lib/tests/l1/boundary_lint.rs
+    - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+    - claudine/lib/tests/l1/collection_host_compat.rs
+    - claudine/registration/sequence.yaml
+    - claudine/registration/shared.yaml
+    - darkmatter/lib/src/lifecycle/executor.rs
+    - darkmatter/lib/src/lifecycle/executor/host.rs
+    - darkmatter/lib/src/lifecycle/executor/tests.rs
+    - darkmatter/lib/src/markdown/compose/context/effective_state.rs
+    - darkmatter/lib/src/markdown/compose/context/options.rs
+    - darkmatter/lib/src/markdown/compose/context/report.rs
+    - darkmatter/lib/src/markdown/compose/mod.rs
+    - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+    - darkmatter/lib/src/markdown/compose/schema_validation.rs
+    - darkmatter/lib/src/markdown/compose/setters.rs
+    - darkmatter/lib/src/markdown/compose/tests/file_interpolate.rs
+    - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+    - darkmatter/lib/src/markdown/compose/util.rs
+    - darkmatter/lib/src/markdown/compose/value_origin.rs
+    - darkmatter/lib/src/markdown/mod.rs
+    - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - prompts/_pr/dirty.md
+    - prompts/_prompt.md
+documentation:
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/claudine/architecture.md
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/module-map.md
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/compose.md
+    - .claude/skills/darkmatter/errors.md
+    - CLAUDE.md
+    - claudine/README.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/flow-control.md
+    - claudine/docs/topics/flow-control/lifecycle.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/frontmatter-properties.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/library.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/topics/compose-requests.md
+    - darkmatter/docs/topics/frontmatter-recursion.md
+completed-phase: 6
+implemented: true
 ---
 
 # Implement one parent-to-child state rule
@@ -704,7 +929,7 @@ explicitly exclude a performance spike.
 
 ### Wave 3
 
-- [ ] **Document Contract**
+- [x] **Document Contract**
   - Put the Mermaid precedence diagram in
     `claudine/docs/topics/flow-control/flow-control-reference.md` and link to it from `sequences.md`. Update the flow-control guide, reference and `lifecycle.md` with inheritance, child
     authorship, explicit inputs, chained handoff, retained state, retry behavior, and the concrete
@@ -725,7 +950,7 @@ explicitly exclude a performance spike.
     `claudine/registration/shared.yaml`. The current descriptions advertise the old order and omit
     prompt fallback forwarding. Keep closed specs as historical records.
 
-- [ ] **Prompt Migration**
+- [x] **Prompt Migration**
   - Update `prompts/_prompt.md`'s teaching examples on defaults, provider/model handoffs, and
     isolated permissions. Keep the working routes and their permission policy as established in Rule
     14. Use named copies in `claudine/cli/tests/fixtures/frozen_prompts/` for behavior tests and
@@ -740,7 +965,7 @@ explicitly exclude a performance spike.
 
 ### Integration
 
-- [ ] **Skill Publication**
+- [x] **Skill Publication**
   - After both Wave 3 tasks integrate, run the root `just shipped-schemas` recipe for the schema
     descriptions, then run `just publish-skills` from `claudine/`. Inspect the installed
     `use-claudine` text for rendered precedence, examples, and literal interpolation, and review the
@@ -751,7 +976,7 @@ explicitly exclude a performance spike.
 
 ## Phase 6 — Verify the integrated behavior
 
-- [ ] **Run Suites**
+- [x] **Run Suites**
   - Run `just test` and `just lint` in `claudine/` and `darkmatter/`. Run `just test-l2` in
     `claudine/` with the existing focus-safe terminal harness and `BISCUIT_TEST_LEVEL_REQUIRED=2`
     for the required handoff proof. Use checked-in hermetic fixtures, shared test-toolkit helpers,
@@ -763,7 +988,7 @@ explicitly exclude a performance spike.
     sourced locations, passive/no-dispatch behavior, and Darkmatter compatibility. Run
     `git diff --check`.
 
-- [ ] **Review Evidence**
+- [x] **Review Evidence**
   - Perform the final call-site audit for handoff producers, prepared rereads, template/approval
     checks, and selection. Confirm one builder, one child-first merge, one outgoing schema
     authority, one invocation flag projection, and no runtime publication of a handoff overlay.

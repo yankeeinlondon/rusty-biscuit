@@ -13,7 +13,7 @@ reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-06
 review-iterations: 0
-implemented: false
+implemented: true
 $schema:
     status: |-
         enum(
@@ -35,6 +35,7 @@ $schema:
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
 open-rulings: []
+implemented-by: "claude/opus"
 ---
 
 # One rule for the state a parent passes to a child

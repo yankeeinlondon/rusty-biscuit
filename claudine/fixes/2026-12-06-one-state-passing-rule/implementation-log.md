@@ -457,6 +457,39 @@ decisions-for-review:
     authoring nothing then launches with. Where the target authors its own agent, the preview
     shows the router's. This answers the gap the Phase 3 item above left open. Alternative:
     preview through the handoff, which is new behavior outside this fix.
+  - |-
+    The PR flow's push stage no longer runs on the commit stage's model. In `prompts/_pr/dirty.md`
+    the overlay that proxies from `commit.md` to `push.md` now passes `agent: null` and
+    `model: null`. Under the new rule `push.md` (and then `open.md`) would otherwise inherit
+    `commit.md`'s pinned `gpt-6-luna`, which under `--claude` means a Claude launch asking for a
+    Codex model. Alternatives: let `push.md`/`open.md` run on `commit.md`'s identity, or pin an
+    agent and model on `push.md`. Undoing this is a two-line deletion in `dirty.md`.
+  - |-
+    The docs record two current limits as current behavior, not as design: a passive
+    `--dry-run` does not follow a handoff, so its preview shows the router's provider and model;
+    and on a root `sequence: ./doc.yaml`, a value the root's `initialize` wrote still beats the
+    referenced document's own value (`claudine/docs/topics/flow-control/sequences.md`). If the
+    reviewer decides either should change, the code and those sentences change together.
+  - |-
+    `claudine/docs/topics/composition.md` keeps a one-line migration note ("an invocation model
+    used to yield to a task's `with.model`; it no longer does"). Docs normally describe only
+    current behavior; the note was kept because this is a deliberate precedence reversal that
+    existing sequences may rely on. Dropping it is a one-line delete.
+  - |-
+    The precedence diagram and the full rule live in a new second-level section, "What a called
+    document receives" (`#what-a-called-document-receives`, diagram at `#precedence`), of
+    `claudine/docs/topics/flow-control/flow-control-reference.md`, rather than under the
+    "`proxy` in detail" section, because it applies to sequence calls and `prep` as well. The
+    caller skill's `composition.md` carries the summary and the other skill files link to it.
+    Moving it means updating the links from `sequences.md`, the caller skill and
+    `frontmatter-recursion.md`.
+  - |-
+    `shipped_review_router_inputs` (opt-in prompts binary) runs the live review target prompts
+    from a temp copy of `prompts/`, with a recording `codex` stub, rather than stub targets. It
+    therefore breaks if a target's heading or schema is edited, but it proves the real routes.
+    It also relies on the current rule that a bypass run tries `codex app-server` first (the
+    stub refuses that, so a leaked bypass shows as an app-server attempt). Switching to stub
+    targets is about 20 lines but proves less.
 source_files_during_phase_4:
   - claudine/cli/src/commands/wrap/composition/pipeline.rs
   - claudine/cli/src/commands/wrap/composition/staged_boot.rs
@@ -489,36 +522,231 @@ docs_updated_during_phase_4:
   - darkmatter/docs/topics/frontmatter-recursion.md
 docs_created_during_phase_4: []
 skills_files_updated_during_phase_4: []
-message-to-agent: |-
-  Phase 4 added the regression tests and fixed six defects they exposed. Behavior Phase 5's
-  docs must describe as it now is:
-
-  - Rows in a list file or selected with `-> items` resolve `./` and `../` beside the file they
-    are written in, at the root as well as nested; implicit write targets in those rows follow
-    the same file, and a check finding names the data file. `docs/topics/flow-control/
-    sequences.md` ("Data selections are not documents") is already corrected; the plan's
-    "extracted-row origin behavior" and the `CLAUDE.md` clarification should say the same.
-  - An inline container's own `default-values` outrank its enclosing document's.
-  - A root `sequence: ./doc.yaml` passes the root's state to the referenced document's rows.
-  - Inherited or fallback text shaped like `$(...)` or `{{ ... }}` stays text in the target.
-  - A same-value `set` in `initialize` makes the writer the value's supplier.
-  - In Darkmatter, an included child reads an inherited file string beside the document that
-    first supplied it; `darkmatter/docs/topics/frontmatter-recursion.md` has one sentence on it.
-
-  Known and left as they are (see decisions-for-review): a prompt document's
-  `default-values: null` and reserved names are accepted; a preview does not follow a handoff;
-  an `initialize` write does not reach the same document's `start` event unless it loops. Do not
-  document these as intended without saying so plainly.
-
-  Practical notes:
-  - `lifecycle_handoff_state.rs` runs Codex stub cases without `--yolo`; with it Claudine waits
-    60 s on `codex app-server`.
-  - Never probe `claudine` by hand from the repository root with `HOME=~` quoted: it creates a
-    literal `~/` directory in the worktree.
-  - `just test-slice` can hang in `nextest list` while holding the host lock; one such hang was
-    cleared by stopping the listed test binary.
-  - The working tree still holds Phase 3's uncommitted files beside this phase's; the
-    `*_during_phase_4` lists name only this phase's.
+source_files_during_phase_5:
+  - claudine/cli/tests/prompts/shipped_prompts.rs
+  - claudine/registration/sequence.yaml
+  - claudine/registration/shared.yaml
+  - claudine/lib/generated/shipped.json
+  - prompts/_prompt.md
+  - prompts/_pr/dirty.md
+docs_updated_during_phase_5:
+  - CLAUDE.md
+  - claudine/README.md
+  - claudine/docs/cli/sequence.md
+  - claudine/docs/topics/composition.md
+  - claudine/docs/topics/flow-control/flow-control-reference.md
+  - claudine/docs/topics/flow-control/flow-control.md
+  - claudine/docs/topics/flow-control/lifecycle.md
+  - claudine/docs/topics/flow-control/sequences.md
+  - claudine/docs/topics/frontmatter-properties.md
+  - claudine/docs/topics/schemas.md
+  - darkmatter/docs/topics/frontmatter-recursion.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+  - .claude/skills/claudine/SKILL.md
+  - .claude/skills/claudine/architecture.md
+  - .claude/skills/claudine/cli-commands.md
+  - .claude/skills/claudine/module-map.md
+  - .claude/skills/darkmatter/SKILL.md
+  - .claude/skills/darkmatter/errors.md
+  - claudine/docs/use-skills/use-claudine/SKILL.md
+  - claudine/docs/use-skills/use-claudine/cli.md
+  - claudine/docs/use-skills/use-claudine/composition.md
+  - claudine/docs/use-skills/use-claudine/library.md
+  - claudine/docs/use-skills/use-claudine/lifecycle.md
+  - claudine/docs/use-skills/use-claudine/sequences.md
+source_files_during_phase_6: []
+docs_updated_during_phase_6: []
+docs_created_during_phase_6: []
+skills_files_updated_during_phase_6: []
+source-code:
+  - claudine/cli/src/commands/compose/loop_run.rs
+  - claudine/cli/src/commands/compose/mod.rs
+  - claudine/cli/src/commands/compose/prep.rs
+  - claudine/cli/src/commands/compose/prep/tests.rs
+  - claudine/cli/src/commands/compose/setters.rs
+  - claudine/cli/src/commands/document_check/mod.rs
+  - claudine/cli/src/commands/document_check/preview.rs
+  - claudine/cli/src/commands/document_check/tasks.rs
+  - claudine/cli/src/commands/document_check/tasks/tests.rs
+  - claudine/cli/src/commands/prep_target.rs
+  - claudine/cli/src/commands/sequence.rs
+  - claudine/cli/src/commands/wrap/composition/interactivity.rs
+  - claudine/cli/src/commands/wrap/composition/pipeline.rs
+  - claudine/cli/src/commands/wrap/composition/pipeline/tests.rs
+  - claudine/cli/src/commands/wrap/composition/preflight.rs
+  - claudine/cli/src/commands/wrap/composition/runner.rs
+  - claudine/cli/src/commands/wrap/composition/staged_boot.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/control_dispatch.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/coordinator.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/lifecycle_events.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/proxy.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/target_launch/tests.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/active_state_wiring.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/budget_scoping.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/coordinator_adoption.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/mod.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/proxy.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/recovery_identity.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/requeue.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/shell_approval.rs
+  - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/unowned_handoff.rs
+  - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+  - claudine/cli/src/commands/wrap/harness_orch/prompt.rs
+  - claudine/cli/src/commands/wrap/harness_orch/prompt/tests.rs
+  - claudine/cli/src/commands/wrap/harness_orch/types.rs
+  - claudine/cli/src/commands/wrap/mod.rs
+  - claudine/cli/src/commands/wrap/overlay.rs
+  - claudine/cli/src/commands/wrap/sequence/container.rs
+  - claudine/cli/src/commands/wrap/sequence/iterate.rs
+  - claudine/cli/src/commands/wrap/sequence/jit.rs
+  - claudine/cli/src/commands/wrap/sequence/jit/tests.rs
+  - claudine/cli/src/commands/wrap/sequence/mod.rs
+  - claudine/cli/src/commands/wrap/sequence/phase1c.rs
+  - claudine/cli/src/commands/wrap/sequence/task_run.rs
+  - claudine/cli/src/commands/wrap/sequence/task_run/tests.rs
+  - claudine/cli/src/commands/wrap/wrapper_stages.rs
+  - claudine/cli/src/main.rs
+  - claudine/cli/tests/l1/compose_caller_file_provenance.rs
+  - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+  - claudine/cli/tests/l1/dry_run_collection_deferrals.rs
+  - claudine/cli/tests/l1/dry_run_interactive_session.rs
+  - claudine/cli/tests/l1/dry_run_later_state.rs
+  - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+  - claudine/cli/tests/l1/main.rs
+  - claudine/cli/tests/l1/provider_tail_ownership.rs
+  - claudine/cli/tests/l1/sequence_child_inputs_agreement.rs
+  - claudine/cli/tests/l1/sequence_frozen_graph.rs
+  - claudine/cli/tests/l1/sequence_jit.rs
+  - claudine/cli/tests/l1/sequence_list_parity.rs
+  - claudine/cli/tests/l1/sequence_planned_model.rs
+  - claudine/cli/tests/l1/sequence_referenced_state.rs
+  - claudine/cli/tests/l1/sequence_schema.rs
+  - claudine/cli/tests/l1/sequence_selected_source.rs
+  - claudine/cli/tests/l1/sequence_task_providers.rs
+  - claudine/cli/tests/l1/supplied_launch_origin.rs
+  - claudine/cli/tests/l1/task_input_precedence.rs
+  - claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs
+  - claudine/cli/tests/prompts/shipped_prompts.rs
+  - claudine/lib/generated/shipped.json
+  - claudine/lib/src/composition/child_inputs.rs
+  - claudine/lib/src/composition/child_inputs/tests.rs
+  - claudine/lib/src/composition/coordinator/document.rs
+  - claudine/lib/src/composition/coordinator/handoff.rs
+  - claudine/lib/src/composition/coordinator/mod.rs
+  - claudine/lib/src/composition/coordinator/tests.rs
+  - claudine/lib/src/composition/error/empty_prompt.rs
+  - claudine/lib/src/composition/error/tests.rs
+  - claudine/lib/src/composition/lifecycle/executor.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/filesystem_lookup.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/mod.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/proxy_with_evaluation.rs
+  - claudine/lib/src/composition/lifecycle/executor/tests/runtime_set.rs
+  - claudine/lib/src/composition/lifecycle/prep.rs
+  - claudine/lib/src/composition/lifecycle/prep/tests.rs
+  - claudine/lib/src/composition/lifecycle/prewarm/sequence.rs
+  - claudine/lib/src/composition/lifecycle/prewarm/sequence/tests.rs
+  - claudine/lib/src/composition/lifecycle/tests/audio_emission.rs
+  - claudine/lib/src/composition/lifecycle/tests/break_prep.rs
+  - claudine/lib/src/composition/lifecycle/tests/container_runtime.rs
+  - claudine/lib/src/composition/lifecycle/tests/guard_runtime.rs
+  - claudine/lib/src/composition/looping/engine.rs
+  - claudine/lib/src/composition/looping/engine/tests/gate_action_errors.rs
+  - claudine/lib/src/composition/looping/engine/tests/gate_ambient.rs
+  - claudine/lib/src/composition/looping/engine/tests/iteration_actions.rs
+  - claudine/lib/src/composition/looping/engine/tests/lifecycle_control.rs
+  - claudine/lib/src/composition/looping/engine/tests/mod.rs
+  - claudine/lib/src/composition/looping/engine/tests/pass_order.rs
+  - claudine/lib/src/composition/looping/seed.rs
+  - claudine/lib/src/composition/mod.rs
+  - claudine/lib/src/composition/prepare.rs
+  - claudine/lib/src/composition/prepare/bootstrap.rs
+  - claudine/lib/src/composition/prepare/tests.rs
+  - claudine/lib/src/composition/runtime_state.rs
+  - claudine/lib/src/composition/runtime_state/tests.rs
+  - claudine/lib/src/composition/schema/mod.rs
+  - claudine/lib/src/composition/schema/tests.rs
+  - claudine/lib/src/composition/select/tests.rs
+  - claudine/lib/src/composition/sequence/caller_values.rs
+  - claudine/lib/src/composition/sequence/document.rs
+  - claudine/lib/src/composition/sequence/document/tests.rs
+  - claudine/lib/src/composition/sequence/mod.rs
+  - claudine/lib/src/composition/sequence/preflight/inputs.rs
+  - claudine/lib/src/composition/sequence/preflight/inputs/tests.rs
+  - claudine/lib/src/composition/sequence/preflight/mod.rs
+  - claudine/lib/src/composition/sequence/preflight/providers.rs
+  - claudine/lib/src/composition/sequence/preflight/providers/tests.rs
+  - claudine/lib/src/composition/sequence/preflight/providers/tests/literal_hints.rs
+  - claudine/lib/src/composition/sequence/preflight/shape.rs
+  - claudine/lib/src/composition/sequence/preflight/tests.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/check_tree.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/declaration_shapes.rs
+  - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+  - claudine/lib/src/composition/sequence/source.rs
+  - claudine/lib/src/composition/sequence/task/container_regressions.rs
+  - claudine/lib/src/composition/sequence/task/mod.rs
+  - claudine/lib/src/composition/sequence/task/sequence.rs
+  - claudine/lib/src/composition/sequence/task/tests.rs
+  - claudine/lib/src/composition/sequence/task/tests/referenced_owner_schema.rs
+  - claudine/lib/src/composition/types.rs
+  - claudine/lib/src/pipeline_spike/tests.rs
+  - claudine/lib/src/test_support.rs
+  - claudine/lib/tests/l1/agent_errors_fleet.rs
+  - claudine/lib/tests/l1/boundary_lint.rs
+  - claudine/lib/tests/l1/claudine_schemas_embedded.rs
+  - claudine/lib/tests/l1/collection_host_compat.rs
+  - claudine/registration/sequence.yaml
+  - claudine/registration/shared.yaml
+  - darkmatter/lib/src/lifecycle/executor.rs
+  - darkmatter/lib/src/lifecycle/executor/host.rs
+  - darkmatter/lib/src/lifecycle/executor/tests.rs
+  - darkmatter/lib/src/markdown/compose/context/effective_state.rs
+  - darkmatter/lib/src/markdown/compose/context/options.rs
+  - darkmatter/lib/src/markdown/compose/context/report.rs
+  - darkmatter/lib/src/markdown/compose/mod.rs
+  - darkmatter/lib/src/markdown/compose/pipeline/mod.rs
+  - darkmatter/lib/src/markdown/compose/schema_validation.rs
+  - darkmatter/lib/src/markdown/compose/setters.rs
+  - darkmatter/lib/src/markdown/compose/tests/file_interpolate.rs
+  - darkmatter/lib/src/markdown/compose/transclusion/engine.rs
+  - darkmatter/lib/src/markdown/compose/util.rs
+  - darkmatter/lib/src/markdown/compose/value_origin.rs
+  - darkmatter/lib/src/markdown/mod.rs
+  - darkmatter/lib/tests/l1/inherited_frontmatter.rs
+  - darkmatter/lib/tests/l1/main.rs
+  - darkmatter/lib/tests/l1/user_event_catalog.rs
+  - prompts/_pr/dirty.md
+  - prompts/_prompt.md
+documentation:
+  - .claude/skills/claudine/SKILL.md
+  - .claude/skills/claudine/architecture.md
+  - .claude/skills/claudine/cli-commands.md
+  - .claude/skills/claudine/module-map.md
+  - .claude/skills/darkmatter/SKILL.md
+  - .claude/skills/darkmatter/compose.md
+  - .claude/skills/darkmatter/errors.md
+  - CLAUDE.md
+  - claudine/README.md
+  - claudine/docs/cli/sequence.md
+  - claudine/docs/topics/composition.md
+  - claudine/docs/topics/flow-control/flow-control-reference.md
+  - claudine/docs/topics/flow-control/flow-control.md
+  - claudine/docs/topics/flow-control/lifecycle.md
+  - claudine/docs/topics/flow-control/sequences.md
+  - claudine/docs/topics/frontmatter-properties.md
+  - claudine/docs/topics/schemas.md
+  - claudine/docs/use-skills/use-claudine/SKILL.md
+  - claudine/docs/use-skills/use-claudine/cli.md
+  - claudine/docs/use-skills/use-claudine/composition.md
+  - claudine/docs/use-skills/use-claudine/library.md
+  - claudine/docs/use-skills/use-claudine/lifecycle.md
+  - claudine/docs/use-skills/use-claudine/sequences.md
+  - darkmatter/docs/topics/compose-requests.md
+  - darkmatter/docs/topics/frontmatter-recursion.md
+completed-phase: 6
+implemented: true
 ---
 ---
 
@@ -1136,3 +1364,313 @@ positional name filters work. Two runs in this phase were invalidated this way a
 The last five are still slow on Windows. They sit in code this phase did not change. No code
 change was attempted for them; the measurement shows the time is in the tests themselves, not
 in contention.
+
+## Phase 5
+
+Docs, skills, registration descriptions and prompts now describe the shipped rule. Three
+foreground subagents did the Wave 3 work, each with its own files: Claudine docs, skills and
+registration, and prompts.
+
+### Document Contract
+
+- The precedence diagram and the full rule are in a new section, "What a called document
+  receives", in `claudine/docs/topics/flow-control/flow-control-reference.md`
+  (`#what-a-called-document-receives`, diagram at `#precedence`). It covers inherited values,
+  a child's own value winning, an explicit input, a command-line setter winning, a `null` clear,
+  mapping merge, sender-only isolation, fallback order, chains, what a call captures, and
+  provider/model. `sequences.md`, the Darkmatter recursion guide and the caller skill link to it.
+- `flow-control.md` gained "What the next document receives", with `retry.with` explained
+  separately. In `lifecycle.md` both Codex failover examples now pass `with: { model: null }`,
+  and there are new examples for a supplier-relative two-leaf mapping (`router/spec.md` and
+  `tasks/notes.md`) and for catching a prep target's missing provider with
+  `when: "err.code == 'agent/missing'"`. That code is registered and covered by
+  `a_failed_prep_call_reaches_failure_with_its_targets_code`.
+- Also updated: `docs/cli/sequence.md`, `composition.md` (model tiers), `schemas.md`,
+  `frontmatter-properties.md` and the README. `CLAUDE.md` gained three bullets on precedence,
+  sender authority, and the location rule for moved rows.
+- Doc drift corrected, taking the code as right:
+  - The docs said a task's `with.model` or `with.agent` beats a command-line setter, that
+    inherited values override the child's, that both schemas filter, and that downstream
+    handoffs are empty.
+  - `cli/sequence.md` said `agent=null` "leaves nothing to inherit". A null setter actually
+    leaves the document's own agent (`empty_hint_setter_null_leaves_the_documents_agent`).
+  - An unclosed code fence in `sequences.md` predated this work and broke the page's later
+    anchors. It is now closed.
+- Skills:
+  - The repo skills (`.claude/skills/claudine/{SKILL,architecture,cli-commands,module-map}.md`
+    and `.claude/skills/darkmatter/{SKILL,errors}.md`) no longer name removed symbols
+    (`proxy_overlay`, `AnchoredOverlay`, `active_overlay`). They now describe
+    `build_child_inputs`, `ProxyHandoff::inputs` and `ComposeOptions::with_inherited_frontmatter`.
+  - In the caller skill `use-claudine`, `composition.md` gained the rule summary. `sequences.md`,
+    `lifecycle.md`, `cli.md`, `library.md` and `SKILL.md` were corrected; the old "task model
+    beats the command-line model" line and the claim that rows resolve beside the root are gone.
+  - `.claude/skills/claudine/timeline.md` was left alone because it is history.
+- The descriptions of task `with:` in `registration/sequence.yaml` and of `default-values:` in
+  `registration/shared.yaml` now give the new order and say that fallbacks are forwarded.
+
+### Prompt Migration
+
+`prompts/_prompt.md` now teaches the new rule: the precedence, `with:` lasting one hop, sender
+isolation, run controls passed only by `with:` or authored, the `{model: null}` failover,
+and a command-line model beating `with.model`. Two small drift fixes went with it: the "as of"
+date, and a stale command that now reads `just test-prompts shipped_prompt_contract::`.
+
+Audited routes:
+
+| Route | Verdict |
+|---|---|
+| `review.md` → `feature-review.md`, `review-spec-inline.md` | unchanged; both targets pin agent, model and `yolo` |
+| `review.md` → `review-implementation.md`, `suggestion-review.md` | unchanged; they now inherit Codex/`gpt-6.2-sol` and get no bypass (`yolo` is isolated and no route sends `with.yolo`) |
+| `implement.md` → `_implement/*` | unchanged; the unpinned targets inherit the router's identity and keep their own `yolo` |
+| `finalize-spec.md` → `commit.md` (prep), `open-rulings.md` | unchanged; both pinned |
+| `open-rulings.md` → `_rulings/close-rulings.md` | unchanged; explicit `with:`, pinned target |
+| `pr.md` → `_pr/*` stages | unchanged; inputs passed explicitly, run controls isolated |
+| `_pr/dirty.md` (from `commit.md`) → `push.md` | **changed**: `with: {agent: null, model: null}` so `push.md` and `open.md` no longer inherit `commit.md`'s `gpt-6-luna`. The PR rehearsal then shows "Model default (provider default)", the same as the direct route |
+| `implement.yaml` → `fix.yaml` → `_fix/cycle.yaml` | unchanged; identity passes through explicit `with:`, and isolation is already on the sending side |
+| `complete.yaml` → `implement.md`, `_fix/fix-review.yaml` | unchanged; legacy missing references are left as they were |
+
+New test `shipped_review_router_inputs`, in `claudine/cli/tests/prompts/shipped_prompts.rs`
+(opt-in prompts binary):
+
+- It copies `prompts/` into a temp directory that is not a Git repository and uses a recording
+  `codex` stub, so nothing runs on the network and nothing can commit or push.
+- The plan and review routes must launch the target with `--model gpt-6.2-sol`, `YOLO=false`,
+  no bypass flag, and no app-server attempt. The control route, `feature-review.md`, must keep
+  `gpt-6.1-sol` and its bypass.
+- Breaking the targets on purpose (adding `yolo: true` to one, a model to the other) made the
+  test fail, and it passed again once they were restored.
+
+### Integration / Skill Publication
+
+- `just shipped-schemas` regenerated `claudine/lib/generated/shipped.json`, a 6-line
+  description diff.
+- `just publish-skills` (claudine) installed `use-claudine`. I checked the installed
+  `composition.md`: the precedence list and examples render, and the only triple-brace literal
+  in the published text was already there (`lifecycle.md:53`). The research summaries showed
+  no drift in git; the `err` and empty-body warnings come from earlier research documents.
+- `just lint-lifecycle-doc-facets`: pass.
+- `just test-prompts shipped_review_router_inputs`: pass (1.5 s).
+  `just test-prompts shipped_implement_router_runs_real_proxy_handoff`: pass.
+- These opt-in prompts-binary tests fail the same way with the prompt edits reverted, so the
+  failures come from drift in the live prompts that predates this work, not from this phase:
+  `pr_flow_rehearsal::` 11 of 13, `shipped_prompt_contract::` 3, `shipped_prompt_route_drift::` 3,
+  the older `shipped_prompts::` tests 6, and `shipped_implement_router::` 1. The normal suite
+  never runs this binary, and CI never tests `prompts/`.
+
+### Gates and test scope
+
+- Scope command: `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs
+  python3 scripts/ci/affected_scope.py`. It reported `packages`: claudine, claudine-cli,
+  test-toolkit, darkmatter, darkmatter-cli, darkmatter-lsp, simplified-schema, and
+  `change_class: package`. Claudine is a source change (the registration and `shipped.json`);
+  the others are narrowed test-input cells, because their tests read changed docs, skills,
+  registration files or `CLAUDE.md`. The gates were therefore run.
+- Bracket 1: no Rust in shipped code changed, so the bracket was the tests that read the edited
+  files. The doc-reading slices
+  `loop_gate_ambient::lifecycle_reference_loop_example_runs_as_written` (claudine) and
+  `current_root_documentation_contract::` (darkmatter), and the two `registration_inventory`
+  tests, all pass.
+- Bracket 2: `just test --no-fail-fast` in `claudine/` ran 17389 tests: all passed, 16 skipped,
+  none at or above 5 s (11 min). `just lint` in `claudine/` passes.
+- Narrowed test-input cells:
+  - Darkmatter, with `just test-slice`, over the modules that read the changed files
+    (`current_root_documentation_contract`, `current_root_migration_guard`,
+    `trigger_spelling_guard`, `schema_roots`, `shipped_artifacts`, `shipped_schema_corpus`,
+    `schema_phase_validation`, `compose_file_interpolate`, `schema_validate_yaml`,
+    `claudine_schema_bundle`, `schema_validate_shipped_artifacts`, `docs_style_examples`,
+    `yaml_document_editor`, `claudine_task_guards`, `schema_validate`, `dynamic_schema_slots`,
+    `compose_transclusion`, `compose_lifecycle`, `lsp_session`): 131 + 159 + 112 + 57 + 112
+    tests, all passed.
+  - simplified-schema and tools/test-toolkit have no `test-slice` recipe, so their full
+    `just test` ran: 2810 + 2333 and 591 tests, all passed, none slow.
+- Bracket 3 (dependents) was skipped. No exported Rust signature changed; the only seam change
+  is the schema description text in `shipped.json`, and the dependents that read it are the
+  darkmatter and simplified-schema cells above, which passed.
+- `git diff --check`: clean.
+- Cross-OS: not needed for this phase. It adds no OS-specific code and changes no path handling,
+  file-system access or process spawning in shipped code; the new test spawns only through the
+  existing prompts-binary helpers. The check is left to Phase 6.
+- Slow tests: none.
+
+## Phase 6
+
+Host: Linux (`build`, kernel 7.0.14). Phase 6 changed no Rust or prompt source; it ran the
+integration gates, audited the call sites, and mapped every acceptance criterion to its evidence.
+The working tree still carries Phase 5's uncommitted edits, so the gates below cover them too.
+
+### Gates run on Linux
+
+| Gate | Area | Result |
+| --- | --- | --- |
+| `just test --no-fail-fast` (L1) | `claudine/` | 17389 run, 17389 passed, 16 skipped, none ≥ 5 s (644 s) |
+| `just test --no-fail-fast` (L1) | `darkmatter/` | 20195 run, 20195 passed, 10 skipped, none ≥ 5 s (135 s) |
+| `just lint` | `claudine/`, `darkmatter/` | both pass |
+| `just test-l2 --no-fail-fast` | `claudine/` | claudine-cli 296 passed; claudine-gen 3 passed; none slow |
+| `BISCUIT_TEST_LEVEL_REQUIRED=2 just test-l2 level2_sequence_task_stream_capture::` | `claudine/` | 15 run, 15 passed (tmux backend), including `level2_mega_merge_s10_parallel_proxy_failure_task_integrity` |
+| `just check-tier-coverage claudine` / `darkmatter` | root | 0 stranded |
+| `just test-prompts shipped_review_router_inputs` / `shipped_implement_router_runs_real_proxy_handoff` | `claudine/` | 1 + 1 passed |
+| `git diff --check` and `git diff --check 7f7756a2b~1` (whole fix) | root | clean |
+
+Executed tiers: L1 (both areas), L2 (claudine). Packages run inside the area recipes:
+darkmatter, darkmatter-cli, darkmatter-lsp, zed-dmls-cli, claudine, claudine-cli,
+claudine-catalog-types, claudine-contract, claudine-gen.
+
+`BISCUIT_TEST_LEVEL_REQUIRED=2` over the *whole* L2 suite cannot pass on this host: WezTerm is
+not installed on the headless build host, so `level2_auto_complete_chooser::level2_wezterm_*`
+panics by design ("BISCUIT_TEST_LEVEL_REQUIRED=2 but WezTerm is unavailable"). That is an
+environment limit unrelated to this fix. The full L2 suite therefore ran without the requirement
+(WezTerm cases skip), and the required handoff proof ran with it, narrowed to its module, which
+uses tmux. `just test-l2` interpolates its arguments unquoted, so a `-E '…(…)'` filterset fails
+in bash; the positional name filter was used instead.
+
+### Scope calculator
+
+`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`
+gave `packages: [claudine, claudine-cli, test-toolkit, darkmatter, darkmatter-cli, darkmatter-lsp, simplified-schema]`,
+`change_class: package` (the uncommitted tree still holds Phase 5's edits), so the gates were run. test-toolkit and
+simplified-schema are Phase 5's narrowed test-input cells; Phase 6 changed only this fix's plan, log and spec, so
+Phase 5's passing runs of those cells still stand.
+
+### Test scope brackets
+
+- Bracket 1/2: the whole of both changed areas ran to completion (above); nothing failed, so
+  no narrowing was needed.
+- Bracket 3 (dependents of darkmatter: biscuit-speaks-cli, biscuit-icon-cli,
+  biscuit-terminal-cli, playa-cli, messenger, research, sniff-cli) was skipped. The Darkmatter
+  seam changed only by additions consumed inside these two areas: the new
+  `ComposeOptions::with_inherited_frontmatter`, `ComposeReport` winner/isolation accessors and
+  `value_origin` types, and a new `frontmatter` field on `lifecycle::executor::host::PrepRequest`.
+  A search of every dependent package for `PrepRequest`, `LifecycleHost` implementations,
+  `ComposeOptions`, `ComposeReport`, `ValueSource` and `compose_with` finds no use (the only hits
+  are biscuit-terminal's unrelated `Compose` component). The other `LifecycleHost`
+  implementations (darkmatter's `md_host.rs`, `dmls`) are in the darkmatter area and passed.
+- Slow tests: none in any run.
+
+### Call-site audit
+
+- One builder: `claudine::composition::build_child_inputs` (`composition/child_inputs.rs`) is
+  called from `sequence/caller_values.rs` (sequence calls, preflight and runtime),
+  `lifecycle/executor.rs` (every `proxy` request and `prep` call), and the CLI's
+  `wrap/sequence/iterate.rs`, plus `test_support.rs`. No other production site builds child
+  inputs.
+- Removed helpers stay removed: `merge_frontmatter_overlay`, `caller_defined`,
+  `authored_default_keys`, `handoff_data_defaults`, `called_layers`, `AnchoredOverlay` have
+  zero occurrences. `step_set_overrides` (jit.rs) remains but only layers user setters, runtime
+  mutations and the reserved `seq` overlay over the step's own document; `task_caller_records`
+  only returns the request's retained layers.
+- One child-first merge: Claudine has no `deep_merge` of document state (the only one is
+  `opencode_config.rs`, which merges OpenCode config files).
+- One outgoing schema authority: every `document_isolated_keys` call outside the builder computes
+  a *sender's* isolation (the whole-referenced document or the nested owner becoming the next
+  hop's sender: `preflight/mod.rs` `child_isolation`/`own_isolation`/`call_isolation`,
+  `source.rs` list caller), never a receiver filter.
+- `CliPrepRunner` (`commands/prep_target.rs`) contains no `agent`/`model` special cases.
+- No runtime publication of a handoff overlay: the `overlay` in `Decision::Proxy` /
+  `ContainerEventDecision::Proxy` reaches `run_container_proxy` as the call's explicit inputs
+  (`Map::from_iter(overlay)`) for a fresh target runtime; the group branch only merges the
+  target's ordinary runtime mutations back on success.
+- Rust docs on the touched symbols (`child_inputs.rs` module and items, `PrepRequest`,
+  `task_caller_records`, `step_set_overrides`) match the code; no drift found.
+
+### Acceptance criteria → evidence
+
+1. Router example and every dispatch path — `lifecycle_handoff_state::a_target_that_authors_nothing_runs_on_its_routers_agent_model_and_topic`,
+   `every_dispatch_path_hands_the_sources_state_to_its_target`, `an_omitted_and_an_empty_with_agree`,
+   `a_prep_target_reads_its_callers_state_and_keeps_its_own_writes`,
+   `a_root_sequence_handoff_passes_its_state_and_writes`,
+   `a_step_handoff_passes_the_steps_state_with_what_the_sequence_gave_it`; `handoff_owners::loop_*`
+   and `sequence_task_*_proxy_*`; `lifecycle_prep::*`; L2 `level2_sequence_task_stream_capture::`.
+2. Per-call precedence — `lifecycle_handoff_state::each_input_outranks_the_one_beneath_it`,
+   `a_null_with_value_clears_the_key_and_leaves_the_fallback`; darkmatter
+   `inherited_frontmatter::the_document_wins_and_a_gap_takes_the_inherited_value_in_child_first_order`,
+   `every_explicit_input_outranks_inherited_state_and_reports_its_tier`,
+   `an_inclusion_setter_outranks_the_child_and_its_null_masks_the_childs_value`.
+3. Isolation — `sequence_referenced_state::{a_whole_document,an_inline_container}_withholds_isolated_{live_state,fallback_entries}`,
+   `*_call_supplies_isolated_keys_explicitly`, `step_metadata_stays_with_its_plan_and_an_ordinary_index_passes`;
+   darkmatter `an_included_child_takes_the_composed_state_less_the_isolated_keys`.
+4. Three-document chain — `lifecycle_handoff_state::a_chain_passes_earlier_state_and_writes_beneath_the_last_documents_own`,
+   `a_first_hops_with_reaches_the_last_document_beneath_its_own_values`,
+   `the_last_document_loses_only_what_the_middle_document_passes_again`,
+   `a_same_value_rewrite_*_moves_where_the_value_resolves`.
+5. File origins and literal text — darkmatter `each_leaf_of_a_merged_mapping_resolves_from_the_file_that_wrote_it`,
+   `equal_values_from_two_senders_keep_their_own_sources`, `an_inherited_value_is_never_scanned`,
+   `authored_leaves_are_scanned_and_run_while_inherited_leaves_stay_data`;
+   `compose_caller_file_provenance::an_included_leaf_reads_an_inherited_file_beside_the_router_in_{one,two}`;
+   `lifecycle_handoff_state::inherited_text_shaped_like_*` and `*_command_substitution_*`.
+6. Retained inputs and retry — `lifecycle_handoff_state::a_resumed_target_keeps_its_captured_inputs`,
+   `a_resumed_prep_target_keeps_its_captured_inputs`, `a_retry_overlay_is_not_part_of_the_state_a_{handoff,prep}_passes`,
+   `a_{container,group}s_retry_overlay_is_state_its_*_inherit`, `a_handoff_leaves_both_documents_as_authored`.
+7. Fallbacks and provider selection — `sequence_task_providers::{a_fallback_the_sender_took_yields_to_the_calls_fallback,
+   the_same_value_authored_by_the_sender_outranks_the_calls_fallback, the_same_value_written_at_run_time_outranks_the_calls_fallback,
+   conflicting_fallbacks_settle_at_the_call, data_sequence_flags_are_fallbacks, a_provider_switch_keeps_the_winning_model_and_a_cleared_model_takes_the_fallback,
+   an_invocation_model_outranks_a_task_model_a_null_and_a_documents_own}`;
+   `sequence_planned_model::a_markdown_model_flag_survives_runtime_writes_and_outranks_task_inputs`;
+   `lifecycle_handoff_state::a_{routers_dry_run,sequence_preview}_names_the_provider_and_model_*`.
+8. Inline vs extracted lists and row paths — `sequence_referenced_state::{a_root,a_nested}_extracted_list_reads_the_same_state`,
+   `an_extracted_list_launches_as_its_inline_list_does`, `row_paths::` (`./` and `../` collision fixtures).
+9. Preview / preflight / execution agreement — `sequence_child_inputs_agreement::*` (inherited required
+   value, wrong type, missing target, competing branches, later valid/invalid writes,
+   `a_dry_run_fires_no_lifecycle_event`).
+10. Suites — the gates above; docs and prompts verified in Phase 5 and the two named prompt tests rerun here.
+11. One entry point — the call-site audit above.
+
+### Deliberate precedence changes recorded by the specification
+
+- Sequence calls follow the child-first rule: a task document's own authored values now outrank
+  the calling document's live values (previously the parent's live values replaced them), and only
+  the sender's schemas decide isolation (previously both schemas could block a key).
+- An invocation model setter now outranks a task's `with.model`, including `with: {model: null}`
+  (previously `with.model` could override or clear the command-line model). Both are documented
+  in `claudine/docs/topics/flow-control/flow-control-reference.md#what-a-called-document-receives`
+  and `claudine/docs/topics/composition.md`.
+
+No verified specification departure was found in this phase.
+
+### Cross-OS check
+
+Required: the fix changes how inherited file values and explicit relative paths resolve (path
+handling), and Darkmatter's blast radius exceeds three packages. Run with `just cross-check` for
+each changed package (darkmatter, claudine, claudine-cli) on every rig, OSes concurrently. Note
+that `just cross-check claudine` runs only the `claudine` library package, so `claudine-cli` was
+run as its own leg.
+
+| OS (rig) | darkmatter | claudine | claudine-cli |
+| --- | --- | --- | --- |
+| macOS (bolt) | 14372 passed, 70 skipped, 0 slow | 8166 passed, 0 slow | 8901 passed, 316 skipped, 0 slow |
+| Windows (build-win) | 14304 passed, 66 skipped, 0 slow | 8067 passed, 0 slow | 7656 passed, 13 skipped; 634 slow overlapped, **5 slow alone** |
+| WSL2 (build-wsl) | 14371 passed, 66 skipped, 0 slow | 8166 passed, 0 slow | 8902 passed, 314 skipped; 1096 slow overlapped, **85 slow alone** |
+
+No test failed on any OS, so no fix rounds were needed.
+
+### Slow tests
+
+Linux, macOS, darkmatter and the claudine library: none. All slow tests are in `claudine-cli` on
+the Windows and WSL rigs, in pre-existing process-spawning modules this fix did not edit
+(`dry_run_later_state`, `dry_run_initialized_files`, `dry_run_body_mode`, `dry_run_body_sections`,
+`dry_run_launch_identity`, `dry_run_launch_hints`, `current_pid`, `authored_site_context`,
+`doctor`).
+
+- Attempt 1 (WSL and Windows, cause: rig contention): the first legs overlapped, which the `os`
+  skill (`build-hosts.md`) records as slowing both severalfold. Running `dry_run_root_probe::`
+  alone as a module still gave 8–17 s per test; a single test alone took 3.98 s on WSL
+  (`body_then_prompt_nonzero`, 13.0 s overlapped) and 4.56 s on Windows
+  (`body_then_prompt_fails_at_the_body`, 17.4 s in the module run).
+- Attempt 2: each leg re-run on its own, one after the other. Windows dropped from 634 to 5
+  (≥5 s, all 5.2–6.2 s: `authored_site_context::a_dry_run_refused_body_command_shows_its_line_as_the_live_run_does`
+  6.22 s, `doctor::a_retired_register_entry_is_fixed_and_a_second_fix_changes_nothing` 5.80 s,
+  `dry_run_body_mode::rejected_standalone_task_group_does_not_register` 5.22 s,
+  `dry_run_body_mode::selection_data_on_containers_points_to_the_child_prompt` 5.48 s,
+  `dry_run_body_sections::task_file_references_rewritten_sequence` 5.36 s); the documented
+  pre-fix baseline for a Windows leg alone was 499. WSL dropped from 1096 to 85; the 12 slowest
+  (7.4–11.8 s in the run) took 2.0–4.5 s each run serially with `--test-threads 1`, so they are
+  slow only while the package's spawn-heavy `dry_run_*` tests run side by side.
+- No code was changed by either attempt: each test is under 5 s alone, the tests and the code
+  paths they time predate this fix, and Linux and macOS record none. Reported per the two-attempt
+  rule; no third attempt.
+
+### Recipe findings (not changed)
+
+`just test-l2` and `just cross-check` interpolate their arguments unquoted into bash, so a
+nextest filterset containing parentheses (`-E 'test(/…/)'`) fails with a bash syntax error. A
+positional name filter works. Left unchanged: both recipes are shared CI-facing tooling outside
+this fix's scope.
