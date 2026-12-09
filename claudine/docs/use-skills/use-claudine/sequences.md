@@ -319,6 +319,29 @@ its schema isolates. The list is data: it brings no lifecycle events and no
 - A sequence stops at the first unhandled task failure. The container's
   `failure` handler can `retry` or `proxy` it. `resume` isn't valid on a
   container.
+- A prompt task whose document ran and exited unsuccessfully reaches the
+  container as `agent/exited` (`detail.task`, `detail.target`,
+  `detail.exit_code`). When the document classified why, after its own
+  recovery, that event is `err.cause` (one level: `code`, `disposition`,
+  `detail`); a plain exit has no cause, and a recovered or cancelled task
+  is not a failure. Errors before or during launch, resume refusals, and
+  an authored `error` keep their own `err.code`, with the task on
+  `err.trail`. Retry only temporary causes:
+
+  ```yaml
+  failure:
+    - when: "err.code == 'agent/exited' && err.cause && err.cause.disposition == 'transient'"
+      then:
+        - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+  ```
+
+  A container `retry` reruns from the first task: earlier tasks that
+  succeeded run again, and their file writes and external effects stay.
+  To continue only the failing task's session, put `resume` with a
+  `delay` in that prompt document instead.
+  The container sleeps through its `delay`: Ctrl-C during it takes effect
+  when the wait ends (exit 130, no rerun), while a prompt document's own
+  wait ends at once.
 - Sequences, groups, and documents all loop the same way, with `loop:` (see
   [lifecycle.md](lifecycle.md#loop-repeat-a-document)).
 - Exit codes:

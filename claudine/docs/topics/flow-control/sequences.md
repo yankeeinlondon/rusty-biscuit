@@ -2921,6 +2921,56 @@ flowchart TD
 A dry run fires no lifecycle events, at any depth, and runs no command or
 provider. See [Dry run](#dry-run).
 
+### Why a prompt task failed: `err.cause`
+
+When a prompt task's document runs and exits unsuccessfully, the container's
+`failure` sees `agent/exited`, with the task in `err.detail.task`, the
+document in `err.detail.target`, and the exit code in
+`err.detail.exit_code`. If the document classified why it failed, such as a
+timeout, an overloaded provider, or an authorization error, that event is
+`err.cause`, with its own `code`, `disposition`, and typed `detail`:
+
+| The task's document | The container's `failure` sees |
+| --- | --- |
+| timed out (`session/timed-out/wall-clock`) and did not recover | `err.code == 'agent/exited'`, `err.cause.code == 'session/timed-out/wall-clock'`, `err.cause.disposition == 'transient'` |
+| retried after a timeout, then failed authorization | `agent/exited` with the authorization error as `err.cause`: the cause is the failure that decided the final outcome, after the document's own `retry`, `resume`, and `proxy` |
+| exited non-zero with nothing classified | `agent/exited`, no `err.cause` |
+| recovered, or was cancelled | no `agent/exited` failure |
+| failed before or during launch, or raised an authored `error` | that error's own code (`agent/missing`, `session/conflict`, `lifecycle/failed`, …) with the task on `err.trail`, not `agent/exited` (see [A task that cannot launch](#a-task-that-cannot-launch)) |
+
+This holds for a `compose:` task, its `prompt:` alias, an `inline-compose:`
+task, a looping document that stopped on a rate limit, and the final document
+after a `proxy` handoff. `err.cause` is one level deep; read the
+outer `err.disposition` for the task verdict and `err.cause.disposition` for
+the reason. Guard on the cause to retry only temporary failures:
+
+```yaml
+kind: sequence
+sequence:
+  - name: draft
+    prompt: ./draft.md
+  - name: review
+    prompt: ./review.md
+failure:
+  - when: "err.code == 'agent/exited' && err.cause && err.cause.disposition == 'transient'"
+    then:
+      - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+```
+
+**A container retry replays earlier tasks.** The retry reruns the attempt from
+its first task, so `draft` runs again even though it succeeded. Its disk
+writes and any external effects (a pushed branch, a sent message) are not
+undone. Retry a whole sequence only when its earlier tasks are safe to run
+again. When only the failing task's session should continue, keep the
+recovery in that prompt document instead, with `resume` and a `delay` (see
+[Flow Control — `resume`](flow-control.md#resume)).
+
+**A container retry's wait cannot be interrupted.** The sequence sleeps
+through its `delay` before rerunning the attempt; a Ctrl-C during that sleep
+takes effect when it ends, and the command exits `130` without rerunning.
+A prompt document's own `retry` or `resume` wait ends at once on Ctrl-C (see
+[Flow Control Reference — Waiting before the next attempt](flow-control-reference.md#waiting-before-the-next-attempt)).
+
 
 ## Cancellation
 

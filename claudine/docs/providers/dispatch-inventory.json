@@ -18,10 +18,10 @@
     "reference": "code merely names a provider (fixtures, constructor arguments); nothing to migrate"
   },
   "totals": {
-    "sites": 2047,
-    "provider_refs": 2310,
+    "sites": 2054,
+    "provider_refs": 2317,
     "by_form": {
-      "direct-ref": 1966,
+      "direct-ref": 1973,
       "eq-comparison": 20,
       "match-provider": 9,
       "matches-macro": 23,
@@ -30,7 +30,7 @@
     },
     "by_dispatch_class": {
       "conditional": 81,
-      "reference": 1966
+      "reference": 1973
     }
   },
   "sites": [
@@ -3379,7 +3379,57 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
-      "line": 284,
+      "line": 292,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Gemini"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 297,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "QwenCode"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 302,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "KimiCode"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 307,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Antigravity"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 313,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Codex"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 328,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3390,37 +3440,7 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
-      "line": 299,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Kilo"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
-      "line": 310,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Pi"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
-      "line": 325,
-      "form": "direct-ref",
-      "dispatch_class": "reference",
-      "providers": [
-        "Goose"
-      ],
-      "exempt_candidate": true
-    },
-    {
-      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
-      "line": 340,
+      "line": 343,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [
@@ -3430,7 +3450,57 @@
     },
     {
       "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
-      "line": 345,
+      "line": 354,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Kilo"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 365,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Pi"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 380,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Goose"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 397,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "Goose"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 412,
+      "form": "direct-ref",
+      "dispatch_class": "reference",
+      "providers": [
+        "OpenCode"
+      ],
+      "exempt_candidate": true
+    },
+    {
+      "path": "claudine/cli/src/commands/wrap/launch_plan/tests/resume_delivery.rs",
+      "line": 417,
       "form": "direct-ref",
       "dispatch_class": "reference",
       "providers": [

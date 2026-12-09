@@ -338,8 +338,9 @@ failed:
 A refused lifecycle action is `lifecycle/not-allowed`, with a `detail.reason`
 token such as `before_preflight` for a `shell` reached before shells unlock.
 Exact equality does not match its children (`lifecycle/not-allowed/shell`,
-and Claudine's `lifecycle/not-allowed/resume`); test the type and subtype to
-handle the family:
+and Claudine's `lifecycle/not-allowed/resume` and
+`lifecycle/not-allowed/resume-setting`); test the type and subtype to handle
+the family:
 
 ```yaml
 finalize:
@@ -354,11 +355,9 @@ such as Claudine, matches one refusal without matching the other:
 
 ```yaml
 failure:
-    # A resume the refreshed document no longer allows: start a new session.
+    # A resume the refreshed document no longer allows.
     - when: "err.code == 'lifecycle/not-allowed/resume'"
-      then:
-          - warn: "Changed since launch: {{ as_csv(map(err.detail.changed, c => c.property)) }}"
-          - retry: 1
+      warn: "Changed since launch: {{ as_csv(map(err.detail.changed, c => c.property)) }}"
     # A shell action in initialize, written there or installed by a proxy overlay.
     - when: "err.code == 'lifecycle/not-allowed/shell'"
       warn: "Move {{ err.detail.property }} from initialize to start."
@@ -370,9 +369,13 @@ The three ways to match, from narrowest to widest:
 | --- | --- |
 | `err.code == 'lifecycle/not-allowed' && err.detail.reason == 'before_preflight'` | one typed reason of one code |
 | `err.code == 'lifecycle/not-allowed/shell'` | one code; never its parent or sibling |
-| `err.type == 'lifecycle' && err.subtype == 'not-allowed'` | the parent and both children |
+| `err.type == 'lifecycle' && err.subtype == 'not-allowed'` | the parent and every child |
 
-Under `md` the resume child is never raised, and a `shell` in `initialize`
+A refused resume ends the document's run, so a `retry` beside the `warn`
+would not run; in Claudine the sequence or group that runs the document
+recovers it with its own `retry`.
+
+Under `md` the resume children are never raised, and a `shell` in `initialize`
 is refused while the document is parsed, before any handler can run (see
 [Before the run starts](#before-the-run-starts)).
 
@@ -526,6 +529,20 @@ events.
 
 - `retry` and `resume` re-read and re-audit the document without a second
   `initialize`.
+- In a document, a `retry` or `resume` with a `delay` waits before that
+  re-read, never before its own eligibility check: a spent budget, a `resume` with no
+  session, or a provider that cannot resume takes its outcome at once. After the
+  wait the document is re-read, so an edit made during the wait is used, and
+  the next attempt starts at `composed` (`start`). A cancellation during the
+  wait starts no attempt and no `composed`; `cancelled` runs once, and
+  `finalize` runs unless it already ran. `backoff: exponential` doubles the
+  wait for each further `retry` of the document, or each further `resume` of
+  one session.
+- A `delay` that is not a positive duration (`"2 mins"`, `"0s"`) is
+  `lifecycle/invalid-value/duration`: a literal is refused while the document
+  is prepared, a computed value when its handler evaluates, and neither starts
+  an attempt or spends budget. See
+  [user events — Lifecycle grammar and action failures](darkmatter/docs/errors/user-events.md#lifecycle-grammar-and-action-failures).
 - A new loop iteration re-enters at `composed` (`start`) using the plan
   already audited.
 - An adopted `proxy` starts a fresh lifecycle for the target: a new
@@ -533,4 +550,8 @@ events.
 
 Claudine's sequence and group containers add their own routing for refused
 recoveries; see
-[Claudine's Composition Lifecycle](../../../../claudine/docs/topics/flow-control/lifecycle.md).
+[Claudine's Composition Lifecycle](claudine/docs/topics/flow-control/lifecycle.md).
+The wait rules above are a document's. A Claudine sequence or group
+`retry` has its own wait, which a cancellation does not end early; both are
+described in Claudine's
+[Flow Control Reference](claudine/docs/topics/flow-control/flow-control-reference.md#waiting-before-the-next-attempt).

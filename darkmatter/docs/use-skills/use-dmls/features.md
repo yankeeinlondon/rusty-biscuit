@@ -115,7 +115,8 @@ DMLS checks everything in this layer without running any of it.
     `'lifecycle/not-allowed/shell'`, `err.detail.` offers `property`,
     `action`, and `event`. `err.code == 'lifecycle/not-allowed'` narrows to
     the parent alone; `err.type == 'lifecycle' && err.subtype ==
-    'not-allowed'` offers the fields all three share, such as `reason`.
+    'not-allowed'` offers the fields the parent and its children share, such
+    as `reason`.
   - `err.detail.reason` is a token: where the code declares its tokens,
     completion offers them, and a sentence is never a valid value. No code
     has `err.detail.hint` or `err.detail.notes`; reading one under a code

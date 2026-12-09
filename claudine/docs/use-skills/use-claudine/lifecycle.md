@@ -141,7 +141,7 @@ command leaves running are stopped when it finishes.
 | `skip` | `initialize` only: don't run the document at all (no `finalize`) |
 | `error: "reason"` | fail the run; in `success`, this turns the outcome into failure |
 | `retry: N` or `{max_attempts, delay, backoff: fixed\|exponential, with: {…}}` | start a fresh session (default 1 extra attempt); on a document, `with` overrides values for that attempt only (setters still win, and it is not passed to a `proxy` or `prep` target); on a sequence or group it writes the container's state |
-| `resume: "msg"` or `{message, max_attempts}` | continue the **same** session with a follow-up message. Example: "you didn't set `ready` in the frontmatter" |
+| `resume: "msg"` or `{message, max_attempts, delay, backoff: fixed\|exponential}` | continue the **same** session with a follow-up message, under the launch settings it opened with (a `--yolo` bypass stays a bypass). Example: "you didn't set `ready` in the frontmatter" |
 | `proxy: target` or `{target, with}` | hand the run off to another document; its `finalize` is skipped; at most 16 hops |
 | `prep: target` or `{target, with, no_error}` | run another document or sequence to completion, then continue with the next action; you get its file changes, not its variables |
 | `break: "reason"` or `{reason, code}` | end the nearest loop; `code` is the exit status when it ends the top-level loop |
@@ -149,6 +149,23 @@ command leaves running are stopped when it finishes.
 
 `blocked` and the loop gate refuse `retry` and `proxy`, and `resume` needs a
 live session.
+
+**Waiting before the next attempt.** `delay` is a positive number and a unit:
+`s`/`sec`/`seconds`, `m`/`min`/`minutes`, or `h`/`hr`/`hours`, so `"30s"`,
+`"2m"`, and `"2 min"` work. Omit it to continue at once.
+`backoff: exponential` doubles the wait each time: for `retry`, per retry of the
+document; for `resume`, per resume of one session (`delay: "2s"` waits 2,
+4, then 8 seconds), and a `retry` resets that to the base `delay`. Anything
+else, such as `"2 mins"` or `"0s"`, is `lifecycle/invalid-value/duration`
+(`detail.property`, `detail.event`): a literal stops the document before it
+launches (`--dry-run` reports it), a `{{{ … }}}` value fails when its handler
+runs, and neither starts an attempt or spends budget. In a prompt
+document the order is: check the budget and the session (no wait when it
+cannot run), wait, re-read the document, run `start`, launch. Ctrl-C during
+that wait ends it and starts nothing new: `cancelled` runs once, `finalize`
+runs unless it already ran, and the command exits 130. A sequence or group
+`retry` sleeps through its `delay`: Ctrl-C takes effect only when the wait
+ends, then starts no attempt and exits 130.
 
 **What a `proxy` or `prep` target receives.** The source's live state as it
 stands when the directive fires, including its `set` writes; omitting
@@ -253,6 +270,25 @@ failure:
   - notify: "{{ fm.title }} failed: {{ err.message }}"
 ```
 
+A Claude overload reaches `failure` as `system/network/error-response` with
+`detail.reason: provider_overloaded` and `disposition: transient`, even when
+the Claude CLI exits 0. With a session, wait and continue it (2, then 4, then
+8 minutes); without one, `resume` fails with `no_live_session`, so use
+`retry`, which opens a fresh session:
+
+```yaml
+failure:
+  - when: >-
+      err.type == 'system' && err.subtype == 'network'
+      && err.detail.reason == 'provider_overloaded'
+    then:
+      - resume:
+          message: "The provider was overloaded. Continue where you left off."
+          max_attempts: 3
+          delay: "2m"
+          backoff: exponential
+```
+
 The completion schema reports `output/invalid-value` with
 `detail.reason: completion_schema` and one `detail.problems[]` item per
 property (`property`, `kind` of `missing` or `invalid`, and a `reason`
@@ -280,13 +316,17 @@ failure:
 
 An action written where it cannot run fails with `lifecycle/not-allowed` and
 a `detail.reason` token (`no_live_session`, `action_placement`,
-`misplaced_when`, …). Two refusals have their own child codes:
+`misplaced_when`, …). Three refusals have their own child codes:
 
 - `lifecycle/not-allowed/resume`: the refresh before a `resume` changed a
-  launch setting (agent, model, interactivity, MCP servers, …), so the session
-  cannot continue. `err.detail.changed` lists `{property, before, after}` per
-  change; values of the system prompt, MCP servers, overlay, and
-  provider-specific settings are never shown. Use `retry`.
+  launch setting (agent, model, permission mode, interactivity, MCP servers,
+  …), so the session cannot continue. `err.detail.changed` lists
+  `{property, before, after}` per change; values of the system prompt, MCP
+  servers, overlay, and provider-specific settings are never shown.
+- `lifecycle/not-allowed/resume-setting`: nothing changed, but the provider
+  cannot carry a setting on resume (OpenCode with a replaced system prompt,
+  `--rsp`). `err.detail.provider`, and `err.detail.settings` lists setting
+  names such as `system_prompt`, never values.
 - `lifecycle/not-allowed/shell`: a `shell` action reached `initialize`,
   directly or through a `proxy`'s `with:`. Move it to `start`.
 
@@ -299,7 +339,7 @@ failure:
   - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
     warn: "Refused: {{ err.detail.reason }}"
   - when: "err.code == 'lifecycle/not-allowed/resume'"
-    retry: 1
+    warn: "Changed since launch: {{ err.detail.changed[0].property }}"
   - when: "err.code == 'lifecycle/not-allowed/shell'"
     warn: "Move {{ err.detail.property }} from initialize to start."
   - when: "err.code == 'lifecycle/not-allowed' && err.detail.reason == 'no_live_session'"
@@ -308,6 +348,22 @@ failure:
 
 The first item matches the family, the next two match one child code each,
 and the last matches one typed reason of the parent.
+
+A resume refusal ends the document's run: its `failure` and `finalize` read
+it, but a `retry` there does not run. Recover in the sequence that runs the
+document, where the refusal keeps its code (the task is on `err.trail`) and
+a container `retry` reruns the task with a fresh session (and reruns earlier
+tasks too):
+
+```yaml
+kind: sequence
+sequence:
+  - name: review
+    prompt: ./review.md   # resumes its session in `failure`
+failure:
+  - when: "err.code == 'lifecycle/not-allowed/resume' || err.code == 'lifecycle/not-allowed/resume-setting'"
+    retry: 1
+```
 
 ## `loop:`: repeat a document
 

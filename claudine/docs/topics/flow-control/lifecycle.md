@@ -243,7 +243,7 @@ fires `failure`.
 | Internal setup before the provider launched, such as materializing the document or parsing a proxy target's lifecycle | `blocked` |
 | A refused proxy handoff (a cycle, a target that does not resolve, no owning coordinator) before the provider launched, **even when `start` already fired** | `blocked` |
 | Launch construction, the part of an attempt before the provider is spawned, after `start`, including a spawn that fails | `failure` |
-| A `resume` refused as session-incompatible after the attempt re-entered at `start` | `failure` |
+| A `resume` refused after the attempt re-entered at `start`: the session is incompatible, or the provider cannot carry one of its launch settings | `failure` |
 | The provider fails, or the completion verdict fails | `failure` |
 | A refused handoff after the provider launched | `failure` |
 

@@ -1387,17 +1387,18 @@ the third classification segment. A cause is optional and cannot nest again.
 ### Refused lifecycle actions
 
 A lifecycle action written where it cannot run is refused under the
-`lifecycle/not-allowed` family. Two refusals have their own codes because
+`lifecycle/not-allowed` family. Three refusals have their own codes because
 their remedies differ from the rest:
 
 | Code | Raised when | Facts in `err.detail` |
 | --- | --- | --- |
 | `lifecycle/not-allowed/resume` | a Claudine `resume` would continue a live session after the refreshed document changed what that session was launched with | `changed`: one `{property, before, after}` item per changed launch setting, in comparison order; `before` and `after` appear only when the value is safe to show |
+| `lifecycle/not-allowed/resume-setting` | nothing changed, but the provider's resume command cannot carry a launch setting the session was opened with, such as OpenCode with a replaced system prompt | `provider`: the provider whose session would continue; `settings`: the setting names (for example `system_prompt`), sorted, without repeats, and never their values; and when known `property`, `action` (`resume`), `event` |
 | `lifecycle/not-allowed/shell` | a `shell` action reaches `initialize`, written there or installed by a `proxy` overlay | `property`, `action` (`shell`), `event` (`initialize`) |
 | `lifecycle/not-allowed` | any other refused action | `reason`, a token naming the refusal, and when known `property`, `action`, `event` |
 
-`detail.reason` is a token on all three: `resume_incompatible` and
-`initialize_shell` for the children, and for the parent one of
+`detail.reason` is a token on all four: `resume_incompatible`,
+`resume_setting_unsupported`, and `initialize_shell` for the children, and for the parent one of
 `action_placement`, `action_order`, `with_unsupported`,
 `function_key_values_unsupported`, `before_preflight`, `break_outside_loop`,
 `prep_unavailable`, `edit_unsupported`, `cancellation_recovery`,
@@ -1413,7 +1414,7 @@ prompt, the MCP servers, the overlay, and provider-specific settings are
 never published; the other values are published with credentials masked.
 
 Exact equality matches one code only, so `err.code == 'lifecycle/not-allowed'`
-does not match either child. Test the type and subtype to handle the whole
+does not match any child. Test the type and subtype to handle the whole
 family. Each `when` item is checked on its own, so a resume refusal below
 runs both the family item and its exact item:
 
@@ -1423,14 +1424,21 @@ failure:
       warn: "An action was refused where it was written: {{ err.detail.reason }}"
     - when: "err.code == 'lifecycle/not-allowed/resume'"
       warn: "The refreshed launch settings need a new session; use retry."
+    - when: "err.code == 'lifecycle/not-allowed/resume-setting'"
+      warn: "{{ err.detail.provider }} cannot resume with {{ err.detail.settings[0] }}; use retry."
     - when: "err.code == 'lifecycle/not-allowed/shell'"
       warn: "Move the shell action from initialize to start."
 ```
 
-Under `md` the event is `failed`. `md` never raises the resume child, and it
+Both resume children end the document's run in Claudine: its `failure` and
+`finalize` read them, but a `retry` there does not run. Claudine's
+composition docs show how the sequence that runs the document recovers
+([Recovering from a refused resume](claudine/docs/topics/composition.md#recovering-from-a-refused-resume)).
+
+Under `md` the event is `failed`. `md` never raises the resume children, and it
 refuses a shell in `initialize` while parsing the document, before any
 handler can run. A classification prefix (`ClassificationPrefix`) on
-`lifecycle/not-allowed` still matches both children.
+`lifecycle/not-allowed` still matches every child.
 
 ### Lifecycle grammar and action failures
 
@@ -1443,9 +1451,28 @@ with a `detail.reason` token. A handler matches the token, never the message:
 | `lifecycle/unknown` | `unknown_field`, `unknown_verb`, `unknown_effect`, `host_not_identified` (DMLS) | `property`, `name`, `action`, `suggestion`, `expected`, `event`, `host` |
 | `lifecycle/invalid-type` | `stack_invalid_shape`, `action_invalid_long_form`, `object_data_positional`, `object_data_parameter`, `set_not_mapping`, `with_not_mapping`, `invalid_property`, `empty_action` | `property`, `action`, `name`, `actual_type`, `rule`, `subject`, `parameters`, `count`, `maximum`, `accepted`, `description` |
 | `lifecycle/invalid-value` | `invalid_property`, `empty_action`, `set_empty_key`, `set_dynamic_key`, `with_whole_mapping`, `with_dynamic_key`, `lifecycle_expression`, `evaluation_failed`, `with_evaluation_failed`, `cancellation_recovery`, `loop_invalid`, `rate_limit_policy_not_accepted`, `invalid_loop_action` | `property`, `name`, `expression`, `event`, `target`, `action`, `owner`, `iteration`, `action_index`, `total_actions`, `rule`, `actual_type`, `value_rule` (`shell_value_outside_set`, `not_a_number`, `not_a_whole_number`, `template_in_configuration`) with `value` and `found`; `description` only from `claudine`, for a loop or property rule it has not typed |
+| `lifecycle/invalid-value/duration` | `malformed`, `non_positive`, `out_of_range` | `property` (the authored path, such as `failure[0].resume.delay`), `event`; for `malformed`, `duration_fault` (`empty`, `no_number`, `missing_unit`, `invalid_number`, `unknown_unit`) and, for `unknown_unit`, the `unit` as written |
 | `lifecycle/removed` | `removed_grammar`, `set_positional_removed`, `short_form_removed`, `renamed_event` | `property`, `name`, `rule`, `action`, `replacement`, `authored`, `suggestion` |
 | `lifecycle/failed` | `authored_error`, `action_failed`, `prep_failed`, `edit_failed`, `proxy_bootstrap_failed`, `initialize_failed`, `loop_gate_failed`, `requeue_failed` | `property`, `action`, `target`, `edit_failure`, `editor`, `iteration`, `event`, `authored_message`; for `prep_failed` whose target ended with a non-zero status and raised no error, `exit_code`; for `action_failed` with no classified cause, `action_failure` (`command_not_approved`, `command_unresolved`, `interrupted`, `cancelled_before_edit`, `cancelled_during_edit`, `no_local_target`, `recursive_unmatched`, `blank_path`, `path_type`, `missing_argument`, `unknown_effect`, `not_side_effect`, `no_recovery`, `output_write`, `output_open`, `file_reference`, `reserved_key`, `declaration_key`, `child_failed`, `cleanup_failed`, `operating_system`) with `command`, `reference`, `actual_type`, `name`, `declaration`, or `os_error`; a `file_reference` also sends `failure` (the resolver's class, such as `invalid-reference`), `reference_failure` (the rule, such as `relative_tree_escape` or `unsupported_scheme`), and `variable` or `scheme` where the rule has one |
 | `loop/never-ends` | `loop_limit_exceeded` | `limit`, `iteration` |
+
+`lifecycle/invalid-value/duration` is the `delay` of a `retry` or `resume`
+that is not a positive duration a clock can count. The grammar is a number,
+optional spaces, and a unit of seconds (`s`, `sec`, `second`, `seconds`),
+minutes (`m`, `min`, `minute`, `minutes`), or hours (`h`, `hr`, `hour`,
+`hours`), so `"2m"` and `"2 min"` are accepted and `"2 mins"` is
+`malformed` with `duration_fault: unknown_unit` and `unit: mins`; `"0s"` is
+`non_positive`, and `"-5s"` is `malformed` (`no_number`). A literal fails
+while the host prepares the document; a computed value fails when its
+handler evaluates. Either way the recovery does not run and spends no
+attempt. A `delay` of the wrong type, or an unknown `backoff`, keeps its
+ordinary parameter check:
+
+```yaml
+failure:
+    - when: "err.code == 'lifecycle/invalid-value/duration' && err.detail.duration_fault == 'unknown_unit'"
+      warn: "{{ err.detail.property }} uses the unit {{ err.detail.unit }}; write s, min, or h."
+```
 
 Some tokens carry quoted text beside them. `authored_message` is the text an
 `error` action gave; a reasonless `error` has none. An `authored_error` also

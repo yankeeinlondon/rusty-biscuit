@@ -241,7 +241,7 @@ The number is how many *additional* attempts are allowed. `retry` with no number
 | Parameter | Required | Meaning |
 |-----------|----------|---------|
 | `max_attempts` | no | Extra attempts allowed. Defaults to `1`. This is the short-form value. |
-| `delay` | no | Wait before each retry, such as `"30s"` or `"5m"`. Defaults to no wait. |
+| `delay` | no | Wait before each retry, such as `"30s"`, `"2m"`, or `"2 min"`. Defaults to no wait. |
 | `backoff` | no | `fixed` (the default) waits the same `delay` every time. `exponential` doubles the wait after each retry. |
 | `with` | no | Frontmatter values for the next attempt only. Long form only. |
 
@@ -254,6 +254,16 @@ failure:
           delay: "10s"
           backoff: exponential          # waits 10s, then 20s, then 40s
 ```
+
+**An invalid `delay` is refused.** `delay` is a positive number followed by a unit: seconds (`s`, `sec`, `second`, `seconds`), minutes (`m`, `min`, `minute`, `minutes`), or hours (`h`, `hr`, `hour`, `hours`). Anything else, such as `"2 mins"`, `"0s"`, or `"-5s"`, fails with `lifecycle/invalid-value/duration`. A literal value is refused while the document is prepared, so nothing launches (a `--dry-run` reports it too). A computed value such as `"{{ fm.pause }}"` is checked when its handler runs. Either way the `retry` starts no attempt and spends none of its budget. A `delay` of the wrong type, or a `backoff` other than `fixed` or `exponential`, gets the usual parameter error instead.
+
+```yaml
+failure:
+  - when: "err.code == 'lifecycle/invalid-value/duration'"
+    warn: "Fix {{ err.detail.property }}: it is not a duration."
+```
+
+Earlier releases treated a malformed `delay` as no wait, so a typo such as `"2 mins"` retried at once. It is now an error.
 
 **Telling the next attempt why.** A fresh session does not remember the failure, so `with:` can pass it along. Its entries become frontmatter properties of the retried attempt's fresh read of the document, so the prompt can mention them. They apply to that one attempt only, and nothing is written to disk:
 
@@ -283,20 +293,35 @@ failure:
 
 `resume` needs a live agent session. It fails in `initialize` and anywhere else no agent has been launched yet.
 
-`resume` also re-reads the document first. If that refresh changed a launch setting the session was opened with (the agent, the model, interactivity, the MCP servers, …), the session cannot continue: the run fails with `lifecycle/not-allowed/resume`, and `err.detail.changed` lists what changed. Handle it with `retry`, which starts a new session:
-
-```yaml
-failure:
-  - when: "err.code == 'lifecycle/not-allowed/resume'"
-    retry: 1
-```
-
 | Parameter | Required | Meaning |
 |-----------|----------|---------|
 | `message` | **yes** | The follow-up prompt. This is the short-form value. |
 | `max_attempts` | no | How many times this `resume` may fire. Defaults to `1`. |
+| `delay` | no | Wait before each resume, written like `retry`'s `delay`. Defaults to no wait. |
+| `backoff` | no | `fixed` (the default) waits the same `delay` every time. `exponential` doubles it for each further resume of the same session. |
 
 `resume` takes no `with:` (`LifecycleWithUnsupported`): it continues a live session rather than starting a fresh read. Use `set` for values the rest of the run should see.
+
+**Waiting out a temporary failure.** When a provider is briefly unavailable, continuing at once usually fails again. Give `resume` a `delay`. With `backoff: exponential` and `delay: "2s"`, three resumes of one session wait 2, 4, and 8 seconds. A `retry` opens a new session, so the next `resume` after it waits the base `delay` again; the `retry` does not refill the resume budget. `delay` follows the same rules as for [`retry`](#retry): an invalid value such as `"2 mins"` is refused with `lifecycle/invalid-value/duration` and starts no resume.
+
+When Claude Code gives up on an overloaded API, its run reaches `failure` as a `system`/`network` error with `err.detail.reason == 'provider_overloaded'` and `err.disposition == 'transient'`, even when the Claude CLI exits `0`. This handler waits 2 minutes on the first overload, then 4 and 8 minutes if it happens again:
+
+```yaml
+failure:
+  - when: >-
+      err.type == 'system' && err.subtype == 'network'
+      && err.detail.reason == 'provider_overloaded'
+    then:
+      - resume:
+          message: "The provider was overloaded. Continue where you left off."
+          max_attempts: 3
+          delay: "2m"
+          backoff: exponential
+```
+
+If the overload happened before the session opened, there is no session to continue and `resume` fails with `lifecycle/not-allowed` (`no_live_session`). Use `retry` in that case; it opens a fresh session. The [reference](flow-control-reference.md#waiting-before-the-next-attempt) gives the order of the wait and what Ctrl-C does during it.
+
+**The resumed session keeps its launch settings.** A resume runs the provider with the settings the session was opened with: the permission mode (`--yolo` or `yolo: true` stays a bypass, and an ordinary run stays ordinary), the write grants, the model, and the output mode. `resume` re-reads the document first. If that refresh changed a launch setting (the agent, the model, the permission mode, interactivity, the MCP servers, …), the session cannot continue and the resume is refused with `lifecycle/not-allowed/resume`; `err.detail.changed` lists what changed. A provider that cannot carry one of the session's settings on resume, such as OpenCode with a replaced system prompt, refuses with `lifecycle/not-allowed/resume-setting` instead. Both refusals happen before a second agent starts. [Composition — Retry and resume re-entry](claudine/docs/topics/composition.md#retry-and-resume-re-entry) lists what each provider keeps and shows how to recover from a refusal with `retry`.
 
 ## `proxy`
 
@@ -488,6 +513,7 @@ The [reference](flow-control-reference.md#what-a-called-document-receives) has t
 |-----------|-----------|
 | The agent finished, but the result is incomplete, and it was on the right track | `resume` |
 | The agent got confused, or the failure looks random | `retry` |
+| The provider was briefly unavailable (overloaded, a dropped connection) | `resume` with a `delay`, or `retry` with a `delay` when no session opened |
 | A different prompt or agent should do the work | `proxy` |
 | The result is unacceptable and should count as a failure | `error` |
 | The document has nothing to do on this run | `skip` (from `initialize`) |

@@ -2734,6 +2734,34 @@ paths are indexed under `claudine.composition_error` in Darkmatter's
 `composition::error::execution_user_events::lifecycle_refusals`; change both
 with the producer.
 
+**Resume launch contract.** A resume re-sends the opener's injected settings
+the session does not keep, per `WrapperProfile::resume_settings`
+(`wrap/resume.rs::assemble_resume_args`; `Replay::{Retained, AfterTail,
+BeforeToken, UnlessRecorded, Unsupported}`). Every option a profile's
+producers inject must be listed there, or it is read as a switch and dropped
+on resume (the lost-`--yolo` defect); environment and config-overlay
+delivery needs no entry. `Replay::Unsupported` raises
+`UnsupportedResumeSettings`, routed as
+`CompositionError::LifecycleResumeSettingUnsupported` →
+`lifecycle/not-allowed/resume-setting` (`provider`, `settings` names only).
+The compatibility check (`session_key.rs`) runs first, so a changed setting
+is always `lifecycle/not-allowed/resume`. Both refusals go through
+`route_resume_refusal`, which runs `failure`/`finalize` but dispatches no
+directive from them. Per-provider table:
+[Composition — What a resumed session keeps](topics/composition.md#what-a-resumed-session-keeps).
+
+**Recovery delays and task causes.** `retry`/`resume` `delay` is validated
+by Darkmatter (`lifecycle/invalid-value/duration`, `LifecycleInvalidDuration`)
+at preparation for literals and at handler evaluation for computed values;
+the wait itself is `loop_control/recovery_wait.rs` (see
+[architecture.md](architecture.md)). A sequence prompt task's unsuccessful
+exit is `SequenceTaskPromptFailed` (`agent/exited`) carrying the document's
+`failed_exit_cause` (`wrap/composition/mod.rs::failed_exit_cause`) as
+`err.cause`; typed launch, preparation, and authored errors stay unwrapped
+(`SequenceTaskPromptLaunch`). See
+[Error Architecture](topics/error-architecture.md#rules-for-a-typed-wrapper)
+and [Flow Control Reference](topics/flow-control/flow-control-reference.md#waiting-before-the-next-attempt).
+
 The same rule holds for `parameters/*`, `schema/*`, `list/*`,
 `frontmatter/malformed`, `config/*`, and `integration/*` (strict templates;
 `reason` is a snake_case token, never `error.to_string()`). Claudine's

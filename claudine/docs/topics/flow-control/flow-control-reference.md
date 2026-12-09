@@ -250,7 +250,32 @@ An unhandled child failure propagates to the nearest container's `failure` event
 
 `max_attempts` counts attempts *beyond* the one that just ran. The budget is fixed the first time a given directive fires, so re-running the prompt cannot reset it. Once the budget is spent the directive behaves like `stop`: the event ends and the run keeps the outcome it had.
 
-With `backoff: exponential`, the first retry waits `delay`, and each later retry waits twice as long as the one before. `delay` uses the same duration syntax as `timeout` (`"30s"`, `"5m"`).
+With `backoff: exponential`, the first retry waits `delay`, and each later retry waits twice as long as the one before. `resume` counts the same way per session: its first resume of a session waits `delay`, and each further resume of that session waits twice as long. A `retry` opens a new session, so the next `resume` waits the base `delay` again; the resume budget is not refilled. `delay` uses the same duration syntax as `timeout` (`"30s"`, `"5m"`, `"2 min"`), and must be positive. A malformed, zero, or out-of-range value is `lifecycle/invalid-value/duration`, with the authored path in `err.detail.property` (for example `failure[0].resume.delay`) and the event in `err.detail.event`. A literal value fails document preparation; a computed one fails when its handler evaluates. Neither starts an attempt or spends budget.
+
+### Waiting before the next attempt
+
+This section covers a `retry` or `resume` handled by a **prompt document**. A `retry` with a `delay` in a sequence or group lifecycle keeps its own, simpler wait, described at the end of this section.
+
+In a prompt document, a `retry` or `resume` with a `delay` waits between the event that asked for it and the next attempt. The order is fixed:
+
+1. **Check eligibility.** A spent budget, a `resume` with no session, or a provider that cannot resume takes its usual outcome at once, without waiting.
+2. **Wait** for the delay, if there is one.
+3. **Re-read the document** from disk, so an edit made during the wait is used.
+4. **Run `start`** and launch the next attempt. For a `resume`, the session-compatibility check runs here, after `start` and before the agent is spawned (see [When `resume` refuses](#when-resume-refuses)).
+
+```mermaid
+flowchart TD
+    E[prompt document: failure, success, or finalize<br/>fires retry/resume] --> C{eligible?}
+    C -->|no: budget spent, no session,<br/>provider cannot resume| O[usual outcome, no wait]
+    C -->|yes| W[wait for delay]
+    W -->|Ctrl-C or parent cancels| K[cancelled once, then finalize<br/>unless it already ran]
+    W --> R[re-read the document]
+    R --> S[start, then the next attempt]
+```
+
+**Cancellation during the wait.** In a prompt document, Ctrl-C, or a cancellation from an enclosing group (a sibling leg failed under `fail_fast: true`), ends the wait. No new attempt and no `start` follow. `cancelled` runs once, then `finalize` unless it already ran: a wait entered from `failure` runs `cancelled` and then `finalize`; a wait entered from `finalize` runs only `cancelled`. After Ctrl-C the command exits `130`; a leg its group cancelled settles as cancelled and the group decides the outcome.
+
+**A sequence or group `retry`.** A container's `retry` waits its `delay` before restarting the attempt from its first task, and that wait cannot be interrupted: Ctrl-C during it takes effect only when the wait ends, and the command then exits `130` without starting the attempt. Keep a container's `delay` short, or put a long wait in the prompt document with `resume` or `retry`, where Ctrl-C ends it at once.
 
 ### Where a retry re-enters
 
@@ -272,7 +297,7 @@ Both directives replace only the **provider attempt**. The active document stays
 
 ### When `resume` refuses
 
-Before continuing a session, `resume` compares a session-compatibility key across the refresh. If a relevant setting changed, it refuses with `lifecycle/not-allowed/resume` (`CompositionError::LifecycleResumeIncompatible { changed }`), lists each changed setting in `err.detail.changed`, and recommends `retry`. The refusal happens after `start` has fired and before the agent is spawned again. It then follows the normal failure path: `failure` fires, then exactly one `finalize`, and both see the refusal as `err`. `success` does not fire. The full list of compared settings is in [Composition — Retry and resume re-entry](../composition.md#retry-and-resume-re-entry).
+Before continuing a session, `resume` compares a session-compatibility key across the refresh. If a relevant setting changed, it refuses with `lifecycle/not-allowed/resume` (`CompositionError::LifecycleResumeIncompatible { changed }`), lists each changed setting in `err.detail.changed`, and recommends `retry`. If nothing changed but the provider's resume command cannot carry one of the session's launch settings, it refuses with `lifecycle/not-allowed/resume-setting` (`err.detail.provider`, and the setting names in `err.detail.settings`, never their values). The refusal happens after `start` has fired and before the agent is spawned again. It then follows the normal failure path: `failure` fires, then exactly one `finalize`, and both see the refusal as `err`. `success` does not fire, and the refusal ends the document's run: a `retry` or `resume` in that `failure` or `finalize` does not run. Recover in the sequence or group that runs the document. The full list of compared settings, what each provider keeps on resume, and a recovery example are in [Composition — Retry and resume re-entry](../composition.md#retry-and-resume-re-entry).
 
 ## `proxy` in detail
 

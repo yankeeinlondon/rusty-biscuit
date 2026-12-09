@@ -205,12 +205,17 @@ still decides how long it may safely wait.
 ## Refused lifecycle actions
 
 A lifecycle action Claudine cannot run where it was written is refused under
-`lifecycle/not-allowed`. Two refusals have their own child codes because
+`lifecycle/not-allowed`. Three refusals have their own child codes because
 their remedies differ:
 
 - **`lifecycle/not-allowed/resume`**: a `resume` would continue a live
   session after the refreshed document changed what the session was launched
   with. The remedy is `retry`, which starts a new session.
+- **`lifecycle/not-allowed/resume-setting`**: nothing changed, but the
+  provider's resume command cannot carry one of the session's launch
+  settings (OpenCode with a replaced system prompt). `err.detail.provider`
+  names the provider and `err.detail.settings` the setting names, never their
+  values. The remedy is again `retry`.
 - **`lifecycle/not-allowed/shell`**: a `shell` action reaches `initialize`,
   written there or installed by a `proxy` overlay. The remedy is to move it to
   `start` or later; no approval can allow it. When an overlay installed it,
@@ -221,23 +226,27 @@ Every other refusal stays on the parent, with a `detail.reason` token such as
 in [the shared event contract](darkmatter/docs/errors/user-events.md#refused-lifecycle-actions)).
 Classification follows the typed error, never its text: `classification`
 selects the shell child for a `LifecycleActionPlacement` whose action is
-`shell` at `initialize`, and the resume child for
-`CompositionError::LifecycleResumeIncompatible`.
+`shell` at `initialize`, the resume child for
+`CompositionError::LifecycleResumeIncompatible`, and the resume-setting child
+for `CompositionError::LifecycleResumeSettingUnsupported`.
 
 ```yaml
 failure:
   - when: "err.type == 'lifecycle' && err.subtype == 'not-allowed'"
     warn: "An action was refused where it was written: {{ err.detail.reason }}"
   - when: "err.code == 'lifecycle/not-allowed/resume'"
-    then:
-      - warn: "Launch settings changed: {{ err.detail.changed[0].property }}"
-      - retry: 1
+    warn: "Launch settings changed: {{ err.detail.changed[0].property }}"
+  - when: "err.code == 'lifecycle/not-allowed/resume-setting'"
+    warn: "{{ err.detail.provider }} cannot resume with: {{ err.detail.settings[0] }}"
   - when: "err.code == 'lifecycle/not-allowed/shell'"
     warn: "Move the shell action from initialize to start."
 ```
 
 `err.code == 'lifecycle/not-allowed'` matches only the parent; the type and
-subtype test matches all three.
+subtype test matches all four. A resume refusal ends the document's run, so
+a `retry` in the same document's `failure` does not run; the sequence or
+group that runs the document can `retry` it (see
+[Composition — Recovering from a refused resume](composition.md#recovering-from-a-refused-resume)).
 
 ### What a resume refusal publishes
 
@@ -606,6 +615,41 @@ sections describe the internal selection and persistence machinery.
    delivered; forwarding the same event at the outer boundary does not print
    it twice. An unrecovered lifecycle `error()` retains its authored event
    even when it turns a completed provider pass into a failed iteration.
+8. **An unsuccessful exit is the one wrapper that keeps its own identity.**
+   A prompt task whose document ran and then exited unsuccessfully has no
+   typed error to speak for it: the document's run ended with an exit code,
+   not a propagated error. The task's verdict is therefore its own event,
+   `agent/exited` (`SequenceTaskPromptFailed`, `detail.reason:
+   sequence_task_prompt_failed`), with `task`, `target`, and `exit_code` in
+   `detail`. When the document classified the failure that decided that exit,
+   that occurrence is the verdict's `err.cause`, carried from the document's
+   run as `failed_exit_cause`:
+
+   | The task's document ended with | The container's `err` |
+   |---|---|
+   | a classified failure after its own recovery (a timeout, `provider_overloaded`, an authorization error) | `agent/exited`, with that failure as `err.cause`: its code, disposition, typed detail, and other event fields |
+   | a non-zero exit and nothing classified, or only `agent/exited` itself | `agent/exited`, no `err.cause` |
+   | success, a recovery that worked, or cancellation | no `agent/exited` |
+   | a preparation or launch error, a resume refusal, or an authored `error` | that error's own code, with the task in `err.trail` (rule 7); never wrapped in `agent/exited` |
+
+   The cause is the event that decided the final outcome, after the
+   document's own `retry`, `resume`, and `proxy`: a timeout retried into an
+   authorization failure gives the authorization failure as the cause. It
+   holds one level and is the same occurrence the document's own handlers
+   saw, so forwarding it does not print it again. Keeping typed errors out
+   of the wrapper is deliberate: a handler that already matches
+   `err.code == 'agent/missing'` or `'lifecycle/failed'` on a task keeps
+   working. A handler for exit failures narrows on the cause:
+
+   ```yaml
+   failure:
+     - when: "err.code == 'agent/exited' && err.cause && err.cause.disposition == 'transient'"
+       then:
+         - retry: { max_attempts: 3, delay: "2m", backoff: exponential }
+   ```
+
+   See [Sequences — Why a prompt task failed](flow-control/sequences.md#why-a-prompt-task-failed-errcause)
+   for what that `retry` replays.
 
 ### Reasons a new code is (and is not) justified
 

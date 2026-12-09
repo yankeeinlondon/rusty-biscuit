@@ -261,8 +261,10 @@ and a lifecycle `resume`.
 
 A resume launches the provider's resume entrypoint instead of the original
 argv. Claudine appends the tail right after that entrypoint, then re-adds
-only its own transport flags (such as Codex's `--json` or OpenCode's
-`--format json`):
+the launch settings it injected that the provider's session does not keep
+on its own (the permission mode, write grants, model, and transport flags
+such as Codex's `--json`; see
+[What a resumed session keeps](#what-a-resumed-session-keeps)):
 
 ```text
 first attempt:  codex exec --add-dir a --add-dir a --json …
@@ -2448,7 +2450,83 @@ Retry and resume want opposite things from that rebuild. A **retry** opens a fre
 >
 > The remaining two facets are **immutable invocation inputs**, which R8 defines as such rather than leaving them as unreachable requirements. `workspace CWD` is resolved from the process launch directory before any document is read, and the only document surfaces over launch identity — `agent:`, `model:`, `interactive:` — name no directory. `system prompt` refers to delivered *content*, which is composed once at invocation and captured; the one mutation a lifecycle stack could attempt, rewriting the discovered `system-prompt.md`, provably moves neither delivery path. Both are carried in the key for completeness and held by L1 tests where they are computed. `SessionCompatibilityKey::extra` is deliberately empty: no provider adapter has a precise resume identity to contribute.
 >
-> **Refusal lifecycle shape.** `start` fires *before* the key comparison, so a refusal is a post-`start`, pre-spawn failure and takes the same shared typed catch protocol as every other failure in that window: `failure`, then exactly one `finalize`, both carrying the `LifecycleResumeIncompatible` diagnostic as `err.*` so a document's cleanup and `err`-aware recovery still run. `success` does not fire. Routing does not weaken the refusal — the re-run `failure` stack's `resume` control action is not dispatched from this path, so the provider is still never spawned a second time. All five L2 refusal rows assert the full trace, and `loop_control::tests::retry_resume::a_refused_resume_routes_through_failure_then_finalize_with_err` pins the routing decision at L1.
+> **Refusal lifecycle shape.** `start` fires *before* the key comparison, so a refusal is a post-`start`, pre-spawn failure and takes the same shared typed catch protocol as every other failure in that window: `failure`, then exactly one `finalize`, both carrying the `LifecycleResumeIncompatible` diagnostic as `err.*` so a document's cleanup and `err`-aware logging still run. `success` does not fire. Routing does not weaken the refusal — no flow-control directive in the re-run `failure` or `finalize` stack is dispatched from this path (a `resume` there does not spawn the provider a second time, and a `retry` there does not open a new session), and the refusal is the document's result. All five L2 refusal rows assert the full trace, and `loop_control::tests::retry_resume::a_refused_resume_routes_through_failure_then_finalize_with_err` pins the routing decision at L1.
+
+#### What a resumed session keeps
+
+A resume continues the session with the launch settings the session was
+opened with. The decision Claudine made for the first launch is reused, not
+remade: `--yolo` and `yolo: true` resume with the bypass the provider
+actually received, an ordinary launch resumes with ordinary permissions, and
+a bypass request the provider could not honor (Pi has no bypass; OpenCode and
+Kilo apply theirs only to a non-interactive `run`) is still not applied.
+Write grants for an inline document outside the workspace, the model, the
+output format, and settings delivered through the child environment (the
+same environment the opener received) all carry over.
+
+Each provider keeps some settings in its session and needs others again on
+its resume command. Claudine re-sends only what the session does not keep,
+after the forwarded tail, which still appears exactly once:
+
+| Provider | The session keeps | The resume command repeats | Through the environment |
+| --- | --- | --- | --- |
+| Claude | the system prompt, which Claude records with the conversation (repeated when the tail turns that off with `--system-prompt-snapshot off` or `--bare`) | output format, `--dangerously-skip-permissions`, `--permission-mode`, `--add-dir`, `--model` | |
+| Codex | | `--sandbox` (`workspace-write` for Claudine's universal `--sandbox`) and `--add-dir` between `exec` and `resume`; `--dangerously-bypass-approvals-and-sandbox`, `--model`, the system prompt `-c` override, `--json`, `--output-last-message` after the tail | |
+| Gemini | | `--approval-mode`, `--include-directories`, `--model`, `--output-format`, `--allowed-mcp-server-names` | system prompt (`GEMINI_SYSTEM_MD`) |
+| Goose | the model (restored by `--session-id`) | `--system` | `GOOSE_MODE`, `GOOSE_MODEL` |
+| Kimi | | `--wire`, `--yolo`, `--model`, `--add-dir`, `--agent-file` (the replacement prompt) | |
+| Kilo | | `--auto`, `--dangerously-skip-permissions`, `--model`, `--format` | MCP (the Kilo config overlay) |
+| OpenCode | | `--dangerously-skip-permissions`, `--model`, `--format`, `--print-logs`, `--log-level` | MCP, appended instructions, permission and write overlays (`OPENCODE_CONFIG_CONTENT`) |
+| Pi | the model, when none was given (the session's active branch supplies it) | `--approve` or `--no-approve`, `--mode`, `--model`, `--append-system-prompt`, `--system-prompt` | |
+| Qwen | | every setting: `--yolo`, `--approval-mode`, `--include-directories`, `--sandbox`, `--model`, `--output-format`, `--input-format`, `--append-system-prompt`, `--system-prompt` | |
+| Antigravity | | `--dangerously-skip-permissions`, `--mode`, `--add-dir`, `--sandbox`, `--model`, `--output-format` | |
+
+For example, a Claude document run with `--yolo` whose first attempt fails
+and resumes (arguments abbreviated):
+
+```text
+first attempt:  claude … --dangerously-skip-permissions --model sonnet
+resume:         claude -r <session> --print … --dangerously-skip-permissions --model sonnet
+```
+
+**A setting the provider cannot carry refuses the resume.** OpenCode's
+`run --session` has no option that replaces the system prompt, so a session
+opened with a replacement prompt (`--rsp`) cannot be resumed with it. Rather
+than continue under a different prompt, Claudine refuses before spawning
+with `lifecycle/not-allowed/resume-setting`. `err.detail.provider` names the
+provider and `err.detail.settings` lists the setting names (here
+`["system_prompt"]`), never their values. A changed setting is still
+`lifecycle/not-allowed/resume`; the setting check runs only when nothing
+changed.
+
+#### Recovering from a refused resume
+
+Both refusals end the document's run: its `failure` and `finalize` see the
+refusal as `err`, but a `retry` written there does not run. Recover one level
+up, in the sequence or group that runs the document. There the refusal keeps
+its own `err.code`, with the task on `err.trail`, and a container `retry`
+reruns the task with a fresh session:
+
+```yaml
+# review.yaml: run with `claudine sequence review.yaml`
+kind: sequence
+sequence:
+  - name: review
+    prompt: ./review.md   # review.md resumes its session in `failure`
+failure:
+  - when: >-
+      err.code == 'lifecycle/not-allowed/resume'
+      || err.code == 'lifecycle/not-allowed/resume-setting'
+    then:
+      - warn: "The session cannot continue; starting a new one."
+      - retry: 1
+```
+
+A container `retry` reruns its attempt from the first task, so put tasks
+that are not safe to repeat outside this sequence (see
+[Sequences — Container lifecycle and recovery](flow-control/sequences.md#container-lifecycle-and-recovery)).
+Inside the document, the way to avoid the refusal is to use `retry` instead
+of `resume` after an edit that changes a launch setting.
 
 ### Target-specific behavior
 
