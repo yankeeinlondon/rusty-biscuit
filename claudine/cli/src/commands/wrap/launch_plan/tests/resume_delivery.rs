@@ -263,6 +263,50 @@ fn codex_resume_keeps_bypass_and_output_after_the_selector() {
     }
 }
 
+/// An ordinary Codex opener resumes without the bypass.
+#[test]
+fn codex_resume_keeps_ordinary_permissions() {
+    for launch in launches(&Row::new(Provider::Codex)) {
+        assert_eq!(launch.yolo(), "false");
+        let bypass = ["--dangerously-bypass-approvals-and-sandbox"];
+        assert!(!has(&launch.fresh.args, &bypass), "{:?}", launch.fresh.args);
+        assert!(!has(&launch.resumed().args, &bypass), "{:?}", launch.resumed().args);
+    }
+}
+
+/// Providers whose bypass is one argument run: a bypass opener resumes with it
+/// exactly once, and an ordinary opener resumes without it.
+fn assert_argument_bypass_follows_the_opener(provider: Provider, bypass: &[&str]) {
+    for yolo in [true, false] {
+        for launch in launches(&Row { yolo, ..Row::new(provider) }) {
+            let expected = usize::from(yolo);
+            assert_eq!(launch.yolo(), if yolo { "true" } else { "false" }, "{provider} replayed={}", launch.replayed);
+            assert_eq!(occurrences(&launch.fresh.args, bypass), expected, "{provider} {:?}", launch.fresh.args);
+            assert_eq!(occurrences(&launch.resumed().args, bypass), expected, "{provider} {:?}", launch.resumed().args);
+        }
+    }
+}
+
+#[test]
+fn gemini_resume_follows_the_opener_permissions() {
+    assert_argument_bypass_follows_the_opener(Provider::Gemini, &["--approval-mode", "yolo"]);
+}
+
+#[test]
+fn qwen_resume_follows_the_opener_permissions() {
+    assert_argument_bypass_follows_the_opener(Provider::QwenCode, &["--yolo"]);
+}
+
+#[test]
+fn kimi_resume_follows_the_opener_permissions() {
+    assert_argument_bypass_follows_the_opener(Provider::KimiCode, &["--yolo"]);
+}
+
+#[test]
+fn antigravity_resume_follows_the_opener_permissions() {
+    assert_argument_bypass_follows_the_opener(Provider::Antigravity, &["--dangerously-skip-permissions"]);
+}
+
 /// Codex's sandbox and write grants sit between `exec` and `resume`.
 #[test]
 fn codex_resume_places_write_grants_before_the_selector() {
@@ -290,6 +334,17 @@ fn opencode_and_kilo_resume_follow_the_mode_specific_bypass() {
                 assert_eq!(bypass(&launch.resumed().args), usize::from(non_interactive), "{provider} {:?}", launch.resumed().args);
             }
         }
+    }
+}
+
+/// An ordinary non-interactive OpenCode opener resumes without the bypass.
+#[test]
+fn opencode_resume_keeps_ordinary_non_interactive_permissions() {
+    for launch in launches(&Row::new(Provider::OpenCode)) {
+        assert_eq!(launch.yolo(), "false");
+        let bypass = ["--dangerously-skip-permissions"];
+        assert!(!has(&launch.fresh.args, &bypass), "{:?}", launch.fresh.args);
+        assert!(!has(&launch.resumed().args, &bypass), "{:?}", launch.resumed().args);
     }
 }
 
@@ -329,6 +384,23 @@ fn goose_resume_keeps_environment_delivery() {
         assert_eq!(resumed.args.first().map(String::as_str), Some("run"));
         assert!(has(&resumed.args, &["--resume", "--session-id", SESSION]), "{:?}", resumed.args);
         assert!(!resumed.args.iter().any(|arg| arg == "--model"), "{:?}", resumed.args);
+    }
+}
+
+/// Goose's bypass is `GOOSE_MODE=auto` in the environment: a bypass opener
+/// resumes with it, and an ordinary direct opener injects no mode on either
+/// launch.
+#[test]
+fn goose_resume_follows_the_opener_permissions() {
+    let mode = |launch: &AttemptLaunch| launch.env.get(OsStr::new("GOOSE_MODE")).and_then(|v| v.to_str().map(str::to_string));
+    for yolo in [true, false] {
+        for launch in launches(&Row { yolo, ..Row::new(Provider::Goose) }) {
+            let expected = yolo.then(|| "auto".to_string());
+            assert_eq!(launch.yolo(), if yolo { "true" } else { "false" });
+            assert_eq!(mode(&launch.fresh), expected, "replayed={}", launch.replayed);
+            assert_eq!(mode(launch.resumed()), expected, "replayed={}", launch.replayed);
+            assert_eq!(launch.resumed().env, launch.fresh.env);
+        }
     }
 }
 

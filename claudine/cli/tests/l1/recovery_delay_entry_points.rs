@@ -69,19 +69,30 @@ fn a_markdown_resume_delay_prepares_and_a_malformed_one_is_located() {
 const SEQUENCE: &str = "kind: sequence\nagent: goose\nfailure:\n  - retry: {delay: \"2s\"}\nsequence:\n  - name: t\n    task: ./task.yaml\n";
 const TASK: &str = "kind: task\nprompt: ./p.md\n";
 
+fn sequence_files(sequence: &str) -> [(&'static str, String); 3] {
+    [("seq.yaml", sequence.to_string()), ("task.yaml", TASK.to_string()), ("p.md", "do it\n".to_string())]
+}
+
+fn sequence_fixture(name: &str, sequence: &str) -> CliProcessFixture {
+    let files = sequence_files(sequence);
+    fixture(name, &files.iter().map(|(a, b)| (*a, b.as_str())).collect::<Vec<_>>())
+}
+
+// The control and the refused edit are separate tests: each is one `claudine`
+// spawn, which on a loaded Windows runner kept the pair over the 5 s budget.
 #[test]
-fn a_yaml_sequence_retry_delay_prepares_and_a_zero_one_is_located() {
-    let files = |sequence: &str| [("seq.yaml", sequence.to_string()), ("task.yaml", TASK.to_string()), ("p.md", "do it\n".to_string())];
-    let control_files = files(SEQUENCE);
-    let control = fixture("recovery-delay-seq-control", &control_files.iter().map(|(a, b)| (*a, b.as_str())).collect::<Vec<_>>());
+fn a_yaml_sequence_retry_delay_prepares() {
+    let control = sequence_fixture("recovery-delay-seq-control", SEQUENCE);
     let (status, envelope) = dry_run(&control, &["sequence", "seq.yaml"]);
     assert_eq!(status, Some(0), "{envelope:#}");
     assert!(duration_rows(&envelope).is_empty(), "{envelope:#}");
+}
 
+#[test]
+fn a_yaml_sequence_zero_retry_delay_is_located() {
     let edited = SEQUENCE.replacen("delay: \"2s\"", "delay: \"0s\"", 1);
     assert_ne!(edited, SEQUENCE);
-    let refused_files = files(&edited);
-    let refused = fixture("recovery-delay-seq-refused", &refused_files.iter().map(|(a, b)| (*a, b.as_str())).collect::<Vec<_>>());
+    let refused = sequence_fixture("recovery-delay-seq-refused", &edited);
     let (status, envelope) = dry_run(&refused, &["sequence", "seq.yaml"]);
     assert_ne!(status, Some(0), "{envelope:#}");
     let rows = duration_rows(&envelope);
