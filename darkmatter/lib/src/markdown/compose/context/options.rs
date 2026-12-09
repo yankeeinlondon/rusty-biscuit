@@ -1659,7 +1659,8 @@ impl ComposeOptions {
     ///
     /// Overrides, setters, and data defaults apply as they do without it. An
     /// included child receives none of this directly: it inherits the state
-    /// this document composed, and an HTTP child inherits nothing.
+    /// this document composed, in which an inherited string keeps its
+    /// source, and an HTTP child inherits nothing.
     #[must_use]
     pub fn with_inherited_frontmatter(
         mut self,

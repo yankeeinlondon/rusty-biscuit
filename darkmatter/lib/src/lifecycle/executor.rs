@@ -1708,6 +1708,7 @@ impl<'a> StackExecutor<'a> {
         let call = PrepRequest {
             target: &target,
             overlay: &overlay,
+            frontmatter: fm,
             caller: self.inputs.source_path,
             file_resolution_context: self.inputs.file_resolution_context,
             property: &property,

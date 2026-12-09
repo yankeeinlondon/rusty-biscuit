@@ -2265,6 +2265,11 @@ pub(crate) fn effective_prose_interpolation(
 /// is not inherited: a document-processing control such as `prologue` or
 /// `ctx` belongs to the document that wrote it. The filtered state is the
 /// child's `external_state`, which its cache identity already hashes.
+///
+/// A string the parent itself inherited from another file's context keeps
+/// that source in the child ([`carried_sources`]), so the first schema to
+/// read it as a file reference resolves it where it was written. The child's
+/// cache identity hashes those sources with the state.
 pub(crate) fn inherited_child_options(
     parent: &crate::markdown::compose::ComposeRequest,
     parent_data: &crate::markdown::compose::SharedFrontmatter,
@@ -2276,11 +2281,40 @@ pub(crate) fn inherited_child_options(
         .filter(|(key, _)| !isolated_keys.contains(key.as_str()))
         .map(|(key, value)| (key.clone(), value.clone()))
         .collect();
+    let carried = carried_sources(parent, isolated_keys);
 
     let mut child_options = directive_child_request(parent, directive_options);
+    if !carried.is_empty() {
+        child_options.inherited_frontmatter = Some(crate::markdown::compose::value_origin::InheritedFrontmatter {
+            values: std::sync::Arc::new(inherited.clone()),
+            sources: std::sync::Arc::new(carried),
+        });
+    }
     child_options.external_state = Some(Value::Object(inherited));
     child_options.inherited_origin = child_inherited_origin(directive_options);
     child_options
+}
+
+/// The source of each string `parent` took from a caller's live state
+/// ([`ComposeOptions::with_inherited_frontmatter`](crate::markdown::compose::ComposeOptions::with_inherited_frontmatter))
+/// and passes on to a local child, less its isolated keys. Empty when the
+/// parent inherited nothing another file's context wrote.
+fn carried_sources(
+    parent: &crate::markdown::compose::ComposeRequest,
+    isolated_keys: &std::collections::BTreeSet<String>,
+) -> crate::markdown::compose::ValueSources {
+    use crate::markdown::compose::value_origin::{SourceTier, ValuePathSegment};
+    let mut carried = crate::markdown::compose::ValueSources::new();
+    let Some(state) = parent.inherited_frontmatter.as_ref() else {
+        return carried;
+    };
+    for leaf in parent.inherited_leaves.iter() {
+        let isolated = matches!(leaf.path.first(), Some(ValuePathSegment::Key(key)) if isolated_keys.contains(key));
+        if let (false, Some(source)) = (isolated, state.sources.source_at(&leaf.path)) {
+            carried.record(leaf.path.clone(), source.clone().at_tier(SourceTier::Inherited));
+        }
+    }
+    carried
 }
 
 /// The options a remote Markdown child (a `::file` or `::url` target fetched

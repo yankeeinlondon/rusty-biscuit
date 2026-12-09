@@ -256,7 +256,8 @@ pub(crate) fn prepare_frontmatter_for_compose(
 /// external state, overrides, and setters, so it runs after
 /// [`apply_setter_plan`](super::setters::apply_setter_plan) and before the
 /// caller projection reads the frontmatter. A taken value is data, never
-/// scanned.
+/// scanned, and stays data when a prepared copy of the document is prepared
+/// again (the pre-approval gate collects commands from one).
 ///
 /// Returns the records of the defaults taken, whose origins resolve the file
 /// references in them.
@@ -267,7 +268,18 @@ pub(crate) fn apply_data_defaults(
 ) -> crate::markdown::compose::CallerInputRecords {
     let mut winners = crate::markdown::compose::CallerInputRecords::new();
     for (key, record) in &options.data_defaults {
-        if record.raw().is_null() || markdown.frontmatter().as_map().get(key).is_some_and(|value| !value.is_null()) {
+        if record.raw().is_null() {
+            continue;
+        }
+        if markdown.frontmatter().as_map().get(key).is_some_and(|value| !value.is_null()) {
+            let taken_earlier = markdown.value_sources().and_then(|sources| sources.source_of(key)).is_some_and(|source| {
+                source.tier() == SourceTier::DataDefault && source.context() == record.origin()
+            });
+            if taken_earlier {
+                provenance.set_authored_source(key, None);
+                provenance.data_mut().mark_key(key);
+                provenance.mark_supplied(key);
+            }
             continue;
         }
         markdown.frontmatter_mut().as_map_mut().insert(key.clone(), record.raw().clone());
@@ -325,10 +337,14 @@ fn merge_underlay(
         }
     }
     let external = Value::Object(underlay.clone());
+    let recorded = markdown.value_sources().cloned();
     let fm = markdown.frontmatter_mut().as_map_mut();
     let current = Value::Object(fm.iter().map(|(k, v)| (k.clone(), v.clone())).collect());
     if origin == OverrideOrigin::Data {
         mark_external_leaves(data, &mut Vec::new(), &external, &current);
+        if let Some(recorded) = recorded.as_deref() {
+            mark_taken_leaves(data, &mut Vec::new(), &external, &current, &|path| recorded.source_at(path) == Some(&source_of(path)));
+        }
     }
     // The document is the base so its authored keys keep their positions;
     // underlay-only keys are appended.
@@ -439,6 +455,35 @@ fn mark_external_leaves(
             }
         }
         (_, Value::Null) if !external.is_null() => data.mark(path.clone()),
+        _ => {}
+    }
+}
+
+/// Marks each leaf `current` already holds that an earlier preparation of the
+/// same document took from `external`, as `took` reads from the sources that
+/// preparation recorded.
+///
+/// The pre-approval gate collects commands from a prepared copy of the root.
+/// Preparing that copy again finds no gap to fill, so without this an
+/// inherited `$( … )` string would read as text the document wrote.
+fn mark_taken_leaves(
+    data: &mut DataPaths,
+    path: &mut Vec<ValuePathSegment>,
+    external: &Value,
+    current: &Value,
+    took: &impl Fn(&[ValuePathSegment]) -> bool,
+) {
+    match (external, current) {
+        (Value::Object(external), Value::Object(current)) => {
+            for (key, external_value) in external {
+                if let Some(current_value) = current.get(key) {
+                    path.push(ValuePathSegment::Key(key.clone()));
+                    mark_taken_leaves(data, path, external_value, current_value, took);
+                    path.pop();
+                }
+            }
+        }
+        _ if !external.is_null() && !path.is_empty() && took(path) => data.mark(path.clone()),
         _ => {}
     }
 }

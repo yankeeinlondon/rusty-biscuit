@@ -113,28 +113,52 @@ fn declared_coordinates(shape: &simplified_schema::SchemaShape, path: &str, out:
     }
 }
 
-/// The catalog check refuses a shipped template that reads any source
-/// coordinate its detail declares, so the corpus cannot regain one.
-#[test]
-fn the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate() {
-    use darkmatter::user_events::template::PreparedTemplate;
+/// The source coordinates a template's detail declares, as `err.detail.…` paths.
+fn declared_source_coordinates(prefix: &str) -> Vec<String> {
     let catalog = embedded_catalog().unwrap();
-    let mut refused = Vec::new();
-    for (prefix, source) in embedded_sources() {
-        let template = catalog.templates().iter().find(|template| template.prefix() == *prefix).unwrap();
-        let mut paths = Vec::new();
-        declared_coordinates(template.facts_shape(), "err", &mut paths);
-        paths.retain(|path| path.starts_with("err.detail."));
-        paths.sort();
-        paths.dedup();
-        for path in paths {
+    let template = catalog.templates().iter().find(|template| template.prefix() == prefix).unwrap();
+    let mut paths = Vec::new();
+    declared_coordinates(template.facts_shape(), "err", &mut paths);
+    paths.retain(|path| path.starts_with("err.detail."));
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+const COORDINATE_SHARDS: usize = 4;
+
+fn refuses_every_declared_source_coordinate(shard: usize) {
+    use darkmatter::user_events::template::PreparedTemplate;
+    for (prefix, source) in embedded_sources().iter().enumerate().filter(|(index, _)| index % COORDINATE_SHARDS == shard).map(|(_, entry)| entry) {
+        for path in declared_source_coordinates(prefix) {
             let error = PreparedTemplate::parse(prefix, &format!("{source}\n{{{{ {path} }}}}\n")).err()
                 .unwrap_or_else(|| panic!("{prefix} may read {path}"));
             assert_eq!(error.classification.as_str(), "expression/not-allowed", "{prefix} {path}: {error}");
             assert_eq!(error.problem.as_ref().and_then(|problem| problem.subject.clone()), Some(path.replace("[0]", "[]")), "{prefix}: {error}");
-            refused.push((*prefix, path));
         }
     }
+}
+
+// One test per shard of the shipped templates: together they parse every
+// template once per declared coordinate, which is too slow for one test.
+macro_rules! coordinate_shards {
+    ($($name:ident: $shard:expr,)+) => {
+        $(#[test] fn $name() { refuses_every_declared_source_coordinate($shard); })+
+        const COORDINATE_SHARD_TESTS: &[usize] = &[$($shard),+];
+    };
+}
+coordinate_shards! {
+    the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate_shard_0: 0,
+    the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate_shard_1: 1,
+    the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate_shard_2: 2,
+    the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate_shard_3: 3,
+}
+
+/// The shard tests cover every template, and the coordinates named here are
+/// among those they refuse, so the corpus cannot regain one.
+#[test]
+fn the_coordinate_shards_cover_every_template_and_the_known_coordinates() {
+    assert_eq!(COORDINATE_SHARD_TESTS, (0..COORDINATE_SHARDS).collect::<Vec<_>>());
     for (prefix, path) in [
         ("parameters/missing", "err.detail.data_location.line"), ("parameters/invalid-type", "err.detail.data_location.line"),
         ("parameters/invalid-value", "err.detail.data_location.line"), ("parameters/unknown", "err.detail.data_location.line"),
@@ -144,9 +168,14 @@ fn the_catalog_check_refuses_a_shipped_template_that_reads_a_source_coordinate()
         ("body/empty", "err.detail.blocks[0].line"), ("list/missing", "err.detail.data_location.column"),
         ("parameters/missing", "err.detail.validation_problems[0].location.line"),
     ] {
-        assert!(refused.contains(&(prefix, path.to_string())), "{prefix} {path} was not checked: {refused:?}");
+        assert!(embedded_sources().iter().any(|(shipped, _)| *shipped == prefix), "{prefix} is not shipped");
+        let declared = declared_source_coordinates(prefix);
+        assert!(declared.iter().any(|declared| declared == path), "{prefix} {path} is not checked: {declared:?}");
     }
+}
 
+#[test]
+fn the_catalog_refuses_a_changed_template_that_reads_a_source_coordinate() {
     let changed: Vec<(&str, String)> = embedded_sources().iter()
         .map(|(prefix, source)| (*prefix, if *prefix == "parameters/missing" { format!("{source}\n{{{{ err.detail.data_location.line }}}}\n") } else { source.to_string() }))
         .collect();

@@ -152,12 +152,16 @@ pub trait LifecycleHost {
 }
 
 /// One evaluated `prep` call: the target and overlay have already resolved.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct PrepRequest<'a> {
     /// The evaluated target reference, as the directive resolved it.
     pub target: &'a str,
     /// The evaluated `with:` overlay: data, never templates.
     pub overlay: &'a IndexMap<String, Value>,
+    /// The calling document's working state as the directive fires, with the
+    /// writes earlier actions of the same stack made. A host that passes the
+    /// caller's state to the target reads it here.
+    pub frontmatter: &'a SharedFrontmatter,
     /// The document that authored the directive; the target resolves
     /// relative to it.
     pub caller: &'a Path,
@@ -165,6 +169,19 @@ pub struct PrepRequest<'a> {
     pub file_resolution_context: &'a biscuit_file::FileResolutionContext,
     /// The authored path of the directive, e.g. `initialize[0].prep`.
     pub property: &'a str,
+}
+
+impl std::fmt::Debug for PrepRequest<'_> {
+    /// Names the overlay's properties, never a value: the overlay and the
+    /// caller's state may carry secrets.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PrepRequest")
+            .field("target", &self.target)
+            .field("overlay", &self.overlay.keys().collect::<Vec<_>>())
+            .field("caller", &self.caller)
+            .field("property", &self.property)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Why a `prep` call did not return successfully.

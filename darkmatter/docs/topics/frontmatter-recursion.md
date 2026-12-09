@@ -171,7 +171,9 @@ passes on, which a host uses to filter the state that document sends to the
 next one. A child the receiving document transcludes is not given the
 caller's state directly. It inherits the receiving document's composed state,
 less that document's isolated keys, and a child fetched over HTTP inherits
-nothing.
+nothing. A string the receiving document itself inherited keeps its source in
+that child: if the child's schema is the first to type `inputs.spec` as a
+file, it still reads `router/spec.md`, beside the caller that wrote it.
 
 ### Fallback Values (`with_data_defaults`)
 

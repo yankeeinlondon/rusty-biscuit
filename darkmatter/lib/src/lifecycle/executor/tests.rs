@@ -1597,3 +1597,22 @@ fn a_nonzero_shell_exit_retains_one_classified_occurrence() {
     assert!(std::sync::Arc::ptr_eq(&event, &records[0].user_event().unwrap()));
     assert_eq!(records[0].code, "dm.lifecycle.failure");
 }
+
+#[test]
+fn a_prep_request_debug_names_overlay_properties_but_never_a_value() {
+    const SECRET: &str = "sk-live-51H8xQ2zZzZzZ";
+    let overlay: IndexMap<String, Value> = IndexMap::from_iter([("api_token".to_string(), json!(SECRET))]);
+    let frontmatter = SharedFrontmatter::from(serde_json::Map::from_iter([("held_token".to_string(), json!(SECRET))]));
+    let files = biscuit_file::FileResolutionContext::new(std::env::temp_dir());
+    let request = PrepRequest {
+        target: "./target.md",
+        overlay: &overlay,
+        frontmatter: &frontmatter,
+        caller: Path::new("/work/caller.md"),
+        file_resolution_context: &files,
+        property: "start[0].prep",
+    };
+    let rendered = format!("{request:?}");
+    assert!(!rendered.contains(SECRET), "{rendered}");
+    assert!(rendered.contains("api_token") && rendered.contains("./target.md"), "{rendered}");
+}

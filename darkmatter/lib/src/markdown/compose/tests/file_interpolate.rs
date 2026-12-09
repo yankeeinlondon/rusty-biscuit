@@ -1203,6 +1203,49 @@ mod set_overlay {
         remote_data_value_case("::url").await;
     }
 
+    /// A remote child takes none of the including document's state, whether
+    /// that document wrote it or took it from a caller, while the inclusion's
+    /// own `set` still applies. The same child included locally is the
+    /// control: it takes all of it.
+    async fn ambient_state_case(keyword: &str) {
+        use crate::markdown::compose::{SourceTier, Supplier, ValueSource, ValueSources};
+
+        const CHILD: &str = "---\nword: default\n---\n{{ fm }}\n";
+        let server = serve(CHILD).await;
+        let dir = tempfile::tempdir().unwrap();
+        write(dir.path(), "local.md", CHILD);
+        let root_text = format!(
+            "---\nambient: root\nword: root\n---\n{keyword} {}/child.md set.word=\"supplied\"\n\n::file ./local.md set.word=\"supplied\"\n",
+            server.uri()
+        );
+        let caller = biscuit_file::FileResolutionContext::new(dir.path().join("caller"));
+        let mut sources = ValueSources::new();
+        sources.record(Vec::new(), ValueSource::new(SourceTier::Document, Supplier::new("the caller"), caller));
+        let passed = serde_json::json!({ "passed": "caller" }).as_object().unwrap().clone();
+
+        let (composed, _) = compose_root(dir.path(), &root_text, |options| {
+            remote_allowed(options).with_inherited_frontmatter(Arc::new(passed), Arc::new(sources))
+        })
+        .unwrap();
+
+        let text = composed.content();
+        assert!(text.contains(r#"{"word":"supplied"}"#), "{keyword}: the remote child holds only its own inputs:\n{text}");
+        assert!(
+            text.contains(r#"{"word":"supplied","ambient":"root","passed":"caller"}"#),
+            "{keyword}: the local child inherits the ambient state:\n{text}"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remote_file_child_takes_no_ambient_state_and_keeps_its_set_values() {
+        ambient_state_case("::file").await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remote_url_child_takes_no_ambient_state_and_keeps_its_set_values() {
+        ambient_state_case("::url").await;
+    }
+
     macro_rules! set_overlay_cases {
         ($($form:ident => ($options:expr, $expected:literal)),* $(,)?) => {$(
             mod $form {
