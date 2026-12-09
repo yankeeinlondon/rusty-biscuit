@@ -6,6 +6,11 @@ status: planned
 phase: 1
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1: []
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages: []
 ---
 
 # Preserve permissions and failure context during recovery
@@ -341,7 +346,7 @@ the starting tree too.
 
 ### Tasks
 
-- [ ] **Capture baseline evidence**
+- [x] **Capture baseline evidence**
   - Build the starting Claudine CLI with `cargo build -p claudine-cli --features test-fixtures --color=never`. Use that binary and the `launch_recorder` Claude stub pattern in `claudine/cli/tests/l1/lifecycle_traces.rs` to capture the two-attempt argv, a wall-clock timeout inside a sequence, and Claude's zero-exit terminal overload. Seed `system/init` with `session-1`. End the overload probe's first launch with `assistant.error=overloaded` and `is_error: true` on the terminal result. Use scratch copies of the reproduction inputs with their timeouts shortened against the fake and assert the current catalog codes. Save the launch and event differences to the implementation log before changing behavior.
   - Put the eventual regression cases on the established L1 routes. During iteration use `just test-slice '<nextest filter>'` in the relevant area and run one slice at a time per host. Add real provider cases only to the real tier. Use the worktree's current changes as baseline and keep the shipped prompts and sequences outside the edit set.
 
