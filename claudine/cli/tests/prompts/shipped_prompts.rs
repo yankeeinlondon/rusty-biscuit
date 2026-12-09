@@ -1,6 +1,7 @@
 //! The repository's internal `prompts/`, read live: their frontmatter, their
-//! lifecycle `set` payloads, and the implement router and plan prompts run
-//! end to end. Opt-in through `prompt-tests`; CI never runs these.
+//! lifecycle `set` payloads, the implement router and plan prompts run end to
+//! end, and the review router's handoffs to stub providers. Opt-in through
+//! `prompt-tests`; CI never runs these.
 
 use std::path::{Path, PathBuf};
 
@@ -522,4 +523,181 @@ fn shipped_implement_plan_warns_when_final_phase_exits_without_flags() {
             "writes_flags={writes_flags}:\n{rendered}"
         );
     }
+}
+
+/// One provider launch a [`record_codex_launches`] stub captured.
+#[cfg(unix)]
+#[derive(Debug)]
+struct CodexLaunch {
+    argv: Vec<String>,
+    /// The `YOLO` value Claudine exports to the provider it launches.
+    yolo: String,
+    /// The prompt delivered on stdin; empty for an `app-server` launch.
+    prompt: String,
+}
+
+/// Install a `codex` stub that records each launch's argv, the `YOLO` value
+/// Claudine exports, and the prompt, then exits. A managed `app-server` launch
+/// (which Claudine selects for a bypass run) exits at once instead of serving
+/// the protocol, so Claudine falls back to `codex exec` without waiting out
+/// the app-server handshake.
+#[cfg(unix)]
+fn record_codex_launches(fixture: &CliProcessFixture) -> PathBuf {
+    let dir = fixture.home().join("codex-launches");
+    std::fs::create_dir_all(&dir).unwrap();
+    write_executable(
+        &fixture.bin_dir().join("codex"),
+        &format!(
+            "#!/bin/sh\n\
+             dir={dir}\n\
+             n=0\n\
+             while ! mkdir \"$dir/claim-$n\" 2>/dev/null; do n=$((n + 1)); done\n\
+             for arg in \"$@\"; do printf '%s\\037' \"$arg\"; done > \"$dir/argv-$n\"\n\
+             printf '%s' \"$YOLO\" > \"$dir/yolo-$n\"\n\
+             if [ \"$1\" = app-server ]; then exit 1; fi\n\
+             cat > \"$dir/prompt-$n\"\n\
+             exit 0\n",
+            dir = common::sh_quote(&dir.display().to_string())
+        ),
+    );
+    dir
+}
+
+#[cfg(unix)]
+fn codex_launches(dir: &Path) -> Vec<CodexLaunch> {
+    (0..)
+        .map_while(|n| {
+            let argv = std::fs::read_to_string(dir.join(format!("argv-{n}"))).ok()?;
+            Some(CodexLaunch {
+                argv: argv.split('\u{1f}').filter(|arg| !arg.is_empty()).map(str::to_owned).collect(),
+                yolo: std::fs::read_to_string(dir.join(format!("yolo-{n}"))).unwrap_or_default(),
+                prompt: std::fs::read_to_string(dir.join(format!("prompt-{n}"))).unwrap_or_default(),
+            })
+        })
+        .collect()
+}
+
+/// Rule 14 of `2026-12-06-one-state-passing-rule`: the shipped review router
+/// (`agent: codex`, `model: gpt-6.2-sol`, `yolo: true`) hands its Codex
+/// identity to the unpinned `review-implementation.md` (plan route) and
+/// `suggestion-review.md` (review route), and its isolated `yolo` does not
+/// cross the proxy, since neither route passes `with.yolo`. The pinned
+/// `feature-review.md` keeps its own model and authored bypass.
+///
+/// The live corpus is copied into a fixture that is not a Git repository, so
+/// a Codex run without the bypass stays on `codex exec` (Codex's own trust
+/// check) and its argv carries the model. The stub provider runs no agent and
+/// writes nothing, and no `-y` is passed: an invocation `yolo` would mask the
+/// property under test.
+#[cfg(unix)]
+#[test]
+fn shipped_review_router_inputs() {
+    const BYPASS: &str = "--dangerously-bypass-approvals-and-sandbox";
+    let router_source = std::fs::read_to_string(workspace_root().join("prompts/review.md")).unwrap();
+    for premise in ["\nagent: codex\n", "\nmodel: gpt-6.2-sol\n", "\nyolo: true\n"] {
+        assert!(router_source.contains(premise), "the router must still author `{}`", premise.trim());
+    }
+
+    struct Route {
+        name: &'static str,
+        files: &'static [(&'static str, &'static str)],
+        input: &'static str,
+        heading: &'static str,
+        model: &'static str,
+        bypass: bool,
+    }
+    let routes = [
+        Route {
+            name: "plan",
+            files: &[
+                ("fixes/plan-case/plan.md", "---\nphase: 1\n---\n# Plan\n"),
+                ("fixes/plan-case/review.md", "---\nready: false\n---\n# Review\n"),
+            ],
+            input: "plan=fixes/plan-case/plan.md",
+            heading: "# Review the Implementation of Review Findings",
+            model: "gpt-6.2-sol",
+            bypass: false,
+        },
+        Route {
+            name: "review",
+            files: &[("fixes/review-case/review-1.md", "---\nready: false\n---\n# Review 1\n")],
+            input: "review=fixes/review-case/review-1.md",
+            heading: "# Review of the Implementation of Suggestions",
+            model: "gpt-6.2-sol",
+            bypass: false,
+        },
+        Route {
+            name: "pinned-spec",
+            files: &[("fixes/spec-case/spec.md", "---\nimplemented: true\n---\n# Spec\n")],
+            input: "spec=fixes/spec-case/spec.md",
+            heading: "# Review of Spec Case",
+            model: "gpt-6.1-sol",
+            bypass: true,
+        },
+    ];
+
+    // Each spawn composes the full review prompt; the routes are independent
+    // fixtures, so they run side by side to keep the test under 5 s.
+    std::thread::scope(|scope| {
+        for route in &routes {
+            scope.spawn(move || {
+                let fixture = CliProcessFixture::named(&format!("shipped-review-router-{}", route.name));
+                let source_prompts = workspace_root().join("prompts");
+                let mut shipped = Vec::new();
+                collect_markdown_files(&source_prompts, &mut shipped);
+                for source in shipped {
+                    let destination = fixture.cwd().join("prompts").join(source.strip_prefix(&source_prompts).unwrap());
+                    std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
+                    std::fs::copy(&source, &destination).unwrap();
+                }
+                for (relative, content) in route.files {
+                    write(&fixture.cwd().join(relative), content);
+                }
+                let records = record_codex_launches(&fixture);
+
+                let output = fixture
+                    .command()
+                    .args(["compose", "prompts/review.md", route.input])
+                    .output()
+                    .unwrap();
+                let rendered = common::strip_ansi(&format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr),
+                ));
+
+                let launches = codex_launches(&records);
+                // A bypass run first tries the managed app-server, which the stub
+                // refuses, and Claudine then falls back to `codex exec`.
+                let launch = launches
+                    .iter()
+                    .find(|launch| launch.argv.first().is_some_and(|arg| arg == "exec"))
+                    .unwrap_or_else(|| panic!("{} route: `codex exec` must launch: {launches:?}\n{rendered}", route.name));
+                let argv = &launch.argv;
+                assert!(
+                    launch.prompt.contains(route.heading),
+                    "{} route must deliver its target prompt:\n{}",
+                    route.name,
+                    launch.prompt
+                );
+                assert!(
+                    argv.windows(2).any(|pair| matches!(pair[0].as_str(), "-m" | "--model") && pair[1] == route.model),
+                    "{} route must launch {}: {argv:?}\n{rendered}",
+                    route.name,
+                    route.model
+                );
+                let expected_yolo = if route.bypass { "true" } else { "false" };
+                assert_eq!(launch.yolo, expected_yolo, "{} route: {argv:?}\n{rendered}", route.name);
+                assert_eq!(
+                    argv.iter().any(|arg| arg == BYPASS || arg == "--yolo"),
+                    route.bypass,
+                    "{} route: {argv:?}\n{rendered}",
+                    route.name
+                );
+                if !route.bypass {
+                    assert_eq!(launches.len(), 1, "{} route: no app-server attempt without a bypass: {launches:?}", route.name);
+                }
+            });
+        }
+    });
 }
