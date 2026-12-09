@@ -119,7 +119,7 @@ Go deep: read every caller.
 | `prompt` | the prompt for `inline-compose` |
 | `sections` | the prompt as a heading → content mapping; schema-checked only, since `inline-compose` can't run it yet |
 | `interactive` | run interactively (not allowed in a sequence document) |
-| `yolo` | turn on the provider's permission bypass; it does **not** approve shell |
+| `yolo` | turn on the provider's permission bypass; it passes to called documents and does **not** approve shell |
 | `argv` | reserved: the extra bare words from the command line |
 | `timeout`, `step_timeout` (+ `_warn` variants) | run limits |
 | `loop`, `sequence` | repetition and orchestration |
@@ -203,9 +203,9 @@ directly; a `null` is always `sequence/invalid-type`. A handler for a
 malformed declaration should match either code.
 
 - **The caller decides isolation.** A key any schema of the caller marks
-  `isolated` is not passed, nor is its fallback. Claudine isolates `yolo`,
-  `timeout`, `mode`, lifecycle events, and the other run controls; `agent`
-  and `model` pass. A `with:` entry or a setter can still supply an
+  `isolated` is not passed, nor is its fallback. Claudine isolates
+  `timeout`, `mode`, lifecycle events, and the other run controls; `agent`,
+  `model`, and `yolo` pass. A `with:` entry or a setter can still supply an
   isolated key. The called document's own `isolated` marker blocks the
   key only on the calls it makes.
 - **Mappings merge.** At each depth the called document's keys come first.
@@ -237,6 +237,27 @@ To make a value outrank what the target writes, pass it in `with:`. The
 full rule, with a precedence diagram, is "What a called document receives"
 in `claudine/docs/topics/flow-control/flow-control-reference.md`.
 
+`yolo` follows the same rule, under `--yolo` and `CLAUDINE_YOLO`, which
+outrank everything. To keep one called document supervised under a
+`yolo: true` caller, have it author `yolo: false`, or pass
+`with: { yolo: false }` at the call:
+
+```yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+A caller whose `yolo` should go no further declares `yolo: boolean(isolated)`
+in its own `$schema`.
+
 ## The system prompt
 
 - `--asp FILE` appends to the provider's system prompt, and `--rsp FILE`
@@ -263,17 +284,52 @@ to check the included section's commands.
   `$(…)`, and lifecycle `shell:`. Pre-flight asks for them all at once,
   before the run starts, including commands in branches that won't run.
 - **Choices:** exact command, typed shape
-  (`template git log origin/{{{ string }}}..HEAD`), whole program, once,
-  deny, or blacklist.
-- **Where approvals are saved:** `.darkmatter-shell-whitelist` and
-  `.darkmatter-shell-blacklist`, at the prompt's repository root.
+  (`template git log origin/{{{ string }}}..HEAD`), whole program, once, or
+  deny.
+- **Where approvals are saved:** `permissions.shell-commands` in your user
+  configuration: `~/.darkmatter.yaml`, or the file its `permissions` points
+  to (typically `~/.claudine/config.yaml`). A repository's own rules count
+  when its committed and working-copy configuration both allow the command.
 - **Without a terminal** on stdin and stderr, nothing is asked: an
-  unapproved command fails the run. `--yolo` or `CLAUDINE_YOLO` approves
-  everything for this run without saving anything, but the built-in
-  blacklist still refuses `rm`, `mv`, `curl`, `sudo`, `git push`, and
-  others.
+  unapproved command fails the run with `shell/not-approved/non-interactive`
+  (`err.detail.reason` is `approval_required`). Save the rules first for an
+  unattended run. The built-in blacklist refuses dangerous commands (`rm`,
+  `dd`, `chmod`, …) whatever is approved.
 - **A placeholder that evaluates to `null`** fails pre-flight. A command
   never runs with a missing value.
+
+**YOLO approves no shell command.** `--yolo`, `-y`, `CLAUDINE_YOLO=true`, and
+`yolo: true` only request the provider's own permission bypass:
+
+| Setting | Provider permission bypass | Claudine shell approval |
+| --- | --- | --- |
+| `--yolo` or `-y` | yes, for the invocation's launches | no |
+| `CLAUDINE_YOLO=true` | yes, for the invocation's launches | no |
+| `yolo: true` | yes, for that document and the documents it calls | no |
+
+When a run that asked for YOLO is refused for a missing approval,
+`err.detail.provider_bypass_requested` is `true` and the message says YOLO
+covers only the provider's tool permissions. Handle the refusal by code and
+reason: in `blocked` for the document's own command, or in the caller's
+`failure` when a called document's command was refused.
+
+```yaml
+failure:
+    - when: "err.code == 'shell/not-approved/non-interactive' && err.detail.reason == 'approval_required'"
+      warn: "Review shell approval for {{ err.detail.command }} before running again."
+```
+
+For an unattended run, save the rules ahead of time:
+
+```yaml
+# ~/.darkmatter.yaml, or the file its `permissions` points to
+permissions:
+    shell-commands:
+        - exact git --version
+```
+
+The full rules are in `claudine/docs/topics/pre-flight-checks.md`, under
+"YOLO and unattended runs".
 
 ## `inline-compose`: documents that write their own body
 

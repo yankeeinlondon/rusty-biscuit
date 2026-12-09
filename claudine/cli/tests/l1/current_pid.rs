@@ -602,8 +602,8 @@ mod shell_approval_boundary {
         prompt_success_event: "compose", prompt_event("success");
     }
 
-    /// `--yolo` approves without asking, but a PID read is refused before
-    /// approval is consulted, on both routes.
+    /// A PID read is refused before approval is consulted, on both routes,
+    /// whether or not the provider bypass is requested.
     #[test]
     fn yolo_does_not_admit_a_pid_read() {
         for (subcommand, doc) in [("sequence", first_task("current.agent_pid")), ("compose", prompt_event("start")("current.claudine_pid"))] {

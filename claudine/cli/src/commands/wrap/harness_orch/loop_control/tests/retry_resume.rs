@@ -51,7 +51,7 @@ fn run_production_attempt_preflight(
         term,
         loop_start: loop_start_now(),
     };
-    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, false)
+    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, false, false)
         .expect("fresh retry/resume document preflight succeeds");
 }
 

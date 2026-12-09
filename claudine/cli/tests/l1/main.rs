@@ -529,3 +529,7 @@ mod yaml_serializer_guard;
 mod error_renderer_corpus;
 #[cfg(feature = "test-fixtures")]
 mod user_event_occurrences;
+// Installs the compiled fake Goose and argument recorder, which only
+// `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
+mod yolo_shell_approval;

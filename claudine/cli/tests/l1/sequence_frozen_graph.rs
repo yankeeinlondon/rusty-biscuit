@@ -413,24 +413,69 @@ fn deferred_sequence_resolves_from_the_task_file_at_its_turn() {
     assert!(stdout.contains("dynamic child"), "{stdout}");
 }
 
-#[test]
-fn a_deferred_target_cannot_run_an_unapproved_shell_or_initialize() {
+/// A target first met at its turn is a closed gate: its unapproved command is
+/// refused as `approval_closed` before its `initialize` or the command runs,
+/// and a provider bypass request neither reopens the gate nor marks the
+/// refusal.
+#[cfg(feature = "test-fixtures")]
+#[rstest::rstest]
+#[case::no_request(&[])]
+#[case::yolo(&["--yolo"])]
+fn a_deferred_target_cannot_run_an_unapproved_shell_or_initialize(#[case] flags: &[&str]) {
+    use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
     let fixture = CliProcessFixture::named("sequence-deferred-shell-admission");
-    #[cfg(feature = "test-fixtures")]
-    fixture.install_echo();
+    fixture.install_argv_recorder("argv-recorder");
     fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "failure:\n",
+        "  - append_line: [handled.txt, \"{{ err.code }} {{ err.detail.reason }} started={{ file_exists('child-started.log') }}\"]\n",
+        "  - append_line: [detail.json, \"{{ err.detail }}\"]\n",
         "sequence:\n",
         "  - name: select\n    side_effect: {set: {target: './child.yaml'}}\n",
         "  - name: call\n    prompt: '{{ fm.target }}'\n",
     )).unwrap();
     fs::write(fixture.cwd().join("child.yaml"), concat!(
         "initialize: [{append_line: [child-started.log, started]}]\n",
-        "sequence: [{name: command, shell: 'echo dynamic-only'}]\n",
+        "sequence: [{name: command, shell: 'argv-recorder dynamic-only'}]\n",
     )).unwrap();
-    let output = fixture.command().args(["sequence", "./run.yaml"]).assert().failure().get_output().clone();
+    let records = fixture.cwd().join("argv.bin");
+    let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence"]).args(flags).arg("./run.yaml").assert().failure().get_output().clone();
     let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
     assert!(stderr.contains("dynamic-only") && stderr.contains("approval"), "{stderr}");
+    let handled = fs::read_to_string(fixture.cwd().join("handled.txt"))
+        .unwrap_or_else(|_| panic!("the root `failure` handler ran: {stderr}"));
+    assert_eq!(handled.trim(), "shell/failed approval_closed started=false", "{stderr}");
+    let detail: serde_json::Value = serde_json::from_str(&fs::read_to_string(fixture.cwd().join("detail.json")).unwrap()).unwrap();
+    assert!(detail["reason"] == "approval_closed" && detail.get("provider_bypass_requested").is_none(), "{detail:#}");
     assert!(!fixture.cwd().join("child-started.log").exists());
+    assert!(!records.exists(), "the refused command never ran");
+}
+
+/// A nested task the graph knows before the run is audited with it, so its
+/// unapproved command refuses the whole sequence before the step ahead of it
+/// runs, with or without a provider bypass request.
+#[cfg(feature = "test-fixtures")]
+#[rstest::rstest]
+#[case::no_request(&[])]
+#[case::yolo(&["--yolo"])]
+fn a_known_nested_unapproved_command_refuses_the_graph_before_any_step(#[case] flags: &[&str]) {
+    use test_toolkit::argv_recorder::ARGV_RECORDER_FILE;
+    let fixture = CliProcessFixture::named("sequence-known-nested-unapproved");
+    fixture.install_argv_recorder("argv-recorder");
+    fs::write(fixture.cwd().join("run.yaml"), concat!(
+        "sequence:\n",
+        "  - name: prior\n    side_effect: {append_line: [prior.log, ran]}\n",
+        "  - name: nested\n    sequence: ./child.yaml\n",
+    )).unwrap();
+    fs::write(fixture.cwd().join("child.yaml"), "sequence: [{name: command, shell: 'argv-recorder nested'}]\n").unwrap();
+    let records = fixture.cwd().join("argv.bin");
+    let output = fixture.command().env(ARGV_RECORDER_FILE, &records)
+        .args(["sequence"]).args(flags).arg("./run.yaml").assert().failure().get_output().clone();
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    let flat = stderr.replace('\u{2503}', " ").split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(flat.contains("`argv-recorder nested` needs approval"), "{stderr}");
+    assert!(!fixture.cwd().join("prior.log").exists(), "the prior step never ran");
+    assert!(!records.exists(), "the nested command never ran");
 }
 
 #[test]

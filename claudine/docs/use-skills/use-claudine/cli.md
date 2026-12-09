@@ -37,7 +37,7 @@ Everything after the first `--` is passed to the provider unchanged.
 
 | Switch | Effect |
 |---|---|
-| `-y, --yolo` | provider-specific auto-approve. `CLAUDINE_YOLO=1` does the same |
+| `-y, --yolo` | request the provider's own permission bypass; approves no Claudine shell command. `CLAUDINE_YOLO=true` does the same |
 | `-i, --interactive` | interactive, even with a prompt (the prompt becomes the first turn) |
 | `--edit` | write the prompt in `$VISUAL`/`$EDITOR`; an empty buffer quits. `--edit -i` makes it the first interactive turn |
 | `-m, --model <M>` | model override |
@@ -213,7 +213,7 @@ claudine doctor --json | jq -r '.[] | select(.severity == "error") | .id'
 
 | Variable | Effect |
 |---|---|
-| `CLAUDINE_YOLO` | same as `--yolo` |
+| `CLAUDINE_YOLO` | same as `--yolo`: provider permission bypass only |
 | `CLAUDINE_TIMEOUT`, `CLAUDINE_STEP_TIMEOUT` (default 30m; `0s` off), `CLAUDINE_KILL_GRACE` (10s) | timeouts. Precedence: CLI flag > frontmatter > env > default |
 | `CLAUDINE_MAX_ITERATIONS` | loop cap (below `--max-iterations`, above `loop.max`) |
 | `CLAUDINE_AUTO_STEER` | `off` disables automatic steering |

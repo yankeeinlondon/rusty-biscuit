@@ -77,6 +77,18 @@ the child writes itself wins. Use `prompt:` with a sibling `with:` to supply
 an explicit value, including one marked `isolated`
 ([composition.md](composition.md#what-a-called-document-receives)).
 
+`yolo` passes down the same way. A sequence's `yolo: true` requests the
+provider's permission bypass for every task document that does not author
+`yolo`, through nested sequences too; a task document that authors
+`yolo: false`, or a task called `with: { yolo: false }`, stays supervised.
+`--yolo` and `CLAUDINE_YOLO=true` outrank both for the whole run. No form of
+YOLO approves a shell command. An unattended sequence needs its commands'
+rules saved before the first task, and a command first found after that
+(a target a task resolves at its turn) runs only if the recorded approvals
+cover it; otherwise it is refused (`shell/failed`,
+`err.detail.reason == 'approval_closed'`) before its target's `initialize`
+runs, even on a terminal.
+
 ## Tasks
 
 A task can name one executable.
@@ -414,6 +426,10 @@ An optional `$schema` value that fails its schema is graded as the run
 treats it: the sequence's own values and a root body step drop it with a
 warning (`parameters/invalid-type`, `parameters/invalid-value`, `parameters/malformed-path`, `parameters/missing`, `parameters/missing-file`, `parameters/removed`, `parameters/unknown`, `system/file/not-readable`), while a `prompt:` task's document
 refuses it (the schema's error).
+A previewed prompt reads `env.YOLO` as the bypass its launch would request:
+`true` under `--yolo` or `CLAUDINE_YOLO`, else the document's effective
+`yolo`, read without running anything, or `not checked` when that value
+cannot be known before launch.
 The JSON `models` array reports each predicted task name, provider,
 model and selection source. A refused command line (`--json` without
 `--dry-run`, `--dry-run-shell`) exits `2` with a usage message and no

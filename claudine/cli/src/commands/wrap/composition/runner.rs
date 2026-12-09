@@ -275,6 +275,7 @@ pub(super) fn run_composition_body(
             audit,
         )
         .map_err(|e| {
+            let e = crate::commands::wrap::mark_provider_bypass(request.provider_yolo(), shell_options, e);
             // Shell-audit denial (or any other shell-approval failure)
             // is a composition-preflight blocked path: route through
             // the stack-aware runner so `blocked.stack` and

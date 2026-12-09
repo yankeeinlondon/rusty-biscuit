@@ -816,6 +816,8 @@ impl Check {
             options.lifecycle_group = Some(Map::new());
         }
         let mut prepared_context = epoch.capture_launch_context(&ContextRequirements::for_document(&task.prompt.markdown));
+        options.invocation_context = Some(invocation);
+        options.document_epoch = Some(epoch);
         if launch {
             let identity = match &task.launch {
                 LaunchStage::Probe(identity) => Some(identity),
@@ -824,13 +826,24 @@ impl Check {
             if let Some(LaunchIdentity::Known(target)) = identity {
                 prepared_context.set_model_identity(Some(target.model.clone().unwrap_or_else(|| "default".into())));
             }
-            for (key, value) in self.launch_env(task, &session) {
+            // The bypass the launch requests comes from the document's
+            // effective state under these caller layers, read as the live
+            // preparation reads it: frontmatter only, nothing run, and every
+            // read observed through this dry run's session. The invocation's
+            // request decides it alone.
+            let yolo = if self.shared.yolo {
+                Some(true)
+            } else {
+                options.prepared_context = Some(prepared_context.clone());
+                options.passive = Some(session.clone());
+                composition::read_selection_hints(task.prompt, &options, task.mode)
+                    .map(|hints| hints.yolo_enabled(false))
+            };
+            for (key, value) in self.launch_env(task, &session, yolo) {
                 prepared_context.env_mut().insert(key, value);
             }
         }
         options.prepared_context = Some(prepared_context);
-        options.invocation_context = Some(invocation);
-        options.document_epoch = Some(epoch);
         options.passive = Some(session);
         options.allow_empty_body = task.allow_empty_body;
         Some(options)
@@ -844,8 +857,12 @@ impl Check {
     /// chosen only at launch declares `AGENT`, `MODEL`, and the
     /// `ctx.agent`/`ctx.model` derived from them written at launch in
     /// `session`, so what reads one is not checked; so is an operation only
-    /// a group supplies.
-    fn launch_env(&self, task: &PromptTask<'_>, session: &PassiveSession) -> std::collections::BTreeMap<String, String> {
+    /// a group supplies. `yolo` is the bypass the document's effective hints
+    /// request; `None` when they could not be read, which leaves `env.YOLO`
+    /// written at launch unless the invocation requested the bypass.
+    fn launch_env(
+        &self, task: &PromptTask<'_>, session: &PassiveSession, yolo: Option<bool>,
+    ) -> std::collections::BTreeMap<String, String> {
         let identity = match &task.launch {
             LaunchStage::Probe(identity) => identity.clone(),
             LaunchStage::Direct | LaunchStage::RootStep | LaunchStage::Task => {
@@ -862,18 +879,11 @@ impl Check {
                 None
             }
         };
-        match task.launch {
+        let mut env = match task.launch {
             LaunchStage::Direct => {
-                // A hint of the wrong type refuses the run before it composes;
-                // the selection check reports it (`selection.rs::document_hints`).
-                let yolo = composition::parse_selection_hints_from_frontmatter(task.prompt.markdown.frontmatter())
-                    .map_or(self.shared.yolo, |hints| hints.yolo_enabled(self.shared.yolo));
                 let mut env = std::collections::BTreeMap::new();
-                match target {
-                    Some(target) => crate::commands::wrap::composition::install_agent_env_for_composition(target, yolo, &mut env),
-                    None => {
-                        env.insert("YOLO".to_string(), yolo.to_string());
-                    }
+                if let Some(target) = target {
+                    crate::commands::wrap::composition::install_agent_env_for_composition(target, self.shared.yolo, &mut env);
                 }
                 env
             }
@@ -896,7 +906,20 @@ impl Check {
                 }
                 env
             }
+        };
+        match yolo {
+            Some(yolo) => {
+                env.insert("YOLO".to_string(), yolo.to_string());
+            }
+            None if self.shared.yolo => {
+                env.insert("YOLO".to_string(), "true".to_string());
+            }
+            None => {
+                env.remove("YOLO");
+                session.defer_written("env.YOLO", DeferralReason::WrittenAtLaunch { name: "env.YOLO".to_string() });
+            }
         }
+        env
     }
 }
 

@@ -17,11 +17,11 @@
 # declared as Darkmatter's baseline declares it, over the bundled copy of
 # Content Policy's types.
 #
-# Every key but `agent` and `model` is `isolated`: a control of the document
-# that writes it, which a parent never passes to a child implicitly (a
-# sequence task's document, a `::file` partial). An explicit `with:` still
-# can. `agent` and `model` pass down, so a sequence's choice reaches its
-# tasks. An imported scalar type carries the marker from document.yaml or
+# Every key but `agent`, `model`, and `yolo` is `isolated`: a control of the
+# document that writes it, which a parent never passes to a child implicitly
+# (a sequence task's document, a `::file` partial). An explicit `with:` still
+# can. `agent`, `model`, and `yolo` pass down, so a sequence's choice of
+# provider and its provider permission bypass reach its tasks. An imported scalar type carries the marker from document.yaml or
 # linking.yaml; an imported union type is marked at its use here. `default-values` is declared once here, so every class of
 # Claudine document, and a YAML sequence file, accepts the same fallbacks.
 kind: schema

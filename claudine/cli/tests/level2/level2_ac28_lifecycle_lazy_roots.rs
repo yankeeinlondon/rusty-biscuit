@@ -201,13 +201,14 @@ fn compose_in_tmux(
     let mut harness = TmuxHarness::attach(&session);
     let _ = biscuit_test_harness::wait_for_prompt(&mut harness);
 
-    // `--yolo` auto-approves the lifecycle `shell` action at pre-flight; the
-    // pane has a TTY, so without it a run carrying one would sit on a prompt.
-    // Setters follow the document because both are positionals.
+    // The pane has a TTY, so a lifecycle `shell` action no saved rule in the
+    // fixture home approves would sit on a prompt; each test that carries one
+    // saves its rules first. Setters follow the document because both are
+    // positionals.
     let command = format!(
         "cd {dir} && NO_COLOR='1' HOME='{home}' PATH='{path}' \
          CLAUDINE_RENDEZVOUS_REPORT='false' PLAYA_DRY_RUN='1' PLAYA_SPOOL_DIR='{spool}' \
-         {claudine} compose --goose --yolo {document_name}{tail}",
+         {claudine} compose --goose {document_name}{tail}",
         dir = launch_dir.display(),
         home = fixture.home.display(),
         path = augmented_path(&fixture.bin).to_string_lossy(),
@@ -371,6 +372,7 @@ fn level2_ac28_lazy_roots_refresh_between_lifecycle_events() {
     }
     document.push_str("---\nBody\n");
     let doc = write_document(&fixture, "doc.md", &document);
+    common::write_shell_permissions(&fixture.home, &format!("exact git checkout -q -b {BRANCH_AFTER}\n"));
 
     let pane = compose_in_tmux(
         &fixture,
@@ -530,6 +532,19 @@ fn level2_ac28_shipped_format_prompt_counts_files_dirtied_by_its_own_shell_step(
     write_executable(
         &fixture.bin.join("rust"),
         &format!("#!/bin/sh\n{dirtying}"),
+    );
+
+    // The commit step's `cd` is a shell builtin, so it must run as its
+    // resolved bytes: an exact rule on `ctx.repo_root` as Git reports it. A
+    // `template` rule would run it without a shell, where `cd` does not exist.
+    let repo_root = fixture.repo.canonicalize().expect("canonical fixture repository");
+    common::write_shell_permissions(
+        &fixture.home,
+        &format!(
+            "exact rust fmt --all\n\
+             exact cd {} && git add . && git commit -m \"chore: formatted sourced code to the repos agreed on formatting style\"\n",
+            repo_root.display(),
+        ),
     );
 
     let settled = |pane: &str| {

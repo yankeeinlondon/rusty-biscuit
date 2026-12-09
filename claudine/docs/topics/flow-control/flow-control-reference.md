@@ -144,10 +144,10 @@ An explicit `with:` entry does not merge: `with: { inputs: { spec: ./other.md } 
 
 ### Isolation is the sender's decision
 
-Some keys control how one document runs, not what it says: its lifecycle events, its `$schema`, its `yolo` and `timeout`. A schema marks such keys `isolated`, and a sender never passes an isolated key to the document it calls. A key is isolated when **any** schema governing the sender marks it:
+Some keys control how one document runs, not what it says: its lifecycle events, its `$schema`, its `timeout`. A schema marks such keys `isolated`, and a sender never passes an isolated key to the document it calls. A key is isolated when **any** schema governing the sender marks it:
 
 - Darkmatter's baseline, which isolates its processing controls such as `$schema`, `prologue`, `ignore_invalid`, and the `initialize` and `finalize` events;
-- Claudine's registered schemas, which isolate the run controls (`yolo`, `timeout`, `mode`, `verbosity`, …), `title`, the remaining lifecycle events, and `default-values` itself;
+- Claudine's registered schemas, which isolate the run controls (`timeout`, `mode`, `verbosity`, …), `title`, the remaining lifecycle events, and `default-values` itself. `yolo` is not among them: like `agent` and `model`, it passes down;
 - the registered `kind: sequence` contract, for a YAML sequence file (for example `tags`);
 - the sender's own `$schema`.
 
@@ -167,7 +167,8 @@ initialize:
 
 - **Only the sender's schemas count.** The child's own schema has no say in what it receives. If `target.md` declares `$schema: { topic: string(isolated) }` and leaves `topic` unset, it still reads `auth`; its marker stops `topic` at its own outbound calls. To keep a value from crossing a call, mark it isolated in the sender.
 - **Isolation filters inherited state and inherited fallbacks.** An isolated key reaches the child neither as live state nor as a `default-values` entry.
-- **An explicit value still gets through.** A `with:` entry or an invocation setter can supply an isolated key. A router that wants its target to run with the provider's permission bypass writes `with: { yolo: true }`, or the target authors `yolo: true` itself. A router's own `yolo: true` does not reach the target. Invocation-level options, such as `--yolo` and the command-line approval policy, keep their own scope.
+- **An explicit value still gets through.** A `with:` entry or an invocation setter can supply an isolated key: a router that wants its target to run under a different time limit writes `with: { timeout: 10m }`. Invocation-level options, such as `--yolo` and the command-line approval policy, keep their own scope.
+- **`yolo` follows the ordinary rule.** A router's `yolo: true` reaches a target that leaves `yolo` unset (or authors `null`); a target that authors `yolo: false` keeps it, and `with: { yolo: false }` turns it off for that call. A router whose value should go no further declares `yolo: boolean(isolated)` in its own `$schema`. YOLO requests the provider's permission bypass only and approves no shell command (see [Pre-Flight — YOLO and unattended runs](../pre-flight-checks.md#yolo-and-unattended-runs)).
 
 Sequence bindings are not frontmatter at all. `seq`, `group`, and `loop`, and a step's generated fields, live in the sequence plan and its execution scope, so they never travel as document state. Nothing is filtered by its spelling: an ordinary property named `index` passes like any other unless the sender isolates it. See [Sequences — Task inputs](sequences.md#task-inputs-with) for the keys a task's `with:` may not name.
 

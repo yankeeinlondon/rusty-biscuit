@@ -279,17 +279,21 @@ enum TaskOperation {
 #[derive(Clone)]
 enum LaunchStage {
     /// `compose` or `inline-compose` (`compose/prep.rs`): the chosen
-    /// target, and `YOLO` from `--yolo` or the document's `yolo:`.
+    /// target.
     Direct,
     /// A root step composing the invocation document, at its turn and at
     /// Phase 1c's probe of its position (`wrap/sequence::root_step_env`):
-    /// its own target, and the `--yolo` flag.
+    /// its own target.
     RootStep,
     /// A `prompt:` task, or a nested body step, at its turn
-    /// (`wrap/sequence::task_env`): its own target, and the `--yolo` flag.
+    /// (`wrap/sequence::task_env`): its own target.
     Task,
     /// Phase 1c's probe at a root step naming another executable: that
-    /// step's planned target, and the `--yolo` flag.
+    /// step's planned target.
+    ///
+    /// Every stage also binds `YOLO` to the bypass the launch requests: the
+    /// `--yolo` flag or the document's effective `yolo:` under its caller's
+    /// layers (`preview.rs::launch_env`).
     Probe(LaunchIdentity),
 }
 

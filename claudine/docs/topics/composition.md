@@ -1159,12 +1159,53 @@ For Codex this disables approvals and sandboxing, allowing Git to write a
 linked worktree's metadata outside the workspace. Other providers use their
 native YOLO mode, subject to their supported session modes.
 
-`--yolo` (or `CLAUDINE_YOLO=true`) takes precedence; `yolo: false`, `null`,
-or an absent property does not enable bypass. Other types are rejected.
+`--yolo` (or `CLAUDINE_YOLO=true`) takes precedence: it requests the bypass
+for every launch of the invocation, even from a document that authors
+`yolo: false`. Without it, the document's effective `yolo` decides; `false`,
+`null`, or an unset value does not enable bypass. Other types are rejected.
 The active document's setting is re-read for retry, resume, and proxy launches.
 
-This property controls the provider session. Claudine's own shell preflight
-still requires approval or an explicit `--yolo` / `CLAUDINE_YOLO=true`.
+**YOLO never approves a shell command.** It controls the provider session
+only. Claudine's own shell commands (`::shell`, `$( … )`, lifecycle `shell`
+and shell-valued `set`) still need approval by your rules, a saved choice, or
+a prompt on a terminal, with or without YOLO. See
+[YOLO and unattended runs](pre-flight-checks.md#yolo-and-unattended-runs).
+
+**`yolo` passes down.** Like any other property, a called document inherits
+its caller's `yolo` (a sequence task, a `proxy` or `prep` target, and a
+`::file` transclusion), unless it authors its own. From highest to lowest:
+
+1. `--yolo` or `CLAUDINE_YOLO=true`, for the whole invocation
+2. the call's `with: { yolo: … }`
+3. the called document's own authored `yolo`
+4. the caller's `yolo` at the point of the call
+
+To keep one called document supervised under a `yolo: true` caller, have it
+author `yolo: false`, or turn it off at the call:
+
+```yaml
+# pipeline.yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+A child that authors `yolo: true` keeps it under a `yolo: false` caller. A
+child's `yolo: null` takes the caller's value, while `with: { yolo: null }`
+clears it, leaving only a `default-values` entry or schema default to fill
+it. A document whose value should go no further declares
+`yolo: boolean(isolated)` in its own `$schema`; the documents it calls then
+inherit nothing (see
+[Isolation is the sender's decision](flow-control/flow-control-reference.md#isolation-is-the-senders-decision)).
+A transcluded `::file` child launches nothing, so for it the inherited value
+is only something its body can read.
 
 ### The `--interactive` and `--no-interactive` Flags
 
@@ -1269,7 +1310,7 @@ identifies the parent inclusion when the source is known.
 
 ### What it does not do
 
-A dry run is passive. Even with `--yolo` it:
+A dry run is passive. Whatever the YOLO setting, it:
 
 - runs no command: `$( … )` values, `::shell` lines and blocks, and sequence
   `shell:` and `side_effect:` tasks are skipped, and no approval is asked for;
@@ -1398,7 +1439,12 @@ A handler or a script reading `--json` gets the same list as
 
 The chosen provider is also what the document composes with, as in a
 real run: `env.AGENT`, `env.MODEL`, `ctx.agent`, and `ctx.model` name it,
-and `env.YOLO` is `--yolo` or the document's `yolo:`. A Goose document
+and `env.YOLO` is the bypass the launch would request: `true` under
+`--yolo` or `CLAUDINE_YOLO=true`, else the document's effective `yolo`,
+including a value it inherits or receives through `with:`. The dry run reads
+that value from frontmatter alone, running nothing; when it cannot be read
+before launch and the invocation did not request the bypass, what reads
+`env.YOLO` is `not checked`. A Goose document
 whose body sits under `::block when="env.AGENT == 'goose'"` is previewed;
 under `ctx.agent == 'claude'` it is an empty prompt in both runs. When no
 provider is chosen before launch (the picker asks), what reads them is

@@ -298,6 +298,19 @@ const IDLE_STALL_POLLS: u32 = 600;
 /// releasing the stub anyway.
 const IDLE_FLUSH_OBSERVE: Duration = Duration::from_secs(25);
 
+/// The shell approvals [`stage`] saves in the staged home, covering every
+/// `shell:` task of the fixture documents above: a pane is a terminal, so an
+/// unapproved task would prompt instead of running.
+///
+/// The single `printf` tasks are approved by program: their argument holds
+/// the newline the YAML decodes, and an `exact` rule carrying it does not
+/// cover them. The `;` scripts are approved as their decoded bytes.
+const SHELL_RULES: [&str; 3] = [
+    "prefix printf",
+    "exact printf 'alpha-out\n'; sleep 1.2; printf 'alpha-err\n' >&2",
+    "exact sleep 0.6; printf 'beta-err\n' >&2; sleep 1.2; printf 'beta-out\n'",
+];
+
 struct Staged {
     workspace: TestWorkspace,
     bin_dir: PathBuf,
@@ -314,7 +327,7 @@ struct Staged {
 ///
 /// `.claudine/config.yaml` is written because a pane is a real TTY: without an
 /// existing config the first-run onboarding wizard takes the terminal and the
-/// sequence never runs.
+/// sequence never runs. `.darkmatter.yaml` saves [`SHELL_RULES`].
 fn stage(name: &str, doc_body: &str) -> Staged {
     let workspace = TestWorkspace::named(name);
     let root = workspace.path().to_path_buf();
@@ -327,6 +340,16 @@ fn stage(name: &str, doc_body: &str) -> Staged {
     );
 
     write(&root.join(".claudine/config.yaml"), "{}");
+    // The commands hold newlines, which `write_shell_permissions` would read
+    // as rule separators.
+    let rules: Vec<String> = SHELL_RULES
+        .iter()
+        .map(|rule| serde_json::to_string(rule).unwrap())
+        .collect();
+    write(
+        &root.join(".darkmatter.yaml"),
+        &format!("permissions:\n  shell-commands: [{}]\n", rules.join(", ")),
+    );
     let doc = root.join(if doc_body.starts_with("kind: sequence") { "seq.yaml" } else { "seq.md" });
     write(&doc, doc_body);
 
@@ -407,7 +430,7 @@ fn wait_for_exit_marker(harness: &mut TmuxHarness, deadline: Duration) -> Captur
     }
 }
 
-/// Run `claudine sequence --goose --yolo <doc>` in a pane of `cols`x`rows` and
+/// Run `claudine sequence --goose <doc>` in a pane of `cols`x`rows` and
 /// capture the finished frame.
 ///
 /// `extra_env` is the capability lever each test pulls; everything else is held
@@ -456,7 +479,7 @@ fn launch_in_pane(
     let _ = biscuit_test_harness::wait_for_prompt(harness);
 
     let cmd = format!(
-        "{claudine} sequence {} --yolo {}; echo {EXIT_MARKER}$?",
+        "{claudine} sequence {} {}; echo {EXIT_MARKER}$?",
         staged.provider_flag,
         staged.doc.display()
     );

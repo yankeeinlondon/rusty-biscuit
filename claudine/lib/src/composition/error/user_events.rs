@@ -71,6 +71,50 @@ impl CompositionError {
         }
     }
 
+    /// Mark an open-window missing approval
+    /// (`shell/not-approved/non-interactive`, reason `approval_required`) as
+    /// raised while the launch requested the provider's permission bypass:
+    /// its occurrence gains `provider_bypass_requested: true`, and the shell
+    /// refusal template explains that YOLO approves no Claudine command. Any
+    /// other failure is returned unchanged.
+    ///
+    /// Only a launch boundary that knows the request calls this, before the
+    /// failure is rendered or handed to a lifecycle handler. An uncaptured
+    /// failure is captured once here; an already captured one keeps its
+    /// records, and in both every other fact, location, authored excerpt,
+    /// evidence, and delivery claim is preserved.
+    #[must_use]
+    pub fn with_provider_bypass_requested(self) -> Self {
+        if !self.user_event_occurrence().as_ref().is_some_and(open_window_missing_approval) {
+            return self;
+        }
+        let mut error = match self {
+            captured if captured.captured_records().is_some() => captured,
+            Self::CheckFailed { report, cause } => Self::CheckFailed { report, cause: Box::new(cause.capture_user_event()) },
+            other => other.capture_user_event(),
+        };
+        error.mark_provider_bypass_requested();
+        error
+    }
+
+    fn mark_provider_bypass_requested(&mut self) {
+        match self {
+            Self::Captured { records, .. } => {
+                for record in records {
+                    let Some(occurrence) = record.event.occurrence().filter(|occurrence| open_window_missing_approval(occurrence))
+                    else { continue };
+                    let mut fields = serde_json::Map::new();
+                    fields.insert("provider_bypass_requested".into(), serde_json::Value::Bool(true));
+                    record.event = occurrence.with_detail_fields(fields).into();
+                    darkmatter::user_events::document::refresh(record);
+                }
+            }
+            Self::WithFrontmatter { inner, .. } | Self::LifecycleEvaluationAlreadyEmitted { inner }
+            | Self::CheckFailed { cause: inner, .. } => inner.mark_provider_bypass_requested(),
+            _ => {}
+        }
+    }
+
     fn attach_classified(&self, record: &mut Record) {
         let error = self.presented();
         if matches!(error, Self::InlineBaselineUnstampable { .. } | Self::AtomicWriteFailed { .. } | Self::InlineRollbackFailed { .. }) {
@@ -1161,4 +1205,12 @@ fn agent_state(state: &crate::composition::AgentResolutionState) -> &'static str
         State::ListMultipleInstalled { .. } => "parameters/ambiguous",
         State::Selected { .. } | State::ListOneInstalled { .. } => "internal/bug",
     }
+}
+
+/// The refusal [`CompositionError::with_provider_bypass_requested`] marks: a
+/// command that needed a decision while the approval window was open and no
+/// one could be asked.
+fn open_window_missing_approval(occurrence: &EventOccurrence) -> bool {
+    occurrence.facts().classification.as_str() == "shell/not-approved/non-interactive"
+        && occurrence.facts().detail().get("reason").and_then(serde_json::Value::as_str) == Some("approval_required")
 }

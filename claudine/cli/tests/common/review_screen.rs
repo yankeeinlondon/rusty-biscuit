@@ -159,6 +159,13 @@ impl ReviewFixture {
             ),
         );
 
+        // Approve the two shell steps, which would otherwise prompt before the
+        // review screen opens.
+        super::write_shell_permissions(
+            fixture.home(),
+            "exact echo shell-first >> events.log\nexact echo shell-last >> events.log\n",
+        );
+
         write_executable(
             &fixture.bin_dir().join("claude"),
             &recording_provider(
@@ -236,12 +243,9 @@ impl ReviewFixture {
         ]
         .map(|(key, value)| format!("{key}={value}"))
         .join(" ");
-        // `--yolo` approves the two shell steps, which would otherwise prompt
-        // before the review screen opens. It selects no provider, so the
-        // screen still opens.
         let script = format!(
             "#!/bin/sh\nprintf '\\033[2J\\033[H'\ncd {cwd} || exit 1\n\
-             /usr/bin/env -i {variables} {claudine} sequence --yolo seq.yaml \"$@\"\n\
+             /usr/bin/env -i {variables} {claudine} sequence seq.yaml \"$@\"\n\
              printf '\\n{marker}:%s\\n' \"$?\"\n",
             cwd = quoted(&cwd),
             claudine = sh_quote(claudine_bin()),

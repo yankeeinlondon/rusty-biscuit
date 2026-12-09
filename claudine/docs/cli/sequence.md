@@ -538,7 +538,7 @@ A step that launches a provider sets these variables for its session:
 |---|---|
 | `AGENT` | the provider that launched, such as `codex` |
 | `MODEL` | the model forwarded on the provider command line, when present |
-| `YOLO` | `true` when `--yolo` is set |
+| `YOLO` | `true` when the launch requested the provider's permission bypass: `--yolo`, `CLAUDINE_YOLO=true`, or the task document's effective `yolo: true` (its own, the task's `with:`, or the sequence's, passed down) |
 | `OPERATION` | the composition task's [operation](claudine/docs/topics/flow-control/sequences.md#operations), including a group default when applicable, or `--operation` |
 
 ### Supplying agent and model from the command line
@@ -745,7 +745,7 @@ absent.
 
 What the check does:
 
-- No command runs, even with `--yolo`: `$( … )` values, `::shell` lines, and
+- No command runs, whatever the YOLO setting: `$( … )` values, `::shell` lines, and
   `shell:` and `side_effect:` tasks are skipped and reported as not checked,
   no approval is asked for, and no cache is read or written. No lifecycle
   event, `prep` target, or loop pass runs. A command the built-in blacklist
@@ -922,7 +922,10 @@ What the check does:
   instead, under that step's provider, as the real run judges it.
 - Each pass composes with the launch environment its real stage has. Once
   a task's provider is chosen, `env.AGENT`, `env.MODEL`, `ctx.agent`, and
-  `ctx.model` name it, and `env.YOLO` is `--yolo`, for the pre-run probe of
+  `ctx.model` name it, and `env.YOLO` is the bypass the launch would
+  request (`true` under `--yolo` or `CLAUDINE_YOLO=true`, else the
+  document's effective `yolo`, read from frontmatter alone, or `not checked`
+  when that cannot be read before launch), for the pre-run probe of
   each root step (under that step's provider), for a root body step and a
   `prompt:` task at their turn, and for a task's input check. A body wholly
   guarded by `::block when="env.AGENT == 'goose'"` is previewed for a Goose
@@ -1520,7 +1523,7 @@ Flags shared with `compose`:
 | Group | Flags |
 |---|---|
 | Provider | `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen`, `--provider <NAME>`, `--exclude <PROVIDER>`, `-m`/`--model <MODEL>`. A provider flag conflicts with an `agent` setter and a model flag conflicts with a `model` setter. |
-| Session | `-y`/`--yolo` (the provider's auto-approval mode, also set by `CLAUDINE_YOLO`), `-i`/`--interactive`, `--no-interactive`, `--sandbox`, `--include <ENV_NAME>` |
+| Session | `-y`/`--yolo` (the provider's permission bypass, also set by `CLAUDINE_YOLO`), `-i`/`--interactive`, `--no-interactive`, `--sandbox`, `--include <ENV_NAME>` |
 | Timeouts | `-t`/`--timeout <DURATION>`, `--step-timeout <DURATION>`, `--stall-timeout <DURATION>` |
 | Loops | `--max-iterations <N>` (caps every loop's iterations, overriding `loop.max`; `CLAUDINE_MAX_ITERATIONS` applies when the flag is absent), `--on-rate-limit pause\|abort\|continue` (overrides `loop.on_rate_limit` in a looping prompt document) |
 | Resources | `--mcp`, `--use <ID,…>`, `--strict`, `--repo` |
@@ -1529,10 +1532,14 @@ Flags shared with `compose`:
 | Values | `--set <JSON>`, `--operation`/`--op <OP>` |
 | Rehearsal | `--dry-run` (exit 0 clean or info-only, 1 warnings only, 2 errors), `--json` (with `--dry-run`) |
 
-`-y` is `--yolo`, not "answer yes". It turns on each provider's own
-auto-approval mode, and it approves every shell command during preflight
-without prompting. Blocked commands are still refused. It does not skip the
-provider review screen.
+`-y` is `--yolo`, not "answer yes". It requests each provider's own
+permission bypass for every task that launches one, and approves no shell
+command: `shell:` tasks and the commands in task documents still need saved
+rules, or answers on a terminal, before the first task (see
+[Pre-Flight — YOLO and unattended runs](claudine/docs/topics/pre-flight-checks.md#yolo-and-unattended-runs)).
+It does not skip the provider review screen. To request the bypass from the
+file instead, author `yolo: true` in the sequence; its tasks inherit it (see
+[Sequences — Provider permission bypass](claudine/docs/topics/flow-control/sequences.md#provider-permission-bypass-yolo)).
 
 ## Performance report
 

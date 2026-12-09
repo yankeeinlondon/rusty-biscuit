@@ -5029,6 +5029,10 @@ fn stage_shipped_optional_commit_message() -> Staged {
         "{\"prompt_for_missing\": false}",
     )
     .unwrap();
+    // The pane is a terminal, so the prompt's unapproved `success` commands
+    // would prompt. Saved before the baseline commit so it adds no dirty file;
+    // `prefix` runs a placeholder command as its resolved bytes.
+    common::write_shell_permissions(&root, "prefix git\nexact just commit\n");
     assert!(init_git_repo(&root), "git init failed");
     fs::write(
         root.join("Cargo.toml"),
@@ -5173,7 +5177,7 @@ fn run_shipped_optional_commit_message(commit_message: Option<&str>) -> (Vec<Str
     );
     let pane = run_until_settled_with_params(
         &staged,
-        "--goose --yolo",
+        "--goose",
         &params,
         5,
         &[("TTS_PROVIDER", "say")],

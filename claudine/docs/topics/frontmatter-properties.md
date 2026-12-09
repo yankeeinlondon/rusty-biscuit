@@ -103,7 +103,24 @@ These properties bound or end the run. A document value is one layer of each con
 | `exit_expressions` | Output patterns that end the run. A bare list of entries (`pattern` or `patterns`, `kind: literal \| regex`, `ignore_case`, `scope`) merges into the configured rules; `{ mode: merge \| override, rules }` chooses how. | [timeouts.md](timeouts.md#configuration-surface) | [`extract_frontmatter_exit_expressions`](../../lib/src/runaway/config.rs) · [`ExitExpressionEntry`](../../lib/src/runaway/config.rs) |
 | `guard_settings` | Thresholds of the runaway-output guards: `repetition` (`enabled`, `max_repeats`, `max_cycle_length`) and `volume` (`enabled`, `max_lines`, `max_bytes`), non-negative integers. | [timeouts.md](timeouts.md#content-guards-runaway-output) | [`GuardSettings`](../../lib/src/runaway/config.rs) · [`resolve_guard_settings`](../../lib/src/runaway/config.rs) |
 
-`yolo: true` requests the provider's native permission bypass for the session; `--yolo`/`-y` or `CLAUDINE_YOLO` take precedence, and `false`, `null`, or an absent value does not enable it ([composition.md](composition.md#provider-auto-approval-with-yolo)). It does not approve Claudine's own shell pre-flight; only `--yolo` or `CLAUDINE_YOLO` do that.
+`yolo: true` requests the provider's native permission bypass for the session; `--yolo`/`-y` or `CLAUDINE_YOLO` take precedence, and `false`, `null`, or an absent value does not enable it ([composition.md](composition.md#provider-auto-approval-with-yolo)). No form of YOLO approves a Claudine shell command: `::shell`, `$( … )`, and lifecycle `shell` still need approval ([Pre-Flight — YOLO and unattended runs](pre-flight-checks.md#yolo-and-unattended-runs)).
+
+`yolo` passes down like any other property: a sequence task, a `proxy` or `prep` target, or a transcluded document that does not author it inherits its caller's value. A called document that authors `yolo: false` stays supervised under a `yolo: true` caller, and a call's `with: { yolo: false }` turns it off whatever the document authors:
+
+```yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+A caller that wants its value to go no further declares `yolo: boolean(isolated)` in its own `$schema`.
 
 Set `operation` with `--operation` or in the sequence task that runs the
 composition document. The schema declares the property for editor help.

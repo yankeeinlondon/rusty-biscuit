@@ -463,7 +463,7 @@ initialize:
 
 **From `initialize`.** The target is prepared and approved on its own, while the caller's `initialize` stays shell-free: a `shell` beside the `prep` is still refused. The caller's own preflight and composition run after the target returns, against the files as they are then.
 
-**Approval.** The target is approved as its own invocation when it runs, under the caller's approval flags (`--yolo`, policy). Listing `prep` targets in a sequence's front-loaded approval is **planned**.
+**Approval.** The target is approved as its own invocation when it runs, under the normal [approval policy](../pre-flight-checks.md#approval-policy); YOLO does not approve its commands. Listing `prep` targets in a sequence's front-loaded approval is **planned**.
 
 **Success and failure.** A target that exits `0` returns, including one whose `initialize` skipped and one whose own root loop ended by `break` with code `0`. Any other status — a failure, a non-zero root `break` code, an interrupt — fails the call. A failed call is an action failure of the caller's current event (`LifecyclePrepFailed`: "`prep` of `<target>` failed: <cause>"): it takes the event's ordinary error route, and `no_error: true` on the `prep` tolerates it like a failed `shell` action. When the target's failure has a code of its own, `err.code` and `err.detail` are that code's, so `when: "err.code == 'agent/missing'"` catches a target that could not launch for want of a model; a failure with no code of its own (an `error:` the target raised, a non-zero `break` code) is the typed cause classification. In `failure` or `finalize` the event is not re-entered and the original error stays primary. Ctrl-C during a target cancels the whole run (exit `130`).
 
@@ -499,7 +499,9 @@ initialize:
 - **An explicit input wins over the target.** To insist, the router names the value: `proxy: { target: "./target.md", with: { topic: search } }` makes the target read `search`. A `null` there clears the key, so the target reads neither value and only a `default-values` entry or a schema default can fill it.
 - **The command line wins over everything.** `claudine compose router.md topic=cli` makes every document in the run read `cli`.
 
-Some keys never pass on: lifecycle events, run controls such as `yolo` and `timeout`, and any key the router's own `$schema` marks `isolated`. Only the router's schema decides that; the target's schema cannot block a value it is sent. A router that wants its target to bypass permissions says so with `with: { yolo: true }`.
+Some keys never pass on: lifecycle events, run controls such as `timeout`, and any key the router's own `$schema` marks `isolated`. Only the router's schema decides that; the target's schema cannot block a value it is sent.
+
+**`yolo` passes on.** A router's `yolo: true` reaches a target that does not author `yolo`, so the target's launch requests the provider's permission bypass too. A target that must stay supervised authors `yolo: false`, or the router says so with `proxy: { target: "./target.md", with: { yolo: false } }`. The bypass approves none of the target's shell commands; the target's own approval pass decides them (see [Pre-Flight — YOLO and unattended runs](../pre-flight-checks.md#yolo-and-unattended-runs)).
 
 **Chained handoffs.** A value keeps passing on as long as no document in the chain writes its own or isolates it. When `a.md` proxies to `b.md` and `b.md` proxies to `c.md`, a `topic` only `a.md` authored reaches `c.md`. A `with:` is explicit for the one target it names: when `a.md` passes `with: { agent: codex }` to `b.md`, and `b.md` hands on without a `with:`, `c.md` receives `codex` as an ordinary inherited value and still runs on its own `agent` if it authors one.
 

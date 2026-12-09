@@ -612,6 +612,7 @@ fn prepare_attempt_phase(
         &mut lifecycle,
         control.active.iteration().attempt().number(),
         control.coordinator.bootstrap_pending(),
+        control.launch_intent.cli_yolo,
     )?;
     // A document still owing its staged boot is being read *before* its own
     // `initialize`, which may add or repair the very property a schema verdict
@@ -1241,6 +1242,11 @@ fn bootstrap_adopted_document_phase(
         prompt.harness_context.shell_options(),
         prompt.child_cwd,
     ) {
+        // The body audit precedes the final frontmatter read: only the
+        // invocation's bypass request is known.
+        let error = crate::commands::wrap::mark_provider_bypass(
+            control.launch_intent.cli_yolo, prompt.harness_context.shell_options(), *error,
+        );
         return Err(bootstrap_blocked(prompt, lifecycle, materialized, error.into()));
     }
     // The stabilized reread replaces the document *and* the launch bundle
@@ -1280,6 +1286,11 @@ fn bootstrap_adopted_document_phase(
             prompt.harness_context.shell_options(),
         )
     }) {
+        let error = crate::commands::wrap::mark_provider_bypass(
+            stabilized.materialized.selection_hints.yolo_enabled(control.launch_intent.cli_yolo),
+            prompt.harness_context.shell_options(),
+            error,
+        );
         return Err(bootstrap_blocked(prompt, lifecycle, &document.materialized, error.into()));
     }
     crate::commands::wrap::composition::staged_boot::install_prepared_lifecycle(
@@ -1634,6 +1645,9 @@ fn preflight_fresh_document_phase(
     lifecycle: &mut AttemptLifecycleExecution<'_, '_>,
     attempt: u32,
     proxy_pending: bool,
+    // The invocation's provider bypass request: a seedless proxy's audit
+    // reads the body before the target's final frontmatter decides its own.
+    cli_yolo: bool,
 ) -> Result<()> {
     let has_seed = prompt.initial_materialized.is_some();
     let prompt_state = &mut *prompt.prompt_state;
@@ -1669,9 +1683,15 @@ fn preflight_fresh_document_phase(
             claudine::composition::DocumentEntryReason::Resume => EntryReason::Resume,
             _ => EntryReason::Initial,
         };
+        let shell_options = harness_context.shell_options();
         run_check(claudine_preflight(), LIFECYCLE_SHELL_AUDIT, CheckStage::InRun, entry, || {
-            preflight_harness_document(prompt_state, harness_context.shell_options(), child_cwd)
+            preflight_harness_document(prompt_state, shell_options, child_cwd)
         })
+        // A retry or resume rereads behind the first attempt's approvals and
+        // says nothing of the bypass.
+        .map_err(|error| Box::new(crate::commands::wrap::mark_provider_bypass(
+            cli_yolo && !fresh_reentry, shell_options, *error,
+        )))
     });
     if let Err(error) = result {
         let err_info = LifecycleErrorInfo::from_error_or_action("shell_approval", error.as_ref());

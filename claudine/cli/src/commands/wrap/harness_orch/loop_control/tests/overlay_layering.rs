@@ -1250,7 +1250,7 @@ fn run_staged_boot(route: BootRoute, initial: &str, stabilized: &str, approve_sh
     std::fs::write(&root, stabilized).unwrap();
 
     let attempt = control.active.iteration().attempt().number();
-    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, control.coordinator.bootstrap_pending())
+    preflight_fresh_document_phase(&mut prompt, &mut lifecycle, attempt, control.coordinator.bootstrap_pending(), false)
         .expect("the fresh-document preflight passes");
     let mut document = materialize_attempt_prompt_phase(
         &mut prompt,

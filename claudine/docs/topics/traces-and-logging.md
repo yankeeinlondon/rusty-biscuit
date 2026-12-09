@@ -9,7 +9,7 @@ When Claudine operates as a wrapper (`claudine <provider>`), it injects several 
 | Variable | Description |
 |----------|-------------|
 | `AGENT` | Provider name (e.g., `codex`, `claude`) |
-| `YOLO` | `true` or `false` — whether auto-approval mode is active |
+| `YOLO` | `true` or `false` — whether the launch requested the provider's permission bypass (`--yolo`/`-y`, `CLAUDINE_YOLO`, or a composition document's effective `yolo: true`) |
 | `INTERACTIVE` | `true` or `false` — whether the session is interactive |
 | `AGENT_PARAMS` | JSON array of provider-specific argv tokens |
 | `CLAUDINE_SESSION_ID` | UUID for the current wrapped session |

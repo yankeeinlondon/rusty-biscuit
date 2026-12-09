@@ -131,8 +131,10 @@ fn approve_preflight_graph(
 
 /// The environment overrides a root step composes the invocation document
 /// under, at Phase 1c's probe and at its turn: `target` (the step's planned
-/// target, if it has one) as `AGENT`/`MODEL`, and the `--yolo` flag. A dry
-/// run composes the same stages with them.
+/// target, if it has one) as `AGENT`/`MODEL`, and the `--yolo` flag as the
+/// `YOLO` seed, which the step's preparation replaces with the document's
+/// effective intent (`jit::compose_step_selecting`). A dry run composes the
+/// same stages with them.
 pub(crate) fn root_step_env(
     shared: &SharedComposeArgs,
     target: Option<&claudine::composition::ResolvedExecutionTarget>,

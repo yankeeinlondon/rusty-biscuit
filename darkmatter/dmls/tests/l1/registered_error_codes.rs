@@ -74,6 +74,36 @@ fn range_of(text: &str, needle: &str) -> (Value, Value) {
     (position(text, at), position(text, at + needle.len()))
 }
 
+/// The exact guard for an unattended shell refusal.
+const NON_INTERACTIVE: &str = "err.code == 'shell/not-approved/non-interactive'";
+
+/// Under the exact non-interactive refusal guard, the provider bypass fact
+/// completes as an optional boolean, compares with a boolean cleanly, and a
+/// misspelled member is flagged.
+#[test]
+fn a_non_interactive_refusal_types_the_provider_bypass_fact() {
+    let workspace = LspWorkspace::new();
+    let mut session = Session::start(&workspace);
+    let field = "err.detail.provider_bypass_requested";
+    let text = handler(NON_INTERACTIVE, &format!("{field} == true"));
+    let (document, clean) = session.open("bypass-clean.md", &text);
+    let at = text.find("{{ err.detail.").unwrap() + "{{ err.detail.".len();
+    let completion = request(&mut session.lsp, "textDocument/completion", &document, at);
+    let items = completion.get("items").unwrap_or(&completion).as_array().cloned().unwrap_or_default();
+    let typo = handler(NON_INTERACTIVE, "err.detail.provider_bypass_request == true");
+    let (_, flagged) = session.open("bypass-typo.md", &typo);
+    session.lsp.shutdown();
+    assert!(ranges(&clean, UNKNOWN_CODE).is_empty() && ranges(&clean, UNDECLARED).is_empty(), "{clean:#?}");
+    assert!(
+        !clean.iter().any(|row| row["data"]["user_event"]["code"].as_str().is_some_and(|code| code.starts_with("expression/"))),
+        "{clean:#?}"
+    );
+    assert!(items.iter().any(|item| {
+        item["label"] == field && item["detail"].as_str().is_some_and(|detail| detail.contains("boolean") && detail.contains("null"))
+    }), "{items:#?}");
+    assert_eq!(ranges(&flagged, UNDECLARED), [range_of(&typo, "provider_bypass_request")], "{flagged:#?}");
+}
+
 /// The handler's guard string completes the registered code.
 #[test]
 fn a_string_compared_with_err_code_completes_registered_codes() {
@@ -591,6 +621,22 @@ mod nested_event_fields {
         assert_eq!(found[0]["range"]["start"], start, "{found:#?}");
         assert_eq!(found[0]["range"]["end"], end, "{found:#?}");
         assert_eq!(found[0]["data"]["user_event"]["detail"]["arguments"][0]["actual_type"], "number", "{found:#?}");
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn a_guarded_provider_bypass_fact_uses_the_shared_passive_call_check() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let field = "err.detail.provider_bypass_requested";
+        let guarded = handler(&format!("{NON_INTERACTIVE} && {field} != null"), &format!("keys({field})"));
+        let (_, diagnostics) = session.open("bypass-checked-call.md", &guarded);
+        let found: Vec<_> = diagnostics.iter().filter(|row| row["data"]["user_event"]["code"] == "expression/arguments/invalid-type").collect();
+        assert_eq!(found.len(), 1, "{diagnostics:#?}");
+        let start = guarded.find(&format!("keys({field})")).unwrap() + "keys(".len();
+        assert_eq!(found[0]["range"]["start"], position(&guarded, start), "{found:#?}");
+        assert_eq!(found[0]["range"]["end"], position(&guarded, start + field.len()), "{found:#?}");
+        assert_eq!(found[0]["data"]["user_event"]["detail"]["arguments"][0]["actual_type"], "boolean", "{found:#?}");
         session.lsp.shutdown();
     }
 

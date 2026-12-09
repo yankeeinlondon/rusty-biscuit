@@ -18,6 +18,11 @@
 //! `FAKE_INLINE_REPLACEMENT` naming a file, overwrite the target with that
 //! file's bytes.
 //!
+//! `FAKE_GOOSE_MODE_LOG`, when set, names a file to which every launch, in
+//! either mode, appends one line holding the `GOOSE_MODE` it was started
+//! with (an empty line when unset), so a test can see whether Claudine
+//! requested the provider's permission bypass.
+//!
 //! Each launch writes `launch-<n>.txt` (its prompt) and `pid-<n>.txt` into
 //! `FAKE_DIR`, and `done-<n>.txt` only when it exits on its own.
 //!
@@ -49,6 +54,14 @@ use std::io::{Read as _, Write as _};
 use std::{env, fs, thread, time::Duration};
 
 fn main() {
+    if let Some(mode_log) = env::var_os("FAKE_GOOSE_MODE_LOG") {
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(mode_log)
+            .expect("open FAKE_GOOSE_MODE_LOG");
+        writeln!(log, "{}", env::var("GOOSE_MODE").unwrap_or_default()).expect("record GOOSE_MODE");
+    }
     // Marker mode, for callers that only need to count launches
     // (`wrap_compose_validation`, `loop_gate_ambient`). It shares this binary because the reason a
     // compiled fixture exists at all is the same one: Rust refuses to pass

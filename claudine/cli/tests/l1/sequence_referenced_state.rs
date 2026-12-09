@@ -2080,3 +2080,56 @@ sequence:
         assert_dry_run_refuses(&start_colour_root(" ./sub/child.yaml\n"));
     }
 }
+
+// ============================================================================
+// `yolo` through `::file`
+// ============================================================================
+//
+// `yolo` passes down like any other value: a root sequence's `yolo: true`
+// reaches its `prompt:` task, and that document's `::file` child reads it.
+// The document's own `boolean(isolated)` marker stops it there.
+
+#[cfg(feature = "test-fixtures")]
+mod yolo_transclusion {
+    use super::*;
+
+    /// Runs a root authoring `yolo: true` (and no `--yolo`) whose one task is
+    /// `leaf.md`, which declares `leaf_schema` and includes `child.md`, and
+    /// returns the line `child.md` composed into the launched prompt. The
+    /// leaf itself always reads the value it received.
+    fn child_line(leaf_schema: &str) -> String {
+        let fixture = CliProcessFixture::named("sequence-yolo-transclusion");
+        fixture.install_fake_provider("goose");
+        let files = [
+            ("root.yaml", "kind: sequence\nyolo: true\nsequence:\n  - { name: leaf, prompt: ./leaf.md }\n".to_owned()),
+            ("leaf.md", format!("---\nagent: goose\n{leaf_schema}---\nLEAF yolo={{{{ yolo }}}}\n\n::file ./child.md\n")),
+            ("child.md", "CHILD yolo={{ yolo || 'unset' }}\n".to_owned()),
+        ];
+        for (name, text) in &files {
+            fs::write(fixture.cwd().join(name), text).unwrap();
+        }
+        let output = fixture
+            .command()
+            .env("FAKE_DIR", fixture.cwd().join("launches"))
+            .args(["sequence", "--silent"])
+            .arg(fixture.cwd().join("root.yaml"))
+            .output()
+            .unwrap();
+        let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        let prompt = fs::read_to_string(fixture.cwd().join("launches/launch-1.txt")).unwrap();
+        assert!(!fixture.cwd().join("launches/launch-2.txt").exists());
+        assert!(prompt.contains("LEAF yolo=true"), "{prompt}");
+        prompt.lines().find(|line| line.starts_with("CHILD")).unwrap_or_else(|| panic!("{prompt}")).to_owned()
+    }
+
+    #[test]
+    fn an_included_child_reads_the_yolo_its_includer_received() {
+        assert_eq!(child_line(""), "CHILD yolo=true");
+    }
+
+    #[test]
+    fn an_includers_isolated_yolo_does_not_reach_its_included_child() {
+        assert_eq!(child_line("$schema:\n  yolo: boolean(isolated)\n"), "CHILD yolo=unset");
+    }
+}

@@ -426,3 +426,93 @@ tasks:
     assert!(prose.contains("`prep` of `@group.md` failed"), "{prose}");
     assert!(prose.contains("a group runs only as a sequence task"), "{prose}");
 }
+
+// ============================================================================
+// A `yolo: true` caller passes its provider bypass request, never a shell grant
+// ============================================================================
+
+/// A body that composes only when the launch binds `YOLO=true`.
+fn yolo_guarded(text: &str) -> String {
+    format!("::block when=\"env.YOLO == 'true'\"\n{text}\n::end-block\n")
+}
+
+/// A caller requesting the bypass `prep`s a helper that says nothing about
+/// it; the helper alone authors a shell command.
+fn yolo_prep_fixture(rules: &str) -> (CliProcessFixture, std::path::PathBuf) {
+    let fixture = CliProcessFixture::named("lifecycle-prep-yolo");
+    let caller = format!("---\nyolo: true\nstart:\n  - prep: helper.md\n---\n{}", yolo_guarded("Caller body"));
+    let helper = format!("---\nstart:\n  - shell: touch helper-shell.txt\n---\n{}", yolo_guarded("Helper body"));
+    fs::write(fixture.cwd().join("caller.md"), caller).unwrap();
+    fs::write(fixture.cwd().join("helper.md"), helper).unwrap();
+    crate::common::write_shell_permissions(fixture.home(), rules);
+    let recordings = launch_recorder::install(&fixture, "claude", "printf 'ok\\n'");
+    (fixture, recordings)
+}
+
+fn compose_without_flag(fixture: &CliProcessFixture, args: &[&str]) -> std::process::Output {
+    fixture.command().arg("compose").arg("--claude").args(args).output().unwrap()
+}
+
+/// The helper inherits the caller's bypass request: both launches carry
+/// Claude's bypass flag and compose `YOLO=true`. The helper's own command
+/// runs because a saved rule approves it, not because of the request.
+#[test]
+fn a_yolo_caller_passes_the_bypass_to_a_prep_target_whose_shell_a_rule_approves() {
+    let (fixture, recordings) = yolo_prep_fixture("exact touch helper-shell.txt\n");
+
+    let output = compose_without_flag(&fixture, &["caller.md"]);
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0), "{stderr}");
+    assert!(fixture.cwd().join("helper-shell.txt").exists(), "the approved command ran: {stderr}");
+    let prompts: Vec<String> = launch_recorder::prompts(&recordings).iter().map(|prompt| prompt.trim().to_owned()).collect();
+    assert_eq!(prompts, ["Helper body", "Caller body"]);
+    for launch in launch_recorder::launches(&recordings) {
+        assert_eq!(launch_recorder::occurrences(&launch, &["--dangerously-skip-permissions"]), 1, "{launch:?}");
+    }
+}
+
+/// The same call without the saved rule: the inherited bypass request
+/// approves nothing, so the helper's command never runs and nothing launches.
+#[test]
+fn a_yolo_caller_does_not_approve_a_prep_targets_shell() {
+    let (fixture, recordings) = yolo_prep_fixture("");
+
+    let output = compose_without_flag(&fixture, &["caller.md"]);
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert_ne!(output.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("shell/not-approved"), "{stderr}");
+    assert!(stderr.contains("touch helper-shell.txt"), "{stderr}");
+    assert!(!fixture.cwd().join("helper-shell.txt").exists());
+    assert!(launch_recorder::launches(&recordings).is_empty(), "{stderr}");
+}
+
+/// A dry run does not follow the call, so each active document is previewed
+/// directly: the caller with its own `yolo: true`, and the helper with the
+/// value it inherits supplied as a setter. Both predict the live
+/// `YOLO=true`; the helper without the value predicts the empty body the
+/// live run would refuse. Nothing runs or launches.
+#[test]
+fn previewing_each_prep_document_directly_predicts_the_inherited_bypass() {
+    let (fixture, recordings) = yolo_prep_fixture("exact touch helper-shell.txt\n");
+    let preview = |args: &[&str]| {
+        let output = compose_without_flag(&fixture, &[args, &["--dry-run", "--json"]].concat());
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+        let codes: Vec<String> = envelope["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["severity"] == "error" || row["code"] == "dm.check.not_checked")
+            .map(|row| row["code"].as_str().unwrap_or_default().to_owned())
+            .collect();
+        (output.status.code(), codes)
+    };
+
+    assert_eq!(preview(&["caller.md"]), (Some(0), vec![]));
+    assert_eq!(preview(&["helper.md", "yolo=true"]), (Some(0), vec![]));
+    assert_eq!(preview(&["helper.md"]), (Some(2), vec!["body/empty".to_owned()]));
+    assert!(!fixture.cwd().join("helper-shell.txt").exists());
+    assert!(launch_recorder::launches(&recordings).is_empty());
+}

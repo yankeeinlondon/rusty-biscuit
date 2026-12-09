@@ -678,8 +678,8 @@ fn inherited_text_shaped_like_an_interpolation_stays_text() {
     assert_eq!(run.trace, ["{{ ctx.cwd }}"]);
 }
 
-/// Inherited text that looks like a shell directive runs nothing, although
-/// `--yolo` would approve the command.
+/// Inherited text that looks like a shell directive runs nothing and asks for
+/// no approval: the run succeeds without a rule for the command.
 #[test]
 fn inherited_text_shaped_like_a_shell_directive_stays_text_and_runs_nothing() {
     let run = hands_text("':' + ':shell touch marker'", false);

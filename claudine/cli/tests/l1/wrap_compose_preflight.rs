@@ -68,9 +68,9 @@ fn compose_non_tty_unapproved_shell_is_gated_and_the_dry_run_runs_nothing() {
     assert!(!marker.exists(), "neither run may execute the command");
 }
 
-/// `--dry-run --yolo` still runs no shell command: `--yolo` approves
-/// commands for a real run, and the dry run runs none, so the directive is
-/// previewed unevaluated.
+/// `--dry-run --yolo` still runs no shell command: `--yolo` requests the
+/// provider's permission bypass and approves no command, and the dry run runs
+/// none, so the directive is previewed unevaluated.
 #[cfg(unix)]
 #[test]
 fn compose_dry_run_yolo_runs_no_shell_command() {

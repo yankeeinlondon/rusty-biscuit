@@ -203,7 +203,9 @@ pub(super) type IdentitySelector<'s> = dyn Fn(
 /// [`compose_step`], with the identity the document launches under resolved
 /// before its body renders, so the body's `env.AGENT`/`env.MODEL` name what
 /// the launch selects. `select` returns the environment the composition uses
-/// in place of `env_overrides`. It runs twice, on the same inputs:
+/// in place of `env_overrides`, with `YOLO` set to the bypass the read hints
+/// request ([`composition::EffectiveSelectionHints::yolo_enabled`]). It runs
+/// twice, on the same inputs:
 ///
 /// - on a frontmatter-only, shell-free read
 ///   ([`composition::read_selection_hints`]), so frontmatter values that read
@@ -280,11 +282,20 @@ pub(super) fn compose_step_selecting(
     } else {
         composition::CompositionMode::ChainedDocument
     };
-    let select = select.filter(|_| !ctx.validation_probe);
+    let hints = bind_effective_yolo(&step_source, &mut prepare_options, mode, ctx.shared.yolo);
+    let cli_yolo = ctx.shared.yolo;
+    let with_intent = select.filter(|_| !ctx.validation_probe).map(|select| {
+        move |hints: &composition::EffectiveSelectionHints| {
+            let mut selected = select(hints)?;
+            selected.env.insert("YOLO".to_string(), hints.yolo_enabled(cli_yolo).to_string());
+            Ok(selected)
+        }
+    });
+    let select: Option<&IdentitySelector<'_>> = with_intent.as_ref().map(|select| select as &IdentitySelector<'_>);
     if let Some(select) = select
-        && let Some(hints) = composition::read_selection_hints(&step_source, &prepare_options, mode)
+        && let Some(hints) = &hints
     {
-        let selected = select(&hints)?;
+        let selected = select(hints)?;
         if let Some(context) = prepare_options.prepared_context.as_mut() {
             selected.install(context, &prepare_options.env_overrides, Some(ctx.invocation.document_environment()));
         }
@@ -352,6 +363,25 @@ pub(super) fn compose_step_selecting(
 /// file resolution. The epoch joins `ctx.run_evidence` when the step supplies
 /// one, so every document of one step observes one view of Git state. `{{seq}}`/`{{seq.previous}}`/`{{seq.next}}` render their `name`
 /// in string context; whole-value and dotted access keep the typed object.
+/// Rebinds `YOLO` in `options` to the bypass this document's launch requests:
+/// the invocation's, or the document's effective `yolo`, which a caller may
+/// have passed down. A hint read that cannot decide keeps the invocation's
+/// seed. Returns the hints read, for a caller that also selects identity.
+pub(super) fn bind_effective_yolo(
+    source: &ResolvedCompositionSource,
+    options: &mut PrepareOptions,
+    mode: composition::CompositionMode,
+    cli_yolo: bool,
+) -> Option<composition::EffectiveSelectionHints> {
+    let hints = composition::read_selection_hints(source, options, mode)?;
+    let yolo = hints.yolo_enabled(cli_yolo).to_string();
+    if let Some(context) = options.prepared_context.as_mut() {
+        context.env_mut().insert("YOLO".to_string(), yolo.clone());
+    }
+    options.env_overrides.insert("YOLO".to_string(), yolo);
+    Some(hints)
+}
+
 pub(super) fn step_prepare_options(
     source: &ResolvedCompositionSource,
     ctx: &StepComposeContext<'_>,

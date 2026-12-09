@@ -594,8 +594,8 @@ fn a_parallel_write_back_collision_is_rejected() {
 // ============================================================================
 // Shell task timeouts
 //
-// A real run: the dry run does not parse a shell task's `timeout`. `--yolo`
-// is required to get past preflight approval; the rejection below happens
+// A real run: the dry run does not parse a shell task's `timeout`. An exact
+// rule approves the task's command at preflight; the rejection below happens
 // while *parsing* the duration, before any process is spawned, so these cases
 // stay cross-platform.
 // ============================================================================
@@ -610,7 +610,7 @@ fn a_zero_shell_timeout_is_rejected() {
         "kind: sequence\nsequence:\n  - name: t\n    shell: printf ok\n    timeout: 0s\n",
     );
 
-    let stderr = run_live_and_flatten(&workspace, &doc, &["--yolo"]);
+    let stderr = run_live_and_flatten(&workspace, &doc, &[]);
     assert!(
         stderr.contains("This task's `timeout` is `0s`, which is not a duration"),
         "`0s` is rejected rather than read as unbounded; stderr:\n{stderr}"
@@ -627,7 +627,7 @@ fn a_unitless_shell_timeout_is_rejected() {
         "sequence:\n  - name: t\n    shell: printf ok\n    timeout: 30\n",
     );
 
-    let stderr = run_live_and_flatten(&workspace, &doc, &["--yolo"]);
+    let stderr = run_live_and_flatten(&workspace, &doc, &[]);
     assert!(
         stderr.contains("This task's `timeout` is `30`, which is not a duration"),
         "the unit is part of the grammar; stderr:\n{stderr}"

@@ -44,7 +44,7 @@ pub(crate) use harness_orch::{
     MaterializedHarnessPrompt, build_harness_launch,
     build_harness_shell_options, build_harness_shell_options_with_cache,
     execute_harness_attempt, launch_slot_session, find_wrapper_harness_source,
-    harness_prompt_mode_label, load_document,
+    harness_prompt_mode_label, load_document, mark_provider_bypass,
     materialize_passthrough_harness_seed,
     materialized_harness_prompt_from_prepared, run_harness_loop,
 };

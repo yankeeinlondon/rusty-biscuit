@@ -794,11 +794,12 @@ fn build_body_request(
     live: &ResolvedCompositionSource,
     prepared: claudine::composition::PreparedComposition,
     resolved_target: Option<claudine::composition::ResolvedExecutionTarget>,
-    env_overrides: std::collections::BTreeMap<String, String>,
+    mut env_overrides: std::collections::BTreeMap<String, String>,
     runtime_state: &std::sync::Arc<RuntimeState>,
     handoff_ledger: SharedRunLedger,
 ) -> CompositionExecutionRequest {
     let shared = run.shared;
+    env_overrides.insert("YOLO".to_string(), prepared.selection_hints.yolo_enabled(shared.yolo).to_string());
     let resolved = shared.resolve_session_interactivity(prepared.selection_hints.interactive);
     CompositionExecutionRequest {
         mode: if run.compose.inline_mode {

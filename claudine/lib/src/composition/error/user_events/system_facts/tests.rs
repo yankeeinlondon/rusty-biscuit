@@ -12,6 +12,7 @@ use serde_json::Value;
 
 use crate::composition::error::{FileReferenceContext, MarkdownLoadCause, SequenceLoadCause, SequenceShellCause, ShellApprovalFailure};
 use crate::composition::report_diagnostics::{ReportContext, failure_diagnostics};
+use crate::composition::lifecycle::context::{LifecycleErrorInfo, LifecycleErrorInfoExt};
 use crate::composition::{CompositionError, SequenceSite};
 
 const FALLBACK: &str = "The message for this event could not be prepared.";
@@ -279,5 +280,117 @@ fn an_internal_wrapper_names_its_check_and_operands() {
         }
         assert_eq!(occurrence.facts().origin, Some(darkmatter::user_events::EventOrigin::Internal));
         assert_eq!(occurrence.facts().disposition, Some(darkmatter::user_events::EventDisposition::Unrecoverable));
+    }
+}
+
+const BYPASS: &str = "claudine.provider_bypass_refusal";
+const BYPASS_GUIDANCE: &str = "YOLO applies to the provider's tool permissions. Claudine requires separate approval for this command.";
+
+/// `error` after the launch boundary marks it, with its first record's
+/// occurrence proven against the bypass producer and its finished message,
+/// Markdown escapes removed.
+fn marked(error: CompositionError) -> (CompositionError, EventOccurrence, String) {
+    let error = error.with_provider_bypass_requested();
+    let record = failure_diagnostics(&error, &ReportContext::default()).remove(0);
+    let occurrence = record.event.occurrence().cloned().unwrap_or_else(|| panic!("{error:?} has no occurrence"));
+    check_occurrence(BYPASS, &occurrence).unwrap_or_else(|mismatch| panic!("{error:?}: {mismatch}"));
+    assert_eq!(occurrence.facts().classification.as_str(), "shell/not-approved/non-interactive");
+    assert_eq!(occurrence.facts().detail()["provider_bypass_requested"], Value::Bool(true));
+    let message = occurrence.finished().message().replace('\\', "");
+    (error, occurrence, message)
+}
+
+#[test]
+fn a_missing_approval_under_a_bypass_request_tells_every_reader_yolo_approved_nothing() {
+    let refusal = || CompositionError::ShellApprovalUnavailable {
+        command: "git push".into(), source_file: PathBuf::from("/work/doc.md"), line: 0, property: Some("start[0].shell".into()),
+        failure: ShellApprovalFailure::NoHandler, authored: None,
+    };
+    // The original producer's claim still holds for the unmarked refusal,
+    // which says nothing of YOLO.
+    let (original, plain) = proven(&refusal(), "shell/not-approved/non-interactive", "approval_required");
+    assert!(original.facts().detail().get("provider_bypass_requested").is_none());
+    assert!(!plain.contains("YOLO"), "{plain}");
+
+    let (error, occurrence, message) = marked(refusal());
+    // Every fact the refusal had is kept beside the new one.
+    let mut expected = original.facts().detail().as_object().unwrap().clone();
+    expected.insert("provider_bypass_requested".into(), Value::Bool(true));
+    assert_eq!(occurrence.facts().detail(), &Value::Object(expected));
+    assert_eq!(file(&occurrence), Some("/work/doc.md"));
+    for shown in [BYPASS_GUIDANCE, "needs approval, and this run could not ask for it", "Run interactively to approve the command",
+        "The command is the value of `start[0].shell`."] {
+        assert!(message.contains(shown), "{shown}: {message}");
+    }
+    // A lifecycle handler reads the same fact as a JSON boolean.
+    let lifecycle = LifecycleErrorInfo::from_composition_error(&error).to_value();
+    assert_eq!(lifecycle["code"], "shell/not-approved/non-interactive");
+    assert_eq!(lifecycle["detail"]["reason"], "approval_required");
+    assert_eq!(lifecycle["detail"]["provider_bypass_requested"], Value::Bool(true));
+    assert_eq!(error.user_event_occurrence().unwrap().facts().detail()["provider_bypass_requested"], Value::Bool(true));
+
+    // Marking a captured failure again updates its records in place.
+    let records = error.captured_records().map(<[_]>::len);
+    let again = error.with_provider_bypass_requested();
+    assert_eq!(again.captured_records().map(<[_]>::len), records);
+    assert!(matches!(again, CompositionError::Captured { .. }), "{again:?}");
+}
+
+#[test]
+fn a_marked_refusal_keeps_its_exclusion_and_rules() {
+    use darkmatter::config::load::ConfigRevision;
+    use darkmatter::config::permissions::PolicyExclusion;
+    use darkmatter::markdown::compose::shell_expansion::template::SuggestedRules;
+    use darkmatter::markdown::compose::{ShellCommandOrigin, ShellExpansionError};
+    let required = |exclusion: Option<PolicyExclusion>| CompositionError::ShellExpansionFailed {
+        source_path: PathBuf::from("/work/doc.md"),
+        error: Box::new(ShellExpansionError::ApprovalRequired {
+            ctx: Box::new(biscuit_terminal::errors::SourceContext::new(
+                PathBuf::from("/work/doc.md"), PathBuf::from("/work/doc.md"), "---\nrun: $(git status)\n---\nBody.\n",
+            )),
+            command: "git status".into(),
+            save_target: Some(Box::new(PathBuf::from("/home/dev/.darkmatter.yaml"))),
+            exclusion: exclusion.map(Box::new),
+            origin: ShellCommandOrigin::Frontmatter { key: "run".into(), line: Some(2) },
+            suggested_rules: Box::new(SuggestedRules { alternatives: vec![vec!["exact git status".into()]] }),
+        }),
+    };
+
+    let (_, occurrence, message) = marked(required(None));
+    assert_eq!(occurrence.facts().detail()["suggested_rules"], serde_json::json!([{"rules": ["exact git status"]}]));
+    assert_eq!(occurrence.facts().detail()["save_target"], "/home/dev/.darkmatter.yaml");
+    assert!(message.contains(BYPASS_GUIDANCE) && message.contains("- `exact git status`"), "{message}");
+
+    let exclusion = PolicyExclusion { revision: ConfigRevision::User, file: PathBuf::from("/home/dev/.darkmatter.yaml"), entry: "!prefix git".into() };
+    let (_, occurrence, message) = marked(required(Some(exclusion)));
+    assert_eq!(occurrence.facts().detail()["exclusion"]["entry"], "!prefix git");
+    assert!(message.contains(BYPASS_GUIDANCE), "{message}");
+    assert!(message.contains("The entry `!prefix git`"), "the exclusion's remedy survives: {message}");
+    assert!(!message.contains("- `exact git status`"), "an excluded command lists no approving rule: {message}");
+}
+
+#[test]
+fn a_bypass_request_leaves_every_other_refusal_unmarked() {
+    let unavailable = |failure| CompositionError::ShellApprovalUnavailable {
+        command: "git push".into(), source_file: PathBuf::from("/work/doc.md"), line: 0, property: None, failure, authored: None,
+    };
+    for error in [
+        unavailable(ShellApprovalFailure::Blacklisted("dangerous".into())),
+        CompositionError::ShellCommandDenied { command: "git push".into(), source_file: PathBuf::from("/work/doc.md"), line: 4, property: None, authored: None },
+        CompositionError::SequenceShellApprovalChanged {
+            command: "deploy {{ seq.target }}".into(), task: "task 2".into(), approved: "deploy staging".into(),
+            resolved: "deploy prod".into(), changed: vec!["seq.target".into()], site: site("tasks[1].shell"),
+        },
+        CompositionError::SequenceShellResolution {
+            command: "echo new".into(), task: "task 1".into(), approval_closed: true,
+            message: "nested source introduced a command after sequence approval closed".into(), source: None, site: site("tasks[0].shell"),
+        },
+    ] {
+        let before = error.user_event_occurrence().map(|occurrence| occurrence.facts().detail().clone());
+        let after = error.with_provider_bypass_requested();
+        assert!(after.captured_records().is_none(), "an unmarked failure is not captured: {after:?}");
+        let detail = after.user_event_occurrence().map(|occurrence| occurrence.facts().detail().clone());
+        assert_eq!(detail, before, "{after:?}");
+        assert!(detail.unwrap().get("provider_bypass_requested").is_none());
     }
 }

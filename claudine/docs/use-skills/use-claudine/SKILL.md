@@ -57,8 +57,8 @@ editor support of Claudine documents, load `use-dmls`.
 5. **Every shell command must be approved before the run starts.** That
    covers `::shell`, `$(…)`, and lifecycle `shell:`, in every branch. On a
    terminal you're asked once. Without a terminal, an unapproved command
-   fails the run. `--yolo` approves everything for one run, but the built-in
-   blacklist still applies.
+   fails the run, so an unattended run needs its rules saved first. `--yolo`
+   approves no shell command; see [composition.md](composition.md).
 6. **`initialize` can never run shell.** Shell actions are allowed from
    `start` onward.
 7. **Exit codes:** `0` success; `1` failure, including an agent that exited 0
@@ -124,9 +124,10 @@ You are in {{ ctx.repo }} on branch {{ ctx.branch }}.
   its caller. Pass `with:` to override what it writes; a command-line
   setter (including `--model`) outranks even that. See
   [composition.md](composition.md#what-a-called-document-receives).
-- **Frontmatter `yolo: true` turns on the provider's permission bypass**, but
-  doesn't approve shell commands. Only `--yolo` or `CLAUDINE_YOLO` does
-  that.
+- **YOLO is only the provider's permission bypass.** `--yolo`, `-y`,
+  `CLAUDINE_YOLO=true`, and frontmatter `yolo: true` never approve a shell
+  command. Frontmatter `yolo` passes to called documents; a child that
+  authors `yolo: false` stays supervised.
 - **A stale binary.** If `claudine` disagrees with the docs, rebuild it with
   `cd claudine && just install`.
 - **Tests and scripts that compose shipped prompts** should set

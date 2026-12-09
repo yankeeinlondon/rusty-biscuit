@@ -36,7 +36,7 @@ invalid JSON are recorded as unavailable evidence; they are not automatically
 classified as resolver conflicts. Partial collection still permits a plan with
 explicit blockers and uncertainty.
 
-Composition runs the collector, including during Claudine `--dry-run`. The block
+Composition runs the collector; a Claudine `--dry-run` is passive and skips it. The block
 allows enough time for the collector's six reports, each bounded to 300 seconds,
 plus tool and repository probes. Do not move setup into a `start` lifecycle
 handler: this evidence must exist before the agent receives the composed prompt.

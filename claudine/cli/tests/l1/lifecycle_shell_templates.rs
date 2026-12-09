@@ -572,3 +572,214 @@ fn a_lifecycle_exact_key_without_the_empty_argument_approves_nothing() {
     assert!(outcome.names(r#"argv-recorder -m "" -s """#), "{}", outcome.stderr);
     assert!(document.runs().is_empty());
 }
+
+// ============================================================================
+// A `yolo: true` source passes its provider bypass request, never a shell grant
+// ============================================================================
+
+/// A source that requests the provider bypass and hands off to a target that
+/// says nothing about it. The target alone authors a shell command, and its
+/// body composes only when its launch binds `YOLO=true`.
+const YOLO_PROXY_SOURCE: &str = "---\nyolo: true\nstart:\n    - proxy: ./target.md\n---\nSource.\n";
+const YOLO_PROXY_TARGET: &str =
+    "---\nstart:\n    - shell: argv-recorder target-only\n---\n::block when=\"env.YOLO == 'true'\"\nTarget.\n::end-block\n";
+
+impl Document {
+    /// [`YOLO_PROXY_SOURCE`] as `doc.md` beside [`YOLO_PROXY_TARGET`].
+    fn yolo_proxy() -> Self {
+        let document = Self::new(YOLO_PROXY_SOURCE);
+        std::fs::write(document.fixture.cwd().join("target.md"), YOLO_PROXY_TARGET).unwrap();
+        document
+    }
+
+    /// Runs `compose --goose doc.md`, recording each launch's `GOOSE_MODE`.
+    fn run_recording_modes(&self) -> Outcome {
+        let log = self.mode_log().display().to_string();
+        self.run_env(&["compose", "--goose", "doc.md"], None, &[("FAKE_GOOSE_MODE_LOG", log.as_str())])
+    }
+
+    fn mode_log(&self) -> PathBuf {
+        self.fixture.cwd().join("goose-modes.log")
+    }
+
+    /// The `GOOSE_MODE` of every fake Goose launch, in order.
+    fn modes(&self) -> Vec<String> {
+        std::fs::read_to_string(self.mode_log()).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// Installs the fake Codex and returns the directory it records into.
+    fn with_codex(&self) -> PathBuf {
+        std::fs::copy(
+            biscuit_test_harness::bin_exe!("claudine-fake-codex"),
+            self.fixture.bin_dir().join(format!("codex{}", std::env::consts::EXE_SUFFIX)),
+        )
+        .expect("the fake Codex is built with `test-fixtures`");
+        self.fixture.cwd().join("codex")
+    }
+
+    /// Runs `compose --codex doc.md`.
+    fn run_codex(&self, provider: &std::path::Path) -> std::process::Output {
+        self.fixture.command().env("FAKE_CODEX_DIR", provider).args(["compose", "--codex", "doc.md"]).output().unwrap()
+    }
+}
+
+/// What the fake Codex recorded of its `n`th launch (1-based): its argv and,
+/// for a managed app-server launch, the JSON-RPC messages it read.
+fn codex_launch(provider: &std::path::Path, n: u32) -> Option<String> {
+    let argv = std::fs::read_to_string(provider.join(format!("argv-{n}.json"))).ok()?;
+    let messages = std::fs::read_to_string(provider.join(format!("messages-{n}.jsonl"))).unwrap_or_default();
+    Some(format!("{argv}\n{messages}"))
+}
+
+/// Whether a recorded launch requested the bypass. Outside a Git repository
+/// only the bypass moves a structured run from `codex exec` onto the managed
+/// app-server, which carries it as the thread's `danger-full-access` sandbox.
+fn codex_bypassed(launch: &str) -> bool {
+    launch.contains("--dangerously-bypass-approvals-and-sandbox") || launch.contains("danger-full-access")
+}
+
+/// Whether a recorded launch resumed a session (`exec resume` or
+/// `thread/resume`) rather than opening one.
+fn codex_resumed(launch: &str) -> bool {
+    launch.contains("\"resume\"") || launch.contains("thread/resume")
+}
+
+/// The proxy target inherits the source's bypass request (its launch runs in
+/// Goose's `auto` mode and composes `YOLO=true`), and its own shell command
+/// runs because a saved rule approves it, not because of the request.
+#[test]
+fn a_yolo_source_passes_the_bypass_to_a_proxy_target_whose_shell_a_rule_approves() {
+    let document = Document::yolo_proxy();
+    document.whitelist("exact argv-recorder target-only\n");
+
+    let outcome = document.run_recording_modes();
+
+    assert!(outcome.success, "{}", outcome.stderr);
+    assert_eq!(document.runs(), vec![argv(&["target-only"])]);
+    assert_eq!(document.modes(), ["auto"], "one launch, the target's, with the bypass applied");
+}
+
+/// The same handoff without the saved rule: the inherited bypass request
+/// approves nothing, so the target's command and its launch never happen.
+#[test]
+fn a_yolo_source_does_not_approve_a_proxy_targets_shell() {
+    let document = Document::yolo_proxy();
+
+    let outcome = document.run_recording_modes();
+
+    assert!(!outcome.success, "{}", outcome.stderr);
+    assert!(outcome.stderr.contains("shell/not-approved"), "{}", outcome.stderr);
+    assert!(outcome.names("argv-recorder target-only"), "{}", outcome.stderr);
+    assert!(document.runs().is_empty(), "the refused command never ran");
+    assert!(document.modes().is_empty(), "no provider launched: {:?}", document.modes());
+}
+
+/// The errors and `not checked` rows of a `--dry-run --json` envelope.
+fn dry_errors(output: &std::process::Output) -> (Option<i32>, Vec<String>) {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+    let codes = envelope["diagnostics"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["severity"] == "error" || row["code"] == "dm.check.not_checked")
+        .map(|row| row["code"].as_str().unwrap_or_default().to_owned())
+        .collect();
+    (output.status.code(), codes)
+}
+
+/// A dry run never follows the runtime handoff, so each active document is
+/// previewed directly: the source with its own `yolo: true`, and the target
+/// with the value it inherits supplied as a setter. Both predict the live
+/// `YOLO=true`; the target without the value predicts the empty body the
+/// live run would refuse. Nothing runs or launches.
+#[test]
+fn previewing_each_proxy_document_directly_predicts_the_inherited_bypass() {
+    let document = Document::yolo_proxy();
+    document.whitelist("exact argv-recorder target-only\n");
+    let preview = |args: &[&str]| {
+        let output = document
+            .fixture
+            .command()
+            .env(ARGV_RECORDER_FILE, &document.records)
+            .env("FAKE_GOOSE_MODE_LOG", document.mode_log())
+            .args(args)
+            .args(["--dry-run", "--json"])
+            .output()
+            .unwrap();
+        dry_errors(&output)
+    };
+
+    assert_eq!(preview(&["compose", "--goose", "doc.md"]), (Some(0), vec![]));
+    assert_eq!(preview(&["compose", "--goose", "target.md", "yolo=true"]), (Some(0), vec![]));
+    assert_eq!(preview(&["compose", "--goose", "target.md"]), (Some(2), vec!["body/empty".to_owned()]));
+    assert!(document.runs().is_empty() && document.modes().is_empty(), "a dry run has no effects");
+}
+
+/// A retry rereads the document, so an edited `yolo:` decides the next
+/// launch: the first launch requested the bypass, the retried one does not.
+#[test]
+fn a_retry_rereads_an_edited_yolo_setting() {
+    let document = Document::new(
+        "---\nyolo: true\npass: first\nsuccess:\n    - when: \"pass == 'first'\"\n      then:\n          - set_frontmatter: [\"doc.md\", \"pass\", \"second\"]\n          - set_frontmatter: [\"doc.md\", \"yolo\", false]\n          - retry:\n                max_attempts: 1\n---\nBody.\n",
+    );
+    let provider = document.with_codex();
+
+    let output = document.run_codex(&provider);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let (first, retried) = (codex_launch(&provider, 1).unwrap(), codex_launch(&provider, 2).unwrap());
+    assert!(codex_bypassed(&first), "{first}");
+    assert!(!codex_bypassed(&retried), "{retried}");
+    assert!(!codex_resumed(&retried), "a retry opens a fresh session: {retried}");
+    assert!(codex_launch(&provider, 3).is_none());
+}
+
+/// A proxy target that authors no `yolo:` resumes its session with the
+/// bypass it inherited: the resume reads the target's effective setting,
+/// which matches the opener, not its absent authored one.
+#[test]
+fn a_compatible_resume_keeps_an_inherited_bypass() {
+    let document = Document::new(YOLO_PROXY_SOURCE);
+    std::fs::write(document.fixture.cwd().join("target.md"), resuming_target("")).unwrap();
+    let provider = document.with_codex();
+
+    let output = document.run_codex(&provider);
+
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let (opener, resumed) = (codex_launch(&provider, 1).unwrap(), codex_launch(&provider, 2).unwrap());
+    assert!(codex_bypassed(&opener) && !codex_resumed(&opener), "{opener}");
+    assert!(codex_bypassed(&resumed) && codex_resumed(&resumed), "{resumed}");
+    assert!(codex_launch(&provider, 3).is_none());
+}
+
+/// A proxy target whose first `success` edits itself (and with `edit`, more)
+/// and then resumes once.
+fn resuming_target(edit: &str) -> String {
+    format!(
+        "---\npass: first\nsuccess:\n    - when: \"pass == 'first'\"\n      then:\n          - set_frontmatter: [\"target.md\", \"pass\", \"second\"]\n{edit}          - resume: continue\n---\nTarget.\n"
+    )
+}
+
+/// The target authoring `yolo: false` before its resume outranks the value it
+/// inherited, which changes the session's effective permission: the resume
+/// is refused before a second provider starts.
+#[test]
+fn a_resume_whose_effective_bypass_changed_is_refused_before_a_second_launch() {
+    let document = Document::new(YOLO_PROXY_SOURCE);
+    let edit = "          - set_frontmatter: [\"target.md\", \"yolo\", false]\n";
+    let failure = "failure:\n    - append_line: [failures.log, \"{{ err.code }} {{ as_json(err.detail.changed) }}\"]\n---";
+    let target = resuming_target(edit).replacen("---\nTarget.", &format!("{failure}\nTarget."), 1);
+    std::fs::write(document.fixture.cwd().join("target.md"), target).unwrap();
+    let provider = document.with_codex();
+
+    let output = document.run_codex(&provider);
+
+    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+    assert!(!output.status.success(), "{stderr}");
+    let failures = std::fs::read_to_string(document.fixture.cwd().join("failures.log")).unwrap_or_default();
+    let refusal = failures.lines().find(|line| line.starts_with("lifecycle/not-allowed/resume "));
+    assert!(refusal.is_some_and(|line| line.contains("\"permission_mode\"")), "{failures}\n{stderr}");
+    assert!(codex_bypassed(&codex_launch(&provider, 1).unwrap()));
+    assert!(codex_launch(&provider, 2).is_none(), "the refused resume launched nothing: {stderr}");
+}

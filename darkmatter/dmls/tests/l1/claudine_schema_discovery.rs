@@ -632,6 +632,41 @@ fn trigger_payload_properties_hover_without_a_schema() {
     }
 }
 
+/// `yolo` hovers as the provider's permission request that passes to called
+/// documents and approves no shell command.
+#[test]
+fn yolo_hovers_as_a_provider_request_separate_from_shell_approval() {
+    let found = editor_answers(&[("yolo.md", "---\nprompt: hi\nyolo: true\n---\n", "yolo", Ask::Hover)]);
+    let hover = &found[0][0];
+    for expected in [
+        "**`yolo`**",
+        "Type: **boolean**",
+        "provider's native permission bypass",
+        "passes to called documents",
+        "Shell commands require separate approval",
+    ] {
+        assert!(hover.contains(expected), "`{expected}` in {hover:?}");
+    }
+}
+
+/// A `yolo` value no boolean coercion accepts keeps its located schema
+/// diagnostic; `yolo: true` has none.
+#[test]
+fn a_non_boolean_yolo_is_reported_at_yolo() {
+    let workspace = LspWorkspace::new();
+    let fixture = Fixture::new(workspace.path());
+    let valid = "---\nprompt: hi\nyolo: true\n---\n\nBody\n";
+    let scalar = "---\nprompt: hi\nyolo: maybe\n---\n\nBody\n";
+    let list = "---\nprompt: hi\nyolo: [true]\n---\n\nBody\n";
+    let paths = [fixture.document("yolo-valid.md", valid), fixture.document("yolo-maybe.md", scalar), fixture.document("yolo-list.md", list)];
+    let found = session_diagnostics(&workspace, &fixture, &[(&paths[0], valid), (&paths[1], scalar), (&paths[2], list)]);
+    let [valid, scalar, list] = &found[..] else { panic!("{found:?}") };
+    assert!(valid.is_empty(), "{valid:?}");
+    for found in [scalar, list] {
+        assert!(!found.is_empty() && found.iter().all(|(path, _)| path == "/yolo"), "{found:?}");
+    }
+}
+
 /// An authored `$schema` that redeclares a trigger property wins that property
 /// in completion and hover; the trigger's other properties are still offered.
 #[test]

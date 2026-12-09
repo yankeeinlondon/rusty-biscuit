@@ -32,11 +32,14 @@ start:
                         target: "{{ ctx.repo_root + '/prompts/_pr/push.md' }}"
                         with:
                             # This proxy fires from `commit.md`, whose pinned commit
-                            # agent and model would otherwise pass to the push stage.
-                            # Cleared, the push stage chooses its provider as it does
-                            # when `pr.md` reaches it directly.
+                            # agent, model, and provider bypass (`yolo: true`) would
+                            # otherwise pass to the push stage and on to its
+                            # interactive triage. Cleared, the push stage chooses its
+                            # provider and permission mode as it does when `pr.md`
+                            # reaches it directly.
                             agent: null
                             model: null
+                            yolo: null
                             base: "{{ base }}"
                             branch: "{{ branch || '' }}"
                             title: "{{ title || '' }}"

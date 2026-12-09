@@ -875,7 +875,7 @@ for worked examples.
 
 | Registration file | Isolated properties it supplies |
 | --- | --- |
-| `shared.yaml` | `interactive`, `$schema`, `hash`, `last_updated`, `loop`, `title`, `description`, `initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`, `composed`, `failed`, `timeout`, `step_timeout`, `timeout_warn`, `step_timeout_warn`, `exit_expressions`, `guard_settings`, `operation`, `yolo`, `verbosity`, `mode`, `content_policy`, `default-values`, and the linking keys below. |
+| `shared.yaml` | `interactive`, `$schema`, `hash`, `last_updated`, `loop`, `title`, `description`, `initialize`, `start`, `blocked`, `success`, `failure`, `cancelled`, `finalize`, `composed`, `failed`, `timeout`, `step_timeout`, `timeout_warn`, `step_timeout_warn`, `exit_expressions`, `guard_settings`, `operation`, `verbosity`, `mode`, `content_policy`, `default-values`, and the linking keys below. |
 | `document.yaml` | `prompt`, `sections`, and `last_updated`. The shared schema marks the imported `hash` at its use site. |
 | `linking.yaml` | `name`, `license`, `metadata`, `user-invocable`, `disable-model-invocation`, and `max_turns`. The shared schema marks the imported `allowed-tools`, `tools`, `skills`, `compatibility`, and `argument-hint` at their use sites. |
 | `composition.yaml` | The shared properties and the imported `prompt` and `sections` properties. |
@@ -883,9 +883,9 @@ for worked examples.
 | `sequence-document.yaml` | `sequence`, `template`, `$state`, `kind`, `replace`, `tags`, and `draft`, alongside the matched composition schemas. |
 | `formal-sequence-file.yaml` | The shared properties plus `kind`, `replace`, `tags`, `draft`, `template`, `$schema`, `$state`, and `sequence`. |
 
-The shipped schemas leave `agent` and `model` inheritable. A document
-can mark either one isolated through its own schema when its selection
-must stay local, so none of the documents it calls inherits it. For example, the child of this prompt inherits
+The shipped schemas leave `agent`, `model`, and `yolo` inheritable. A
+document can mark any of them isolated through its own schema when its
+selection must stay local, so none of the documents it calls inherits it. For example, the child of this prompt inherits
 `area` and `agent`. The title and turn limit stay with the prompt.
 
 ```markdown
@@ -1450,8 +1450,8 @@ reads `false`, from the lifecycle parser. A few
 properties are declared only so the editor
 can describe them:
 
-- `operation` and `yolo` are set by a flag, never read from a document.
-  The sequence task that runs a composition document can also supply its
+- `operation` is set by a flag, never read from a document. The sequence
+  task that runs a composition document can also supply its
   [operation](flow-control/sequences.md#operations).
 - `seq`, `group`, and `loop` are lexical runtime roots, separate from the
   document's schema instance. Older injected names such as `state` and

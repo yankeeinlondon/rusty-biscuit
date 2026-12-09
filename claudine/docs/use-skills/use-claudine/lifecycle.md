@@ -188,8 +188,10 @@ failure:
           with: { model: null }       # don't hand Claude's model to Codex
 ```
 
-A run-control key such as `yolo` is isolated, so it reaches the target only
-when the target writes it or the router names it in `with:`.
+A run-control key such as `timeout` is isolated, so it reaches the target
+only when the target writes it or the router names it in `with:`. `yolo` is
+not isolated: a router's `yolo: true` reaches a target that does not write
+its own, and it requests the provider's bypass only, never shell approval.
 
 ## What an event can read
 

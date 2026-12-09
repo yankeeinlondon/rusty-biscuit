@@ -709,13 +709,17 @@ pub(crate) fn prepare_and_run_active_document(
     if set_overrides.as_ref().is_some_and(|values| values.get("model").is_some()) {
         raw_hints.model_input = claudine::composition::ModelInput::Caller;
     }
-    let local_defaults = (raw_hints.agent.is_none() || raw_hints.model.is_none())
+    let local_defaults = (raw_hints.agent.is_none() || raw_hints.model.is_none() || raw_hints.yolo.is_none())
         && ["$schema", "default-values"].iter().any(|key| source.markdown.frontmatter().as_map().contains_key(*key));
     let call_defaults = handed.data_defaults(step_scope);
     let call_inherited = handed.inherited(step_scope);
     let inherited_selection = selection_keys.iter().any(|key| call_defaults.contains_key(*key)
         || call_inherited.as_ref().is_some_and(|inherited| inherited.values.contains_key(*key)));
-    if local_defaults || inherited_selection {
+    // A called document's launch intent is its effective state, which its
+    // caller's layers can supply; only a root that nothing layers over reads
+    // its authored hints as they stand.
+    let called = !first || step_scope.is_some() || handed.layers().is_some();
+    if called || local_defaults || inherited_selection {
         let mut options = PrepareOptions::new(file_resolution_context.clone());
         options.invocation_context = Some(invocation.clone());
         options.caller_input_records.clone_from(&caller_input_records);
@@ -749,6 +753,12 @@ pub(crate) fn prepare_and_run_active_document(
     if let Some(ref target) = resolved_target {
         install_agent_env_for_composition(target, raw_hints.yolo_enabled(shared.yolo), &mut env_overrides);
     }
+    // What an open shell audit's refusal may say of the provider bypass,
+    // which needs a provider to launch.
+    let launch_bypass = LaunchBypass {
+        resolved: resolved_target.is_some() && raw_hints.yolo_enabled(shared.yolo),
+        invocation: resolved_target.is_some() && shared.yolo,
+    };
 
     // Render the execution line the moment the agent is known. Eager
     // resolution above prompts the interactive picker when the agent is
@@ -865,6 +875,7 @@ pub(crate) fn prepare_and_run_active_document(
             kind.mode(),
             &mut prep_substages,
             launch_slot_session.as_ref(),
+            launch_bypass.resolved,
         )?
     };
 
@@ -907,9 +918,24 @@ pub(crate) fn prepare_and_run_active_document(
         document_epoch,
         step_scope,
         launch_slot_session,
+        launch_bypass,
     )?;
 
     Ok((outcome, commit_repo_root))
+}
+
+/// The provider bypass a document's launch requests, as an open shell audit
+/// that refuses one of its commands knows it
+/// ([`crate::commands::wrap::mark_provider_bypass`]). Both are `false` when no
+/// provider target was resolved.
+#[derive(Clone, Copy)]
+struct LaunchBypass {
+    /// The intent the eager environment and header used: the invocation's,
+    /// or the document's effective `yolo`.
+    resolved: bool,
+    /// The invocation's alone (`--yolo`, `CLAUDINE_YOLO`), all that a read
+    /// taken before the document's final frontmatter knows.
+    invocation: bool,
 }
 
 /// How a document's shell commands are approved before it runs.
@@ -944,6 +970,7 @@ fn eager_shell_preflight(
     mode: claudine::composition::CompositionMode,
     prep_substages: &mut Vec<crate::perf::SubstageTiming>,
     slot_session: Option<&Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
+    provider_bypass_requested: bool,
 ) -> Result<DocumentBoot> {
     // The audit composes through the same canonical options, with the same
     // overlay and caller layers, as the preparation that executes the
@@ -975,7 +1002,8 @@ fn eager_shell_preflight(
     let shell_approval_t = std::time::Instant::now();
     let preflight = {
         let _span = info_span!("compose_prep.shell_preflight").entered();
-        claudine::composition::approve_document_shell(source, &discovery_options, approval_options, mode)?
+        claudine::composition::approve_document_shell(source, &discovery_options, approval_options, mode)
+            .map_err(|error| crate::commands::wrap::mark_provider_bypass(provider_bypass_requested, approval_options, error))?
     };
     record_prep_substage(
         prep_substages,
@@ -1135,6 +1163,9 @@ fn build_and_run_loop(
     handed: &HandedInputs,
     handoff_ledger: &SharedRunLedger,
     step_scope: Option<&StepScope>,
+    // What pass 1's open audit may say of the provider bypass; later passes
+    // audit against frozen approvals and say nothing.
+    launch_bypass: LaunchBypass,
 ) -> std::result::Result<Option<LoopExecutionResult>, CompositionError> {
     let config = resolve_loop_config(source)?;
     let Some(mut config) = config else {
@@ -1358,6 +1389,12 @@ fn build_and_run_loop(
                             // document's `blocked`/`finalize` fire here, once,
                             // with the bootstrap's actions and context.
                             Err(error) => {
+                                // The body audit ran before the final
+                                // frontmatter read: only the invocation's
+                                // request is known.
+                                let error = crate::commands::wrap::mark_provider_bypass(
+                                    launch_bypass.invocation, &staged.approval_options, error,
+                                );
                                 let document = staged_boot::StagedDocument {
                                     bootstrap: &staged.bootstrap,
                                     settings: &lifecycle_settings,
@@ -1384,7 +1421,8 @@ fn build_and_run_loop(
                             approval_options,
                             ctx.iteration,
                             kind.mode(),
-                        )?;
+                        )
+                        .map_err(|error| crate::commands::wrap::mark_provider_bypass(launch_bypass.resolved, approval_options, error))?;
                         let prepared = kind.prepare_staged(source, iteration_options, entry, schema_stage)?;
                         // A deferred first pass is retained from the harness's
                         // stabilized read once the attempt returns.
@@ -1747,6 +1785,7 @@ fn execute_loop_or_single(
     // The session the document's pre-launch check resolved its `$schema`
     // template with, for its first run.
     launch_slot_session: Option<Arc<darkmatter::markdown::schemas::slots::SlotSession>>,
+    launch_bypass: LaunchBypass,
 ) -> Result<ActiveDocumentOutcome> {
     let loop_options = build_loop_options(shared, document_epoch.environment());
 
@@ -1877,6 +1916,7 @@ fn execute_loop_or_single(
         &handed,
         &handoff_ledger,
         step_scope,
+        launch_bypass,
     )?;
     if let Some(loop_result) = loop_result {
         if let Some(error) = loop_result.error {
@@ -1957,6 +1997,7 @@ fn execute_loop_or_single(
             prep_substages,
             compose_entry,
             step_scope,
+            launch_bypass.invocation,
         );
     }
 
@@ -2154,6 +2195,9 @@ fn run_staged_single(
     prep_substages: Vec<crate::perf::SubstageTiming>,
     compose_entry: std::time::Instant,
     step_scope: Option<&StepScope>,
+    // The invocation's bypass request: the body audit below runs before the
+    // document's final frontmatter read decides its own.
+    provider_bypass_requested: bool,
 ) -> Result<ActiveDocumentOutcome> {
     let StagedBoot {
         bootstrap,
@@ -2271,6 +2315,7 @@ fn run_staged_single(
     let prepared = prepared
         .map_err(|error| {
             let supplied = handed.supplied_keys();
+            let error = crate::commands::wrap::mark_provider_bypass(provider_bypass_requested, &approval_options, error);
             staged_boot::route_stabilized_failure(&mut guard, &document, error, &supplied)
         })?;
     // The document an `initialize` may have rewritten names the file alone.

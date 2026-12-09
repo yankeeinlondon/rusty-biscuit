@@ -96,6 +96,7 @@ The immediate benefits of wrapped execution are:
     - Example:
         - almost all Agents provide some sort of **yolo** mode but the nomenclature for starting in that mode varies widely
         - when you're wrapping execution you can use `--yolo`, `-y` with any Agent and it will map that into the provider's CLI appropriately
+        - YOLO only covers the provider's own tool permissions; shell commands Claudine runs for a document still need approval (see [YOLO and unattended runs](docs/topics/pre-flight-checks.md#yolo-and-unattended-runs))
     - Note:
         - no CLI functionality is lost via this approach, any CLI switch which is not a "standardized/universal" switch will be passed down to the provider as well so you can still access any feature you need
         - **OpenCode YOLO.** Claudine now correctly forwards `--dangerously-skip-permissions` to OpenCode in non-interactive sessions when `--yolo` is used.
@@ -425,4 +426,5 @@ Uses the following libraries from this monorepo:
 - `sniff` - System and environment detection (OS, hardware, git, repo context)
 
 Prompt frontmatter can set `yolo: true` to enable the agent's native permission
-bypass. See [composition permissions](docs/topics/composition.md#provider-auto-approval-with-yolo).
+bypass, and the documents it calls inherit it. It approves no shell command.
+See [composition permissions](docs/topics/composition.md#provider-auto-approval-with-yolo).

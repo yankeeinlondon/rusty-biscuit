@@ -248,7 +248,7 @@ start:
 ### Phase 2: Lifecycle Shell Commands
 
 Shell actions in `initialize` are validation errors, including false branches;
-permissions, cached approvals, and `--yolo` cannot allow them. The error is
+no permission or cached approval can allow them. The error is
 `lifecycle/not-allowed/shell`, also when a `proxy` overlay installed the action.
 
 After composition, Claudine walks every reachable lifecycle stack in the effective frontmatter and discovers its `shell` actions — short-form `shell: "…"` and long-form `shell: { command: "…" }` actions, in every `then` and `else` body, across `start`, `success`, `blocked`, `failure`, `finalize`, and `loop` — and the commands of every `set` value written as a whole-value `$( … )`. Resolved-byte approval fixes early-binding bytes; shape approval retains the template and validator for execution; see [Reading a Command's Result](flow-control/lifecycle.md#reading-a-commands-result).
@@ -310,7 +310,7 @@ invocation (see Darkmatter's [Permissions](../../../darkmatter/docs/topics/permi
 
 1. **The built-in blacklist refuses first.** Dangerous commands (`rm`, `dd`,
    `chmod`, …) are refused before anything else is consulted: no rule,
-   cached decision, "allow once", or `--yolo` overrides it.
+   cached decision, or "allow once" overrides it.
 2. **An exclusion asks.** A `!` entry in `permissions.shell-commands` that
    matches the command removes its pre-approval, so it is asked about (or
    fails without a terminal). An exclusion never refuses on its own.
@@ -318,7 +318,13 @@ invocation (see Darkmatter's [Permissions](../../../darkmatter/docs/topics/permi
    segment of it is allowed by the user's rules, or by the repository's rules
    as both committed at `HEAD` and in the working copy.
 4. **Otherwise it is asked about**: a decision already made in this run
-   answers, else the prompt (or `--yolo`) decides.
+   answers, else the [prompt](#user-prompt) decides when stdin and stderr
+   are both terminals. Without a terminal the command is refused.
+
+YOLO (`--yolo`, `-y`, `CLAUDINE_YOLO=true`, or `yolo: true`) takes no part in
+this order. It asks the provider to skip its own tool permissions and never
+approves a Claudine shell command; see
+[YOLO and unattended runs](#yolo-and-unattended-runs).
 
 ```yaml
 # ~/.darkmatter.yaml
@@ -402,6 +408,90 @@ Without a terminal there is no prompt: an unapproved command fails pre-flight as
 If the user denies any command, Claudine stops. No provider session is started. The error message states exactly which command was denied and confirms that nothing was executed.
 
 A rule that cannot be saved (the file changed shape, a `!` entry still matches the command, there is no home, or the write failed) still approves this run, and Claudine warns with `system/file/not-writable` naming the file and the reason.
+
+### YOLO and unattended runs
+
+Two separate permission checks are at work when Claudine runs a document. The
+provider (Claude Code, Codex, Goose, …) asks before its agent uses a tool
+during the session. Claudine asks before it runs a shell command the document
+contains. YOLO addresses only the provider's check:
+
+| Setting | Requests provider permission bypass | Grants Claudine shell approval |
+| --- | --- | --- |
+| `--yolo` or `-y` | Yes, for the invocation's provider launches | No |
+| `CLAUDINE_YOLO=true` | Yes, for the invocation's provider launches | No |
+| `yolo: true` | Yes, for a launch from that document and from the documents it calls | No |
+
+```mermaid
+flowchart LR
+    Y["--yolo, -y, CLAUDINE_YOLO=true, yolo: true"] --> P["provider launch:<br/>native permission bypass"]
+    C["::shell, $( … ), lifecycle shell and set,<br/>sequence shell: tasks and sources"] --> A["approval policy:<br/>blacklist, exclusions, rules,<br/>decisions, prompt"]
+```
+
+Every Claudine shell command therefore goes through the
+[approval policy](#approval-policy) whether or not YOLO is on. The provider's
+own support is unchanged: where a provider or session mode has no bypass, YOLO
+does nothing there, and the run still reports whether the provider received
+it. A sequence made only of `shell:` tasks launches no provider, so YOLO has no
+effect on it. Frontmatter `yolo: true` passes down to the documents a document
+calls; see [Provider auto-approval with `yolo`](composition.md#provider-auto-approval-with-yolo).
+
+#### Preparing an unattended run
+
+A run with no terminal on stdin and stderr (CI, a scheduled job, a script)
+cannot ask, so every command it reaches must already be approved. There are
+two ways to get there:
+
+1. **Approve on a terminal first.** Run the document interactively once and,
+   for each command, choose a saved approval such as **Allow this exact
+   command** or **Allow this command shape** (see [User Prompt](#user-prompt)).
+   **Allow once** lasts only for that run.
+2. **Write the rules yourself.** Add them to the user configuration:
+   `~/.darkmatter.yaml` when it holds the `permissions` mapping, or the file it
+   points to, typically `~/.claudine/config.yaml` after Claudine setup (see
+   [Darkmatter's permissions](configuration.md#darkmatters-permissions)).
+
+This sequence asks for the provider bypass and runs one shell task:
+
+```yaml
+# sequence.yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: version
+      shell: "git --version"
+```
+
+Run outside any repository with no saved rules, `claudine sequence
+sequence.yaml </dev/null` fails before the task starts with
+`shell/not-approved/non-interactive`, and so do the same command with `--yolo`
+and with `CLAUDINE_YOLO=true`. With this rule saved, all three run the task:
+
+```yaml
+permissions:
+    shell-commands:
+        - exact git --version
+```
+
+Choose the rule for what the run actually reaches:
+
+- **A command whose values change** needs a rule that covers its shape. A
+  later sequence task whose command has a placeholder is approved only by its
+  shape, so it may need a `template` rule even when today's text matches an
+  `exact` rule (see [The first task and later tasks](#the-first-task-and-later-tasks)).
+- **A matching `!` exclusion** removes the rule's approval, so that command
+  still needs a decision, which an unattended run cannot give.
+- **A repository rule** counts only when the document's repository allows the
+  command both in its committed configuration and in the working copy.
+
+A sequence's known commands, including those of nested sequences, group
+members, referenced prompt documents, and every branch of their lifecycle
+events, are approved before its first task starts. A command found after that
+(a target a task resolves at its turn, or a list a nested source produces)
+uses only the approvals already recorded: one they do not cover is refused
+with `shell/failed` and `err.detail.reason == 'approval_closed'` before it or
+its task's `initialize` runs, even on a terminal. A refused command never runs,
+and neither does the provider launch that depended on it.
 
 ### Shared Approval Cache
 
@@ -496,6 +586,26 @@ To approve it ahead of the run, add the rules of one of these alternatives to `p
 - `prefix sniff`
 ```
 
+When the run asked for the provider's permission bypass and the refusal comes
+from a check that already knows that request (a document's own preflight and
+lifecycle audit before its provider launches), the error also carries
+`err.detail.provider_bypass_requested: true`, and the message adds a line
+after the first:
+
+```text
+The shell command `sniff repo packages` needs approval, and this run could not ask for it, so the command did not run.
+
+YOLO applies to the provider's tool permissions. Claudine requires separate approval for this command.
+```
+
+The remedy that follows is unchanged. A refusal made before the launch is
+known, such as a sequence's audit of its whole task graph or its root shell
+source, keeps the ordinary guidance and has no `provider_bypass_requested`,
+even when YOLO was requested. Every other refusal (a denial, the blacklist,
+`approval_changed`, `approval_closed`, a dry run) also keeps its own guidance.
+The field is optional, so a handler that matches the code and reason works
+either way; see [Handling a missing approval](#handling-a-missing-approval).
+
 ### Command Not Pre-Approved at Runtime
 
 A shell command met during composition or harness execution did not belong to
@@ -585,6 +695,33 @@ failure:
     warn: "`{{ err.detail.command }}` was not approved ({{ err.detail.reason }})"
 ```
 
+#### Handling a missing approval
+
+A command that needed approval with nobody to ask is
+`shell/not-approved/non-interactive` with reason `approval_required`, whether
+or not YOLO was requested. Match those two and read the command from
+`err.detail.command`:
+
+```yaml
+failure:
+    - when: "err.code == 'shell/not-approved/non-interactive' && err.detail.reason == 'approval_required'"
+      warn: "Review shell approval for {{ err.detail.command }} before running again."
+```
+
+Where the refusal arrives depends on where the command is:
+
+- **The document's own command.** Preflight refuses it before any provider
+  launches, so the document's `blocked` handler receives it (see
+  [Which event a failure selects](flow-control/lifecycle.md#which-event-a-failure-selects)).
+  Put the same entry under `blocked:` to handle it there.
+- **A command in a document this one calls** (a sequence task's prompt, a
+  nested sequence, a `prep` target). The call fails, and the caller's
+  `failure` handler receives the refusal with the same `err.code` and
+  `err.detail`, so the selector above matches there too.
+
+Add `&& err.detail.provider_bypass_requested == true` to treat a run that
+asked for YOLO differently; the field is absent otherwise.
+
 ## Interaction with Existing Features
 
 ### Saved Approvals
@@ -600,7 +737,7 @@ part of the configuration and is ignored.
 
 ### Non-Interactive Sessions
 
-Pre-flight is especially important for non-interactive sessions where there is no terminal available for mid-session prompts. But it runs on all wrapper commands — including interactive sessions started with a prompt — because the shell commands in the template and lifecycle stacks execute before the interactive session begins.
+Pre-flight is especially important for non-interactive sessions where there is no terminal available for mid-session prompts. But it runs on all wrapper commands — including interactive sessions started with a prompt — because the shell commands in the template and lifecycle stacks execute before the interactive session begins. A run with no terminal must have its commands approved ahead of time; `--yolo` does not stand in for that (see [Preparing an unattended run](#preparing-an-unattended-run)).
 
 ### Lifecycle Shell Actions
 

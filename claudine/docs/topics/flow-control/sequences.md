@@ -637,6 +637,34 @@ which approves the prompt's shell commands. With
 `claudine sequence s.yaml target=./intro.md word=final` never reads
 `missing.md`, and pre-flight approves `::shell echo final`.
 
+### Provider permission bypass (`yolo`)
+
+`yolo` passes to tasks like any other value. A sequence that authors
+`yolo: true` requests the provider's native permission bypass for every task
+document that leaves `yolo` unset, through nested sequences too. Keep one task
+supervised by giving its document `yolo: false`, or turn the bypass off at the
+call with `with: { yolo: false }`:
+
+```yaml
+# pipeline.yaml
+kind: sequence
+yolo: true
+sequence:
+    - name: implement
+      prompt: ./implement.md      # authors no `yolo`: launches with the bypass
+    - name: rulings
+      prompt: ./rulings.md        # authors `yolo: false`: stays supervised
+    - name: summary
+      prompt: ./summary.md        # whatever it authors, this call turns it off
+      with: { yolo: false }
+```
+
+`--yolo` and `CLAUDINE_YOLO=true` outrank all of these for the whole run. A
+task document that authors `yolo: true` keeps it under a `yolo: false`
+sequence. The bypass applies only to the provider: the sequence's `shell:`
+tasks and every command its documents run still need approval before the
+first task (see [Pre-Flight — YOLO and unattended runs](../pre-flight-checks.md#yolo-and-unattended-runs)).
+
 ### Task guards (`when:`)
 
 A `when:` beside a task's executable decides, at that task's turn, whether the
@@ -1588,7 +1616,9 @@ including sources made available by `initialize`:
 - **Every shell command is approved before the first step** — `shell:` tasks,
   lifecycle `shell` actions and whole-value `set` `$( … )` values,
   and the `::shell` and `$( … )` commands of every referenced document, across
-  every step and group, *including branches that may never run*. How a command
+  every step and group, *including branches that may never run*. YOLO
+  (`--yolo`, `CLAUDINE_YOLO`, or `yolo: true`) approves none of them; it
+  only asks the providers to skip their own tool permissions. How a command
   with a placeholder is approved depends on its task's position:
 
   - **The first task** (the first step's task, or every leg of a first-step
@@ -1654,7 +1684,11 @@ including sources made available by `initialize`:
   If a nested source changes before preparation, every newly discovered command
   must already belong to the invocation's approval set. Unapproved commands,
   templates, and prompt targets fail preparation before children start;
-  concurrent descendants never open another approval prompt.
+  concurrent descendants never open another approval prompt. A target a task
+  resolves only at its turn is held to the same recorded approvals: a command
+  they do not cover is refused (`shell/failed`,
+  `err.detail.reason == 'approval_closed'`) before the target's `initialize`
+  or command runs, even on a terminal and even with `--yolo`.
 
   A first-task `shell:` or prompt lifecycle command whose values are known
   offers exact approval and, for valid placeholders, shape approval. Saved
@@ -2319,7 +2353,7 @@ replaces both streams with one JSON report on stdout, including a
 See [claudine sequence — Dry run](claudine/docs/cli/sequence.md#dry-run) for the
 report's layout.
 
-Nothing runs, even with `--yolo`:
+Nothing runs, whatever the YOLO setting:
 
 | Element | In a dry run |
 |---|---|
@@ -2336,7 +2370,7 @@ Nothing runs, even with `--yolo`:
 | Remote `::file` or `::code` | Fetched when the configured `network` permission allows the host, with nothing cached; a denied host is the same refusal a real run reports. |
 | Provider arguments | A provider switch written before `--` that the chosen provider cannot take, such as `-c x=y` for `claude`, are an error entry under the task (`agent/unsupported`), as the real run refuses them before launch. Arguments after `--` are forwarded as written and never checked. |
 | Provider | Chosen by the same rules as a real run, and never launched. The finding lists each source it read; see [claudine sequence — Choosing providers](claudine/docs/cli/sequence.md#choosing-providers). |
-| Launch environment | `env.AGENT` and `ctx.agent` name the chosen provider. `ctx.model` names the predicted model or displays `default`. The preview supplies `env.MODEL` for a predicted model from Tiers 1–5 and `env.YOLO` for `--yolo`. These bindings are available in passes whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
+| Launch environment | `env.AGENT` and `ctx.agent` name the chosen provider. `ctx.model` names the predicted model or displays `default`. The preview supplies `env.MODEL` for a predicted model from Tiers 1–5 and `env.YOLO` for the bypass the launch would request: `true` under `--yolo` or `CLAUDINE_YOLO=true`, else the document's effective `yolo` (its own value, the task's `with:`, or what the sequence passed down), read from frontmatter alone. When that value cannot be read before launch and the invocation did not request the bypass, what reads `env.YOLO` is not checked. These bindings are available in passes whose real stage has a chosen provider: the pre-run probe of each root step (that step's provider), a root body step and a `prompt:` task at their turn, and a task's input check. The inclusion walk and a `prompt:` document's shell approval discovery run before any provider is chosen and bind none. |
 | Files | Nothing is written: no configuration, cache, approval record, or `inline-compose` write-back. |
 
 #### What a dry run reads as known only at launch
@@ -2850,7 +2884,7 @@ accept `operation` and `flow`.
 **Planned:** persisted checkpoint/resume; running a `kind: group` file as a
 [`prep`](flow-control.md#prep) target; and inventorying `prep` targets in the
 front-loaded approval: today a `prep` target is approved as its own invocation
-when it runs, under the caller's approval flags (`--yolo`, policy).
+when it runs, under the normal approval policy.
 Recursive containers, their lifecycle events and loops, task `when:` guards,
 `break` and `prep`, cancellation, and native array/dictionary results are
 implemented.

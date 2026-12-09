@@ -96,9 +96,13 @@ An empty `ctx.area` at the repository root is expected.
 | Dry run | `--dry-run` is the passive check (`commands/document_check/`). It runs before configuration setup and skips commands, `::shell`/`$(…)`, lifecycle events, proxies, providers, prompts, and writes. The report includes the provider selection trace. Exits `0` for a clean or informational report, `1` for warnings only, and `2` for errors or invalid CLI usage. `--dry-run-shell` is a usage error | [Composition § Dry Run](topics/composition.md#dry-run) |
 | Protect | `protect::observe` classifies bash- and write-shaped tools; best-effort defense-in-depth, not a security boundary | [Protect Service](topics/protect-service.md) |
 
-Composition provider permissions honor the active document's boolean `yolo`
-default (`EffectiveSelectionHints::yolo_enabled`), with explicit CLI/environment
+Composition provider permissions honor the active document's effective boolean
+`yolo` (`EffectiveSelectionHints::yolo_enabled`, read through the canonical
+caller layers, so a called document inherits it and a call's `with.yolo` or the
+child's authored value outranks the caller's), with explicit CLI/environment
 YOLO intent winning. Preserve CLI intent separately on the request and rebuild
-intent so document rereads can turn the default off. This default affects native
-provider permissions and dry-run reporting; Claudine shell preflight still uses
-only explicit CLI/environment approval. See the composition topic page.
+intent so document rereads can turn the default off. YOLO in any form affects
+only native provider permissions, `env.YOLO`, and dry-run reporting (the
+preview reads the effective hint passively and defers `env.YOLO` when it cannot);
+no Claudine shell approval reads it. See the composition and pre-flight topic
+pages.

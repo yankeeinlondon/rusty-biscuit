@@ -9,7 +9,7 @@ The wrapper sanitizes the parent environment and injects the following variables
 | Variable | Description |
 |----------|-------------|
 | `AGENT` | Provider name (e.g., `codex`, `claude`) |
-| `YOLO` | `true` or `false` — whether auto-approval mode is active |
+| `YOLO` | `true` or `false` — whether the launch requested the provider's permission bypass (`--yolo`/`-y`, `CLAUDINE_YOLO`, or a composition document's effective `yolo: true`) |
 | `INTERACTIVE` | `true` or `false` — whether the session is interactive |
 | `CLAUDINE_INTERACTIVE` | `1` or `0` — the same fact, read by Claudine's own hook handler |
 | `AGENT_CWD` | the absolute directory Claudine was launched from (the wrapper itself starts the provider at the repository root) |
@@ -20,6 +20,8 @@ The wrapper sanitizes the parent environment and injects the following variables
 | `CLAUDINE_PID` | Claudine's own process ID at wrapper startup |
 | `PACKAGE_AREA` | Monorepo package area, when resolvable |
 | `PACKAGE` | Monorepo package name, when resolvable |
+
+`--yolo` (`-y`) maps to each provider's own bypass flag, mode, or environment setting, where the provider and session mode support one. It changes only what the provider asks before its agent uses a tool. It never approves a shell command Claudine runs for a composition document; those keep their own approval (see [Pre-Flight — YOLO and unattended runs](./pre-flight-checks.md#yolo-and-unattended-runs)).
 
 ### Home and Provider Overlay Variables
 

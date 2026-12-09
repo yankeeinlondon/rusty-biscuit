@@ -39,6 +39,7 @@ baseline-plan: |-
     }}
 iteration: "{{ baseline && is_indexed_file(baseline) ? file_index(baseline) + 1 : 1 }}"
 output: "{{ baseline ? dirname(baseline) + '/review-' + iteration + '.md' : null }}"
+yolo: false
 initialize:
     - when: "!baseline || !file_exists(baseline)"
       then:

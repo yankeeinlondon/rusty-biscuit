@@ -325,7 +325,7 @@ forgotten when the run ends (unless you choose "always allow"):
 
 | Policy | Current-run approval |
 | --- | --- |
-| `shell-commands` | a prompt answer ("allow once", or an "always allow" choice), or a host's pre-approval (Claudine's pre-flight, `--yolo`); it can approve an excluded command, never a blacklisted one |
+| `shell-commands` | a prompt answer ("allow once", or an "always allow" choice), or a host's pre-approval (the commands Claudine's pre-flight approved); it can approve an excluded command, never a blacklisted one. Claudine's `--yolo` is not one: it requests the agent provider's own permission bypass and approves no shell command |
 | `file-read` | "allow this file for this run" lets the read happen even when an exclusion matches; "deny for this run" refuses it (`schema/not-approved/rejected`) even when the configuration pre-approves it |
 | `network` | `--allow host=HOST`; under `ask`, a schema slot's URL read also takes an "allow this URL for this run" or "deny for this run" answer |
 

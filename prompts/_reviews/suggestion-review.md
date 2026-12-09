@@ -14,6 +14,7 @@ usage: |-
 # `review-1.md` -> `review-2.md`; an unindexed `review.md` -> `review-1.md`
 iteration: "{{ is_indexed_file(review) ? file_index(review) + 1 : 1 }}"
 output: "{{ dirname(review) + '/' + replace(basename_without_index(review), '.md', '') + '-' + iteration + '.md' }}"
+yolo: false
 ---
 # Review of the Implementation of Suggestions
 

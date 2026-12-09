@@ -366,7 +366,7 @@ Full user contract: [Sequences](topics/flow-control/sequences.md).
 A passive check, available on all three commands and suitable for CI: it
 reads the document (or the whole sequence tree, recovering past each bad
 task), composes each prompt with every effect withheld, and reports every
-problem. Nothing runs or is written, even with `--yolo`: no `$( … )`,
+problem. Nothing runs or is written, whatever the YOLO setting: no `$( … )`,
 `::shell`, `shell:`/`side_effect:` task, lifecycle event, proxy, `prep`,
 provider, picker, missing-input prompt, configuration creation or
 migration, cache, or `inline-compose` edit.
@@ -502,7 +502,7 @@ Claudine can wrap provider CLIs with preflight checks, argument translation, env
 
 | Flag | Description |
 |------|-------------|
-| `-y, --yolo` | Translate to provider-specific auto-approval mode (OpenCode: non-interactive only — pushes `--dangerously-skip-permissions` **and** merges a session-wide `permission` block into `OPENCODE_CONFIG_CONTENT` so subagents are also auto-approved; warn-only/ignored in OpenCode interactive sessions) |
+| `-y, --yolo` | Request the provider's native permission bypass; never approves a Claudine shell command (OpenCode: non-interactive only — pushes `--dangerously-skip-permissions` **and** merges a session-wide `permission` block into `OPENCODE_CONFIG_CONTENT` so subagents are also auto-approved; warn-only/ignored in OpenCode interactive sessions) |
 | `-i, --interactive` | Force interactive mode even when a prompt string is provided |
 | `--edit` | Draft the initial prompt in an external editor (`$EDITOR`, then `$VISUAL`, then an installed editor), optionally seeded by a positional prompt; combine with `-i` for an interactive session. Needs a terminal for the editor whatever the session mode (otherwise `--edit requires an interactive terminal`); an empty buffer exits 0 without launching the provider. `-i` with `--timeout`/`--step-timeout` is rejected before the editor opens |
 | `-m, --model <MODEL>` | Override the model used by the provider |
@@ -795,7 +795,7 @@ Rich formatting uses biscuit-terminal components (Table, Prose with `{{bold}}` /
 | `HOME` | Used for path resolution |
 | `PATH` | Must include `claudine` binary |
 | `AGENT` | Injected by wrapper: provider name |
-| `YOLO` | Injected by wrapper: auto-approval mode |
+| `YOLO` | Injected by wrapper: whether the launch requested the provider's permission bypass (flag, `CLAUDINE_YOLO`, or effective `yolo:`) |
 | `INTERACTIVE` | Injected by wrapper: interactivity flag |
 | `AGENT_PARAMS` | Injected by wrapper: provider-specific args |
 | `CLAUDINE_SESSION_ID` | Injected by wrapper: session identifier |

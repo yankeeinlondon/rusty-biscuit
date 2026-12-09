@@ -675,7 +675,7 @@ The launch environment comes from the live builders, per pass:
 `passive_prepare_options(task, session, launch)` inserts
 `Check::launch_env` into the prepared context when `launch`, by
 `PromptTask::launch` (`LaunchStage::Direct` →
-`install_agent_env_for_composition` with the `yolo:` hint;
+`install_agent_env_for_composition`;
 `RootStep`/`Probe(identity)` → `wrap/sequence::root_step_env`; `Task` →
 `wrap/sequence::task_env`, plus a looping document's `OPERATION`), from
 the identity `check_provider_and_model` recorded in `Check::identities`
@@ -2297,7 +2297,9 @@ library caller that captured none), built per source document with
 layers) or `for_prepared`/`resolve` where only a prepared `ComposeContext`
 exists. There is no policy root, whitelist/blacklist file, or directory
 fallback. `harness/shell.rs` decides in `md`'s order: built-in blacklist
-(before yolo, cache, or rules) → `Invalid` fails with
+(before recorded set, cache, or rules) → a recorded set
+(`ShellApprovalOptions::closed_approvals`) authorizes only its normalized
+exact keys and refuses a miss before rules, cache, or handler → `Invalid` fails with
 `HarnessError::ShellPermissionsInvalid` (`config/invalid-value`) → a `!` match asks
 (the request carries `exclusion`) → `ShellPermissions::preapproves` per
 segment → cache → handler. "Always allow" saves through
@@ -2308,6 +2310,23 @@ template fill meets `check_filled_chain` then
 `filled_template_needs_approval` against the exclusions of the graph's
 recorded permissions (sequence) or `StackExecutionContext::shell_exclusions`
 (lifecycle). Parity with `md` is pinned by `lib/tests/l1/shell_permission_parity.rs`.
+
+**YOLO is not a shell input.** `--yolo`/`-y`, `CLAUDINE_YOLO`, and effective
+frontmatter `yolo` reach only provider launch
+(`EffectiveSelectionHints::yolo_enabled`, `CompositionExecutionRequest::provider_yolo`);
+no approval option, policy, or handler reads them, and there is no automatic
+allow handler. Every shell site builds ordinary options with the real
+`shell_options.rs::prompt_handler` (stdin and stderr terminals). The only
+YOLO-aware step is diagnostic: at a launch boundary that knows the request,
+`shell_options.rs::mark_provider_bypass(requested, options, error)` calls
+`CompositionError::with_provider_bypass_requested` (`composition/error/user_events.rs`)
+when `options.closed_approvals` is `None`, which adds
+`provider_bypass_requested: true` to an exact `shell/not-approved/non-interactive`
++ `approval_required` occurrence (declared in
+`darkmatter/user-events/shell/not-approved/event.md`, producer contract
+`claudine.provider_bypass_refusal`). Known-graph, root-source, closed, and
+pre-run probe refusals stay unmarked. Tests: `cli/tests/l1/yolo_shell_approval.rs`
+and `dry_run_launch_identity.rs` (live and dry `env.YOLO` parity).
 
 Document, lifecycle and sequence shells share Darkmatter's typed template
 filler. An exact approval fixes resolved bytes; a template approval permits
@@ -2506,8 +2525,9 @@ validate all members before member start, retaining `LateValues`, prompt
 `DocumentShellValues`, epoch/context, and lexical group scope through dispatch.
 First-task commands with known values support exact or shape approval; terminal
 event placeholders require templates. Membership is checked before filling and
-before policy evaluation, so `--yolo` cannot authorize a command introduced by a
-reread after execution begins. The shell runtime rejection chain omits rejected
+before policy evaluation, so nothing (a configured prefix, a handler, or
+YOLO) can authorize a command introduced by a reread after execution begins;
+`admit_deferred_graph` always passes the run's recorded approvals. The shell runtime rejection chain omits rejected
 values; earlier document schema validation can disclose them. Approval is
 separate from result caching: current membership, validators, the built-in
 blacklist, the `!` entries, and direct targets still apply.
