@@ -85,8 +85,8 @@ Go deep: read every caller.
   example `items: "{ name: string }[]"`.
 - **A `::file` child** sees eligible parent frontmatter. A parent's
   `title`, `max_turns`, `prompt`, `prologue` and lifecycle events stay
-  local. Your own keys, `agent` and `model` pass down unless the schema
-  marks them `isolated`.
+  local. Your own keys, `agent` and `model` pass down unless the parent's
+  schema marks them `isolated`, and a value the child writes itself wins.
 - **`claudine context --expressions`** lists every function.
 
 ## Choosing the provider and model
@@ -99,9 +99,13 @@ Go deep: read every caller.
 - **Model.** The order is an explicit caller model, the provider's model
   environment variable, `MODEL`, effective frontmatter, data or schema
   defaults, then native provider configuration. `ctx.model` and the report
-  show the selected model. A task's `with.model` takes precedence over
-  a CLI model, which otherwise keeps its tier in each eligible nested
-  call. `with: {model: null}` clears that pin for one call. The child
+  show the selected model. A command-line model (`--model`, or `model=`
+  on a Markdown document) applies to every document the run reaches and
+  outranks a task's or handoff's `with.model`, even `with: {model: null}`.
+  Without one, `with.model` pins the model for that call only; the
+  called document passes it on as ordinary state. `with: {model: null}`
+  clears the document's and the caller's model for one call, so the
+  environment, fallbacks, and provider configuration decide. The child
   receives `MODEL` only when the launch forwards a model. OpenCode
   needs a model when non-interactive.
 - **Conflicts.** Supply each selection key once. `--claude agent=goose` and
@@ -168,6 +172,62 @@ Values are parsed as JSON5 and fall back to a string. A relative file value
 resolves from the launch folder. Setters reach transcluded children, as in
 `md compose`. If `prompt_for_missing` is `true` in config, Claudine asks for
 missing required values on a terminal.
+
+## What a called document receives
+
+A sequence task, a `proxy`, and a `prep` each call another document. The
+called document starts with its own frontmatter, and its caller passes its
+state down. From highest to lowest:
+
+1. **Command-line setters** (`key=value`, `--set`, and `--claude`/`--model`
+   on a Markdown document) apply to every document the run reaches,
+   `prep` targets included.
+2. **The call's `with:`.** Each entry replaces the whole top-level key,
+   for that target only. `with: {key: null}` clears both the document's
+   and the caller's value, so only a fallback can fill the key.
+3. **The called document's own frontmatter.**
+4. **The caller's live state** at the call: what it wrote or inherited,
+   the `with:` it was called with, and its runtime `set` writes.
+
+A key still unset takes a fallback, nearest first: the task's own
+`default-values`, the caller's, those the caller received, the called
+document's own, then schema defaults. A `null` fallback entry supplies
+nothing.
+
+- **The caller decides isolation.** A key any schema of the caller marks
+  `isolated` is not passed, nor is its fallback. Claudine isolates `yolo`,
+  `timeout`, `mode`, lifecycle events, and the other run controls; `agent`
+  and `model` pass. A `with:` entry or a setter can still supply an
+  isolated key. The called document's own `isolated` marker blocks the
+  key only on the calls it makes.
+- **Mappings merge.** At each depth the called document's keys come first.
+  A scalar or list it writes replaces the caller's; a `null` it writes
+  takes the caller's.
+- **Passed values are data.** A `{{{ … }}}` or `$( … )` inside a passed
+  value stays literal.
+- **Files resolve beside their supplier.** An inherited `./spec.md`
+  resolves from the file that wrote it, however many calls it crosses; a
+  `set` value from the document that wrote it; a `with:` value from the
+  file that holds the call; a setter from the launch folder.
+- **`with:` lasts one hop.** When the target calls on without a `with:`
+  of its own, the value passes as ordinary state, and the next document's
+  own value wins over it.
+- **A value the caller only took from `default-values`** is passed as a
+  fallback, never as state.
+
+```yaml
+# router.md: target.md reads `topic` as auth and runs on Codex with
+# gpt-6.2-sol, unless it writes its own agent, model, or topic
+agent: codex
+model: gpt-6.2-sol
+topic: auth
+initialize:
+    - proxy: ./target.md
+```
+
+To make a value outrank what the target writes, pass it in `with:`. The
+full rule, with a precedence diagram, is "What a called document receives"
+in `claudine/docs/topics/flow-control/flow-control-reference.md`.
 
 ## The system prompt
 

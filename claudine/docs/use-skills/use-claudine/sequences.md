@@ -72,8 +72,10 @@ document types a placeholder".
 
 A YAML task can also call the Markdown sequence using
 `sequence: ./review.md`. The child starts with its authored frontmatter and
-inherits values subject to schema isolation. Use `prompt:` with a sibling
-`with:` to supply an explicit value, including one marked `isolated`.
+inherits every caller value the caller's schema does not isolate; a value
+the child writes itself wins. Use `prompt:` with a sibling `with:` to supply
+an explicit value, including one marked `isolated`
+([composition.md](composition.md#what-a-called-document-receives)).
 
 ## Tasks
 
@@ -104,8 +106,11 @@ Other task keys (each executable accepts only its own, and any other is
 - `name`;
 - `when` (false means the task is skipped, not failed);
 - `with`, `default-values` (on `compose`, `inline-compose`, `prompt`, and
-  `sequence`; explicit `with` values win, implicit live caller values are
-  subject to schema isolation, and defaults apply below authored values);
+  `sequence`; a `with` value outranks the target's own and the caller's,
+  and only a command-line setter beats it; the target's authored values
+  outrank the caller's live values, which pass unless the caller's schema
+  isolates them; defaults apply below all of these, the task's own first.
+  See [composition.md](composition.md#what-a-called-document-receives));
 - `$schema`, `$state`, `template` (inline nested sequences only; see below);
 - `timeout` (`shell` only);
 - `operation`, `flow` (on `compose:`, `inline-compose:`, and `prompt:` when
@@ -163,8 +168,8 @@ sequence:
   An inline nested `sequence:` task may declare its own `$state` and
   `template:`, plus a `$schema` that checks the child inputs at its turn
   (after earlier tasks' `set` writes, after its `when:`, before its
-  `initialize`). An `isolated` property in that schema filters implicit
-  values at the child's call boundaries. The check reads the current file,
+  `initialize`). An `isolated` property in that schema keeps the value
+  from passing to the tasks the container calls. The check reads the current file,
   so an earlier task's edit to the declaration applies. A failed check is
   that task's failure and asks for no input.
 - `$state`/`template:` belong beside an inline list. Beside a file reference
@@ -176,8 +181,8 @@ sequence:
 - Template defaults fill in the order written: a later default reads an
   earlier one (`file: "{{{ slug }}}.md"` after `slug`), a default reading its
   own key or a later one reads it unset, and a step's explicit `null` is
-  kept. A key the caller or child schema marks `isolated` can reach a child
-  template through explicit `with:`. A template may not run `$( … )` or
+  kept. A key the caller's schema marks `isolated` reaches a child template
+  only through explicit `with:`. A template may not run `$( … )` or
   call a function with an effect.
 - Claudine refuses a bad step (null, wrong type, missing name, a reserved or
   removed key) with its own error before any template runs. After that the
@@ -188,8 +193,8 @@ sequence:
 - Templates are filled once, when the task graph is built. Writes from the
   root's `initialize` are seen, later writes and on-disk edits are not.
 - For a child sequence call, `template:` reads the folded child inputs from
-  its authored values, inherited caller values subject to schema isolation,
-  and explicit `with:`. A root `sequence: child.yaml` roster uses its own
+  its authored values, the caller values the caller's schema does not
+  isolate, and explicit `with:`. A root `sequence: child.yaml` roster uses its own
   authored values, invocation setters, and root `initialize` writes. To
   parameterize a root roster, write the value in `initialize`
   (`- set: { research_prompt: … }`) or supply a setter for a dry run.
@@ -242,7 +247,10 @@ its schema isolates. The list is data: it brings no lifecycle events and no
 `sequence:` of its own (a stray one is `list/invalid-type`, `list/missing`, `list/unknown`).
 
 - Moving states from an inline list into a `kind: list` file gives the
-  same steps with the same prepared inputs.
+  same steps with the same prepared inputs. An explicit relative path
+  (`./`, `../`) written in a moved row resolves from the list file's
+  folder; an inherited value keeps its supplier's. To avoid pinning a row's
+  path to the list file, write an implicit relative path or a `^`/`&` one.
 - A whole `kind: sequence` file (or an unkinded file with a root
   `sequence:`) is not a list: `sequence: ./steps.yaml` still runs it as a
   sequence document with its own values, `$schema`, events, and executable
@@ -251,7 +259,8 @@ its schema isolates. The list is data: it brings no lifecycle events and no
   as plain data. This also applies to a selection from a `sequence:` wrapper.
 - A YAML root can select executable rows, including nested sequences and
   groups. In `sequence: ./data/steps.yaml -> items`, a row's
-  `sequence: ./child.yaml` resolves next to the YAML root. Claudine rereads
+  `sequence: ./child.yaml` resolves next to `data/steps.yaml`, the file
+  that holds the row, never next to the referring root. Claudine rereads
   the row's declarations from the data file at execution. An expression
   that supplies executable rows keeps its evaluated rows for the invocation.
 - `load_data('./roster.yaml')` returns a `kind: list` file's rendered rows.
@@ -322,17 +331,21 @@ its schema isolates. The list is data: it brings no lifecycle events and no
 
 A sequence has no single provider. For each prompt task, the provider comes
 from the highest of these that sets one:
-1. the task's `with.agent`;
-2. the caller's live `agent`, including an `agent=` setter or a runtime write;
+1. an `agent=` setter (or `--claude` on a Markdown sequence);
+2. the task's `with.agent`;
 3. the target document's `agent`;
-4. `default-values.agent`, with the nearest fallback first;
-5. a review screen, on a terminal only.
+4. the caller's live `agent`, including a runtime write;
+5. `default-values.agent`: the task's, then the sequences' nearest
+   first, then the target's own;
+6. a review screen, on a terminal only.
 
 `--claude` and `--model sonnet` define root values on Markdown sequences
 and set root fallbacks on data sequences. Setters define root values in both
 formats. Choose one form for each key.
 
-Use `with: {agent: null}` to clear a defined agent and use a fallback.
+Use `with: {agent: null}` to clear a defined agent and use a fallback (a
+setter still wins). A target that must run on its own provider writes
+`agent:`; the caller's `agent` only fills the gap.
 Omit `default-values` or use `default-values: {}` when there are no fallbacks.
 Keep `seq`, `group`, `loop`, and generated or declaration keys out of `with`.
 When the graph knows an agent is missing or invalid, it refuses the run

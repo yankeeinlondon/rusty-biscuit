@@ -90,8 +90,10 @@ sequence:
       shell: just check
 ```
 
-The Markdown child starts from its own frontmatter and inherits caller
-values that its schema and the caller's schema allow to pass down.
+The Markdown child starts from its own frontmatter and inherits the caller's
+values for every key it leaves unset, except keys the caller's schemas mark
+`isolated`. Only the caller's schemas decide that; see the
+[precedence diagram](../topics/flow-control/flow-control-reference.md#precedence).
 An executable `prompt: ./review.md` can call it too. Whole list files
 are refused at executable targets with `sequence/not-allowed`.
 See [Sequences](../topics/flow-control/sequences.md) for source and task
@@ -170,9 +172,10 @@ flowchart TD
     T -->|No| N["Report unresolved agent before any task starts"]
 ```
 
-A task’s `with.agent` takes precedence over inherited live `agent` and the
-prompt’s authored `agent`. A cleared or missing value can use
-`default-values.agent`. See [task inputs](claudine/docs/topics/flow-control/sequences.md#task-inputs-with).
+A task’s `with.agent` takes precedence over the prompt’s authored `agent`,
+which takes precedence over the `agent` inherited from the sequence. A
+caller's `agent=` setter outranks all three. A cleared or missing value can
+use `default-values.agent`. See [task inputs](claudine/docs/topics/flow-control/sequences.md#task-inputs-with).
 
 A task that relies on its own or an ancestor’s `initialize`, or an earlier
 sequential `set: { agent: ... }`, reports
@@ -202,11 +205,13 @@ Each task falls into one of three classes:
 | **decided at launch** | its `agent` reads `seq.outputs`, `loop.*`, `group.*`, `current.*`, a key a lifecycle `set` writes (even one with no value before that write), or a `$( … )` | evaluated when the task is prepared; an unusable value fails that task before it spawns, after earlier tasks ran |
 | **missing a provider** | no `agent` of its own: absent, or `null` in whichever layer decides it (a caller's `agent=[]` too) | an interactive terminal reviews the missing choice; a headless or `--silent` run fails |
 
-Use `with: {agent: null}` to clear the defined agent for one call. Claudine
-then checks that call's `default-values.agent` and any inherited fallback.
+Use `with: {agent: null}` to clear the defined agent for one call: the
+prompt's own `agent` and the inherited one are both masked. Claudine then
+checks that call's `default-values.agent` and any inherited fallback.
 An empty string `""` is an invalid provider name, not an empty hint. A caller
-setter also applies to the sequence document, so `agent=null` or `agent=[]`
-leaves nothing to inherit.
+setter `agent=null` names no value, so each document keeps its own `agent`;
+`agent=[]` is a value that names no provider, so every document reaches the
+missing-provider gate.
 
 `agent: []` in a task's prompt frontmatter or its `with:` is not an empty
 hint: the [launch schema](../topics/schemas.md#when-the-schemas-apply) requires
@@ -257,7 +262,7 @@ A hint written as a plain value, with no `{{ … }}` and no `$( … )`, is
 taken as written: `agent: codex` in any layer is predicted without
 evaluating anything. Only a hint that reads another value is evaluated, and
 only against what is known before the run: the prompt document's
-frontmatter under the caller’s live values and the task’s evaluated `with:`. A
+frontmatter over the caller’s live values, under the task’s evaluated `with:`. A
 plain value is still decided at launch when a lifecycle `set` writes that
 key, and a hint that reads a plain-text key a lifecycle `set` writes is
 decided at launch too, whatever that key holds now. Provider and model
@@ -286,8 +291,9 @@ sequence:
   - { name: reader, prompt: plain.md, with: { agent: "{{ choice }}" } }
 ```
 
-A prompt whose schema marks `choice` as isolated uses its own `choice`
-when predicting `agent: "{{ choice }}"`. A prompt hint that reads a `with:`
+A prompt that authors its own `choice` uses it when predicting
+`agent: "{{ choice }}"`, because a document's own value beats the one it
+inherits. A prompt hint that reads a `with:`
 key (`agent: "{{ who }}"`
 with `with: { who: "{{ choice }}" }`) follows that key into the sequence's
 properties, where `with:` is evaluated.
@@ -508,14 +514,21 @@ A step that launches a provider sets these variables for its session:
 
 ### Supplying agent and model from the command line
 
-For a Markdown sequence, `--claude` and `--model sonnet` define the root
-`agent` and `model`. For a YAML, JSON, JSON5, JSONL or NDJSON sequence, they update the
-matching root `default-values` entries. For example, given a data sequence
-with one task that names Goose and one without an agent,
+For a Markdown sequence, `--claude` and `--model sonnet` are invocation
+setters: they apply to every document the run reaches, and outrank a task's
+`with.agent` or `with.model`, even `with: {model: null}`. For a YAML, JSON,
+JSON5, JSONL or NDJSON sequence, they update the matching root
+`default-values` entries instead, so they stay fallbacks: a document's own
+value or a task's `with:` beats them, and a later `proxy` or `prep` target
+receives them as fallbacks too. For example, given a data sequence with one
+task that names Goose and one without an agent,
 `claudine sequence jobs.yaml --claude` runs the first on Goose and the
-second on Claude. `claudine sequence jobs.yaml agent=claude` defines the
-root agent, so both tasks inherit Claude. A task's explicit `with.agent`
-takes priority over either form.
+second on Claude. `claudine sequence jobs.yaml agent=claude` is an
+invocation setter on any sequence, so both tasks run on Claude, including a
+task whose `with.agent` names another provider. To give individual tasks
+different models, leave the model off the command line (or use a data
+sequence's `--model` fallback) and set it on the owning document or the
+task's `with:`.
 
 Supply each key once. `--claude agent=goose` and
 `--model sonnet --set '{"model":null}'` both report `command/invalid-value` and exit 2.

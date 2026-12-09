@@ -698,10 +698,10 @@ Claudine enforces this at two boundaries:
 
 - **In memory — `LayeredOverrides`** (`runtime_state.rs`). Runtime values stay
   raw and typed (`seq.outputs`, loop action results, lifecycle `set:`,
-  task `with`, group `variables`, the step overlay, and the per-document
-  `PrepareOptions::proxy_overlay`, an `AnchoredOverlay` that carries the
-  retained proxy overlay with any one-read `retry.with` overlay merged on
-  top). A loop iteration's
+  task `with`, group `variables`, the step overlay, a handoff's `with:`
+  inputs and inherited state (the `CallerInputLayers` from
+  `build_child_inputs`), and a one-read `retry.with`
+  (`PrepareOptions::retry_overlay`, a `RetryOverlay`)). A loop iteration's
   values are not an override: they are the host-declared `loop` global
   (`ComposeOptions::with_host_globals`). `LayeredOverrides::apply_to` is the only
   call to Darkmatter's `with_override_layers`, splitting keys into an authored
@@ -774,10 +774,11 @@ and primitive execution; `cli/src/commands/wrap/sequence/` owns orchestration.
   `FileReference::resolve_in_context`. A task chooses one executable, including
   inline or referenced `sequence:` containers.
 - `composition::document_class` classifies authored Markdown and data
-  before caller inputs. `sequence/caller_values.rs` folds caller
-  values, `with` and origin-preserving fallbacks for inline and
-  referenced calls. Both sides' schema isolation and the baseline
-  filter the implicit layers.
+  before caller inputs. Every inline and referenced call takes its
+  inputs from `child_inputs::build_child_inputs`
+  (`sequence/caller_values.rs::Sender` is the sequence scope's side):
+  setters, `with`, inherited state and origin-preserving fallbacks. Only
+  the sender's schemas and the baseline isolate a key.
 - `provider/default_model/` plans, reads and caches passive native config
   lookup through the invocation. It supplies model provenance to
   preflight and launch. Final overlay materialization controls Tier 6
@@ -886,7 +887,7 @@ arrives as a value).
   `composition_seams::no_new_optional_proxy_target_channel` holds that baseline
   at zero.
 - `handoff.rs` — the two-stage handoff. Lifecycle evaluation can build only an
-  `EvaluatedProxyRequest { target, overlay, provenance }`; a `ProxyHandoff`
+  `EvaluatedProxyRequest { target, inputs, provenance }`; a `ProxyHandoff`
   additionally requires the opaque `ResolvedProxyTarget` and a `HopApproval`, so
   the type system makes an unresolved or unvalidated handoff unconstructable.
 - `commit.rs` — `commit_proxy`, the single site that may change document
@@ -957,13 +958,13 @@ document resolves from the document's source context; a caller value (`--set`,
 `key=value`) carries a `CallerInputRecord` with the captured launch-area
 `FileResolutionContext`; every `with` carries the context of the file that
 wrote it. Task `with` becomes origin-anchored records in `task_run.rs`
-(`with_origin_path`). `proxy.with`/`retry.with` travel as
-`composition::AnchoredOverlay` (values plus per-key origin; the CLI anchors a
-committed handoff at `ProxyProvenance::source_path`, a retry at the document
-itself), and `PrepareOptions::compose_caller_records` folds its records below
-the caller's, skipping any key a higher override layer supplies. `prep.with`
-reaches the target as `SharedComposeArgs::set` with `set_origin` set to the
-calling document. Ordinary strings are never probed as files; a schema
+(`with_origin_path`). `proxy.with`/`prep.with` become records anchored at the
+calling file inside the `CallerInputLayers` `build_child_inputs` returns, and
+an inherited value keeps its supplier's context through `ValueSources`; a
+`prep` target receives them as `SharedComposeArgs::handed`. `retry.with`
+travels as a `RetryOverlay` anchored at the document itself, and
+`PrepareOptions::compose_caller_records` then supplies explicit records so its
+values keep that origin. Ordinary strings are never probed as files; a schema
 `[file, string]` union leaves the value raw. Overlay null-removal still
 applies to the authored layer because an override object cannot represent an
 absent key; a null carries no record.

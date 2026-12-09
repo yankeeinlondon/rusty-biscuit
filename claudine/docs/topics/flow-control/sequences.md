@@ -64,9 +64,11 @@ sequence:
 ```
 
 The child starts with its authored frontmatter and inherits the caller's
-values. Properties declared `isolated` by either document stay at the call
-edge. Explicit task inputs under `with:` and invocation setters can supply
-an isolated property.
+values for every key it leaves unset. Properties the caller's schemas declare
+`isolated` stay at the call edge; the child's own schema does not filter what
+it receives. Explicit task inputs under `with:` and invocation setters can
+supply an isolated property. The full order is in the
+[precedence diagram](flow-control-reference.md#precedence).
 
 Use `claudine sequence ./review.md --dry-run --json` to check the
 sequence without launching it. Each forbidden key gets its own diagnostic
@@ -131,10 +133,11 @@ sequence:
 ### What a referenced sequence reads
 
 A child starts with the state it authors. Its caller supplies its live
-frontmatter, the call's `with:` values, and scoped defaults. The same
-[precedence](#task-inputs-with) applies to an inline child, a `sequence:`
-file call, or a `prompt:` call into a sequence. The child passes its
-resulting state on to its own tasks.
+frontmatter beneath that, the call's `with:` values above it, and scoped
+defaults for whatever is still unset. The same
+[precedence](flow-control-reference.md#precedence) applies to an inline
+child, a `sequence:` file call, or a `prompt:` call into a sequence. The child
+passes its resulting state on to its own tasks.
 
 Start with a nested sequence:
 
@@ -160,13 +163,17 @@ sequence:
       shell: "echo {{ rank }}"
 ```
 
-Both calls print `2`. An authored `rank: 1` in `inspect.yaml` is
-overridden by the inherited `2`. If the child also declares
-`$schema: {rank: number(isolated)}`, it keeps its `1`. To explicitly
-supply `3` to that child, write `with: {rank: 3}` beside the file call.
+Both calls print `2`. If `inspect.yaml` authors `rank: 1`, the child keeps
+its own value and prints `1`; to force `2`, write `with: {rank: 2}` beside
+the file call. If the child instead declares
+`$schema: {rank: number(isolated)}` and leaves `rank` unset, it still reads
+the caller's `2`: only a sender's schema withholds a value, and the child's
+marker stops `rank` from reaching the child's own tasks. To keep `rank` in
+`plan.yaml`, mark it isolated in `plan.yaml`'s schema.
 The same inputs are visible in the child's lifecycle events, loop controls,
 and steps. A call-site override stays inside the child. A runtime `set`
-writes back to the invocation, so the enclosing sequence sees it afterward.
+writes back to the invocation, so the enclosing sequence sees it afterward,
+and later steps inherit the new value unless they author their own.
 
 An informal list referenced from a Markdown root supplies state rows to
 that Markdown document's action. For example, `sequence: ./names.yaml`
@@ -244,7 +251,10 @@ sequence:
 `sequence:`, and `group:` files, whether you run `sub/child.yaml` directly,
 name it from a root (`sequence: sub/child.yaml`), or nest it as a task. A
 root that names a whole document this way still runs its rows as the root's
-own steps, numbered and in the child's order.
+own steps, numbered and in the child's order, and those rows read the root's
+state wherever the referenced document leaves a key unset, as a nested call
+would. One difference remains on this root route: a value the root's
+`initialize` wrote still outranks the referenced document's own value.
 
 This applies when the reference names a whole sequence document: a Markdown
 file with `sequence:`, or a `kind: sequence` YAML, JSON, or JSON5 file,
@@ -486,19 +496,24 @@ sequence:
   preflight defers reads of that input until the task can evaluate it.
   The first value that fails stops the task before its document is composed
   (`LifecycleWithEvaluationFailed`, located at the task's `with`).
-- **Precedence.** The task’s `with:` wins over live caller values, which win
-  over the target’s authored values. The caller’s live state includes its
-  own frontmatter, CLI setters, and runtime writes in that order. When
-  those layers leave a property unset, Claudine tries the task’s
-  `default-values:`, the nearest sequence’s defaults outward through its
-  ancestors, a prompt’s document-local defaults, then schema defaults.
-- **Isolation.** Claudine combines the caller's isolated keys, the
-  target's isolated keys and Darkmatter's baseline isolation. The
-  combined set filters inherited frontmatter, CLI setters, runtime
-  `set` writes, and inherited fallback entries. Explicit `with:`
-  can still supply those keys. `seq`, `group`, `loop`,
-  generated fields such as `index`, and sequence declarations are
-  reserved.
+- **Precedence.** Invocation setters (`key=value`, `--set`) win over the
+  task’s `with:`, which wins over the target’s authored values, which win
+  over the caller’s live state (its frontmatter, what it inherited, and its
+  runtime writes). When those layers leave a property unset, Claudine tries
+  the task’s `default-values:`, the caller sequence’s own defaults, the
+  defaults it received from its own callers nearest first, the target’s
+  document-local defaults, then schema defaults. The
+  [precedence diagram](flow-control-reference.md#precedence) shows the
+  whole order.
+- **Isolation.** Only the caller decides. A key that any schema governing
+  the caller marks `isolated` (Darkmatter's baseline, Claudine's registered
+  schemas, or the caller's own `$schema`) is withheld from inherited state
+  and inherited fallback entries. The target's schema does not filter what
+  it receives; its markers apply to the calls it makes. Explicit `with:`
+  and invocation setters can still supply an isolated key. `seq`, `group`,
+  `loop`, and a step's generated fields belong to the sequence plan and
+  never travel as frontmatter; an ordinary property named `index` is passed
+  like any other.
 - **Relative file inputs keep their authoring directory.** If
   `tasks/pick.yaml` writes `set: {spec: ./spec.md}`, a later document that
   types `spec` as `file` reads `tasks/spec.md`. Defaults and `with:` inputs
@@ -531,23 +546,16 @@ failure:
       - say: "Rename the input {{ err.detail.key }}."
 ```
 
-For a direct prompt task, the first defined value wins in this order.
-The caller's live state uses runtime writes over CLI setters over authored
-values. Models have their own [selection tiers](../composition.md#model-resolution).
+For a direct prompt task, the first defined value wins in the order the
+[precedence diagram](flow-control-reference.md#precedence) shows: invocation
+setters, the task's `with:`, the prompt's own frontmatter, the caller's live
+state, then the fallbacks. Models have their own
+[selection tiers](../composition.md#model-resolution).
 
-```mermaid
-flowchart TD
-    A["1. Explicit task with"] --> B["2. Live caller state"]
-    B --> C["3. Child's authored frontmatter"]
-    C --> D["4. Task default-values"]
-    D --> E["5. Sequence defaults, nearest first"]
-    E --> P["Prompt's local default-values, if present"]
-    P --> F["6. Child's schema defaults"]
-```
-
-A null entry in the mapping clears the defined value, so lookup starts
-with the fallback layers. Here `review` uses `claude` even when the prompt authors an agent
-of its own.
+A null entry in the mapping clears the defined value: the prompt's own value
+and the caller's are both masked, so lookup starts with the fallback layers.
+Here `review` uses `claude` even when the prompt authors an agent of its
+own.
 
 ```yaml
 agent: codex
@@ -971,6 +979,8 @@ blocked:
     - when: "err.code == 'schema/not-approved/non-interactive' && err.detail.reason == 'slot_approval_required'"
       then:
           - say: "The roster's schema needs a file read approved; run it on a terminal."
+```
+
 ```yaml
 blocked:
     - when: "(err.code == 'list/invalid-type' || err.code == 'list/invalid-value')"
@@ -1313,9 +1323,9 @@ sequence:
 An inline container's `$schema` does not declare new caller inputs. It is a
 check of the child values visible **when it is reached**, including
 explicit `with:` inputs and earlier runtime `set` writes inherited through
-the call. An `isolated` property in the declaration keeps implicit inputs
-from crossing either edge of the child, and an explicit `with:` can still
-supply it. An earlier task can supply an ordinary required value:
+the call. An `isolated` property in the declaration does not stop the
+container receiving the value; it stops the container passing the value on
+to its own children, and an explicit `with:` can still supply it there. An earlier task can supply an ordinary required value:
 
 ```yaml
 sequence:
@@ -1524,8 +1534,9 @@ including sources made available by `initialize`:
   sequence later is legal, as is nesting distinct groups from the same catalog.
   Catalog entries appear as `catalog.json#group-name` in cycle diagnostics.
 - **Every task's provider is predicted** from the same call inputs used at
-  launch. Explicit `with.agent` wins over the caller’s live agent, which
-  wins over the target’s `agent`. A missing or cleared agent can use
+  launch. An invocation `agent=` setter wins over everything; then the
+  task's explicit `with.agent`, then the target’s own `agent`, then the
+  caller’s live agent. A missing or cleared agent can use
   `default-values.agent`. A task that still needs an agent can enter review
   on a terminal. A headless or `--silent` run fails before task one. A task
   naming a provider that is not installed fails here, before any task launches,
@@ -1692,7 +1703,8 @@ State layering, lowest precedence to highest:
 3. accumulated runtime mutations (what `set` writes)
 
 Inside a referenced sequence document, layer 1 is that document's frontmatter,
-not the source's ([What a referenced sequence reads](#what-a-referenced-sequence-reads)).
+not the source's, with the state its caller passed filling the keys it leaves
+unset ([What a referenced sequence reads](#what-a-referenced-sequence-reads)).
 The lexical `seq` root travels beside these frontmatter layers.
 
 Layers 1 and 2 are authored, so their `{{ … }}` and `$( … )` spans are

@@ -456,7 +456,8 @@ reads the moved slice, so the caller injects the effect catalog
 `retry.with` shares `proxy.with`'s evaluation (Darkmatter `executor.rs::resolve_with_overlay`)
 and travels as `StackControl::Retry.overlay` into
 `HarnessPromptState.pending_retry_overlay`; `prompt.rs::retry_overlay` layers
-it over the inputs a handoff captured (retry wins a shared key). The retried
+it over the inputs a handoff captured (retry wins a shared key; an invocation
+setter still beats it, `PrepareOptions::retry_supplies`). The retried
 attempt's preflight read only looks at it and `materialize_harness_prompt`
 consumes it, so it applies to exactly one transition; resume and proxy
 adoption clear it.
@@ -1820,8 +1821,9 @@ a refusal at admission is an unstarted failure (no container event runs), one at
 container. User docs:
 [Sequences → Sequence documents](topics/flow-control/sequences.md#sequence-documents-schema-state-and-template).
 Inline and referenced children both seed their own live frontmatter from
-the folded caller inputs (`task/sequence.rs::sequence_values`), including
-the union of caller and callee isolation. Events, guards, descendants,
+the folded caller inputs (`task/sequence.rs::sequence_values`), which only
+the sender's isolation filtered (`build_child_inputs`); the child's own
+`isolated` markers govern what it sends on. Events, guards, descendants,
 and loop controls see that scope. Runtime writes still publish upward.
 A whole referenced document also prepares its authored values via
 `PreflightGraph::prepare_whole_document` (the current file through the
@@ -2060,6 +2062,8 @@ sender's live values, the source of each value it did not write, its isolated
 keys, and its declared and received fallbacks), the call's `CallInputs`
 (`with:`, call defaults, the writing file's context), and the
 `InvocationInputLayers`. It reads no receiving document and opens no file.
+User docs and the precedence diagram:
+[Flow Control Reference → What a called document receives](topics/flow-control/flow-control-reference.md#what-a-called-document-receives).
 
 `sequence/caller_values.rs::Sender` is the sequence side of that call:
 `Sender::snapshot` takes the scope's live state and `Sender::call` returns the
@@ -2531,7 +2535,7 @@ of a topic doc.
 - [Composition](topics/composition.md) — `compose`, `inline-compose`, `sequence`, lifecycle stacks, provider selection
 - [Schemas](topics/schemas.md) — the `claudine/registration/` folder (its file kinds, the composition and document-kind triggers, the inline `prompt`/`sections` union and what it validates), the authored vs published layout, setup order, hand edits and recovery, event/action-type permissions, what only the parser checks, the registered layer below disk triggers, and DMLS's registration-only use for diagnostics, completion, and hover; the strict launch policy is in [Composition](topics/composition.md#claudines-trigger-schemas-in-the-launch-verdict)
 - [Lifecycle](topics/flow-control/lifecycle.md) — Claudine as a host of Darkmatter's lifecycle (renames, registrations, how failures route, the `finalize` exceptions), the seven events, the list/dictionary stack grammar with `when`/`then`/`else`, action forms, `err`/`timing`/`current` globals, validation errors. The host-neutral model (Darkmatter's five events, host registration, the `md` host, recovery modes) is `darkmatter/docs/topics/lifecycle/index.md` and `error-handling.md`
-- [Flow Control](topics/flow-control/flow-control.md) and [Flow Control Reference](topics/flow-control/flow-control-reference.md) — the `stop`/`skip`/`error`/`retry`/`resume`/`proxy`/`defer` directives, per-event runtime limits, retry/resume re-entry, `proxy` handoffs and the `with:` overlay
+- [Flow Control](topics/flow-control/flow-control.md) and [Flow Control Reference](topics/flow-control/flow-control-reference.md) — the `stop`/`skip`/`error`/`retry`/`resume`/`proxy`/`defer` directives, per-event runtime limits, retry/resume re-entry, `proxy` handoffs, `with:` inputs, and the precedence diagram for what a called document receives
 - [Timeouts](topics/timeouts.md) — the two timeout rules, four env vars, precedence, termination path, the post-exit stream-reader wait (`stream_reader_timeout`), the single output worker that keeps a blocked terminal from stalling the parser or the wrapper (`wrap/output_worker.rs`; run output is a queued frame, and once a run creates the worker every diagnostic — `crate::log`, signal notices, `--perf`, tracing, the panic hook, the library's `render::console` lines — is one too, through `crate::terminal_gate::write`; signal handlers never write the terminal), exit reasons, and the three runaway content guards
 - [Signal Handling](topics/signal-handling.md) — user Ctrl+C vs wrapper-driven SIGTERM/SIGKILL, the unified wait loop, termination labels (`Aborted`/`Interrupted`/`TimedOut`), non-interactive ladder, Windows parity
 - [System Prompt](topics/system-prompt.md) — launch-context discovery, `--append`/`--replace`, Darkmatter preparation, per-provider delivery
@@ -2553,7 +2557,10 @@ See [Research Contracts](research-contracts.md) before changing this workflow.
 Composition projects provider and model flags through caller inputs in
 `compose/setters.rs`. Data sequence flags update the root fallbacks.
 The selection graph keeps explicit model records through runtime writes and
-clears them at a call with `with.model: null`. Use the resolved target's
+clears them at a call with `with.model: null`. An invocation model setter
+outranks `with.model`, `null` included; without one, an immediate
+`with.model` is `ModelInput::With` (`TaskWith`) for that target only and
+reaches the next call as inherited state. Use the resolved target's
 model reason through preparation and harness replays. `ctx.model` uses
 Darkmatter's explicit model identity. The child `MODEL` comes from the
 actual argv. `provider/default_model/` predicts Tier 6 from the

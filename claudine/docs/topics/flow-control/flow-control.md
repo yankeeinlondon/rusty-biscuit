@@ -265,7 +265,7 @@ failure:
         reason: "{{ err.message }}"
 ```
 
-A later `retry` without `with:`, and a `resume`, do not see these values. The [reference](flow-control-reference.md#retry-overlays) covers how they combine with a `proxy` overlay and what happens when one fails to evaluate.
+A later `retry` without `with:`, and a `resume`, do not see these values, and neither does a document the retried attempt calls: a retry value belongs to one attempt, not to the document's state. On a sequence or group, `retry.with` works differently: it writes the container's runtime state for the new attempt, which the container's children then inherit. The [reference](flow-control-reference.md#retry-overlays) covers how they combine with a `proxy` overlay and what happens when one fails to evaluate.
 
 ## `resume`
 
@@ -316,7 +316,7 @@ failure:
 ---
 ```
 
-Here `@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter.
+Here `@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter. Its own `agent: codex` beats the router's `agent: claude`, and anything it leaves unset it inherits from the router (see [What the next document receives](#what-the-next-document-receives)). If the router also named a Claude `model:`, that model would reach the Codex target too; give the target its own `model:`, or pass `with: { model: null }` as in [Lifecycle — Recover from a usage cap](lifecycle.md#recover-from-a-usage-cap-by-switching-providers).
 
 The target is prepared exactly as if you had run it directly with `claudine compose`, including the same validation and shell approval. If the target file does not exist, the handoff fails with an error instead of silently doing nothing.
 
@@ -333,7 +333,7 @@ success:
         label: "phase-{{ iteration }}"
 ```
 
-`with:` values are evaluated once, in the current document, when the directive fires, and the target receives the results as data: text an agent wrote stays text there, even if it contains `{{{ … }}}` or `$( … )`. Values the caller passed on the command line (`--set key=value`) still win over `with:`. The overlay applies only to this target and is not passed on to further handoffs. The [reference](flow-control-reference.md#passing-values-with-with) covers types, precedence, errors, and the security model.
+`with:` values are evaluated once, in the current document, when the directive fires, and the target receives the results as data: text an agent wrote stays text there, even if it contains `{{{ … }}}` or `$( … )`. A `with:` value beats the target's own value for that key. Values the caller passed on the command line (`--set key=value`) still win over `with:`. Without `with:`, the target still inherits the current document's values wherever it leaves a key unset; see [What the next document receives](#what-the-next-document-receives). The [reference](flow-control-reference.md#passing-values-with-with) covers types, precedence, errors, and the security model.
 
 | Parameter | Required | Meaning |
 |-----------|----------|---------|
@@ -432,7 +432,7 @@ initialize:
 
 **The target runs as an invocation of its own**, in the same process (never a spawned `claudine`): its own `initialize`, schema check, shell approval, runtime layer, output accumulator, and output. A document target runs like `compose`, or like `inline-compose` when its frontmatter `prompt:` is a string; a sequence document or YAML sequence file runs like `claudine sequence`. Running a `kind: group` file as a target is **planned**; today the call fails with the sequence command's "not directly executable" error. The target path resolves relative to the document that authored the directive.
 
-**What goes in.** The caller's setters and its `loop`, `seq`, and `group` roots do not reach the target. The `with:` overlay becomes the target's only caller values, as data: a `{{{ … }}}` the caller produced is never evaluated again.
+**What goes in.** The target starts with its own frontmatter and inherits the caller's current values wherever it leaves a key unset, exactly as a `proxy` target does (see [What the next document receives](#what-the-next-document-receives)). The `with:` values beat the target's own, and the invocation's command-line setters beat both. The caller's `loop`, `seq`, and `group` roots do not reach the target. Everything arrives as data: a `{{{ … }}}` the caller produced is never evaluated again.
 
 **What comes back:** only what the target wrote to disk. The caller sees it through fresh file reads or its next preparation. The target's frontmatter, loop frames, and `set` writes never merge back, and its output is reported under the target, not appended to the caller's `seq.outputs`.
 
@@ -451,7 +451,36 @@ initialize:
 | `target` | **yes** | The document or sequence to run first. This is the short-form value. |
 | `with` | no | Frontmatter values for the target, as for `proxy`. Long form only. |
 
-The accepted spellings are `prep: "@target.md"` and the long form `prep: { target, with, no_error }`. The target must be a non-empty string (a file reference or a whole-value `{{{ … }}}`); a missing, empty, numeric, or list target is an error. `with` follows `proxy.with` exactly: omitted means no overlay, `with: {}` is an explicit empty overlay, and `null`, a string, or a list is an error. A `prep` in `initialize` is not a shell, so it passes the shell-free check while a `shell` beside it is still refused. An unconditional `prep` may be followed by other items.
+The accepted spellings are `prep: "@target.md"` and the long form `prep: { target, with, no_error }`. The target must be a non-empty string (a file reference or a whole-value `{{{ … }}}`); a missing, empty, numeric, or list target is an error. `with` follows `proxy.with` exactly: omitted and `with: {}` both supply no explicit inputs and behave the same, and `null`, a string, or a list is an error. A `prep` in `initialize` is not a shell, so it passes the shell-free check while a `shell` beside it is still refused. An unconditional `prep` may be followed by other items.
+
+## What the next document receives
+
+When a `proxy` or `prep` starts another document, that document (the **target**) does not start empty. It starts with its own frontmatter and fills every key it leaves unset from the current document's values at the moment the directive fires. A sequence task calling a document follows the same rule.
+
+Take a router that hands its work on:
+
+```yaml
+# router.md
+---
+agent: codex
+topic: auth
+initialize:
+  - proxy: "./target.md"
+---
+```
+
+- **Inherited value.** If `target.md` authors nothing, it reads `topic` as `auth` and runs on Codex.
+- **The target's own value wins.** If `target.md` authors `topic: billing`, it reads `billing`. The target knows its own job, so a router cannot silently overwrite it.
+- **An explicit input wins over the target.** To insist, the router names the value: `proxy: { target: "./target.md", with: { topic: search } }` makes the target read `search`. A `null` there clears the key, so the target reads neither value and only a `default-values` entry or a schema default can fill it.
+- **The command line wins over everything.** `claudine compose router.md topic=cli` makes every document in the run read `cli`.
+
+Some keys never pass on: lifecycle events, run controls such as `yolo` and `timeout`, and any key the router's own `$schema` marks `isolated`. Only the router's schema decides that; the target's schema cannot block a value it is sent. A router that wants its target to bypass permissions says so with `with: { yolo: true }`.
+
+**Chained handoffs.** A value keeps passing on as long as no document in the chain writes its own or isolates it. When `a.md` proxies to `b.md` and `b.md` proxies to `c.md`, a `topic` only `a.md` authored reaches `c.md`. A `with:` is explicit for the one target it names: when `a.md` passes `with: { agent: codex }` to `b.md`, and `b.md` hands on without a `with:`, `c.md` receives `codex` as an ordinary inherited value and still runs on its own `agent` if it authors one.
+
+**`retry.with` is different.** It changes one attempt of the same document, is never passed to the documents that attempt calls, and is gone after the attempt (see [`retry`](#retry)).
+
+The [reference](flow-control-reference.md#what-a-called-document-receives) has the full order, including fallbacks, mappings, files, and model selection.
 
 ## Choosing a directive
 

@@ -74,4 +74,4 @@ types:
         argument-hint: argument-hint(isolated)@./linking.yaml
         max_turns: max_turns@./linking.yaml
         content_policy: "policy[](min(1); isolated)@./content-policy.yaml"
-        default-values: "object(isolated) -> fallback frontmatter values, used for a key only where nothing higher sets it: in a sequence, for every task it runs; in a prompt, for the prompt itself"
+        default-values: "object(isolated) -> fallback frontmatter values, used for a key only where no setter, `with:`, authored value, or caller state sets it. The declaration is never inherited, but its non-null entries are forwarded as fallbacks to every document this one calls (sequence tasks, `proxy` and `prep` targets), behind the call's own and ahead of the called document's; a key this document isolates is not forwarded"

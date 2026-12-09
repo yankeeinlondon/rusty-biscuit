@@ -856,11 +856,22 @@ alone.
 
 ### Keys a child never inherits (`isolated`)
 
-A child keeps the keys marked `isolated` by the schemas governing its
-call. Darkmatter uses the parent's annotations for transclusion. For
-sequence calls, Claudine combines the caller's and callee's annotations
-with Darkmatter's baseline. An explicit sequence `with:` can supply an
-isolated property.
+A key marked `isolated` stays with the document that holds it. The
+**sender** decides: a key is withheld from a called document when any schema
+governing the sender marks it, whether Darkmatter's baseline, a registration
+file below, or the sender's own `$schema`. The same rule holds for
+transclusion, sequence calls, `proxy`, and `prep`. Isolation filters both the
+inherited state and the inherited `default-values` entries.
+
+The receiving document's schema does not filter what it receives. A child
+that declares `rank: number(isolated)` and leaves `rank` unset still reads
+its caller's `rank`; its marker stops `rank` at the calls the child makes
+itself. To keep a value from crossing a call, mark it isolated in the
+sender. An explicit value still gets through: a sequence task's or
+lifecycle directive's `with:`, a Darkmatter inclusion's `set.NAME=…`, or an
+invocation setter can supply an isolated property. See
+[Flow Control Reference — Isolation is the sender's decision](flow-control/flow-control-reference.md#isolation-is-the-senders-decision)
+for worked examples.
 
 | Registration file | Isolated properties it supplies |
 | --- | --- |
@@ -874,7 +885,7 @@ isolated property.
 
 The shipped schemas leave `agent` and `model` inheritable. A document
 can mark either one isolated through its own schema when its selection
-must stay local. For example, the child of this prompt inherits
+must stay local, so none of the documents it calls inherits it. For example, the child of this prompt inherits
 `area` and `agent`. The title and turn limit stay with the prompt.
 
 ```markdown
@@ -896,7 +907,9 @@ for the rule and its exceptions.
 
 The shared attributes (`common-attributes`) also declare `default-values`,
 an isolated mapping of fallback values: a key it names is used only where
-nothing higher sets that key. The formal `kind: sequence` file extends the
+nothing higher sets that key. The declaration itself never passes on, but
+its entries travel to called documents as fallbacks, below every defined
+value, unless the sender isolates the key. The formal `kind: sequence` file extends the
 same shared attributes, so a YAML sequence root accepts and types the same
 controls (`agent`, `model`, `default-values`, the lifecycle events, …) a
 Markdown document does.

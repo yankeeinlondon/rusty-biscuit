@@ -228,9 +228,17 @@ rows inline or read a shared Darkmatter `kind: list` file with
 and can call Markdown sequences. YAML roots can also select executable rows
 from a data file. A nested call can supply values with `with:` and
 fallbacks with `default-values:`. For example, on a YAML sequence
-`--claude` supplies a provider fallback and `agent=claude` defines
-an inherited value. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)
+`--claude` supplies a provider fallback and `agent=claude` sets the agent
+for every document the run reaches. See [Sequences](docs/topics/flow-control/sequences.md#run-one-markdown-action-for-each-state)
 and the [runnable YAML example](docs/examples/sequence-containers.yaml).
+
+**Passing state to a called document.** A sequence task, a `proxy`, and a
+`prep` all pass state the same way. The called document keeps what it
+authored and fills the rest from its caller's current values; the call's
+`with:` beats the document's own values, and command-line setters beat
+everything. Only the caller's schema can keep a key back (`isolated`), and
+`with: {key: null}` clears a key so only a fallback can fill it. See
+[What a called document receives](docs/topics/flow-control/flow-control-reference.md#what-a-called-document-receives).
 
 ### Performance Reporting
 

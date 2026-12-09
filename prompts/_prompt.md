@@ -48,7 +48,7 @@ Three commands run a prompt:
 | `claudine inline-compose <file>` | the agent writes the document's own body, driven by a frontmatter `prompt:` |
 | `claudine sequence <file>` | runs an ordered list of steps, each its own composition |
 
-This describes Claudine as of **2026-10-14**. When it disagrees with the references or with what you observe, they win, so when a fact here matters to your decision, confirm it. `claudine context` lists every `ctx` property, `claudine context --expressions` lists every function and operator, and `claudine context --side-effects` lists every mutation verb. The references are `claudine/docs/topics/composition.md`, `claudine/docs/topics/flow-control/lifecycle.md`, `claudine/docs/topics/flow-control/`, and `darkmatter/docs/inline/`.
+This describes Claudine as of **2026-12-08**. When it disagrees with the references or with what you observe, they win, so when a fact here matters to your decision, confirm it. `claudine context` lists every `ctx` property, `claudine context --expressions` lists every function and operator, and `claudine context --side-effects` lists every mutation verb. The references are `claudine/docs/topics/composition.md`, `claudine/docs/topics/flow-control/lifecycle.md`, `claudine/docs/topics/flow-control/`, and `darkmatter/docs/inline/`.
 
 ### Composition: what runs before the agent sees anything
 
@@ -84,7 +84,7 @@ $schema:
 on-failure: ask
 ```
 
-- A default is an ordinary frontmatter key with the property's name. The caller overrides it with `key=value`, and the caller always wins, over a default and over a `proxy` overlay.
+- A default is an ordinary frontmatter key with the property's name. The caller overrides it with `key=value`, and the caller always wins: a command-line setter reaches every document the run touches and beats a default, a `with:` value, and anything a document authored. A value inherited from a calling document does **not** beat a default; see "What a called document receives" below.
 - **A required property with no value makes Claudine ask the caller**, using a widget that fits the type: a picker for an `enum`, a switch for a `boolean`. This is the way to put a question to the caller without an agent: leave the property unset on purpose. Without a terminal the run stops with a typed error naming the property, and an unattended caller supplies it as `key=value`.
 - An optional input that was not supplied reads as `null`, so `when: "review"` is simply false and a plain ternary such as {{{ review ? 'yes' : 'no' }}} needs no guard. Use a fallback only to choose a default value: {{{ title || 'Untitled' }}}.
 
@@ -142,7 +142,30 @@ Rules that shape a design:
 
 - **Share state through a file, not through prose.** Give the flow one report file with a documented frontmatter contract. Each stage writes its outcome there and each lifecycle event reads it. Create it fresh for each run; a reused file carries the previous run's answers.
 - **A router needs no agent.** A document can do all its routing in `initialize` or `start` and never launch. Give it a short body that tells an agent that reaches it to do nothing and report the fault.
-- **`proxy … with:`** parameterizes the target. Values keep their types, are resolved at the source when the event fires, and are never written to disk. The overlay reaches only the immediate target, so forward what the next hop needs explicitly. It can set any top-level key, including a lifecycle block, which is how a reusable prompt such as `commit.md` can be given a continuation it does not know about.
+- **What a called document receives.** A `proxy` or `prep` target, a sequence task, and a called sequence all follow one rule: the child starts with its own frontmatter, and the caller's live state when the call fires fills only the keys the child leaves unset. From highest to lowest precedence:
+    1. command-line setters (`key=value`, `--set`, and provider or model flags such as `--codex` and `-m`), which reach every document in the run;
+    2. the call's `with:`;
+    3. the child's own frontmatter;
+    4. the caller's live state: what it authored, what it inherited, a `with:` it was itself given, and its runtime `set` writes.
+
+    A key still unset falls to `default-values` (the call's, then the caller's, nearest first, then the child's) and then to the schema default. A value the caller took only from `default-values` stays a fallback in the child. The full rule, with examples, is "What a called document receives" in `claudine/docs/topics/flow-control/flow-control-reference.md`.
+
+```yaml
+# router.md: the review router's pattern
+agent: codex
+model: gpt-6.2-sol
+yolo: true
+topic: auth
+initialize:
+    - proxy: ./review.md     # review.md authors none of these keys
+```
+
+`review.md` runs on Codex with `gpt-6.2-sol` and reads `topic` as `auth`, but runs **without** the permission bypass. Had it authored `model: gpt-6.1-sol`, it would keep that model and still inherit `agent: codex`.
+
+- **`with:` is explicit for one call.** It replaces the target's own value at that top-level key, but only for the immediate target: when that target calls onward, the value is ordinary inherited state, which the next document's own frontmatter beats. Name it again in that hop's `with:` to force it further. `with:` values keep their types, are resolved at the source when the event fires, and are never written to disk. A `with:` can set any top-level key, including a lifecycle block, which is how a reusable prompt such as `commit.md` can be given a continuation it does not know about.
+- **Isolation is the caller's decision.** A key that any schema of the *sending* document marks `isolated` does not pass from it; the child's own marker only stops what the child sends on. Claudine's shared schema isolates the run controls (`yolo`, `interactive`, `timeout`, `step_timeout`, `mode`, `verbosity`), `title`, `description`, every lifecycle event, and `default-values` itself; `agent` and `model` pass. **A router's `yolo: true` therefore never grants a target the bypass**: the target authors `yolo: true`, or the router passes `with: { yolo: true }` for that call.
+- **`null` in `with:` clears a key.** The target's own value and the caller's are both masked, so a fallback or the provider's default decides. Use it on a provider failover: a Claude router with `model: opus` that hands off to a target authoring only `agent: codex` would launch Codex with `opus`, so the target authors a Codex model or the router passes `with: { model: null }`.
+- **A command-line model outranks `with.model`**, including `with: { model: null }`. To run different models on different tasks, leave the model off the command line and put it on the document or the task.
 - **A proxy chain visits a document once.** Returning to an earlier document is rejected as a cycle, and a chain is limited to 16 hops. A flow that must repeat a stage cannot do it with `proxy`; that is what a sequence is for.
 - **A sequence** is an ordered list of steps, each composed at its turn: `prompt:`, `shell:`, `side_effect:`, a nested `sequence:`, or a group.
     - Every command across all steps is approved before step 1 starts.
@@ -164,7 +187,7 @@ Rules that shape a design:
 ### Writing the body
 
 - **Give facts, not chores.** Anything the agent would certainly look up (the branch, the commits being proposed, which packages changed, whether `main` is behind its remote) belongs in the prompt, gathered by `ctx` or a shell block. Tell the agent the facts are current so it does not re-derive them.
-- **One stage, one job.** A stage that pushes should not also diagnose. A small body wastes less context on paths that are not taken, and each stage can pin the `agent:` and `model:` its job deserves.
+- **One stage, one job.** A stage that pushes should not also diagnose. A small body wastes less context on paths that are not taken, and each stage can pin the `agent:` and `model:` its job deserves. A stage that pins neither runs on whatever its caller holds, so a stage reached after a pinned one (`commit.md`, say) inherits that pinned identity unless the call clears it with `with: { agent: null, model: null }`.
 - **Name the deliverable and its format.** When a lifecycle action reads a value, the body must tell the agent exactly which file, property, and values to write.
 - **Say what is out of bounds.** A stage that must not commit, push, or repair has to be told so, along with which stage does.
 - Claudine already appends a system prompt telling a non-interactive agent that nobody can answer it. Do not repeat that; add only what is specific to the task, such as where to record what it cannot ask.
@@ -238,6 +261,6 @@ Each item below is an open defect, specified in the fix `2026-09-20-lifecycle-ha
 - **`--dry-run`** composes and prints the body. It fires **no lifecycle events** and follows no `proxy`, so it proves the body and the expressions and nothing about the flow. It still runs `::shell` and `$(…)` for real.
 - **Stub the provider** to exercise the real flow. Put an executable named after the provider first on `PATH`; a provider is only a program that reads a prompt, prints text, and exits. Have it recognize each stage by the body's first heading and edit the report the way a real agent would. Run it in a scratch repository whose `origin` is a local bare repository, with `HOME` pointed at an empty directory so that no messaging route or voice is configured, and with `PLAYA_DRY_RUN=1` and `CLAUDINE_RENDEZVOUS_REPORT=false`. Every route can then be driven to completion in seconds, and nothing is pushed.
 - **To stop before the agent launches**, which is how a lifecycle-only probe is written, end the `start` event with an `error`.
-- **`cargo nextest run -p claudine-cli --test l1 shipped_prompt_contract::`** checks every file under `prompts/`: schemas parse, expressions parse, and no lifecycle value nests a brace span inside a string literal. Run it after any change to a prompt.
+- **`just test-prompts shipped_prompt_contract::`**, run from `claudine/`, checks every file under `prompts/`: schemas parse, expressions parse, and no lifecycle value nests a brace span inside a string literal. Run it after any change to a prompt.
 - Claudine's banner for each stage says whether it launched `Interactive`, which a stub run does show. A stub cannot show that an interactive session behaved, or that `resume` works, because it has no session. Those need the L2 tmux harness (see the `rust-testing` and `biscuit-test-harness` skills).
 ::end-block

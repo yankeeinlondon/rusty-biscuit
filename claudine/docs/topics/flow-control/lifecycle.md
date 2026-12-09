@@ -442,7 +442,9 @@ failure:
     else:
       - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
         then:
-          - proxy: "@prompts/feature-codex.md"
+          - proxy:
+              target: "@prompts/feature-codex.md"   # authors agent: codex
+              with: { model: null }                 # keep this document's model off Codex
         else:
           - warn: "unrecoverable: {{ err.message }}"
 ```
@@ -1958,16 +1960,80 @@ When a provider hits a usage cap or rate limit, the failure surfaces in the `fai
 ```yaml
 ---
 agent: claude
+model: opus
 prompt: "Implement the feature described in @spec.md"
 failure:
   - when: "(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))"
     then:
       - warn: "Claude usage cap reached — handing off to Codex"
-      - proxy: "@prompts/feature-codex.md"
+      - proxy:
+          target: "@prompts/feature-codex.md"
+          with: { model: null }
 ---
 ```
 
-`@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter; `proxy` starts it fresh at its own `initialize`. Matching `(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))` catches every cap — rate limit, plan/usage quota, and billing stop. To react only to the *waitable* caps (rate limit and plan/usage quota, which auto-lift) and not a hard billing stop, match `err.disposition == 'throttled'` instead; to target one code, use `err.code == 'agent/rate-limited'`.
+`@prompts/feature-codex.md` is the same task with `agent: codex` in its frontmatter and no `model:`; `proxy` starts it fresh at its own `initialize`. The target inherits whatever it leaves unset from this document, and its own `agent: codex` beats the inherited `agent: claude`. The model is a separate key, though: without the `with:`, the target would inherit `model: opus` and launch Codex with a Claude model. `with: { model: null }` clears the model for this handoff, so Codex falls back to the environment (`CODEX_MODEL`, `MODEL`) or its configured default. A target that authors its own `model:` needs no `with:` at all. An invocation model setter (`model=…` on the command line) still applies to both providers. See [Flow Control Reference — Provider and model](flow-control-reference.md#provider-and-model). Matching `(err.type == 'agent' && (err.subtype == 'rate-limited' || err.subtype == 'plan-capped' || err.subtype == 'out-of-credit'))` catches every cap — rate limit, plan/usage quota, and billing stop. To react only to the *waitable* caps (rate limit and plan/usage quota, which auto-lift) and not a hard billing stop, match `err.disposition == 'throttled'` instead; to target one code, use `err.code == 'agent/rate-limited'`.
+
+### Hand a router's state to its target
+
+A `proxy` or `prep` target starts with its own frontmatter and inherits the source's current values wherever it leaves a key unset. The source does not have to name them. Given `router/route.md`:
+
+```yaml
+---
+agent: claude
+topic: auth
+inputs:
+  spec: ./spec.md          # an ordinary string here
+initialize:
+  - set: { stage: review }
+  - prep: "../tasks/check.md"
+  - proxy: "../tasks/review.md"
+---
+```
+
+and `tasks/review.md`:
+
+```yaml
+---
+$schema:
+  inputs:
+    spec: file(required)
+    notes: file
+inputs:
+  notes: ./notes.md
+---
+Review {{ topic }} at {{ stage }}: {{ inputs.spec }} with {{ inputs.notes }}.
+```
+
+- **Inheritance.** `review.md` runs on Claude and reads `topic` as `auth`. It also reads `stage` as `review`: a `set` made earlier in the same event is part of the router's live state when the directive fires. `prep` hands `check.md` the same values; when it returns, the router continues with its own state, and nothing `check.md` wrote with `set` comes back.
+- **One mapping, two suppliers.** `review.md` authors `inputs.notes` and inherits `inputs.spec`, so its `inputs` holds both leaves. Each file leaf resolves beside the document that supplied it: `inputs.spec` is `router/spec.md`, because the router wrote it, and `inputs.notes` is `tasks/notes.md`. It does not matter that the router typed `spec` as a plain string; the value keeps its supplier. A value the router had itself inherited would resolve beside the document that first wrote it.
+- **Retained state.** The inherited values are captured once, when the `proxy` fires, and `review.md` keeps them for every read it makes: its first read, the reread after its own `initialize`, and every retry, resume, and loop iteration. Nothing is written to either file.
+- **Retry.** If `review.md` retries with `retry: { with: { hint: … } }`, the hint applies to that attempt alone and is not part of what `review.md` passes on.
+- **Chained handoff.** If `review.md` hands on to a third document without a `with:`, that document inherits `topic`, `stage`, and `inputs` in turn, beneath its own frontmatter. A value the router passed in `with:` would arrive there as an ordinary inherited value, not an explicit one.
+
+To keep a value with the router, mark it `isolated` in the router's `$schema`; to make a value beat the target's own, name it in `with:`. See [Flow Control Reference — What a called document receives](flow-control-reference.md#what-a-called-document-receives).
+
+### Catch a `prep` target that cannot launch
+
+A `prep` target chooses its provider like any document: its own `agent` and `model`, else the caller's, else the fallbacks and environment. When that still leaves no usable provider or model, the call fails with the target's own code, `agent/missing`, and the caller's `failure` event can match it. `err.detail.reason` says which part was missing: `no_agent` or `model_required`.
+
+```yaml
+---
+agent: claude
+start:
+  - prep: "@prompts/_tools/summarize.md"   # authors agent: opencode, which needs a model
+failure:
+  - when: "err.code == 'agent/missing' && err.detail.reason == 'model_required'"
+    then:
+      - warn: "{{ err.detail.provider }} needs a model; set one of {{ err.detail.env_vars }}"
+  - when: "err.code == 'agent/missing'"
+    then:
+      - warn: "the summary helper has no provider to run on"
+---
+Summarize the change.
+```
+
+The caller has no `model:` to pass down, so unless the environment names one (`OPENCODE_MODEL`, `MODEL`), the OpenCode target has none and fails before it launches. Inspect `err.trail` to see the `prep` call that wrapped it; see [Flow Control — `prep`](flow-control.md#prep).
 
 ### Verify an artifact on success, then retry once from `finalize`
 
@@ -2226,7 +2292,8 @@ lifecycle again.
 A container's events read the same frontmatter its children do. A referenced
 sequence document's events read that document's own properties, under the
 invocation's `--set` values and runtime writes, exactly as when it runs
-directly; inline containers and groups read the frontmatter of the document
+directly, with the state its caller passed down filling the keys it leaves
+unset; inline containers and groups read the frontmatter of the document
 that authored them ([Sequences](sequences.md#what-a-referenced-sequence-reads)).
 
 ```mermaid

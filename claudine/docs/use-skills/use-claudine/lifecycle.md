@@ -140,7 +140,7 @@ command leaves running are stopped when it finishes.
 | `stop` | end this event and keep the outcome |
 | `skip` | `initialize` only: don't run the document at all (no `finalize`) |
 | `error: "reason"` | fail the run; in `success`, this turns the outcome into failure |
-| `retry: N` or `{max_attempts, delay, backoff: fixed\|exponential, with: {…}}` | start a fresh session (default 1 extra attempt); `with` overrides values for that attempt |
+| `retry: N` or `{max_attempts, delay, backoff: fixed\|exponential, with: {…}}` | start a fresh session (default 1 extra attempt); on a document, `with` overrides values for that attempt only (setters still win, and it is not passed to a `proxy` or `prep` target); on a sequence or group it writes the container's state |
 | `resume: "msg"` or `{message, max_attempts}` | continue the **same** session with a follow-up message. Example: "you didn't set `ready` in the frontmatter" |
 | `proxy: target` or `{target, with}` | hand the run off to another document; its `finalize` is skipped; at most 16 hops |
 | `prep: target` or `{target, with, no_error}` | run another document or sequence to completion, then continue with the next action; you get its file changes, not its variables |
@@ -149,6 +149,30 @@ command leaves running are stopped when it finishes.
 
 `blocked` and the loop gate refuse `retry` and `proxy`, and `resume` needs a
 live session.
+
+**What a `proxy` or `prep` target receives.** The source's live state as it
+stands when the directive fires, including its `set` writes; omitting
+`with:` is the same as `with: {}`. The target's own frontmatter wins over
+that state, a `with:` entry wins over the target's, and a command-line
+setter wins over everything
+([composition.md](composition.md#what-a-called-document-receives)). The
+values are handed in memory: neither file changes, and a `prep` target's
+own writes stay with it. A target's `agent` wins over the source's, but
+the source's `model` still fills a target that writes none, so a failover
+target on another provider should write its own `model`, or the router
+clears it:
+
+```yaml
+failure:
+  - when: "err.code == 'agent/rate-limited'"
+    then:
+      - proxy:
+          target: ./review-codex.md   # writes `agent: codex`
+          with: { model: null }       # don't hand Claude's model to Codex
+```
+
+A run-control key such as `yolo` is isolated, so it reaches the target only
+when the target writes it or the router names it in `with:`.
 
 ## What an event can read
 
@@ -264,7 +288,7 @@ a `detail.reason` token (`no_live_session`, `action_placement`,
   change; values of the system prompt, MCP servers, overlay, and
   provider-specific settings are never shown. Use `retry`.
 - `lifecycle/not-allowed/shell`: a `shell` action reached `initialize`,
-  directly or through a `proxy` overlay. Move it to `start`.
+  directly or through a `proxy`'s `with:`. Move it to `start`.
 
 `err.code == 'lifecycle/not-allowed'` matches the parent only. Each `when`
 item is checked on its own, so a resume refusal here runs the first two

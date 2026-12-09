@@ -1036,23 +1036,38 @@ With an `agent` list, Claudine chooses the first installed provider. Claudine fo
 
 ### Model Resolution
 
-Claudine checks these tiers for the selected provider, in order.
+Claudine checks these tiers for the selected provider, in order. Tiers 1, 4,
+and 5 read the document's `model` value, which is decided by the same
+[precedence as every other property](flow-control/flow-control-reference.md#precedence);
+the environment tiers sit between them.
 
 | Tier | Inputs |
 | --- | --- |
-| 1 | Explicit caller model. `with.model` takes precedence over `model=…` and a Markdown `--model`. A CLI model keeps Tier 1 in every call it reaches, including called sequences, and outranks a runtime `set: {model: …}`. |
+| 1 | An explicit model for this document. First the invocation's model: `model=…`, `--set '{"model": …}'`, or `--model` on `compose`, `inline-compose`, or a Markdown sequence. It applies to every document the run reaches, including called sequences and `prep` and `proxy` targets, and outranks a `with.model`, including `with: {model: null}`. Then, with no invocation model, the immediate call's `with.model`, for that one target. |
 | 2 | The selected provider's declared model environment variables, in [catalog order](./provider-metadata.md#what-we-capture). |
 | 3 | The generic `MODEL` environment variable. |
-| 4 | Effective authored or runtime `model`. Live caller state takes precedence over a child document's authored model. |
-| 5 | `default-values.model`, including `--model` on data sequences, then the schema default if still unset. A task's defaults come before its owning sequence's defaults. |
+| 4 | The document's effective `model`: its own authored value or a runtime `set` it made, else the model it inherits from its caller's live state. A child's own `model` beats an inherited one, and a `with.model` forwarded from an earlier hop arrives here as an inherited value. |
+| 5 | Fallbacks: `default-values.model` (including `--model` on data sequences), nearest declaration first, then the schema default if still unset. A task's defaults come before its owning sequence's defaults. |
 | 6 | The provider's [configured default model](./default-models.md), read passively. |
 
 For example, with `CLAUDE_MODEL=sonnet`, `claudine sequence jobs.yaml
 --model opus` supplies a Tier 5 fallback, so Claude uses `sonnet`.
-`claudine sequence jobs.yaml model=opus` supplies Tier 1, so Claude
-uses `opus` unless the task sets its own `with.model`. A
-`with: {model: null}` clears the pinned model for that call and lets
-resolution start at the environment tiers.
+`claudine sequence jobs.yaml model=opus` supplies Tier 1, so Claude uses
+`opus` for every task, including one whose `with:` names or clears a model.
+Without an invocation model, a task's `with.model` is Tier 1 for that task,
+and `with: {model: null}` clears the document's model, its own and the
+inherited one, so resolution continues at the environment tiers.
+
+An invocation model used to yield to a task's `with.model`; it no longer
+does. To give individual tasks different models, leave the model off the
+command line, or use a data sequence's `--model` fallback, and set the model
+on the owning document or in the task's `with:`.
+
+A target reached by `proxy` or `prep` inherits its caller's `model` when it
+leaves its own unset, independently of `agent`. A failover target that
+authors a different `agent` should author its own `model` too, or the
+caller passes `with: {model: null}`; see
+[Lifecycle — Recover from a usage cap](flow-control/lifecycle.md#recover-from-a-usage-cap-by-switching-providers).
 
 `ctx.model` holds the resolved name, or `default` when no source
 supplies one. Dry runs show the tier and source, including each task's
@@ -1571,7 +1586,14 @@ authored it**.
 | a prompt task's `with:` | the sequence document that wrote the task (one a root `sequence:` names included), or the `kind: task`/`kind: group` file that wrote it |
 | a `proxy.with:` or `prep.with:` | the document whose lifecycle holds the directive, not the target |
 | a `retry.with:` | the retried document itself |
+| a value inherited from a caller | the file that supplied it, through any number of calls; a runtime `set` value resolves beside the document that wrote it |
+| a row written in a list file or selected with `-> items` | that file, for explicit `./` and `../` paths |
 | the document's own frontmatter | the document |
+
+Where a document and its caller both contribute leaves to one mapping, each
+leaf resolves from its own supplier: a caller in `router/` passing
+`inputs.spec: ./spec.md` and a child in `tasks/` authoring
+`inputs.notes: ./notes.md` read `router/spec.md` and `tasks/notes.md`.
 
 Opening a repository through a symbolic link preserves that rule. If
 `workspace/root.yaml` calls `tasks/review.yaml`, `with: {notes: ./notes.md}`

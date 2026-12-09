@@ -107,7 +107,9 @@ the called document its caller's state with
 receiving document, so the merge is the one described above: its own values
 win, a key it leaves absent or `null` takes the caller's value at any depth of
 a mapping both hold, and the caller's extra keys are appended in the caller's
-order.
+order. Claudine uses this option for its sequence calls, `proxy`, and `prep`;
+[What a called document receives](claudine/docs/topics/flow-control/flow-control-reference.md#what-a-called-document-receives)
+shows the full precedence with worked examples.
 
 The option takes two things:
 

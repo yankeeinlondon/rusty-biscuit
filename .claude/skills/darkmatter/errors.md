@@ -135,8 +135,9 @@ A value the document did not author must not be blamed on the document.
 - A host that lays values over a document (Claudine) applies the same rule to
   its own locators and excerpts
   (`CompositionError::enrich_supplied_frontmatter`,
-  `Check::supplied_value_source`, `caller_supplier` with the proxy and retry
-  overlay, whose `AnchoredOverlay::supplier` names the action).
+  `Check::supplied_value_source`, `caller_supplier` with a handoff's `with:`
+  and a `retry.with`, whose `Supplier` names the action:
+  `Supplier::lifecycle_action`, `RetryOverlay::supplier`).
 - `supplier` is a `SupplyFacts`: the `SupplySite` token and the action, key,
   event, or setter argument it proves. Events send those facts; the noun
   phrase that completes "The value came from …" is display text only. A

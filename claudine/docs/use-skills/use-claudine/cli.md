@@ -96,7 +96,7 @@ They take every wrapper switch above, plus:
 | Switch | Effect |
 |---|---|
 | `--provider <P>` or `--claude`, `--codex`, `--gemini`, `--goose`, `--kimi`, `--opencode`, `--qwen` | set `agent` for the Markdown invocation, or set `default-values.agent` for a data sequence |
-| `--model <MODEL>` | define the Markdown caller model or set `default-values.model` for a data sequence |
+| `--model <MODEL>` | define the model for every document a Markdown invocation reaches (it outranks a task's or handoff's `with.model`), or set `default-values.model` for a data sequence |
 | `--exclude <P>` | remove a provider from automatic selection (repeatable) |
 | `--no-interactive` | force non-interactive |
 | `--set '<JSON5 object>'` | override frontmatter (once; setters beat it) |

@@ -162,6 +162,17 @@ document's (or the caller's origin) context, never the process directory.
 Read [requests.md](requests.md) before touching a request, a context view,
 a validator's context, or a glob consumer.
 
+A host that calls one document from another (Claudine's sequence tasks,
+`proxy`, `prep`) hands the caller's state in through
+`ComposeOptions::with_inherited_frontmatter(values, ValueSources)`: it merges
+beneath the child's own frontmatter through `util::merge_underlay`, the same
+child-first merge transclusion uses, so a host never merges a parent itself.
+The host filters isolated keys before the call (the sender's set, e.g.
+`ComposeReport::isolated_keys()`); an inherited string keeps its supplier's
+file context, and `ComposeReport::value_winners()` names who supplied each
+value (`SourceTier::Inherited`). Details in [compose.md](compose.md); the
+shared rule is `darkmatter/docs/topics/frontmatter-recursion.md`.
+
 `::map` and `::filter` share one executor (`compose/collection_blocks/`); read
 the "Map and filter" section of [compose.md](compose.md) before touching it.
 

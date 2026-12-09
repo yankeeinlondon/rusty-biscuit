@@ -119,6 +119,11 @@ You are in {{ ctx.repo }} on branch {{ ctx.branch }}.
 - **A dry run checks without launching anything.** It exits `0` for a
   clean or info-only report, `1` for warnings only, and `2` for errors.
   Use `--json` for diagnostics and predicted models.
+- **A called document keeps its own values.** A sequence task, `proxy`, or
+  `prep` target starts with its own frontmatter and only fills gaps from
+  its caller. Pass `with:` to override what it writes; a command-line
+  setter (including `--model`) outranks even that. See
+  [composition.md](composition.md#what-a-called-document-receives).
 - **Frontmatter `yolo: true` turns on the provider's permission bypass**, but
   doesn't approve shell commands. Only `--yolo` or `CLAUDINE_YOLO` does
   that.
