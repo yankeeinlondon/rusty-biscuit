@@ -8,6 +8,13 @@ docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
 packages: []
+message-to-agent: |-
+    Phase 1 recorded the baseline only and changed no source; see "## Phase 1" in this log for the exact argv and event traces to reverse.
+    Facts worth knowing before Phase 2/3:
+    - A frontmatter `timeout:` fires on the watchdog poll interval (default 5 s, `CLAUDINE_WATCHDOG_INTERVAL`), so a `timeout: 3s` fixture takes about 5 s. For fast L1 tests, shorten that interval or use an authored error instead of a timeout as the re-entry trigger.
+    - The resumed Claude argv also drops `--model` and `--append-system-prompt-file` (not just the bypass), with or without `yolo`.
+    - The Claude zero-exit overload already reaches `failure` as transient `agent/exited` with `detail.reason = agent_failure` and exit 1 without a handler. An assistant frame with `error` but no `message.content` is dropped by the early `return` in the Claude parser's assistant handler, before `error` is read.
+    - The working tree still holds the uncommitted results of 2026-12-06-one-state-passing-rule; treat them as the starting tree.
 ---
 
 # Implementation Log for 2026-12-07-resume-keeps-permission-bypass (4 phases)
@@ -146,3 +153,32 @@ for Phase 3's launch work, the `launch_recorder`-style stub and the compiled
 fake provider for sequence causes, and the `real` tier only for
 `real_resume_permissions.rs` in Phase 4. Shipped prompts and sequences stay
 outside the edit set.
+
+### Requirement-to-test mapping
+
+Phase 1 changes no behavior, so it adds no tests. The probes above are the
+baseline each later regression test must reverse (see "Baseline versus
+expected"). They ran from scratch copies under `/tmp/rkpb-probe/` and are not
+checked in.
+
+### Gates
+
+- Scope check, run from the repository root after all edits:
+  `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`
+  gave `packages: [claudine, claudine-cli, darkmatter, test-toolkit]`,
+  `change_class: package`. The working tree still holds the uncommitted
+  results of `2026-12-06-one-state-passing-rule`, so the gates ran. Scoped to
+  this phase's two files alone (`plan.md`, `implementation-log.md`), the
+  calculator selects one `{darkmatter, ubuntu-latest, L1}` cell, because
+  `darkmatter/lib/tests/l1/shipped_schema_corpus.rs` reads every
+  `claudine/fixes` frontmatter.
+- `just test --no-fail-fast` in `claudine/`: 17614 run, 17614 passed,
+  16 skipped (665.7 s). No test was marked SLOW.
+- `just lint` in `claudine/`: passed.
+- `just test-slice 'test(/^shipped_schema_corpus::/)'` in `darkmatter/`:
+  27 passed. This covers the darkmatter cell that reads this fix's frontmatter.
+- Test brackets: with no source change, bracket 1 (changed symbols) and
+  bracket 3 (dependents) are empty. Bracket 2 is the full claudine run above.
+- Cross-OS: this phase adds no OS-specific code and does not change path
+  handling, file access, or process spawning, so the cross-OS check is left
+  to the final phase.
