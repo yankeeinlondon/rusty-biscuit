@@ -262,6 +262,12 @@ as a `git diff --cached --binary <base>` built with a temporary
   clone's `target\` is left poisoned, so the retry fails with `E0463: can't
   find crate`. Run the legs one after another, and discard a clone whose build
   hit 1455.
+    - Even when both legs pass, their slow-test lists are inflated by the
+      overlap. On 2026-12-10, overlapping legs recorded 531 slow `claudine-cli`
+      tests on Windows and 228 on WSL2. The same tests measured alone on
+      Windows ran in 1.0–4.6 s. Before you attempt a speed fix on a slow test
+      seen in an overlapped run, measure it alone with a positional filter
+      (`./scripts/cross-check.sh claudine --os windows <test-name>`).
 - **Windows `PATH` tools are Cygwin's.**
   - `python3` is a broken shim; use `py` for anything that runs
     `scripts/ci/*.py`.
