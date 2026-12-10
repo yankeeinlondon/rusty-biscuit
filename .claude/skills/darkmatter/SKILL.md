@@ -684,7 +684,16 @@ elements with `scan_elements`, and `LineMap` carries each back to the source pas
 line breaks and container prefixes; never classify an HTML node line by line.
 `visit_html_elements` walks a document's HTML nodes in order, so a raw-text element
 split across nodes is one element, and every reader drops what starts in its
-`inert_ranges`; never decide inertness in one consumer. See
+`inert_ranges`; never decide inertness in one consumer. A reader of several
+tag kinds calls `extract_html_groups` once (`GRAPH_CLASSIFIERS`,
+`COMPOSE_CLASSIFIERS`; groups come back in request order) and passes the
+returned ranges to `extract_markdown_{links,images}_with_inert`; the two
+composition link stages each scan, because the text changes between them.
+Nodes come from pulldown-cmark (`collect_html_nodes`), one parse per scan and
+none without a `<` (`Work::HtmlReferenceParse`). Block ends come from event
+offsets, never from joined event text, which omits container prefixes; a
+top-level raw-text block the parser runs past its CommonMark end
+(`raw_block_end`) is cut there and parsing resumes on the next line. See
 `docs/cli/validate.md#html-and-css-references`.
 
 `md compose` accepts its Markdown default and the data family; `md render` both

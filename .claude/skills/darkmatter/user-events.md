@@ -17,6 +17,20 @@ The public record, authoring examples, and lifecycle usage are in the
   ancestors, including the template needed to validate a known cause. The
   five-hour plan cap inherits the parent template and the weekly cap has an
   override. Explicit full-catalog consumers prepare all declarations once.
+  `catalog::embedded_detail(code)` is the detail-only accessor
+  (`Result<Option<&'static DetailDeclaration>, TemplateError>`); use it, never
+  `embedded_catalog`, for names or types on an open, edit, or report path.
+  `EMBEDDED` holds one `EmbeddedEntry` per compiled-in template (its detail
+  declaration, prepared template, and inheritance check, each a `OnceLock`),
+  so it is bounded and each declaration compiles once per process. Full
+  preparation reuses the entry's `Arc<DetailDeclaration>`, whose private
+  `facts` cell is filled only then. Nothing is shared between templates.
+  The detail reader (`DetailDeclaration::of_frontmatter`) must not call the
+  catalog: cause checks read it during full preparation, and that direction
+  is what prevents reentrant initialization. Caller and editor-buffer text
+  (`PreparedTemplate::parse`, `parse_declaration`, `PreparedCatalog::parse`)
+  gets private entries. Cached refusals are unlocated; `locate` runs per
+  reader. The work counters are `Work::UserEvent{Full,Detail,Facts}Preparation`.
   The verifier checks the entire inventory, examples, and inheritance.
   `template/schema.rs::compile` builds each template's `detail` schema with
   `SimplifiedSchema::with_private_validator_cache()`: ~150 process-lifetime

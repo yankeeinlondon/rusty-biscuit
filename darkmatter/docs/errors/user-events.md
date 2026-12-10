@@ -408,6 +408,59 @@ carry typed occurrences shared by reports, handlers and display.
 See [From capture to each reader](#from-capture-to-each-reader) for the whole
 path.
 
+### Read a code's detail fields
+
+A program that offers `err.detail.` completion, or lists what each code
+carries, needs a code's field names and types but no message. Ask for those
+alone with `embedded_detail`. For example, `agent/plan-capped/5-hour` has no
+template of its own, so it answers with its parent's fields:
+
+```rust
+use darkmatter::user_events::catalog::embedded_detail;
+
+match embedded_detail("agent/plan-capped/5-hour".parse()?)? {
+    Some(detail) => {
+        // Where the fields are declared.
+        assert_eq!(detail.prefix(), "agent/plan-capped");
+        // Their names, in the order the template writes them.
+        println!("{}", detail.field_names().join(", "));
+        // Their types and constraints, nested fields included.
+        let schema = detail.schema();
+    }
+    None => println!("no shipped template covers this code"),
+}
+```
+
+The call has three outcomes:
+
+| Result | Meaning |
+| --- | --- |
+| `Ok(Some(detail))` | the declaration of the template the code selects |
+| `Ok(None)` | no shipped template covers the code |
+| `Err(error)` | the selected template declares its detail badly; `error` is the same located `TemplateError` that preparing the whole template returns |
+
+`field_names()` leaves out settings such as `$constraints`; `declaration()`
+returns the authored mapping with them included.
+
+Choose the reader by what you need, because preparing a message costs far more
+than reading its fields:
+
+| You need | Use | What it prepares |
+| --- | --- | --- |
+| the fields of one code | `embedded_detail(code)` | that template's detail declaration |
+| the message of one event | `EventOccurrence::finished()` | the code's template and its ancestors, and its cause's template |
+| every template, checked | `embedded_catalog()` | all of them: fields, examples, and messages |
+
+Each shipped template is prepared at most once in a process, and the values
+you borrow stay valid until it ends. Reading a code's fields never prepares
+its message. Asking for the message later reuses the fields already read.
+
+Text you supply yourself is separate. `DetailDeclaration::parse(prefix, text)`,
+`PreparedTemplate::parse(prefix, text)`, and `PreparedCatalog::parse(sources)`
+read exactly that text on every call and never change what the process holds
+for the shipped templates, so an editor can check an unsaved template without
+affecting the messages it shows.
+
 ## Read an undefined-value occurrence
 
 After composition, `ComposeWarning::user_event()` and the projected
@@ -1329,7 +1382,9 @@ In a template the editor completes:
 Each refusal is a diagnostic on the token it names, published under its
 registered code with the `reason`, `property`, and `name` facts described
 under [Write the body](#write-the-body).
-Lifecycle completion uses the classification and prepared template schemas.
+Lifecycle completion uses the classification and each code's declared
+[detail fields](#read-a-codes-detail-fields), so opening, editing, or
+completing a document prepares no message until a problem is published.
 Exact codes expose their detail fields; type-only conditions expose the
 intersection across reachable events, narrowed further by subtype and kind.
 The outer event and its cause are proved independently. External hosts

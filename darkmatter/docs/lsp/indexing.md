@@ -727,6 +727,54 @@ costs no path work. See
 [Rebuilding the live snapshot](./architecture.md#rebuilding-the-live-snapshot)
 for exactly what is reused.
 
+### How a document's references are found
+
+Parsing a document also collects what it refers to: Markdown links and
+images, and the HTML tags that name a file or URL (`<a>`, `<img>`,
+`<script>`, `<style>`, and so on). Every feature that follows a reference,
+from missing-file diagnostics to rename, starts from these records.
+
+The HTML tags are all found by **one scan of the document's current text**,
+however many kinds of tag it looks for. Text with no `<` in it is not scanned.
+The scan produces two things:
+
+```mermaid
+flowchart LR
+    A[Document text] --> B["One scan:<br/>HTML tags"]
+    B --> C["HTML references,<br/>grouped by kind of tag"]
+    B --> D["Inactive ranges:<br/>text a browser shows as is"]
+    A --> E["Markdown link and<br/>image readers"]
+    D --> E
+    C --> F[Reference records]
+    E --> F
+```
+
+- **References**, one group per kind of tag.
+- **Inactive ranges**, the parts of the text that only look like references.
+  In this document, a browser shows the `[old](./old.md)` as plain text,
+  because it sits inside a `<textarea>`:
+
+    ```markdown
+    See <textarea>
+
+    [old](./old.md)
+
+    </textarea> and [new](./new.md).
+    ```
+
+  `./old.md` is therefore not a reference: it is never reported missing and
+  a rename leaves it alone. `./new.md` is a reference.
+
+Each record points at the exact bytes the author wrote. Inside a quote or a
+list, a tag's text can continue on a line that starts with `> ` or spaces,
+and a file may use Windows line endings. The record's position accounts for
+all of these, so go-to-definition and a rename land on the right characters.
+
+Only HTML is found in one scan. The Markdown readers still parse the text
+themselves, as do headings, directives, and frontmatter. The code is
+`extract_html_groups` in
+[`reference/html.rs`](darkmatter/lib/src/markdown/reference/html.rs).
+
 ### Targets outside the file list
 
 The file list decides what the index store and wiki links cover. It does not

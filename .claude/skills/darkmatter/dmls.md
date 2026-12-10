@@ -816,7 +816,13 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   resolves field types and requiredness from each embedded template's detail
   declaration (`user_events::catalog::embedded_detail`, read per code and
   cached, so no process prepares the whole catalog for it),
-  including inherited templates, arrays, and unions. External hosts keep their
+  including inherited templates, arrays, and unions.
+  `builtin_error_codes` lends a process-lifetime map per built-in host, and
+  `KnownCodes` keeps one `Arc` per host: `builtin_with_states` reuses it
+  unless the document's sequence states declare `errors`, which get their own
+  table. Opening, editing, and completing without publishing an event prepare
+  no template (`registered_error_codes::cold_sessions` counts it; take the
+  work snapshot before building the fixture). External hosts keep their
   published metadata; a host publishing none retains the open legacy list
   fallback. Never infer shared classification semantics for a foreign code.
   `overlay/error_codes.rs` keeps error and immediate cause as separate
@@ -1231,6 +1237,13 @@ User docs: `docs/topics/schemas/dmls-schema-support.md#yaml-documents`,
   The selected schema remains the sole shape judge, and the DSL body provider
   still declines YAML. Tests: `claudine_task_guards`,
   `current_member_diagnostics::sequence_task_guard`.
+- `overlay/schema.rs::with_def_at_path` lends `frontmatter_authoring` the
+  definition at a key path through a callback, because the definition may
+  live in a temporary merge of several inline-object alternatives that lasts
+  only as long as the walk: return facts from `read`, never the reference. A
+  root or single inline object is borrowed. `providers/frontmatter.rs::def_at_path`
+  is a separate lookup that follows only the first inline alternative; do not
+  merge the two.
 - `for_document_timed` routes YAML first, then attaches the state to the
   envelope overlay (`DocumentOverlay::with_yaml`) or builds `yaml_only`
   (`frontmatter_authoring` from the definition, plus a root-`$schema`
