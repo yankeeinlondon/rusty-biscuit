@@ -3,7 +3,7 @@ kind: plan
 total-phases: 3
 created: 2026-12-06
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: 'true'
 source_files_during_phase_1:
@@ -20,6 +20,38 @@ packages:
     - darkmatter-cli
     - claudine-cli
     - biscuit-terminal
+    - darkmatter
+source_files_during_phase_2:
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - darkmatter/cli/tests/l1/user_event_timestamps.rs
+    - darkmatter/cli/tests/l1/compose_missing_target_recovery.rs
+    - darkmatter/cli/tests/l1/schema_validate.rs
+    - darkmatter/cli/tests/l1/ordinary_warning_events.rs
+    - darkmatter/lib/src/markdown/compose/tests/icmp.rs
+    - claudine/cli/tests/l1/restored_events.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3: []
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
+source-code:
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/cli/tests/l1/compose_after_initialize.rs
+    - darkmatter/cli/tests/l1/supplied_section_recovery.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+    - darkmatter/cli/tests/l1/user_event_occurrences.rs
+    - darkmatter/cli/tests/l1/user_event_timestamps.rs
+    - darkmatter/cli/tests/l1/compose_missing_target_recovery.rs
+    - darkmatter/cli/tests/l1/schema_validate.rs
+    - darkmatter/cli/tests/l1/ordinary_warning_events.rs
+    - darkmatter/lib/src/markdown/compose/tests/icmp.rs
+    - claudine/cli/tests/l1/restored_events.rs
+documentation:
+    - biscuit-terminal/docs/components/index.md
+completed-phase: 3
+implemented: true
 ---
 
 # Close the log entries follow-up
@@ -327,7 +359,7 @@ test file paths in the first task are under `darkmatter/cli/tests/l1/`.
 
 ### Wave 3 — Independent contract coverage
 
-- [ ] Darkmatter command contracts
+- [x] Darkmatter command contracts
   - **Interpolation and lifecycle.** In `user_event_occurrences.rs`, add
     `an_undefined_variable_is_one_json_warning` using a plain
     `Hello {{ nmae }}` document and `--output json`. Assert exit 0,
@@ -391,7 +423,7 @@ test file paths in the first task are under `darkmatter/cli/tests/l1/`.
     for the same type mismatch as a classified `parameters/invalid-type`
     diagnostic. The schema CLI's `kind_str` maps `ValidationProblemKind::Type`
     to `type`. The two output commands have distinct serializers.
-- [ ] Effect refusal evidence
+- [x] Effect refusal evidence
   - **Ping.** Extend
     `darkmatter/cli/tests/l1/ordinary_warning_events.rs::unapproved_ping_keeps_its_null_result_and_remedy`
     with the spec's `10.99.1.5` input and
@@ -416,7 +448,7 @@ test file paths in the first task are under `darkmatter/cli/tests/l1/`.
     The existing exit-2, exact marker/title/code, absent launch marker, and
     dry-run JSON assertions continue to cover the normal and alternate
     routes. The final Claudine L1 recipes enable `test-fixtures`.
-- [ ] Migration lookup audit
+- [x] Migration lookup audit
   - Search all tracked and untracked Rust source in the final worktree for
     `CROSSWALK`, `user_events::migration`, and `replacement`. Resolve
     qualified references, alias imports, glob imports, and re-exports to
@@ -443,7 +475,7 @@ test file paths in the first task are under `darkmatter/cli/tests/l1/`.
 
 ### Contract checkpoint
 
-- [ ] Focused contract runs
+- [x] Focused contract runs
   - From Darkmatter use `just test-slice` for
     `user_event_occurrences`, `user_event_timestamps`,
     `ordinary_warning_events`, `compose_missing_target_recovery`,
@@ -477,13 +509,13 @@ and fallback commands.
 
 ### Wave 4 — Independent platform checks
 
-- [ ] Linux final gates
+- [x] Linux final gates
   - From each of `darkmatter/` and `claudine/`, run
     `just test --no-fail-fast` and `just lint` on the final source.
     Serialize local build recipes. Preserve totals, test names,
     timestamps, and logs, and sample host load and core count.
     Use the two full L1 runs as the Linux in-package timing evidence.
-- [ ] Native Windows suites
+- [x] Native Windows suites
   - From the repository root, run `just cross-check <package> --os windows`
     for `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`,
     and `claudine-cli`. Record the tested tree and revision, package
@@ -517,7 +549,7 @@ and fallback commands.
     required command. Record remaining unavailable runs as missing evidence,
     distinct from a test that executed and failed. WSL2 keeps its normal
     evidence path and is a separate environment.
-- [ ] macOS focused evidence
+- [x] macOS focused evidence
   - Reuse qualifying final-tree macOS evidence covering the changed tests.
     Otherwise, from the root use `just cross-check <package> --os macos`
     on the configured host for the modified test modules in
@@ -537,7 +569,7 @@ and fallback commands.
 
 ### Closing checkpoint
 
-- [ ] Timing evidence ledger
+- [x] Timing evidence ledger
   - For the final Linux and native Windows suites, enumerate cases at
     or above 5 s using the nextest duration and a full package and test
     name. Record load during each measured run, prior and final durations,
@@ -557,7 +589,7 @@ and fallback commands.
     specified range. Document remaining slow passes with the attempt
     history. Assertion failures, timeouts, and missing required runs
     remain outstanding work.
-- [ ] Follow-up closure
+- [x] Follow-up closure
   - In `./implementation-log.md`, give the outcome for spec sections 1
     through 4, the command-to-test map, the rendered documentation check,
     and the migration audit. Recheck the source audit search on the tree
