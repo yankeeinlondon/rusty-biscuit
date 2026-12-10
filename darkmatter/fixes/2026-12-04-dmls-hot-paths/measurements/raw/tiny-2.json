@@ -1,0 +1,99 @@
+{
+ "spawn_to_initialize_ms": 4.4,
+ "first_open_to_diagnostics_ms": 66.2,
+ "spawn_to_first_diagnostics_ms": 70.7,
+ "startup_listing_end_ms": 7.8,
+ "cpu_after_startup_s": 0.07,
+ "rss_after_startup": {
+  "VmHWM": 71,
+  "VmRSS": 71
+ },
+ "doc_bytes": 126,
+ "doc_lines": 14,
+ "body_edit_1_open": {
+  "n": 30,
+  "med": 1.5,
+  "p90": 1.6,
+  "max": 3.2,
+  "cpu_ms_per_edit": 1.3
+ },
+ "frontmatter_comment_edit_1_open": {
+  "n": 30,
+  "med": 1.5,
+  "p90": 1.6,
+  "max": 1.9,
+  "cpu_ms_per_edit": 1.3
+ },
+ "hover_frontmatter": {
+  "n": 15,
+  "med": 1.1,
+  "p90": 1.2,
+  "max": 1.5,
+  "cpu_ms_per_req": 1.3
+ },
+ "hover_body": {
+  "n": 15,
+  "med": 1.1,
+  "p90": 1.2,
+  "max": 1.5,
+  "cpu_ms_per_req": 1.3
+ },
+ "completion_frontmatter": {
+  "n": 15,
+  "med": 1.0,
+  "p90": 1.0,
+  "max": 1.0,
+  "cpu_ms_per_req": 0.7
+ },
+ "semantic_tokens_full": {
+  "n": 15,
+  "med": 0.5,
+  "p90": 0.5,
+  "max": 0.6,
+  "cpu_ms_per_req": 0.7
+ },
+ "document_symbol": {
+  "n": 15,
+  "med": 0.5,
+  "p90": 0.6,
+  "max": 0.7,
+  "cpu_ms_per_req": 0.7
+ },
+ "document_link": {
+  "n": 15,
+  "med": 0.5,
+  "p90": 0.5,
+  "max": 0.6,
+  "cpu_ms_per_req": 0.7
+ },
+ "folding_range": {
+  "n": 15,
+  "med": 0.5,
+  "p90": 0.5,
+  "max": 0.5,
+  "cpu_ms_per_req": 0.0
+ },
+ "code_action": {
+  "n": 15,
+  "med": 0.7,
+  "p90": 0.7,
+  "max": 0.7,
+  "cpu_ms_per_req": 1.3
+ },
+ "burst_20": {
+  "to_last_diag_ms": 29.5,
+  "publishes": 20,
+  "cpu_ms": 30.0
+ },
+ "cpu_before_index_s": 0.28,
+ "rss_before_index": {
+  "VmHWM": 71,
+  "VmRSS": 71
+ },
+ "cpu_total_s": 0.28,
+ "rss_end": {
+  "VmHWM": 71,
+  "VmRSS": 71
+ },
+ "wall_s": 3.3
+}

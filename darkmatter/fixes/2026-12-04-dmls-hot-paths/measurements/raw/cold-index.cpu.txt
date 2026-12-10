@@ -1,0 +1,1 @@
+  0.80s wall   4.28 user  0.32 sys rc=0  /home/build/wt/rusty-biscuit/feat-fix-sequence/darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/raw/cold-index.json
