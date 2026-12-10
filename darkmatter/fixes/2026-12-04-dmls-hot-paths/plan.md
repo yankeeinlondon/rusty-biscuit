@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-04
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.1-sol
 yolo: true
 source_files_during_phase_1:
@@ -35,9 +35,40 @@ source_files_during_phase_1:
 docs_updated_during_phase_1: []
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
+source_files_during_phase_2:
+    - darkmatter/lib/src/lifecycle/host_profile.rs
+    - darkmatter/lib/src/markdown/compose/link_normalization.rs
+    - darkmatter/lib/src/markdown/compose/link_resolve.rs
+    - darkmatter/lib/src/markdown/reference/graph.rs
+    - darkmatter/lib/src/markdown/reference/html.rs
+    - darkmatter/lib/src/markdown/reference/local.rs
+    - darkmatter/lib/src/user_events/catalog.rs
+    - darkmatter/lib/src/user_events/template/completion.rs
+    - darkmatter/lib/src/user_events/template/expressions.rs
+    - darkmatter/lib/src/user_events/template/mod.rs
+    - darkmatter/lib/src/user_events/template/schema.rs
+    - darkmatter/lib/tests/l1/hot_path_work_counters.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_templates.rs
+    - darkmatter/dmls/src/overlay/error_codes.rs
+    - darkmatter/dmls/src/overlay/schema.rs
+docs_updated_during_phase_2: []
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+    - darkmatter/lib/src/lifecycle/host_profile.rs
+    - darkmatter/lib/src/markdown/reference/html.rs
+    - darkmatter/lib/tests/l1/reference_html_discovery.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/dmls/src/overlay/error_codes.rs
+    - claudine/cli/src/commands/errors.rs
+docs_updated_during_phase_3: []
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
 packages:
     - darkmatter
     - darkmatter-cli
+    - darkmatter-lsp
     - claudine
     - claudine-cli
 ---
@@ -665,7 +696,7 @@ owns `user_events/`; the traversal task owns `reference/` and composition link
 stages; the borrowing task owns `dmls/src/overlay/schema.rs`. Do not edit the
 central counter registry concurrently; its kinds were established in Phase 1.
 
-- [ ] **2.1 Shared declarations**
+- [x] **2.1 Shared declarations**
   - Implement Rules 3–6 in `catalog.rs`, `template/mod.rs`, and
     `template/schema.rs`, on the branch of Rule 4 that task 1.3 recorded. The
     detail reader is already separate from header/example/message
@@ -692,7 +723,7 @@ central counter registry concurrently; its kinds were established in Phase 1.
     stable identity and complete initialization. Execute the scoped YAML
     robustness checks, plus the existing inheritance, cause, and message tests.
 
-- [ ] **2.2 Shared HTML traversal**
+- [x] **2.2 Shared HTML traversal**
   - Implement Rules 9–10 while retaining the mdast HTML-node parser. Route
     graph extraction and both link stages through the grouped collector;
     retain all existing one-kind APIs and stable sort/input order.
@@ -709,7 +740,7 @@ central counter registry concurrently; its kinds were established in Phase 1.
     the old implementation already used one pass. Describe the achieved scope
     precisely: one HTML traversal, with the Markdown-native readers unchanged.
 
-- [ ] **2.3 Borrowed schema walk**
+- [x] **2.3 Borrowed schema walk**
   - Implement Rule 14, remove the overlay's obsolete owned-leaf lookup/helper,
     and classify the leaf inside the callback in `frontmatter_authoring`.
   - Add focused unit tests asserting pointer identity for a root leaf and a
@@ -737,7 +768,7 @@ Both tasks depend on Phase 2 and may run concurrently in their separate source
 areas. Their finished code is the input to the protocol tests and documentation
 in Phase 4.
 
-- [ ] **3.1 Borrowed host inventories**
+- [x] **3.1 Borrowed host inventories**
   - Implement Rules 7–8 in `lib/src/lifecycle/host_profile.rs` and
     `dmls/src/overlay/error_codes.rs`; update
     `claudine/cli/src/commands/errors.rs` to borrow map entries. Preserve its
@@ -754,7 +785,7 @@ in Phase 4.
     calls; remove both identified hot-path calls. The explicit Claudine
     inventory report and catalog authoring tools remain allowed full readers.
 
-- [ ] **3.2 Offset HTML adapter**
+- [x] **3.2 Offset HTML adapter**
   - Implement Rules 11–13 in `reference/html.rs`. Replace mdast node collection
     with pulldown-cmark offset events and remove its now-unused node imports
     and traversal. Retain the grouped collector and counter boundary from
