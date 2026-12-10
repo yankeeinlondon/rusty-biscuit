@@ -110,16 +110,20 @@ fn assert_dry(code: Option<i32>, envelope: &Value, expected: &Dry) {
     }
 }
 
-/// `args` (the command and its file, then any flags) as a dry run and as a
-/// real run of independent copies of `files`.
-fn run_side(name: &str, files: &[(&str, String)], args: &[&str], side: &Side) {
-    let dry = staged(&format!("{name}-dry"), files);
-    let output =
-        dry.command().env("PROVIDER_MARKER", marker(&dry)).args(args).args(["--dry-run", "--json"]).output().unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
-    assert_eq!(launches(&dry), 0, "a dry run launched a provider");
-    assert_dry(output.status.code(), &envelope, &side.dry);
+/// `args` (the command and its file, then any flags) as a dry run or as a
+/// real run of its own copy of `files`. Each row's two runs are separate tests
+/// so their process spawns spread across nextest's workers.
+fn run_side(name: &str, files: &[(&str, String)], args: &[&str], side: &Side, dry_run: bool) {
+    if dry_run {
+        let dry = staged(&format!("{name}-dry"), files);
+        let output =
+            dry.command().env("PROVIDER_MARKER", marker(&dry)).args(args).args(["--dry-run", "--json"]).output().unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+        assert_eq!(launches(&dry), 0, "a dry run launched a provider");
+        assert_dry(output.status.code(), &envelope, &side.dry);
+        return;
+    }
 
     let real = staged(&format!("{name}-real"), files);
     let output = real.command().env("PROVIDER_MARKER", marker(&real)).args(args).output().unwrap();
@@ -130,9 +134,18 @@ fn run_side(name: &str, files: &[(&str, String)], args: &[&str], side: &Side) {
 
 macro_rules! cases {
     ($($name:ident: $files:expr, [$($arg:expr),*], $side:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            run_side(concat!("identity-", stringify!($name)), &$files, &[$($arg),*], &$side);
+        mod $name {
+            use super::*;
+
+            #[test]
+            fn dry() {
+                run_side(concat!("identity-", stringify!($name)), &$files, &[$($arg),*], &$side, true);
+            }
+
+            #[test]
+            fn real() {
+                run_side(concat!("identity-", stringify!($name)), &$files, &[$($arg),*], &$side, false);
+            }
         }
     )*};
 }

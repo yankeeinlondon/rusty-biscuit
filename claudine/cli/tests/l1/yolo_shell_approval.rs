@@ -303,8 +303,10 @@ fn inline_with_authored_yolo() {
 /// A sequence task launching a referenced prompt whose `start` sets a value
 /// from a command and runs a second command behind a guard reading it. The
 /// known graph is audited before any launch is selected, so its refusal keeps
-/// the ordinary guidance under every request.
-fn sequence(name: &str, request: Request) {
+/// the ordinary guidance under every request. Each row's refused and approved
+/// runs are separate tests so their process spawns spread across nextest's
+/// workers.
+fn sequence(name: &str, request: Request, approved: bool) {
     let child = format!(
         "---\nagent: goose\n{}start:\n  - set:\n      probe: \"$(argv-recorder set)::ok\"\n  - when: \"probe\"\n    then:\n      - shell: argv-recorder guarded\n---\nDo it.\n",
         request.frontmatter()
@@ -316,34 +318,42 @@ fn sequence(name: &str, request: Request) {
     let case = Case::new(name, request, &files);
     let args = ["sequence", "seq.yaml"];
 
-    // Only the guarded command is unapproved, and the `set` before it does not
-    // run either.
-    assert_refused(&case.run(&args, "exact argv-recorder set", &[]), false);
-    assert_ran(
-        &case.run(&args, "exact argv-recorder set\nexact argv-recorder guarded", &[]),
-        &[&["set"], &["guarded"]],
-        bypass_mode(request),
-    );
+    if approved {
+        assert_ran(
+            &case.run(&args, "exact argv-recorder set\nexact argv-recorder guarded", &[]),
+            &[&["set"], &["guarded"]],
+            bypass_mode(request),
+        );
+    } else {
+        // Only the guarded command is unapproved, and the `set` before it
+        // does not run either.
+        assert_refused(&case.run(&args, "exact argv-recorder set", &[]), false);
+    }
 }
 
-#[test]
-fn sequence_without_a_request() {
-    sequence("yolo-sequence-none", Request::None);
+macro_rules! sequence_cases {
+    ($($row:ident: $request:expr;)*) => {$(
+        mod $row {
+            use super::*;
+
+            #[test]
+            fn refused() {
+                sequence(concat!("yolo-", stringify!($row), "-refused"), $request, false);
+            }
+
+            #[test]
+            fn approved() {
+                sequence(concat!("yolo-", stringify!($row), "-approved"), $request, true);
+            }
+        }
+    )*};
 }
 
-#[test]
-fn sequence_with_the_flag() {
-    sequence("yolo-sequence-flag", Request::Flag("--yolo"));
-}
-
-#[test]
-fn sequence_with_the_environment() {
-    sequence("yolo-sequence-env", Request::Env);
-}
-
-#[test]
-fn sequence_with_authored_yolo() {
-    sequence("yolo-sequence-authored", Request::Authored);
+sequence_cases! {
+    sequence_without_a_request: Request::None;
+    sequence_with_the_flag: Request::Flag("--yolo");
+    sequence_with_the_environment: Request::Env;
+    sequence_with_authored_yolo: Request::Authored;
 }
 
 /// A document that authors `initialize` boots in stages: `initialize` runs,
