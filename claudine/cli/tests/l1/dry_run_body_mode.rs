@@ -913,7 +913,13 @@ fn registration_admission_coded(
 ) {
     let fixture = competing_writers(name, rows, true, files);
     assert_primary_code(&fixture, code, primary);
-    let report = assert_registration_report(&fixture, refusal, has_first);
+    assert_admission_report(&fixture, refusal, refusal_trail, has_first);
+}
+
+/// The dry report of an admission case: which write-backs registered, and
+/// the refused row's trail and, for a referenced file, its property.
+fn assert_admission_report(fixture: &CliProcessFixture, refusal: &str, refusal_trail: &[&str], has_first: bool) {
+    let report = assert_registration_report(fixture, refusal, has_first);
     if !refusal.is_empty() {
         let row = errors(&report).into_iter()
             .find(|row| row["message"].as_str().unwrap().contains(refusal))
@@ -976,10 +982,6 @@ registration_admission_cases! {
         format!("{PARALLEL}  - {{name: registering, group: writer@./groups.yaml}}\n{SECOND_PARALLEL}"),
         [("groups.yaml", "kind: group-catalog\ngroups:\n  - name: writer\n    max_parallel: 1\n    tasks: [{name: writer, prompt: ./child.md}]\n".into())]
         => "sequence/conflict", "", &[], "child.md", true;
-    rejected_standalone_task_group_does_not_register:
-        format!("{PARALLEL}  - {{name: enclosing, task: ./register.yaml}}\n{SECOND_PARALLEL}"),
-        [("register.yaml", "kind: task\ngroup:\n  max_parallel: 0\n  tasks: [{name: writer, prompt: ./child.md}]\n".into())]
-        => "sequence/invalid-type", "max_parallel", &["enclosing", "register.yaml"], "max_parallel", false;
     rejected_group_of_referenced_sequence_does_not_register:
         format!("{PARALLEL}  - {{name: enclosing, sequence: ./register.yaml}}\n{SECOND_PARALLEL}"),
         [("register.yaml", format!("kind: sequence\nsequence:\n{REGISTER_GROUP}"))]
@@ -1008,6 +1010,30 @@ registration_admission_cases! {
         String::new(),
         [("seq.yaml", workflow(&format!("rows:\n{PARALLEL}{}{SECOND_PARALLEL}sequence: '{{{{ rows }}}}'\n{CAUSE}", REGISTER_GROUP.replace("0", "1"))))]
         => "sequence/conflict", "", &[], "child.md", true;
+}
+
+/// A standalone task file whose group refuses `max_parallel: 0`. The live
+/// and dry routes are separate tests because each needs its own run and the
+/// two are independent: the live verdict is not the dry run's oracle here.
+fn rejected_standalone_task_group(name: &str) -> CliProcessFixture {
+    competing_writers(
+        name,
+        &format!("{PARALLEL}  - {{name: enclosing, task: ./register.yaml}}\n{SECOND_PARALLEL}"),
+        true,
+        &[("register.yaml", "kind: task\ngroup:\n  max_parallel: 0\n  tasks: [{name: writer, prompt: ./child.md}]\n".into())],
+    )
+}
+
+#[test]
+fn rejected_standalone_task_group_live_refuses() {
+    let fixture = rejected_standalone_task_group("rejected-standalone-task-group-live");
+    assert_primary_code(&fixture, "sequence/invalid-type", "max_parallel");
+}
+
+#[test]
+fn rejected_standalone_task_group_dry_does_not_register() {
+    let fixture = rejected_standalone_task_group("rejected-standalone-task-group-dry");
+    assert_admission_report(&fixture, "max_parallel", &["enclosing", "register.yaml"], false);
 }
 
 const LEG_NAME_REFUSAL: &str = "Task 1 of the group has no usable `name`: a name is text that is not empty.";
@@ -1314,9 +1340,11 @@ fn selection_data_on_an_effect_can_be_removed_when_unused() {
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
 
-#[test]
-fn selection_data_on_containers_points_to_the_child_prompt() {
-    let source = |keys: &str, overlay: &str| workflow(&format!(
+/// Every container kind whose rows hold one prompt: `keys` go on each
+/// container row and `overlay` on each child prompt task. Each case stages
+/// its final files once, so a test is one spawn.
+fn container_selection(name: &str, keys: &str, overlay: &str) -> CliProcessFixture {
+    let seq = workflow(&format!(
         "sequence:
   - name: inline-group
     group: {{tasks: [{{name: leg, prompt: ./prompt.md{overlay}}}]}}
@@ -1332,16 +1360,19 @@ fn selection_data_on_containers_points_to_the_child_prompt() {
     task: ./container.yaml
 {keys}",
     ));
-    let files = |overlay: &str| [
+    stage(name, &[
         ("group.yaml", format!("kind: group\ntasks: [{{name: leg, prompt: ./prompt.md{overlay}}}]\n")),
         ("catalog.yaml", format!("kind: group-catalog\ngroups: [{{name: chosen, tasks: [{{name: leg, prompt: ./prompt.md{overlay}}}]}}]\n")),
         ("child.yaml", format!("# Executable fixture\nsequence: [{{name: child, prompt: ./prompt.md{overlay}}}]\n")),
         ("container.yaml", format!("kind: task\nsequence: [{{name: child, prompt: ./prompt.md{overlay}}}]\n")),
-    ];
-    let mut initial = files("").to_vec();
-    initial.push(("prompt.md", "Hi.\n".into()));
-    initial.push(("seq.yaml", source("    agent: goose\n    model: custom\n", "")));
-    let fixture = stage("container-selection-data", &initial);
+        ("prompt.md", "Hi.\n".into()),
+        ("seq.yaml", seq),
+    ])
+}
+
+#[test]
+fn selection_data_on_containers_points_to_the_child_prompt() {
+    let fixture = container_selection("container-selection-data", "    agent: goose\n    model: custom\n", "");
     let value = report(&fixture, 1);
     assert!(errors(&value).is_empty(), "{value:#}");
     let rows = findings_with_code(&value, STEP_DATA);
@@ -1354,11 +1385,13 @@ fn selection_data_on_containers_points_to_the_child_prompt() {
             assert_eq!(step_remedy(row), format!("to choose the {noun}, put `{key}:` in the `with:` of the child prompt task that needs it"));
         }
     }
-    let overlay = ", with: {agent: goose, model: custom}";
-    for (file, contents) in files(overlay) {
-        fs::write(fixture.cwd().join(file), contents).unwrap();
-    }
-    fs::write(fixture.cwd().join("seq.yaml"), source("", overlay)).unwrap();
+}
+
+/// The correction the warning above advises: the same containers with the
+/// selection moved into each child prompt's `with:` report no selection data.
+#[test]
+fn selection_data_in_child_prompt_overrides_is_accepted() {
+    let fixture = container_selection("container-selection-overrides", "", ", with: {agent: goose, model: custom}");
     assert!(findings_with_code(&report(&fixture, 0), STEP_DATA).is_empty());
 }
 

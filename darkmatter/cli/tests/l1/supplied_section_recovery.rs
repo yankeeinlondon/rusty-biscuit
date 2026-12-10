@@ -86,13 +86,47 @@ fn assert_supplied_row(row: &Value, key: &str, shape: &str) {
     assert!(message.contains(&format!("`{key}:`")), "{shape}: {row}");
 }
 
-/// One test per `KEYS` × `FLAGS` row, each with its own fixture name.
+/// One test per `KEYS` × `FLAGS` row of a recovery route, and one
+/// empty-`--set` control per key: that control's arguments are the same for
+/// both setters, so it runs once per route and key, not once per row.
+macro_rules! recovery_tests {
+    ($($module:ident: ($name:literal, $lifecycle:literal);)*) => {
+        $(
+            mod $module {
+                use super::*;
+
+                key_flag_rows! {
+                    $name, $lifecycle;
+                    prologue_state: "prologue" "--state",
+                    prologue_set: "prologue" "--set",
+                    epilogue_state: "epilogue" "--state",
+                    epilogue_set: "epilogue" "--set",
+                }
+
+                #[test]
+                fn prologue_empty_set_supplies_nothing() {
+                    cleared_by_empty_set(concat!($name, "_prologue_empty_set"), $lifecycle, "prologue");
+                }
+
+                #[test]
+                fn epilogue_empty_set_supplies_nothing() {
+                    cleared_by_empty_set(concat!($name, "_epilogue_empty_set"), $lifecycle, "epilogue");
+                }
+
+                pub(super) const CLEARED: &[&str] = &["prologue", "epilogue"];
+            }
+        )*
+
+        const RECOVERY_TESTS: &[(&str, &[(&str, &str)], &[&str])] = &[$((stringify!($module), $module::ROWS, $module::CLEARED)),*];
+    };
+}
+
 macro_rules! key_flag_rows {
-    ($run:ident, $name:literal, $lifecycle:literal; $($row:ident: $key:literal $flag:literal,)*) => {
+    ($name:literal, $lifecycle:literal; $($row:ident: $key:literal $flag:literal,)*) => {
         $(
             #[test]
             fn $row() {
-                $run(concat!($name, "_", stringify!($row)), $lifecycle, $key, $flag);
+                recovered_once(concat!($name, "_", stringify!($row)), $lifecycle, $key, $flag);
             }
         )*
 
@@ -100,39 +134,74 @@ macro_rules! key_flag_rows {
     };
 }
 
-macro_rules! key_flag_tests {
-    ($($module:ident: $run:ident($name:literal, $lifecycle:literal);)*) => {
+recovery_tests! {
+    ordinary_supplied_section_recovery_is_one_row: ("supplied_once", false);
+    lifecycle_supplied_section_recovery_is_one_row: ("supplied_once_lifecycle", true);
+}
+
+/// The stops `denied_after_composition` denies: `(name, body, denied code,
+/// broken rows under --set)`. `--set` reaches the failing child, whose slot is
+/// its own; `--state` fills only the root, so it always has one.
+const STOP_CAUSES: [(&str, &str, &str, usize); 2] = [
+    ("empty_body", "", "body/empty", 1),
+    ("child_failure", "Visible.\n\n::file ./child.md\n", "expression/arguments/invalid-value", 2),
+];
+
+/// One test per `KEYS` × `FLAGS` × `STOP_CAUSES` row of a denial route.
+macro_rules! denial_tests {
+    ($($module:ident: ($name:literal, $lifecycle:literal);)*) => {
         $(
             mod $module {
                 use super::*;
 
-                key_flag_rows! {
-                    $run, $name, $lifecycle;
-                    prologue_state: "prologue" "--state",
-                    prologue_set: "prologue" "--set",
-                    epilogue_state: "epilogue" "--state",
-                    epilogue_set: "epilogue" "--set",
+                denial_rows! {
+                    $name, $lifecycle;
+                    prologue_state_empty_body: "prologue" "--state" "empty_body",
+                    prologue_state_child_failure: "prologue" "--state" "child_failure",
+                    prologue_set_empty_body: "prologue" "--set" "empty_body",
+                    prologue_set_child_failure: "prologue" "--set" "child_failure",
+                    epilogue_state_empty_body: "epilogue" "--state" "empty_body",
+                    epilogue_state_child_failure: "epilogue" "--state" "child_failure",
+                    epilogue_set_empty_body: "epilogue" "--set" "empty_body",
+                    epilogue_set_child_failure: "epilogue" "--set" "child_failure",
                 }
             }
         )*
 
-        const KEY_FLAG_TESTS: &[(&str, &[(&str, &str)])] = &[$((stringify!($module), $module::ROWS)),*];
+        const DENIAL_TESTS: &[(&str, &[(&str, &str, &str)])] = &[$((stringify!($module), $module::ROWS)),*];
     };
 }
 
-key_flag_tests! {
-    ordinary_supplied_section_recovery_is_one_row: recovered_once("supplied_once", false);
-    lifecycle_supplied_section_recovery_is_one_row: recovered_once("supplied_once_lifecycle", true);
-    ordinary_denial_keeps_one_supplied_section_row: denied_after_composition("supplied_denied", false);
-    lifecycle_denial_keeps_one_supplied_section_row: denied_after_composition("supplied_denied_lifecycle", true);
+macro_rules! denial_rows {
+    ($name:literal, $lifecycle:literal; $($row:ident: $key:literal $flag:literal $cause:literal,)*) => {
+        $(
+            #[test]
+            fn $row() {
+                denied_after_composition(concat!($name, "_", stringify!($row)), $lifecycle, $key, $flag, $cause);
+            }
+        )*
+
+        pub(super) const ROWS: &[(&str, &str, &str)] = &[$(($key, $flag, $cause)),*];
+    };
 }
 
-/// A `KEYS` or `FLAGS` value without a generated test would never run.
+denial_tests! {
+    ordinary_denial_keeps_one_supplied_section_row: ("supplied_denied", false);
+    lifecycle_denial_keeps_one_supplied_section_row: ("supplied_denied_lifecycle", true);
+}
+
+/// A `KEYS`, `FLAGS`, or `STOP_CAUSES` value without a generated test would
+/// never run.
 #[test]
 fn every_key_and_flag_has_a_generated_test() {
     let table: Vec<_> = KEYS.iter().flat_map(|key| FLAGS.map(|flag| (*key, flag))).collect();
-    for (module, rows) in KEY_FLAG_TESTS {
-        assert_eq!(*rows, table, "{module}: add the row to `key_flag_tests!`");
+    for (module, rows, cleared) in RECOVERY_TESTS {
+        assert_eq!(*rows, table, "{module}: add the row to `recovery_tests!`");
+        assert_eq!(*cleared, KEYS, "{module}: add the key's empty-`--set` control to `recovery_tests!`");
+    }
+    let table: Vec<_> = table.iter().flat_map(|(key, flag)| STOP_CAUSES.map(|(cause, ..)| (*key, *flag, cause))).collect();
+    for (module, rows) in DENIAL_TESTS {
+        assert_eq!(*rows, table, "{module}: add the row to `denial_tests!`");
     }
 }
 
@@ -157,19 +226,25 @@ fn recovered_once(name: &str, lifecycle: bool, key: &str, flag: &str) {
     assert_eq!(plain.stderr.matches(&format!("No file exists at `./clip.md`, which `{key}:` names.")).count(), 1, "{shape}: {}", plain.stderr);
     assert!(plain.stderr.contains("0 ok, 1 broken"), "{shape}: {}", plain.stderr);
 
-    // An empty `--set` list clears it, and so does the target under
-    // `--state` (a `--set` value reaches the target too, which would
-    // then include itself).
-    let empty = json!({ key: [] }).to_string();
-    let (code, report) = case.report(&[ALLOW, &["--set", &empty]].concat());
-    assert_eq!((code, reference_rows(&report).len()), (Some(0), 0), "{shape} []: {report:#}");
-    assert_eq!(report["summary"]["broken"], 0, "{shape} []: {report:#}");
+    // Creating the target clears the row under `--state` (a `--set` value
+    // reaches the target too, which would then include itself).
     if flag == "--state" {
         case.file("clip.md", "Clipped.\n");
         let (code, report) = case.report(&args);
         assert_eq!((code, reference_rows(&report).len()), (Some(0), 0), "{shape} created: {report:#}");
         assert!(report["document"].as_str().unwrap().contains("Clipped."), "{shape}: {report:#}");
     }
+}
+
+/// An empty `--set` list for `key` supplies no section, so nothing is
+/// checked or broken.
+fn cleared_by_empty_set(name: &str, lifecycle: bool, key: &str) {
+    let case = Case::new(name, lifecycle);
+    case.document("", "Visible body.\n");
+    let empty = json!({ key: [] }).to_string();
+    let (code, report) = case.report(&[ALLOW, &["--set", &empty]].concat());
+    assert_eq!((code, reference_rows(&report).len()), (Some(0), 0), "{name} []: {report:#}");
+    assert_eq!(report["summary"]["broken"], 0, "{name} []: {report:#}");
 }
 
 /// An `initialize` `set` and a schema default supply a section too.
@@ -335,39 +410,36 @@ fn a_directive_set_section_keeps_one_row_per_child_occurrence() {
 }
 
 /// A policy stop after composition began adds only its own row: an empty
-/// body denied, or a tolerated child failure denied.
-fn denied_after_composition(name: &str, lifecycle: bool, key: &str, flag: &str) {
-    for (body, deny, broken) in [
-        ("", "body/empty", 1),
-        // `--set` reaches the failing child, whose slot is its own.
-        ("Visible.\n\n::file ./child.md\n", "expression/arguments/invalid-value", if flag == "--set" { 2 } else { 1 }),
-    ] {
-        let shape = format!("{name} {key} {flag} {deny}");
-        let case = Case::new(name, lifecycle);
-        case.file("child.md", "{{ 1 / 0 }}\n");
-        case.document("", body);
-        let value = json!({ key: "./clip.md" }).to_string();
-        let args = [ALLOW, &[flag, &value]].concat();
+/// body denied, or a tolerated child failure denied (`cause` names the
+/// `STOP_CAUSES` row). The allowed run is the positive control.
+fn denied_after_composition(name: &str, lifecycle: bool, key: &str, flag: &str, cause: &str) {
+    let (_, body, deny, set_broken) = STOP_CAUSES.into_iter().find(|row| row.0 == cause).expect("a `STOP_CAUSES` row");
+    let broken = if flag == "--set" { set_broken } else { 1 };
+    let shape = format!("{name} {key} {flag} {deny}");
+    let case = Case::new(name, lifecycle);
+    case.file("child.md", "{{ 1 / 0 }}\n");
+    case.document("", body);
+    let value = json!({ key: "./clip.md" }).to_string();
+    let args = [ALLOW, &[flag, &value]].concat();
 
-        let (code, allowed) = case.report(&args);
-        assert_eq!(code, Some(0), "{shape} control: {allowed:#}");
-        assert!(allowed["document"].is_string(), "{shape} control: {allowed:#}");
+    let (code, allowed) = case.report(&args);
+    assert_eq!(code, Some(0), "{shape} control: {allowed:#}");
+    assert!(allowed["document"].is_string(), "{shape} control: {allowed:#}");
 
-        let args = [&args[..], &["--deny", deny]].concat();
-        let (code, report) = case.report(&args);
-        assert_eq!(code, Some(1), "{shape}: {report:#}");
-        assert_eq!(report["document"], Value::Null, "{shape}: {report:#}");
-        assert_eq!(report["summary"]["broken"], broken, "{shape}: {report:#}");
-        assert_eq!(rows(&report, MISSING).len(), broken, "{shape}: {report:#}");
-        assert_eq!(reference_rows(&report).len(), broken, "{shape}: {report:#}");
-        assert_eq!(rows(&report, deny).len(), 1, "{shape}: {report:#}");
+    let args = [&args[..], &["--deny", deny]].concat();
+    let (code, report) = case.report(&args);
+    assert_eq!(code, Some(1), "{shape}: {report:#}");
+    assert_eq!(report["document"], Value::Null, "{shape}: {report:#}");
+    assert_eq!(report["summary"]["broken"], broken, "{shape}: {report:#}");
+    assert_eq!(rows(&report, MISSING).len(), broken, "{shape}: {report:#}");
+    assert_eq!(reference_rows(&report).len(), broken, "{shape}: {report:#}");
+    assert_eq!(rows(&report, deny).len(), 1, "{shape}: {report:#}");
 
-        let plain = case.run(&args);
-        assert_eq!(plain.code, Some(1), "{shape}: {}", plain.stderr);
-        assert!(plain.stdout.is_empty(), "{shape}: {}", plain.stdout);
-        assert_eq!(plain_rows(&plain.stderr), broken, "{shape}: {}", plain.stderr);
-        assert_eq!(plain.stderr.matches(deny).count(), 1, "{shape}: {}", plain.stderr);
-    }
+    let plain = case.run(&args);
+    assert_eq!(plain.code, Some(1), "{shape}: {}", plain.stderr);
+    assert!(plain.stdout.is_empty(), "{shape}: {}", plain.stdout);
+    assert_eq!(plain_rows(&plain.stderr), broken, "{shape}: {}", plain.stderr);
+    assert_eq!(plain.stderr.matches(deny).count(), 1, "{shape}: {}", plain.stderr);
 }
 
 /// Stops before composition keep the reference row alone, beside only the

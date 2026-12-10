@@ -161,15 +161,21 @@ const MUTATIONS: [Mutation; 6] = [
     Mutation::None,
 ];
 
-/// One test per `MUTATIONS` row, so a construct's rows run in parallel.
+/// One test per `MUTATIONS` row and file state, so a construct's rows run in
+/// parallel. Each test is two compose runs (the default and the allowed
+/// report), each in its own fixture because `RewriteOwnFrontmatter`,
+/// `CreateFile`, and `AppendToFile` change the files they run against.
 macro_rules! mutation_rows {
-    ($construct:expr; $($name:ident: $mutation:expr,)*) => {
+    ($construct:expr; $($old:ident, $new:ident: $mutation:expr,)*) => {
         $(
             #[test]
-            fn $name() {
-                for present in [Present::Old, Present::New] {
-                    assert_row($mutation, $construct, present);
-                }
+            fn $old() {
+                assert_row($mutation, $construct, Present::Old);
+            }
+
+            #[test]
+            fn $new() {
+                assert_row($mutation, $construct, Present::New);
             }
         )*
 
@@ -185,12 +191,12 @@ macro_rules! constructs {
 
                 mutation_rows! {
                     $construct;
-                    set: Mutation::Set,
-                    rewrite_own_frontmatter: Mutation::RewriteOwnFrontmatter,
-                    create_file: Mutation::CreateFile,
-                    append_to_file: Mutation::AppendToFile,
-                    unrelated: Mutation::Unrelated,
-                    none: Mutation::None,
+                    set_old_present, set_new_present: Mutation::Set,
+                    rewrite_own_frontmatter_old_present, rewrite_own_frontmatter_new_present: Mutation::RewriteOwnFrontmatter,
+                    create_file_old_present, create_file_new_present: Mutation::CreateFile,
+                    append_to_file_old_present, append_to_file_new_present: Mutation::AppendToFile,
+                    unrelated_old_present, unrelated_new_present: Mutation::Unrelated,
+                    none_old_present, none_new_present: Mutation::None,
                 }
             }
         )*
@@ -206,7 +212,8 @@ constructs! {
     an_epilogue_reads_the_post_initialize_target: Construct::Epilogue;
 }
 
-/// A `MUTATIONS` row without a generated test would never run.
+/// A `MUTATIONS` row without a generated test would never run. Every row
+/// generates both file states, so the row list covers them.
 #[test]
 fn every_mutation_has_a_generated_test_for_every_construct() {
     for (construct, rows) in GENERATED {

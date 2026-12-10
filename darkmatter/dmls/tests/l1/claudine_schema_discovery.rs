@@ -88,16 +88,27 @@ pub(crate) struct Fixture {
 impl Fixture {
     /// A repository (a `.git` skeleton Git discovery accepts, without running
     /// `git`) that registers the bundle installed in its `.claudine/`, and an
-    /// empty home.
+    /// empty home. The installed files are private copies of a prepared
+    /// bundle shared across test processes ([`prepared_bundle`]); the server
+    /// still loads and verifies them from this repository.
     pub(crate) fn new(workspace: &Path) -> Self {
-        Self::install(workspace, false)
+        Self::install(workspace, false, false)
     }
 
+    /// [`Self::new`] with the format 4 bundle, whose manifest carries the
+    /// `markdown-sequence-states` descriptor.
     fn with_sequence_states(workspace: &Path) -> Self {
-        Self::install(workspace, true)
+        Self::install(workspace, true, false)
     }
 
-    fn install(workspace: &Path, states: bool) -> Self {
+    /// [`Self::new`] with the bundle written straight into this repository,
+    /// for the tests that prove discovery and dependency paths from a bundle
+    /// no other test prepared.
+    fn install_fresh(workspace: &Path) -> Self {
+        Self::install(workspace, false, true)
+    }
+
+    fn install(workspace: &Path, states: bool, fresh: bool) -> Self {
         let fixture = Self { root: canonicalize_simplified(workspace).unwrap() };
         let repo = fixture.repo();
         std::fs::create_dir_all(repo.join(".git/objects")).unwrap();
@@ -110,32 +121,11 @@ impl Fixture {
             "[package]\nname = \"claudine\"\nversion = \"0.1.0\"\nedition = \"2024\"\n",
         );
         write(&repo.join("claudine/lib/src/lib.rs"), "");
-        let mut bundle = Bundle {
-            format_version: if states { 4 } else { 3 },
-            host: "claudine".to_string(),
-            version: "0.0.1".to_string(),
-            files: Vec::new(),
-            lifecycle: LIFECYCLE.to_string(),
-            members: Default::default(),
-        };
-        for (name, text) in BUNDLE {
-            let path = format!("schemas/{name}");
-            bundle = if path == LIFECYCLE { bundle.with_member(&path, text) } else { bundle.with_file(&path, text) };
-        }
-        bundle.write_to(&repo.join(".claudine"));
-        if states {
-            let details = |names: &[(&str, &str, bool)]| names.iter().map(|(name, ty, optional)| {
-                (name.to_string(), json!({"type": ty, "optional": optional}))
-            }).collect::<serde_json::Map<_, _>>();
-            let descriptor = json!({
-                "action-keys": ["prompt", "task", "sequence", "group", "shell", "side_effect", "compose", "inline-compose"],
-                "task-option-keys": ["with", "when"],
-                "errors": {
-                    "sequence/not-allowed": details(&[("document", "string", true), ("source", "string", true), ("property", "string", true), ("row", "number", true), ("name", "string", true)]),
-                    "sequence/missing": details(&[("document", "string", false), ("property", "string", false)])
-                }
-            });
-            write(&repo.join(".claudine").join(MANIFEST_NAME), &format!("{}markdown-sequence-states: {descriptor}\n", bundle.manifest()));
+        let installed = repo.join(".claudine");
+        if fresh {
+            write_bundle(&installed, states);
+        } else {
+            copy_tree(&prepared_bundle(states), &installed);
         }
         write(&repo.join(".darkmatter.yaml"), &format!("register:\n  - ./.claudine/{MANIFEST_NAME}\n"));
         std::fs::create_dir_all(fixture.home()).unwrap();
@@ -173,6 +163,142 @@ impl Fixture {
         let path = self.repo().join("claudine/lib/tasks").join(name);
         write(&path, text);
         path
+    }
+}
+
+/// Claudine's bundle as the fixture installs it: format 4 with the sequence
+/// states descriptor, format 3 without.
+fn claudine_bundle(states: bool) -> Bundle {
+    let mut bundle = Bundle {
+        format_version: if states { 4 } else { 3 },
+        host: "claudine".to_string(),
+        version: "0.0.1".to_string(),
+        files: Vec::new(),
+        lifecycle: LIFECYCLE.to_string(),
+        members: Default::default(),
+    };
+    for (name, text) in BUNDLE {
+        let path = format!("schemas/{name}");
+        bundle = if path == LIFECYCLE { bundle.with_member(&path, text) } else { bundle.with_file(&path, text) };
+    }
+    bundle
+}
+
+/// The manifest line format 4 appends: the `markdown-sequence-states`
+/// descriptor. Format 3 has none.
+fn sequence_states_descriptor(states: bool) -> Option<String> {
+    if !states {
+        return None;
+    }
+    let details = |names: &[(&str, &str, bool)]| names.iter().map(|(name, ty, optional)| {
+        (name.to_string(), json!({"type": ty, "optional": optional}))
+    }).collect::<serde_json::Map<_, _>>();
+    let descriptor = json!({
+        "action-keys": ["prompt", "task", "sequence", "group", "shell", "side_effect", "compose", "inline-compose"],
+        "task-option-keys": ["with", "when"],
+        "errors": {
+            "sequence/not-allowed": details(&[("document", "string", true), ("source", "string", true), ("property", "string", true), ("row", "number", true), ("name", "string", true)]),
+            "sequence/missing": details(&[("document", "string", false), ("property", "string", false)])
+        }
+    });
+    Some(format!("markdown-sequence-states: {descriptor}\n"))
+}
+
+/// Every file of the installed bundle, by path relative to its folder: the
+/// manifest (with the descriptor for format 4) first, then the members.
+fn bundle_files(states: bool) -> Vec<(String, String)> {
+    let mut files = claudine_bundle(states).files_with_manifest();
+    if let Some(descriptor) = sequence_states_descriptor(states) {
+        files[0].1.push_str(&descriptor);
+    }
+    files
+}
+
+fn write_bundle(dir: &Path, states: bool) {
+    for (path, text) in bundle_files(states) {
+        write(&dir.join(path), &text);
+    }
+}
+
+/// Changes whenever what [`write_bundle`] lays out changes in a way the key's
+/// other inputs do not show, so an old staged directory is never reused.
+const STAGING_LAYOUT_VERSION: u64 = 1;
+
+/// The staged bundle's identity: every input that decides its bytes, each
+/// length-prefixed. The members' imports are relative to the copies and the
+/// server supplies the resolution context, so no workspace, home, or absolute
+/// path is an input.
+fn bundle_key(states: bool) -> u64 {
+    let bundle = claudine_bundle(states);
+    let mut encoded = Vec::new();
+    let mut field = |bytes: &[u8]| {
+        encoded.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        encoded.extend_from_slice(bytes);
+    };
+    field(&STAGING_LAYOUT_VERSION.to_le_bytes());
+    field(bundle.host.as_bytes());
+    field(bundle.version.as_bytes());
+    field(&bundle.format_version.to_le_bytes());
+    field(bundle.lifecycle.as_bytes());
+    for (name, text) in BUNDLE {
+        field(name.as_bytes());
+        field(text.as_bytes());
+    }
+    if let Some(descriptor) = sequence_states_descriptor(states) {
+        field(descriptor.as_bytes());
+    }
+    biscuit_hash::xx_hash_bytes(&encoded)
+}
+
+/// The bundle for `states`, written once and shared read-only by every test
+/// process: nextest runs each test in its own process, so an in-memory cache
+/// would share nothing.
+///
+/// It lives beside the test binary under `dmls-claudine-bundle-fixtures`, so
+/// cleaning the build removes it, and is keyed by [`bundle_key`]; a changed
+/// input selects a new directory and old ones stay until that cleanup. The
+/// first process takes the key's lock, builds in a temporary directory beside
+/// the result, and renames it into place, so a directory at the key's path is
+/// always complete. Tests copy from it and never write to it.
+fn prepared_bundle(states: bool) -> PathBuf {
+    let exe = std::env::current_exe().unwrap();
+    let parent = exe.parent().unwrap().join("dmls-claudine-bundle-fixtures");
+    let key = format!("{:016x}", bundle_key(states));
+    let prepared = parent.join(&key);
+    if prepared.is_dir() {
+        return prepared;
+    }
+    std::fs::create_dir_all(&parent).unwrap();
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(parent.join(format!("{key}.lock")))
+        .unwrap();
+    lock.lock().unwrap();
+    // A process that held the lock first has published it.
+    if prepared.is_dir() {
+        return prepared;
+    }
+    let building = tempfile::tempdir_in(&parent).unwrap();
+    write_bundle(building.path(), states);
+    std::fs::rename(building.keep(), &prepared).unwrap();
+    prepared
+}
+
+/// Copies every file under `from` to the same path under `to`, as new files
+/// (never hard links), so a test's edits stay in its own repository.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), &target).unwrap();
+        }
     }
 }
 
@@ -244,7 +370,7 @@ fn session_diagnostics(workspace: &LspWorkspace, fixture: &Fixture, documents: &
 #[test]
 fn a_misspelled_long_form_key_is_reported_under_start_without_a_schema_pointer() {
     let workspace = LspWorkspace::new();
-    let fixture = Fixture::new(workspace.path());
+    let fixture = Fixture::install_fresh(workspace.path());
     let text = "---\nstart: [{say: {txet: hi}}]\n---\n\nBody\n";
     let inside = fixture.document("typo.md", text);
     let outside = fixture.outside("typo.md", text);
@@ -417,7 +543,7 @@ fn lifecycle_stacks_and_linking_keys_are_typed_by_the_discovered_trigger() {
 #[test]
 fn the_effective_schema_in_the_repository_is_the_registered_bundle() {
     let workspace = LspWorkspace::new();
-    let fixture = Fixture::new(workspace.path());
+    let fixture = Fixture::install_fresh(workspace.path());
     let valid = VALID_LIFECYCLE_DOCUMENT;
     let valid_path = fixture.document("valid.md", valid);
 
@@ -450,6 +576,31 @@ fn the_effective_schema_in_the_repository_is_the_registered_bundle() {
         assert!(dependencies.contains(&fixture.bundle().join(name)), "{name}: {dependencies:?}");
     }
     assert!(dependencies.iter().all(|path| path.starts_with(fixture.bundle())), "{dependencies:?}");
+}
+
+/// The shared bundle is complete, selected again on a repeat, separate per
+/// format, and never written through a test's private copy.
+#[test]
+fn a_prepared_bundle_is_complete_shared_and_copied_privately() {
+    let read = |path: PathBuf| std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+    let plain = prepared_bundle(false);
+    assert_eq!(prepared_bundle(false), plain, "a repeat selects the same directory");
+    for (path, text) in bundle_files(false) {
+        assert_eq!(read(plain.join(&path)), text, "{path} is staged byte for byte");
+    }
+
+    let states = prepared_bundle(true);
+    assert_ne!(bundle_key(true), bundle_key(false));
+    assert_ne!(states, plain, "each format has its own directory");
+    assert!(read(states.join(MANIFEST_NAME)).contains("markdown-sequence-states: "));
+    assert!(!read(plain.join(MANIFEST_NAME)).contains("markdown-sequence-states"));
+
+    let (first, second) = (LspWorkspace::new(), LspWorkspace::new());
+    let (edited, other) = (Fixture::new(first.path()), Fixture::new(second.path()));
+    write(&edited.bundle().join("composition.yaml"), "edited\n");
+    let original = BUNDLE.iter().find(|(name, _)| *name == "composition.yaml").unwrap().1;
+    assert_eq!(read(other.bundle().join("composition.yaml")), original, "the other copy is untouched");
+    assert_eq!(read(plain.join("schemas/composition.yaml")), original, "the shared bundle is untouched");
 }
 
 /// DMLS reads Claudine's schemas from its registration only: no dependency table of its
