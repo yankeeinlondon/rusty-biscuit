@@ -201,27 +201,18 @@ decisions-for-review:
     comes from the shared null-setter path, not from code this fix added.
     Changing it would be a change to the shared state-passing rule and the
     two `with_null_*` rows in dry_run_launch_identity.rs.
-message-to-agent: |-
-  Phase 3 left these for you:
-  - Phase 2 and Phase 3 are both uncommitted in the tree. The Phase 4 focused
-    filter `test(/^yolo_shell_approval::/)` now holds Phase 2's
-    `provider_bypass_refusal.rs` too; that module was folded in and deleted.
-  - `dry_run_launch_identity` and `dry_run_launch_values` together exceed the
-    200-test slice cap; run them as two slices.
-  - Not proven on this host, so the final cross-OS phase must cover them:
-    the macOS-only `level3_sequence_ctrl_c.rs` and Windows-only
-    `level3_windows_sequence_ctrl_c.rs` were edited (exact shell rules added)
-    but compile only on their OS; L3 tests were not run (focused terminals);
-    `level2_lifecycle_control.rs` implement-plan tests behind `prompt-tests`
-    were edited but not compiled. The L2 ac28 `format.md` test writes an
-    exact rule built from `fixture.repo.canonicalize()`, which may not match
-    `ctx.repo_root` on macOS (`/var` vs `/private/var`).
-  - New shared helper `jit::bind_effective_yolo` binds the effective `YOLO`
-    for both the step composer and the task barrier (`task_run.rs`
-    `validate`); the barrier's missing binding was a real defect found by
-    the new live Goose-mode rows.
-  - Generated artifacts are current (`just user-event-catalog --check`,
-    `just shipped-schemas --check`); `just publish-skills` has not been run.
+  - |-
+    The `dry_run_launch_identity` matrix rows (`cases!`) now run as two tests
+    per row, `<row>::dry` and `<row>::real`, instead of one test that ran both
+    back to back. The plan did not ask for this. It was done to bring
+    Windows and WSL2 package-run times under the 5 s limit (for example
+    `chained_task_matches` went from 9.9 s to 2.3 s + 3.5 s on Windows). The
+    split renames every row in the module, including rows from older work, the
+    same way an earlier attempt split `yolo_cases!` and this one split
+    `yolo_shell_approval::sequence_*`. The alternative was to leave those older
+    rows alone and report them as slow, since the slowness there predates this
+    fix. Reverting means restoring the single `run_side` body and the
+    one-test `cases!` macro; no assertion changed.
 source_files_during_phase_2:
   - "claudine/cli/src/commands/compose/prep.rs"
   - "claudine/cli/src/commands/document_check/mod.rs"
@@ -311,6 +302,144 @@ skills_files_updated_during_phase_3:
   - "claudine/docs/use-skills/use-claudine/composition.md"
   - "claudine/docs/use-skills/use-claudine/lifecycle.md"
   - "claudine/docs/use-skills/use-claudine/sequences.md"
+source_files_during_phase_4:
+  - "claudine/cli/tests/l1/dry_run_launch_identity.rs"
+  - "claudine/cli/tests/l1/sequence_ctrl_c_windows.rs"
+  - "claudine/cli/tests/l1/yolo_shell_approval.rs"
+docs_updated_during_phase_4: []
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+  - ".claude/skills/os/build-hosts.md"
+source-code:
+  - "claudine/cli/src/commands/compose/prep.rs"
+  - "claudine/cli/src/commands/document_check/mod.rs"
+  - "claudine/cli/src/commands/document_check/preview.rs"
+  - "claudine/cli/src/commands/sequence.rs"
+  - "claudine/cli/src/commands/wrap/composition/mod.rs"
+  - "claudine/cli/src/commands/wrap/composition/pipeline.rs"
+  - "claudine/cli/src/commands/wrap/composition/runner.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/loop_control.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/mod.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/shell_options.rs"
+  - "claudine/cli/src/commands/wrap/harness_orch/shell_options/tests.rs"
+  - "claudine/cli/src/commands/wrap/mod.rs"
+  - "claudine/cli/src/commands/wrap/sequence/iterate.rs"
+  - "claudine/cli/src/commands/wrap/sequence/jit.rs"
+  - "claudine/cli/src/commands/wrap/sequence/mod.rs"
+  - "claudine/cli/src/commands/wrap/sequence/task_run.rs"
+  - "claudine/cli/tests/bin/fake_goose/main.rs"
+  - "claudine/cli/tests/common/review_screen.rs"
+  - "claudine/cli/tests/l1/agent_text_is_data.rs"
+  - "claudine/cli/tests/l1/authored_site_context.rs"
+  - "claudine/cli/tests/l1/compose_initialize_acceptance.rs"
+  - "claudine/cli/tests/l1/compose_initialize_staged_boot.rs"
+  - "claudine/cli/tests/l1/container_prep_state.rs"
+  - "claudine/cli/tests/l1/contextual_errors.rs"
+  - "claudine/cli/tests/l1/current_pid.rs"
+  - "claudine/cli/tests/l1/darkmatter_config_gate.rs"
+  - "claudine/cli/tests/l1/document_environment_routes.rs"
+  - "claudine/cli/tests/l1/dry_run_discovery_shapes.rs"
+  - "claudine/cli/tests/l1/dry_run_launch_identity.rs"
+  - "claudine/cli/tests/l1/dry_run_launch_refusals.rs"
+  - "claudine/cli/tests/l1/dry_run_root_probe.rs"
+  - "claudine/cli/tests/l1/dry_run_with_defects.rs"
+  - "claudine/cli/tests/l1/level1_lifecycle_shell_terminal_pty.rs"
+  - "claudine/cli/tests/l1/lifecycle_edit_action.rs"
+  - "claudine/cli/tests/l1/lifecycle_failure_causes.rs"
+  - "claudine/cli/tests/l1/lifecycle_handoff_state.rs"
+  - "claudine/cli/tests/l1/lifecycle_literal_escapes.rs"
+  - "claudine/cli/tests/l1/lifecycle_prep.rs"
+  - "claudine/cli/tests/l1/lifecycle_shell_templates.rs"
+  - "claudine/cli/tests/l1/lifecycle_traces.rs"
+  - "claudine/cli/tests/l1/lifecycle_wrapper_identity.rs"
+  - "claudine/cli/tests/l1/loop_break.rs"
+  - "claudine/cli/tests/l1/loop_primitives.rs"
+  - "claudine/cli/tests/l1/loop_retry_passes.rs"
+  - "claudine/cli/tests/l1/loop_startup_source.rs"
+  - "claudine/cli/tests/l1/main.rs"
+  - "claudine/cli/tests/l1/null_invocation_setter.rs"
+  - "claudine/cli/tests/l1/sequence_containers.rs"
+  - "claudine/cli/tests/l1/sequence_ctrl_c_windows.rs"
+  - "claudine/cli/tests/l1/sequence_dry_run_parity.rs"
+  - "claudine/cli/tests/l1/sequence_errors_cli.rs"
+  - "claudine/cli/tests/l1/sequence_frozen_graph.rs"
+  - "claudine/cli/tests/l1/sequence_groups.rs"
+  - "claudine/cli/tests/l1/sequence_initialize_include_preflight.rs"
+  - "claudine/cli/tests/l1/sequence_referenced_state.rs"
+  - "claudine/cli/tests/l1/sequence_shell_templates.rs"
+  - "claudine/cli/tests/l1/sequence_sources_cli.rs"
+  - "claudine/cli/tests/l1/sequence_task_providers.rs"
+  - "claudine/cli/tests/l1/task_guards.rs"
+  - "claudine/cli/tests/l1/unknown_member_identity.rs"
+  - "claudine/cli/tests/l1/wrap_compose_preflight.rs"
+  - "claudine/cli/tests/l1/wrap_sequence_composition.rs"
+  - "claudine/cli/tests/l1/wrap_sigint.rs"
+  - "claudine/cli/tests/l1/yolo_shell_approval.rs"
+  - "claudine/cli/tests/level2/level2_ac28_lifecycle_lazy_roots.rs"
+  - "claudine/cli/tests/level2/level2_lifecycle_action_forms.rs"
+  - "claudine/cli/tests/level2/level2_lifecycle_control.rs"
+  - "claudine/cli/tests/level2/level2_lifecycle_foreground_handoff.rs"
+  - "claudine/cli/tests/level2/level2_perf_capture.rs"
+  - "claudine/cli/tests/level2/level2_sequence_container_ctrl_c.rs"
+  - "claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs"
+  - "claudine/cli/tests/level2/level2_wrap_ctrl_c_loop_wedge_tmux.rs"
+  - "claudine/cli/tests/level3/level3_linux_sequence_ctrl_c.rs"
+  - "claudine/cli/tests/level3/level3_sequence_ctrl_c.rs"
+  - "claudine/cli/tests/level3/level3_windows_sequence_ctrl_c.rs"
+  - "claudine/docs/examples/sequence-containers.yaml"
+  - "claudine/lib/generated/globals.lifecycle.json"
+  - "claudine/lib/generated/shipped.json"
+  - "claudine/lib/src/composition/error/user_events.rs"
+  - "claudine/lib/src/composition/error/user_events/system_facts/tests.rs"
+  - "claudine/lib/src/composition/mod.rs"
+  - "claudine/lib/src/composition/preflight.rs"
+  - "claudine/lib/src/composition/prepare.rs"
+  - "claudine/lib/src/composition/sequence/preflight/mod.rs"
+  - "claudine/lib/src/composition/sequence/preflight/tests.rs"
+  - "claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs"
+  - "claudine/lib/src/composition/sequence/task/templates.rs"
+  - "claudine/lib/src/harness/shell.rs"
+  - "claudine/lib/src/harness/shell/tests.rs"
+  - "claudine/lib/tests/l1/sequence_schema.rs"
+  - "claudine/lib/tests/l1/shell_permission_parity.rs"
+  - "claudine/registration/shared.yaml"
+  - "darkmatter/dmls/tests/l1/claudine_schema_discovery.rs"
+  - "darkmatter/dmls/tests/l1/registered_error_codes.rs"
+  - "darkmatter/lib/src/user_events/producer_contracts.rs"
+  - "darkmatter/lib/tests/l1/user_event_runtime_producers.rs"
+  - "darkmatter/user-events/shell/not-approved/event.md"
+  - "prompts/_pr/dirty.md"
+  - "prompts/_prompt.md"
+  - "prompts/_reviews/review-implementation.md"
+  - "prompts/_reviews/suggestion-review.md"
+  - "prompts/dependency-upgrade.md"
+documentation:
+  - ".claude/skills/os/build-hosts.md"
+  - ".claude/skills/claudine/SKILL.md"
+  - ".claude/skills/claudine/cli-commands.md"
+  - ".claude/skills/claudine/cli-reference.md"
+  - "claudine/README.md"
+  - "claudine/cli/README.md"
+  - "claudine/docs/cli/sequence.md"
+  - "claudine/docs/topics/composition.md"
+  - "claudine/docs/topics/flow-control/flow-control-reference.md"
+  - "claudine/docs/topics/flow-control/flow-control.md"
+  - "claudine/docs/topics/flow-control/sequences.md"
+  - "claudine/docs/topics/frontmatter-properties.md"
+  - "claudine/docs/topics/pre-flight-checks.md"
+  - "claudine/docs/topics/schemas.md"
+  - "claudine/docs/topics/traces-and-logging.md"
+  - "claudine/docs/topics/wrapped-execution-switches.md"
+  - "claudine/docs/use-skills/use-claudine/SKILL.md"
+  - "claudine/docs/use-skills/use-claudine/cli.md"
+  - "claudine/docs/use-skills/use-claudine/composition.md"
+  - "claudine/docs/use-skills/use-claudine/lifecycle.md"
+  - "claudine/docs/use-skills/use-claudine/sequences.md"
+  - "darkmatter/docs/topics/permissions.md"
+completed-phase: 4
+implemented: true
 ---
 
 # Implementation Log for 2026-12-07-yolo-approves-no-shell-command (4 phases)
@@ -1141,3 +1270,137 @@ modifier, and `just shipped-schemas --check` (claudine) and
     `ctx.repo_root` (`/var` vs `/private/var`). L2 did not run here.
   - Installed caller-skill links are rewritten to repository-root paths by
     composition (pre-existing; see "Caller skill").
+
+### Resumed attempt: cross-OS check and slow tests
+
+The first Phase 4 attempt stopped after the Linux gates with two uncommitted
+test edits and no cross-OS record. This attempt finished the phase.
+
+- **Edits left by the first attempt, verified here:**
+  - `sequence_ctrl_c_windows.rs` (Windows-only L1) used `--yolo` to get its
+    `shell` steps past approval. Since YOLO no longer approves a command, it
+    now writes an exact rule for each task command and the later step into
+    the fixture home, and launches without `--yolo`. It passed on Windows
+    (2.5 s).
+  - `dry_run_launch_identity.rs`: each `yolo_cases!` row became three tests
+    (`dry`, `dry_other`, `real`) instead of one test running all three
+    sequentially. 71/71 passed in the module slice on Linux.
+- **Cross-OS check (applies):** the plan changes process spawning, shell
+  approval, `#[cfg(windows)]` tests, and diagnostics text. One process per
+  OS ran `just cross-check <pkg> --os <os>` for `claudine`, `claudine-cli`,
+  `darkmatter`, `darkmatter-lsp` in turn. Every package passed on every OS;
+  no test failed anywhere.
+
+  | Package | Windows (build-win) | WSL2 (build-wsl) | macOS (bolt) |
+  | --- | --- | --- | --- |
+  | `claudine` | 8122 passed, 5 slow | 8221 passed, 11 slow | 8221 passed, 0 slow |
+  | `claudine-cli` | 7852 passed, 531 slow | 9258 passed, 228 slow | 9257 passed, 0 slow |
+  | `darkmatter` | 14315 passed, 2 slow | 14382 passed, 0 slow | 14383 passed, 0 slow |
+  | `darkmatter-lsp` | 2476 passed, 110 slow | 2480 passed, 160 slow (run while the guest disk was full; slow-test recording failed) | 2481 passed, 0 slow |
+
+  Test counts differ by OS because of `#[cfg]`-gated tests.
+- **Infrastructure incidents, not test failures:**
+  - The WSL leg first waited on a clone lock that the first attempt's
+    run left at 00:20 UTC. No process held it (only this run's waiter was
+    alive on build-wsl), so the stale lock directory was removed.
+  - The WSL guest's root filesystem then filled up (1.5 GB free of
+    265 GB) and `claudine`, `claudine-cli`, and `darkmatter` failed on
+    `No space left on device`. `darkmatter`'s 14382 tests had all passed
+    before the failure, which came while the report was being copied.
+    `just sweep build-wsl` freed about 35 GB and all three reran green.
+  - The first macOS `claudine-cli` run lost its SSH connection to bolt at
+    test 8434/9253 (`UNREACHABLE`, no failure before it). It was rerun in
+    full and passed.
+  - `just cross-check` cannot forward a nextest filterset: the root recipe
+    and the remote recipes splice arguments unquoted, so `test(...)`
+    breaks the shell on `(`. Positional name filters
+    (`./scripts/cross-check.sh claudine-cli --os windows yolo_shell_approval::`)
+    work. This is a defect in `cross-check`, not this fix, and was not
+    changed.
+
+### Slow tests
+
+Linux recorded none at or above 5 s, before or after the changes below
+(`just test`: 17796, then 17835 tests). macOS recorded none. The Windows and
+WSL2 rigs are one physical machine, and their package runs overlapped, so
+they competed for its CPU throughout.
+
+- **This fix's tests, slow on Windows and WSL2: two groups, one attempt
+  each, both under 5 s afterward.**
+  - `yolo_shell_approval::sequence_{without_a_request,with_the_flag,with_the_environment,with_authored_yolo}`:
+    Windows package run 6.6–7.8 s, Linux 3.0–3.1 s. Each test ran the
+    refused and approved sequence runs back to back. Attempt 1 split each
+    row into `::refused` and `::approved` tests with the same assertions.
+    After: Linux 1.2–1.6 s; macOS package run 2.0–2.8 s; WSL2 package
+    run 1.3–1.9 s; Windows alone 2.1–3.1 s.
+  - `dry_run_launch_identity::*_matches` and `*_differs` rows (`cases!`),
+    including this fix's `direct_authored_yolo_matches` and
+    `probe_authored_yolo_matches` (Windows 5.3 and 4.8 s, WSL2 2.1 and 6.6 s)
+    and older rows such as `chained_task_matches` (Windows 9.9 s). Each
+    test ran a dry run and a real run back to back. Attempt 1 split every
+    `cases!` row into `::dry` and `::real` tests, as the first attempt did
+    for `yolo_cases!`. After, on Windows alone, the slowest test of the
+    module is 4.56 s (`chained_task_matches` 2.3 + 3.5 s,
+    `probe_authored_yolo_matches` 2.2 + 3.5 s). On Linux it is 1.1 + 1.7 s.
+- **Slow in the package run only, under 5 s alone (load-sensitive, no
+  change):** measured alone on Windows with
+  `./scripts/cross-check.sh claudine --os windows <names>`:
+  `composition::prepare::service::tests::a_composed_prompt_resolves_current_through_the_invocation`
+  (9.6 s → 1.0 s alone; slow on Windows since at least 2026-11-07),
+  `doctor::registration::tests::an_invalid_member_with_an_updated_digest_is_an_error::case_1_schema_library`
+  (5.4 → 4.3), `claudine_schemas_embedded::a_blank_types_table_on_an_embedded_yaml_kind_keeps_the_profile`
+  (5.1 → 3.8), `claudine_schemas_embedded::accepted_metadata_verdicts_agree_with_the_shipped_bundle_on_disk`
+  (6.7 → 3.8), `claudine_schemas_matrix::a_non_string_top_level_trigger_key_is_an_error`
+  (5.6 → 3.8). The 11 WSL2 `claudine` slow tests are the same schema and
+  doctor family (5.1–7.6 s), none in code this fix touched.
+- **Still slow, reported and not attempted further (the same cost runs through
+  the whole module or package on Windows and WSL2, and older runs show it):**
+  - `darkmatter-lsp` on Windows: 110 slow. Runs of other commits on this
+    host recorded 93 and 114. One of them is this fix's
+    `claudine_schema_discovery::a_non_boolean_yolo_is_reported_at_yolo`
+    (Windows 6.3 s; macOS 2.3 s; WSL2 11.7 s while that guest's disk was
+    full). All 47 tests in that module take 6–9 s on Windows, and most of
+    that time is starting an LSP session. The test already shares one session across
+    its three documents, so splitting it would add sessions, not remove
+    them.
+  - `claudine-cli` on Windows: 531 slow, and on WSL2: 228 slow. Windows runs of other
+    commits today recorded 889–1022, and WSL2 runs recorded 939–1478. They
+    are spread across older `dry_run_*` and container modules. That is the
+    per-spawn cost of `claudine` on that machine, which predates this fix.
+  - `darkmatter` on Windows: 2 slow at 5.2 s
+    (`markdown::compose::tests::file_interpolate::toc_fragments::a_repeated_holder_checks_each_copy_against_its_own_target`,
+    `schemas_named_type_memo::named_type_memo_reuses_every_path_past_256_files_and_reparses_only_an_edit`).
+    Neither file was touched by this fix.
+
+### Final gates on Linux (after every edit)
+
+- `just test --no-fail-fast` from `claudine/`: 17835 run, 17835 passed,
+  16 skipped; `🐢 none at or above 5.0s`.
+- `just lint` from `claudine/`: clean. `just check-tier-coverage claudine`:
+  0 stranded. `git diff --check`: clean.
+- Focused slices after the splits: `test(/^yolo_shell_approval::/)` 25
+  passed; `test(/^dry_run_launch_identity::/)` 106 passed.
+- Test scope: bracket 1 is these two slices (the only changes in this attempt
+  are test-module splits). Bracket 2 is the full `claudine` area run above.
+  Bracket 3 was skipped because no exported signature, type, or output
+  changed in this attempt; only test files were edited.
+
+### Known limitations, updated
+
+- The OS-only L3 files edited in Phase 3 (`level3_sequence_ctrl_c.rs` for
+  macOS, `level3_windows_sequence_ctrl_c.rs` for Windows) now compile on
+  their own OS: the cross-check archive builds every `claudine-cli` test
+  binary with the CI features (`terminal-tests` included), 12 binaries on
+  both rigs. Their tests were not run, because L3 needs focused real terminals.
+- The `prompt-tests` rows in `level2_lifecycle_control.rs` now compile:
+  `cargo check -p claudine-cli --test level2 --features terminal-tests,prompt-tests,test-fixtures`
+  finished with no warnings. They were not run (`just test-prompts` is
+  opt-in and reads the live `prompts/` tree).
+- Still open: the L2 ac28 `format.md` exact rule built from
+  `fixture.repo.canonicalize()` versus `ctx.repo_root` on macOS
+  (`/var` vs `/private/var`) is unproven, because no L2 ran on macOS.
+- `.claude/skills/os/build-hosts.md`: the "`BUILD_WIN` and `BUILD_WSL` are
+  usually one machine" bullet now says that overlapping legs also inflate
+  slow-test lists, and to measure a slow test alone before trying to fix it.
+  This run's prompt asked for the legs to run concurrently, which the skill
+  advises against; nothing failed, but the slow counts above are inflated by it.

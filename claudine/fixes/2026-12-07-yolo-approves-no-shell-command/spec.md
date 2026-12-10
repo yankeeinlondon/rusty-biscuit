@@ -14,7 +14,7 @@ reviewed: true
 reviewed-by: "codex/gpt-6.2-sol"
 reviewed-on: "2026-12-07"
 review-iterations: 0
-implemented: false
+implemented: true
 depends-on:
     - 2026-12-06-one-state-passing-rule
 $schema:
@@ -37,6 +37,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
+implemented-by: "claude/opus"
 ---
 
 # YOLO approves no shell command

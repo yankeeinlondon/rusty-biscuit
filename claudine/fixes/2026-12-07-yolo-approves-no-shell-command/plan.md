@@ -3,7 +3,7 @@ kind: plan
 total-phases: 4
 created: 2026-12-07
 status: planned
-phase: 4
+phase: 5
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -169,6 +169,144 @@ skills_files_updated_during_phase_3:
     - claudine/docs/use-skills/use-claudine/composition.md
     - claudine/docs/use-skills/use-claudine/lifecycle.md
     - claudine/docs/use-skills/use-claudine/sequences.md
+source_files_during_phase_4:
+    - claudine/cli/tests/l1/dry_run_launch_identity.rs
+    - claudine/cli/tests/l1/sequence_ctrl_c_windows.rs
+    - claudine/cli/tests/l1/yolo_shell_approval.rs
+docs_updated_during_phase_4: []
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/os/build-hosts.md
+source-code:
+    - claudine/cli/src/commands/compose/prep.rs
+    - claudine/cli/src/commands/document_check/mod.rs
+    - claudine/cli/src/commands/document_check/preview.rs
+    - claudine/cli/src/commands/sequence.rs
+    - claudine/cli/src/commands/wrap/composition/mod.rs
+    - claudine/cli/src/commands/wrap/composition/pipeline.rs
+    - claudine/cli/src/commands/wrap/composition/runner.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/overlay_layering.rs
+    - claudine/cli/src/commands/wrap/harness_orch/loop_control/tests/retry_resume.rs
+    - claudine/cli/src/commands/wrap/harness_orch/mod.rs
+    - claudine/cli/src/commands/wrap/harness_orch/shell_options.rs
+    - claudine/cli/src/commands/wrap/harness_orch/shell_options/tests.rs
+    - claudine/cli/src/commands/wrap/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/iterate.rs
+    - claudine/cli/src/commands/wrap/sequence/jit.rs
+    - claudine/cli/src/commands/wrap/sequence/mod.rs
+    - claudine/cli/src/commands/wrap/sequence/task_run.rs
+    - claudine/cli/tests/bin/fake_goose/main.rs
+    - claudine/cli/tests/common/review_screen.rs
+    - claudine/cli/tests/l1/agent_text_is_data.rs
+    - claudine/cli/tests/l1/authored_site_context.rs
+    - claudine/cli/tests/l1/compose_initialize_acceptance.rs
+    - claudine/cli/tests/l1/compose_initialize_staged_boot.rs
+    - claudine/cli/tests/l1/container_prep_state.rs
+    - claudine/cli/tests/l1/contextual_errors.rs
+    - claudine/cli/tests/l1/current_pid.rs
+    - claudine/cli/tests/l1/darkmatter_config_gate.rs
+    - claudine/cli/tests/l1/document_environment_routes.rs
+    - claudine/cli/tests/l1/dry_run_discovery_shapes.rs
+    - claudine/cli/tests/l1/dry_run_launch_identity.rs
+    - claudine/cli/tests/l1/dry_run_launch_refusals.rs
+    - claudine/cli/tests/l1/dry_run_root_probe.rs
+    - claudine/cli/tests/l1/dry_run_with_defects.rs
+    - claudine/cli/tests/l1/level1_lifecycle_shell_terminal_pty.rs
+    - claudine/cli/tests/l1/lifecycle_edit_action.rs
+    - claudine/cli/tests/l1/lifecycle_failure_causes.rs
+    - claudine/cli/tests/l1/lifecycle_handoff_state.rs
+    - claudine/cli/tests/l1/lifecycle_literal_escapes.rs
+    - claudine/cli/tests/l1/lifecycle_prep.rs
+    - claudine/cli/tests/l1/lifecycle_shell_templates.rs
+    - claudine/cli/tests/l1/lifecycle_traces.rs
+    - claudine/cli/tests/l1/lifecycle_wrapper_identity.rs
+    - claudine/cli/tests/l1/loop_break.rs
+    - claudine/cli/tests/l1/loop_primitives.rs
+    - claudine/cli/tests/l1/loop_retry_passes.rs
+    - claudine/cli/tests/l1/loop_startup_source.rs
+    - claudine/cli/tests/l1/main.rs
+    - claudine/cli/tests/l1/null_invocation_setter.rs
+    - claudine/cli/tests/l1/sequence_containers.rs
+    - claudine/cli/tests/l1/sequence_ctrl_c_windows.rs
+    - claudine/cli/tests/l1/sequence_dry_run_parity.rs
+    - claudine/cli/tests/l1/sequence_errors_cli.rs
+    - claudine/cli/tests/l1/sequence_frozen_graph.rs
+    - claudine/cli/tests/l1/sequence_groups.rs
+    - claudine/cli/tests/l1/sequence_initialize_include_preflight.rs
+    - claudine/cli/tests/l1/sequence_referenced_state.rs
+    - claudine/cli/tests/l1/sequence_shell_templates.rs
+    - claudine/cli/tests/l1/sequence_sources_cli.rs
+    - claudine/cli/tests/l1/sequence_task_providers.rs
+    - claudine/cli/tests/l1/task_guards.rs
+    - claudine/cli/tests/l1/unknown_member_identity.rs
+    - claudine/cli/tests/l1/wrap_compose_preflight.rs
+    - claudine/cli/tests/l1/wrap_sequence_composition.rs
+    - claudine/cli/tests/l1/wrap_sigint.rs
+    - claudine/cli/tests/l1/yolo_shell_approval.rs
+    - claudine/cli/tests/level2/level2_ac28_lifecycle_lazy_roots.rs
+    - claudine/cli/tests/level2/level2_lifecycle_action_forms.rs
+    - claudine/cli/tests/level2/level2_lifecycle_control.rs
+    - claudine/cli/tests/level2/level2_lifecycle_foreground_handoff.rs
+    - claudine/cli/tests/level2/level2_perf_capture.rs
+    - claudine/cli/tests/level2/level2_sequence_container_ctrl_c.rs
+    - claudine/cli/tests/level2/level2_sequence_task_stream_capture.rs
+    - claudine/cli/tests/level2/level2_wrap_ctrl_c_loop_wedge_tmux.rs
+    - claudine/cli/tests/level3/level3_linux_sequence_ctrl_c.rs
+    - claudine/cli/tests/level3/level3_sequence_ctrl_c.rs
+    - claudine/cli/tests/level3/level3_windows_sequence_ctrl_c.rs
+    - claudine/docs/examples/sequence-containers.yaml
+    - claudine/lib/generated/globals.lifecycle.json
+    - claudine/lib/generated/shipped.json
+    - claudine/lib/src/composition/error/user_events.rs
+    - claudine/lib/src/composition/error/user_events/system_facts/tests.rs
+    - claudine/lib/src/composition/mod.rs
+    - claudine/lib/src/composition/preflight.rs
+    - claudine/lib/src/composition/prepare.rs
+    - claudine/lib/src/composition/sequence/preflight/mod.rs
+    - claudine/lib/src/composition/sequence/preflight/tests.rs
+    - claudine/lib/src/composition/sequence/preflight/tests/prepared_shell_values.rs
+    - claudine/lib/src/composition/sequence/task/templates.rs
+    - claudine/lib/src/harness/shell.rs
+    - claudine/lib/src/harness/shell/tests.rs
+    - claudine/lib/tests/l1/sequence_schema.rs
+    - claudine/lib/tests/l1/shell_permission_parity.rs
+    - claudine/registration/shared.yaml
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/lib/src/user_events/producer_contracts.rs
+    - darkmatter/lib/tests/l1/user_event_runtime_producers.rs
+    - darkmatter/user-events/shell/not-approved/event.md
+    - prompts/_pr/dirty.md
+    - prompts/_prompt.md
+    - prompts/_reviews/review-implementation.md
+    - prompts/_reviews/suggestion-review.md
+    - prompts/dependency-upgrade.md
+documentation:
+    - .claude/skills/os/build-hosts.md
+    - .claude/skills/claudine/SKILL.md
+    - .claude/skills/claudine/cli-commands.md
+    - .claude/skills/claudine/cli-reference.md
+    - claudine/README.md
+    - claudine/cli/README.md
+    - claudine/docs/cli/sequence.md
+    - claudine/docs/topics/composition.md
+    - claudine/docs/topics/flow-control/flow-control-reference.md
+    - claudine/docs/topics/flow-control/flow-control.md
+    - claudine/docs/topics/flow-control/sequences.md
+    - claudine/docs/topics/frontmatter-properties.md
+    - claudine/docs/topics/pre-flight-checks.md
+    - claudine/docs/topics/schemas.md
+    - claudine/docs/topics/traces-and-logging.md
+    - claudine/docs/topics/wrapped-execution-switches.md
+    - claudine/docs/use-skills/use-claudine/SKILL.md
+    - claudine/docs/use-skills/use-claudine/cli.md
+    - claudine/docs/use-skills/use-claudine/composition.md
+    - claudine/docs/use-skills/use-claudine/lifecycle.md
+    - claudine/docs/use-skills/use-claudine/sequences.md
+    - darkmatter/docs/topics/permissions.md
+completed-phase: 4
+implemented: true
 ---
 
 # Separate provider bypass from shell approval
@@ -753,7 +891,7 @@ were recounted and match. These points changed.
     `use-claudine` text and verify that shell approval guidance and the
     inheritance example survive composition. Review generated skill diffs
     alongside the canonical source.
-- [ ] **Record Implementation**
+- [x] **Record Implementation**
   - Finish `implementation-log.md` with checked prompt routes, uncovered
     direct prompt commands and their migration, the two supervised target
     edits, diagnostic behavior for open and closed windows, and test and
