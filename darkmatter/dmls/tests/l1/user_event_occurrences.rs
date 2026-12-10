@@ -7,6 +7,7 @@ use std::num::NonZeroUsize;
 use crate::common::{LspFixture, LspWorkspace};
 use darkmatter::user_events::catalog::embedded_catalog;
 use darkmatter::user_events::{EventApp, EventDisposition, EventFacts, EventLocation, EventOrigin, EventSeverity};
+use darkmatter::work_counters::{Work, snapshot};
 use serde_json::{Value, json};
 
 fn diagnostics(text: &str) -> (std::path::PathBuf, Vec<Value>) {
@@ -24,8 +25,7 @@ fn diagnostics(text: &str) -> (std::path::PathBuf, Vec<Value>) {
         "uri": uri, "languageId": "markdown", "version": 1, "text": text
     }}));
     fixture.flush_server();
-    let mut params = fixture.wait_for_diagnostics_params(&uri);
-    while let Some(next) = fixture.take_buffered_diagnostics(&uri) { params = next; }
+    let params = fixture.wait_for_diagnostics_params(&uri);
     let found = params["diagnostics"].as_array().unwrap().clone();
     fixture.shutdown();
     (path, found)
@@ -56,8 +56,12 @@ fn assert_record(path: &std::path::Path, diagnostic: &Value, code: &str, detail:
 
 #[test]
 fn authored_typo_keeps_legacy_range_and_prepares_passive_shipped_message() {
+    let start = snapshot();
     let text = "---\nname: Ada\n---\nHello {{ nmae }}\n";
     let (path, found) = diagnostics(text);
+    // Counted before `assert_record`, which prepares the whole catalog.
+    let prepared = snapshot().since(&start).get(Work::UserEventFullPreparation);
+    assert_eq!(prepared, 1, "the published code's template alone, which has no ancestor or cause");
     let [diagnostic] = found.as_slice() else { panic!("{found:#?}") };
     assert_eq!(diagnostic["code"], "interpolate/undefined-untyped");
     assert_eq!(diagnostic["range"]["start"], json!({"line":3,"character":9}));

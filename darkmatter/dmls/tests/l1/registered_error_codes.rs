@@ -1,7 +1,8 @@
 //! F2/L1: active registered-host classifications, template-derived detail,
 //! exact and partial guards, brackets, true branches, and independent cause proofs.
 
-use serde_json::Value;
+use darkmatter::work_counters::{Work, WorkSnapshot, snapshot};
+use serde_json::{Value, json};
 
 use crate::claudine_schema_discovery::{Fixture, initialize_params, open, uri_of};
 use crate::common::{LspFixture, LspWorkspace};
@@ -766,5 +767,103 @@ mod recovery_codes {
         }
         session.lsp.shutdown();
         assert!(failures.is_empty(), "{}", failures.join("\n"));
+    }
+}
+
+/// A fresh process's opens, edits, and completions of documents that publish
+/// no event prepare no user-event template. Each test takes its first work
+/// count before any fixture exists, so nothing warms a catalog unseen.
+mod cold_sessions {
+    use super::*;
+
+    /// The diagnostics published for `version` of `uri`, once the server has
+    /// handled every message sent so far.
+    fn published(lsp: &mut LspFixture<'_>, uri: &str, version: i64) -> Vec<Value> {
+        lsp.flush_server();
+        let latest = lsp.wait_for_diagnostics_params(uri);
+        // The newest comes first; an older one left buffered would answer
+        // the next call.
+        while lsp.take_buffered_diagnostics(uri).is_some() {}
+        assert_eq!(latest["version"], json!(version), "{latest:#?}");
+        latest["diagnostics"].as_array().unwrap().clone()
+    }
+
+    /// Opens `first` at version 1 and edits it to `second`, then closes it and
+    /// opens `second` again, completing after `after` at each step. Returns
+    /// the labels of each completion and the work done up to the end of the
+    /// first one; every step must publish no diagnostic.
+    fn drive(lsp: &mut LspFixture<'_>, uri: &str, first: &str, second: &str, after: &str) -> (Vec<Vec<String>>, WorkSnapshot) {
+        let mut labels = Vec::new();
+        let mut opened = None;
+        for (version, text) in [(1, first), (2, second), (7, second)] {
+            if version == 2 {
+                lsp.notify("textDocument/didChange", json!({
+                    "textDocument": { "uri": uri, "version": version }, "contentChanges": [{ "text": text }]
+                }));
+            } else {
+                if version == 7 {
+                    lsp.notify("textDocument/didClose", json!({ "textDocument": { "uri": uri } }));
+                }
+                lsp.notify("textDocument/didOpen", json!({
+                    "textDocument": { "uri": uri, "languageId": "markdown", "version": version, "text": text }
+                }));
+            }
+            assert_eq!(published(lsp, uri, version), Vec::<Value>::new(), "version {version} of {text:?}");
+            let at = text.find(after).unwrap_or_else(|| panic!("`{after}` in {text:?}")) + after.len();
+            let document = Document { uri: uri.to_string(), text: text.to_string() };
+            let result = request(lsp, "textDocument/completion", &document, at);
+            let items = result.get("items").unwrap_or(&result).as_array().cloned().unwrap_or_default();
+            labels.push(items.iter().filter_map(|item| item["label"].as_str().map(str::to_string)).collect());
+            opened.get_or_insert_with(snapshot);
+        }
+        (labels, opened.unwrap())
+    }
+
+    /// Nothing since `start` prepared a template or its facts.
+    fn assert_no_template_prepared(start: &WorkSnapshot) {
+        let done = snapshot().since(start);
+        for work in [Work::UserEventFullPreparation, Work::UserEventFactsPreparation] {
+            assert_eq!(done.get(work), 0, "{work:?} in {:?}", done.nonzero());
+        }
+    }
+
+    #[test]
+    fn a_clean_markdown_document_prepares_no_event_template() {
+        let start = snapshot();
+        let workspace = LspWorkspace::new();
+        std::fs::write(workspace.path().join("guide.md"), "# Guide\n\n## Setup\n").unwrap();
+        let path = workspace.path().join("clean.md");
+        let first = "---\ntitle: Clean\n---\n\n# Clean\n\n[Guide](guide.md#setup)\n";
+        std::fs::write(&path, first).unwrap();
+        let second = format!("{first}\nAnother paragraph.\n");
+        let mut lsp = LspFixture::start(&workspace);
+        lsp.initialize(initialize_params(workspace.path()));
+        let (labels, _) = drive(&mut lsp, &uri_of(&path), first, &second, "guide.md#");
+        lsp.shutdown();
+        assert_no_template_prepared(&start);
+        for offered in labels {
+            assert!(offered.iter().any(|label| label == "setup"), "{offered:?}");
+        }
+    }
+
+    /// `err.detail.reason` is typed by the `agent/exited` template, so this
+    /// reads declarations: each one on the first open, and none again.
+    #[test]
+    fn a_typed_failure_handler_prepares_no_event_template() {
+        let start = snapshot();
+        let workspace = LspWorkspace::new();
+        let Session { fixture, mut lsp } = Session::start(&workspace);
+        let first = handler("err.code == 'agent/exited'", "err.detail.reason");
+        let second = handler("err.code == 'agent/exited'", "err.detail.reason + err.detail.provider").replace("Body", "Edited body");
+        let uri = uri_of(&fixture.document("cold.md", &first));
+        let (labels, opened) = drive(&mut lsp, &uri, &first, &second, "{{ err.detail.");
+        lsp.shutdown();
+        assert_no_template_prepared(&start);
+        for offered in labels {
+            assert!(offered.iter().any(|label| label == "err.detail.reason"), "{offered:?}");
+            assert!(!offered.iter().any(|label| label == "err.detail.limit_ms"), "{offered:?}");
+        }
+        assert!(opened.since(&start).get(Work::UserEventDetailPreparation) > 0, "the fields were read from declarations");
+        assert_eq!(snapshot().since(&opened).get(Work::UserEventDetailPreparation), 0, "a later edit or open reads them again");
     }
 }
