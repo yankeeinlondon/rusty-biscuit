@@ -8,9 +8,9 @@ needs-rulings: false
 reviewed: true
 reviewed-by: codex/gpt-6.2-sol
 reviewed-on: 2026-12-06
-review-iterations: 0
+review-iterations: 1
 implemented: true
-implemented-by: "claude/opus"
+implemented-by: claude/opus
 depends-on:
     - 2026-12-05-event-templates-own-their-messages
 related:
@@ -36,7 +36,7 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
-ready: false
+ready: true
 human-review: false
 open-rulings: []
 ---
