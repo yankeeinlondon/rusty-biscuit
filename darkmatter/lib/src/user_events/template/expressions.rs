@@ -478,6 +478,7 @@ fn cause_detail_schema(code: &str) -> Option<SimplifiedSchema> {
         .max_by_key(|(prefix, _)| prefix.len())?;
     let (frontmatter, _) = super::schema::frontmatter(source).ok()?;
     let detail = super::schema::required_map(&frontmatter, "$schema").ok()?.get("detail")?;
+    crate::note_work!(UserEventDetailPreparation);
     super::schema::compile(detail, "$schema.detail").ok()
 }
 

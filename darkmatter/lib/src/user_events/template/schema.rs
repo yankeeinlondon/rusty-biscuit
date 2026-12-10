@@ -115,6 +115,7 @@ fn shipped_facts() -> Result<&'static (SchemaShape, simplified_schema::PropertyD
 }
 
 pub(super) fn facts_schema(detail: &Value) -> Result<(SimplifiedSchema, SchemaShape), TemplateError> {
+    crate::note_work!(UserEventFactsPreparation);
     let (shipped, cause) = shipped_facts()?;
     let mut shape = shipped.clone();
     let yaml = serde_yaml_ng::to_value(json!({"detail":detail})).map_err(|e| TemplateError::schema("$schema.detail", e))?;
@@ -287,6 +288,7 @@ pub(super) fn validate_embedded_cause_detail(example: &Value) -> Result<(), Temp
     let (frontmatter, _) = frontmatter(source)?;
     let declaration = required_map(&frontmatter, "$schema")?;
     let detail = declaration.get("detail").ok_or_else(|| TemplateError::schema("example.cause.detail", "detail declaration is required"))?;
+    crate::note_work!(UserEventDetailPreparation);
     check_detail(detail, "example.cause.detail")?;
     let schema = compile(detail, "example.cause.detail")?;
     schema.validate_strict(&cause["detail"]).map_err(|error| validation_error(error, "example.cause.detail"))?;

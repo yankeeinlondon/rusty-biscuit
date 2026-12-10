@@ -613,3 +613,109 @@ fn composing_rewrites_active_targets_and_leaves_raw_text_bytes_alone() {
     assert!(active.contains("sub/b.md"), "{content}");
     assert!(active.contains("sub/c.js"), "{content}");
 }
+
+// ── Complete-record baselines ──────────────────────────────────────
+//
+// Each test pins everything the public readers return for one fixed document
+// under `tests/fixtures/reference_hot_paths/`: every `ReferenceRecord` field,
+// the whole `origin` including its byte span and the source text that span
+// slices, and the `Markdown` link and image accessors. The production
+// `Serialize` of a record omits spans, so it cannot serve as this baseline.
+// A change to any of these outputs is a behavior change, never a fixture
+// update.
+
+/// Every field of every record `text` yields, then the four `Markdown`
+/// accessors. Destructuring is exhaustive so a new field fails to compile here
+/// instead of silently leaving the baseline.
+fn reference_snapshot(text: &str) -> String {
+    use std::fmt::Write as _;
+
+    use darkmatter::markdown::reference::{ReferenceOrigin, ReferenceRecord};
+
+    let mut out = String::new();
+    let records = extract_document_references(text).records;
+    writeln!(out, "records: {}", records.len()).unwrap();
+    for (index, record) in records.iter().enumerate() {
+        let ReferenceRecord { id, kind, target, origin, attributes } = record;
+        let ReferenceOrigin { source, line, span, syntax, authored, section } = origin;
+        writeln!(out, "[{index}] id: {id}").unwrap();
+        writeln!(out, "    kind: {kind:?}").unwrap();
+        writeln!(out, "    target: {target:?}").unwrap();
+        writeln!(out, "    attributes: {}", serde_json::to_string(attributes).unwrap()).unwrap();
+        writeln!(out, "    origin.source: {source:?}").unwrap();
+        writeln!(out, "    origin.line: {line}").unwrap();
+        writeln!(out, "    origin.span: {span:?}").unwrap();
+        writeln!(out, "    origin.slice: {:?}", text.get(span.clone())).unwrap();
+        writeln!(out, "    origin.syntax: {syntax:?}").unwrap();
+        writeln!(out, "    origin.authored: {authored:?}").unwrap();
+        writeln!(out, "    origin.section: {section:?}").unwrap();
+    }
+    let markdown = Markdown::new(text);
+    let accessors: [(&str, Vec<String>); 4] = [
+        ("links", markdown.links().iter().map(|link| format!("{link:?}")).collect()),
+        ("image_references", markdown.image_references().iter().map(|image| format!("{image:?}")).collect()),
+        ("inline_html_links", markdown.inline_html_links().iter().map(|link| format!("{link:?}")).collect()),
+        (
+            "inline_html_image_references",
+            markdown.inline_html_image_references().iter().map(|image| format!("{image:?}")).collect(),
+        ),
+    ];
+    for (name, items) in accessors {
+        writeln!(out, "{name}: {}", items.len()).unwrap();
+        for (index, item) in items.iter().enumerate() {
+            writeln!(out, "[{index}] {item}").unwrap();
+        }
+    }
+    out
+}
+
+/// `text`'s snapshot is exactly `expected`; on a mismatch the first differing
+/// line is named before the full diff.
+#[track_caller]
+fn assert_reference_baseline(text: &str, expected: &str) {
+    let actual = reference_snapshot(text);
+    // A checkout that ignores `.gitattributes` may carry CRLF; every CR the
+    // snapshot itself holds is escaped, so this cannot hide a difference.
+    let expected = expected.replace("\r\n", "\n");
+    if actual != expected {
+        let first = actual.lines().zip(expected.lines()).position(|(a, e)| a != e);
+        panic!(
+            "reference baseline differs (first differing line: {:?})\n--- expected\n{expected}\n--- actual\n{actual}",
+            first.map(|index| index + 1),
+        );
+    }
+}
+
+#[test]
+fn baseline_multiple_tags_multiline_attributes_tables_and_footnotes() {
+    let text = include_str!("../fixtures/reference_hot_paths/tags_tables_footnotes.md");
+    let expected = include_str!("../fixtures/reference_hot_paths/tags_tables_footnotes.expected.txt");
+
+    assert_reference_baseline(text, expected);
+}
+
+/// Stored with LF line ends (the repository normalizes text to LF), so the
+/// test makes every line end CRLF itself.
+#[test]
+fn baseline_quoted_and_listed_html_with_crlf_and_non_ascii_text() {
+    let text = include_str!("../fixtures/reference_hot_paths/quoted_listed_crlf.md").replace('\n', "\r\n");
+    let expected = include_str!("../fixtures/reference_hot_paths/quoted_listed_crlf.expected.txt");
+
+    assert_reference_baseline(&text, expected);
+}
+
+#[test]
+fn baseline_style_imports_and_font_references() {
+    let text = include_str!("../fixtures/reference_hot_paths/style_imports_fonts.md");
+    let expected = include_str!("../fixtures/reference_hot_paths/style_imports_fonts.expected.txt");
+
+    assert_reference_baseline(text, expected);
+}
+
+#[test]
+fn baseline_raw_text_elements_spanning_nodes_and_paragraphs() {
+    let text = include_str!("../fixtures/reference_hot_paths/raw_text_spans.md");
+    let expected = include_str!("../fixtures/reference_hot_paths/raw_text_spans.expected.txt");
+
+    assert_reference_baseline(text, expected);
+}

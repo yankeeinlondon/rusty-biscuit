@@ -154,3 +154,36 @@ fn errors_json_covers_every_registered_code() {
         "errors --json must surface every code in the registry"
     );
 }
+
+/// The JSON inventory, every severity and ordered detail array included,
+/// equals what a catalog prepared here from the embedded sources (not the
+/// process-wide cache) selects for each active code, plus the routine
+/// cancellation context.
+#[test]
+fn errors_json_equals_the_uncached_source_catalog() {
+    use darkmatter::user_events::catalog::{ACTIVE_CLASSIFICATIONS, PreparedCatalog, embedded_sources};
+
+    let catalog = PreparedCatalog::parse(embedded_sources().iter().copied()).unwrap();
+    let mut expected: Vec<serde_json::Value> = ACTIVE_CLASSIFICATIONS
+        .iter()
+        .map(|code| {
+            let template = catalog.select(code.parse().unwrap()).unwrap_or_else(|| panic!("{code} selects a template"));
+            let detail: Vec<&String> =
+                template.detail_declaration().as_object().unwrap().keys().filter(|name| !name.starts_with('$')).collect();
+            let segments: Vec<&str> = code.split('/').collect();
+            let mut entry = serde_json::json!({
+                "code": code, "type": segments[0], "subtype": segments[1], "severity": template.severity(), "detail": detail,
+            });
+            if let Some(kind) = segments.get(2) {
+                entry["kind"] = (*kind).into();
+            }
+            entry
+        })
+        .collect();
+    expected.push(serde_json::json!({"code": "composition.cancelled", "severity": "warning", "detail": ["group", "leg", "cause"]}));
+    expected.sort_by(|left, right| left["code"].as_str().cmp(&right["code"].as_str()));
+
+    let assert = CliProcessFixture::named("errors-command").command().args(["errors", "--json"]).assert().success();
+    let parsed: serde_json::Value = serde_json::from_slice(&assert.get_output().stdout).expect("errors --json emits JSON");
+    assert_eq!(parsed, serde_json::Value::Array(expected));
+}

@@ -1,0 +1,115 @@
+records: 10
+[0] id: 0000000000000000:1:0
+    kind: InlineCss
+    target: Inline
+    attributes: {"css_content":"\n@import \"./base.css\";\n@import url(\"./print.css\") print;\n@font-face {\n  font-family: \"Body\";\n  src: url(\"./body.woff2\") format(\"woff2\"),\n       url(./body.woff) format(\"woff\");\n}\n"}
+    origin.source: Unknown
+    origin.line: 1
+    origin.span: 0..194
+    origin.slice: Some("<style>\n@import \"./base.css\";\n@import url(\"./print.css\") print;\n@font-face {\n  font-family: \"Body\";\n  src: url(\"./body.woff2\") format(\"woff2\"),\n       url(./body.woff) format(\"woff\");\n}\n</style>")
+    origin.syntax: HtmlStyleTag
+    origin.authored: None
+    origin.section: None
+[1] id: 0000000000000000:2:8
+    kind: CssImport
+    target: LocalPath { raw: "./base.css" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 2
+    origin.span: 8..28
+    origin.slice: Some("@import \"./base.css\"")
+    origin.syntax: CssAtImport
+    origin.authored: None
+    origin.section: None
+[2] id: 0000000000000000:3:30
+    kind: CssImport
+    target: LocalPath { raw: "./print.css" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 3
+    origin.span: 30..56
+    origin.slice: Some("@import url(\"./print.css\")")
+    origin.syntax: CssAtImport
+    origin.authored: None
+    origin.section: None
+[3] id: 0000000000000000:6:107
+    kind: FontImport
+    target: LocalPath { raw: "./body.woff2" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 6
+    origin.span: 107..126
+    origin.slice: Some("url(\"./body.woff2\")")
+    origin.syntax: CssFontFaceSrc
+    origin.authored: None
+    origin.section: None
+[4] id: 0000000000000000:7:151
+    kind: FontImport
+    target: LocalPath { raw: "./body.woff" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 7
+    origin.span: 151..167
+    origin.slice: Some("url(./body.woff)")
+    origin.syntax: CssFontFaceSrc
+    origin.authored: None
+    origin.section: None
+[5] id: 0000000000000000:11:202
+    kind: InlineCss
+    target: Inline
+    attributes: {"css_content":"@import './inline.css'; @font-face { src: url('./inline.ttf'); }"}
+    origin.source: Unknown
+    origin.line: 11
+    origin.span: 202..281
+    origin.slice: Some("<style>@import './inline.css'; @font-face { src: url('./inline.ttf'); }</style>")
+    origin.syntax: HtmlStyleTag
+    origin.authored: None
+    origin.section: None
+[6] id: 0000000000000000:11:209
+    kind: CssImport
+    target: LocalPath { raw: "./inline.css" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 11
+    origin.span: 209..231
+    origin.slice: Some("@import './inline.css'")
+    origin.syntax: CssAtImport
+    origin.authored: None
+    origin.section: None
+[7] id: 0000000000000000:11:251
+    kind: FontImport
+    target: LocalPath { raw: "./inline.ttf" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 11
+    origin.span: 251..270
+    origin.slice: Some("url('./inline.ttf')")
+    origin.syntax: CssFontFaceSrc
+    origin.authored: None
+    origin.section: None
+[8] id: 0000000000000000:13:290
+    kind: FontImport
+    target: LocalPath { raw: "./preload.woff2" }
+    attributes: {"rel":"preload","as":"font"}
+    origin.source: Unknown
+    origin.line: 13
+    origin.span: 290..343
+    origin.slice: Some("<link rel=\"preload\" as=\"font\" href=\"./preload.woff2\">")
+    origin.syntax: HtmlLinkTag
+    origin.authored: None
+    origin.section: None
+[9] id: 0000000000000000:14:344
+    kind: CssImport
+    target: LocalPath { raw: "./sheet.css" }
+    attributes: {"rel":"stylesheet"}
+    origin.source: Unknown
+    origin.line: 14
+    origin.span: 344..392
+    origin.slice: Some("<link rel=\"stylesheet\"\n      href=\"./sheet.css\">")
+    origin.syntax: HtmlLinkTag
+    origin.authored: None
+    origin.section: None
+links: 0
+image_references: 0
+inline_html_links: 0
+inline_html_image_references: 0

@@ -190,6 +190,7 @@ fn visit_html_elements(
     content: &str,
     mut visit: impl FnMut(&str, usize, Range<usize>),
 ) -> Vec<Range<usize>> {
+    crate::note_work!(HtmlReferenceParse);
     let root = match output::parse_mdast(content) {
         Ok(root) => root,
         Err(error) => {

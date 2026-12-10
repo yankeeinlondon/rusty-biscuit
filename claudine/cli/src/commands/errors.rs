@@ -92,4 +92,25 @@ mod tests {
         assert!(cancellation.get("type").is_none());
         assert!(cancellation.get("subtype").is_none());
     }
+
+    /// Every entry, its severity, and its ordered detail array equal what a
+    /// catalog prepared here from the embedded sources (not the process-wide
+    /// cache) selects for each active code, plus the routine cancellation.
+    #[test]
+    fn inventory_equals_the_uncached_source_catalog() {
+        use darkmatter::user_events::catalog::{ACTIVE_CLASSIFICATIONS, PreparedCatalog, embedded_sources};
+
+        let catalog = PreparedCatalog::parse(embedded_sources().iter().copied()).unwrap();
+        let mut expected: Vec<serde_json::Value> = ACTIVE_CLASSIFICATIONS.iter().map(|code| {
+            let template = catalog.select(code.parse().unwrap()).unwrap_or_else(|| panic!("{code} selects a template"));
+            let detail: Vec<&String> = template.detail_declaration().as_object().unwrap().keys().filter(|name| !name.starts_with('$')).collect();
+            let segments: Vec<&str> = code.split('/').collect();
+            let mut entry = serde_json::json!({"code": code, "type": segments[0], "subtype": segments[1], "severity": template.severity(), "detail": detail});
+            if let Some(kind) = segments.get(2) { entry["kind"] = (*kind).into(); }
+            entry
+        }).collect();
+        expected.push(serde_json::json!({"code": "composition.cancelled", "severity": "warning", "detail": ["group", "leg", "cause"]}));
+        expected.sort_by(|left, right| left["code"].as_str().cmp(&right["code"].as_str()));
+        assert_eq!(inventory().unwrap(), expected);
+    }
 }

@@ -330,6 +330,37 @@ fn event_template_authoring_uses_the_shipped_passive_contract() {
         }
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
     }
+
+    // Declaration-reader wiring: a control and two refusals through the
+    // shipped contract. A body sentinel that only evaluation could join
+    // proves a refused template is never evaluated.
+    let sentinel = format!("{source}\nSentinel {{{{ 'EVALUATED' + '-SENTINEL' }}}}\n");
+    let (schema_at, example_at) = (sentinel.find("$schema:\n").unwrap(), sentinel.find("example:\n").unwrap());
+    let null_detail = format!("{}$schema:\n    detail:\n{}", &sentinel[..schema_at], &sentinel[example_at..]);
+    let duplicate = sentinel.replacen("        member: string", "        name: string\n        member: string", 1);
+    assert_ne!(duplicate, sentinel, "the duplicated declaration line must exist");
+    let detail_line = sentinel[..schema_at].matches('\n').count() + 2;
+    let mut records = Vec::new();
+    for (text, valid) in [(&sentinel, true), (&null_detail, false), (&duplicate, false)] {
+        write(&path, text);
+        let output = process.command().args(["schema", "validate", "--output", "json"]).arg(&path).output().unwrap();
+        assert_eq!(output.status.code(), Some(if valid { 0 } else { 1 }), "{output:?}");
+        let printed = format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(!printed.contains("EVALUATED-SENTINEL"), "{printed}");
+        let mut parsed = common::schema_validate_records(&output.stdout);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0]["valid"], valid, "{}", parsed[0]);
+        records.push(parsed.remove(0));
+    }
+    let problem = &records[1]["problems"].as_array().unwrap()[0];
+    assert_eq!((problem["path"].as_str(), problem["line"].as_u64(), problem["column"].as_u64()),
+        (Some("/$schema/detail"), Some(detail_line as u64), Some(5)), "{}", records[1]);
+    // A duplicate key fails the frontmatter loader before any schema is
+    // applied; the loader names the key. (The line it reports is relative
+    // to the nested mapping, so it is not asserted here.)
+    let record = &records[2];
+    assert_eq!(record["error"], "frontmatter_parse", "{record}");
+    assert!(record["message"].as_str().unwrap().contains("$schema.detail: duplicate entry with key \"name\""), "{record}");
 }
 
 #[test]

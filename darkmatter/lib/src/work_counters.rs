@@ -152,6 +152,18 @@ pub enum Work {
     /// reads a declaration; a document whose expressions read none (or that
     /// has none) never pays it.
     RawDeclarationProjection,
+    /// A user-event template's whole declaration prepared from its source
+    /// (header, detail, facts, example), whether embedded, supplied by a
+    /// caller, or an editor buffer.
+    UserEventFullPreparation,
+    /// A template's `$schema.detail` declaration checked and compiled; a
+    /// cached embedded declaration served again counts nothing.
+    UserEventDetailPreparation,
+    /// A template's facts schema and shape built from its detail declaration.
+    UserEventFactsPreparation,
+    /// A Markdown document parsed to find the HTML nodes reference
+    /// extraction reads.
+    HtmlReferenceParse,
 }
 
 impl Work {
@@ -203,6 +215,10 @@ impl Work {
         Work::SourcePositionMapConstruction,
         Work::CanonicalSchemaSerialization,
         Work::RawDeclarationProjection,
+        Work::UserEventFullPreparation,
+        Work::UserEventDetailPreparation,
+        Work::UserEventFactsPreparation,
+        Work::HtmlReferenceParse,
     ];
 
     /// Whether [`add`] records the thread this work ran on.

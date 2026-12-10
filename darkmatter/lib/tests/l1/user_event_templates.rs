@@ -1,4 +1,4 @@
-use darkmatter::user_events::template::PreparedTemplate;
+use darkmatter::user_events::template::{DetailDeclaration, PreparedTemplate};
 use serde_json::{Value, json};
 
 /// The shipped undefined-variable frontmatter cut down to the two facts its
@@ -115,6 +115,52 @@ fn declaration_refuses_imports_slots_defaults_and_missing_closure() {
         let text = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
         assert!(PreparedTemplate::parse("interpolate/undefined-untyped", &text).is_err());
     }
+
+    // The envelope matrix: every invalid shape of `$schema`, its `detail`,
+    // `$constraints`, and `closed` is refused by full preparation, declaration
+    // preparation, and the detail-only reader alike, with one classification
+    // and field path; the prepared readers locate it at the authored key.
+    let original: Value = serde_yaml_ng::from_str(source.split("---").nth(1).unwrap()).unwrap();
+    let valid = original["$schema"]["detail"].clone();
+    let text_of = |data: &Value| format!("---\n{}---\nBody", serde_yaml_ng::to_string(data).unwrap());
+    // Control: the re-serialized frontmatter prepares as a declaration (its
+    // replaced body no longer reads every field, which only full preparation
+    // judges, after the declaration).
+    assert!(PreparedTemplate::parse_declaration("interpolate/undefined-untyped", &text_of(&original)).is_ok(), "control");
+    assert!(DetailDeclaration::parse(&text_of(&original)).is_ok(), "control");
+    let edit = |change: &dyn Fn(&mut Value)| { let mut data = original.clone(); change(&mut data); text_of(&data) };
+    let mut cells: Vec<(String, String, &str)> = Vec::new();
+    for (name, value) in [("null", json!(null)), ("number", json!(123)), ("string", json!("x")), ("list", json!([valid.clone()])),
+        ("empty mapping", json!({})), ("empty string", json!("")), ("extra key", json!({"detail": valid.clone(), "extra": 1})),
+        ("misspelled key", json!({"details": valid.clone()}))] {
+        cells.push((format!("$schema {name}"), edit(&|data| data["$schema"] = value.clone()), "$schema"));
+    }
+    cells.push(("$schema absent".into(), edit(&|data| { data.as_object_mut().unwrap().remove("$schema"); }), "$schema"));
+    for (name, value) in [("null", json!(null)), ("number", json!(123)), ("string", json!("x")), ("list", json!([])),
+        ("empty mapping", json!({})), ("empty string", json!(""))] {
+        cells.push((format!("detail {name}"), edit(&|data| data["$schema"]["detail"] = value.clone()), "$schema.detail"));
+    }
+    cells.push(("$constraints absent".into(), edit(&|data| { data["$schema"]["detail"].as_object_mut().unwrap().remove("$constraints"); }), "$schema.detail"));
+    for (name, value) in [("null", json!(null)), ("number", json!(123)), ("list", json!([{"closed": true}])), ("empty mapping", json!({})), ("empty string", json!(""))] {
+        cells.push((format!("$constraints {name}"), edit(&|data| data["$schema"]["detail"]["$constraints"] = value.clone()), "$schema.detail"));
+    }
+    cells.push(("closed absent".into(), edit(&|data| { data["$schema"]["detail"]["$constraints"].as_object_mut().unwrap().remove("closed"); }), "$schema.detail"));
+    for (name, value) in [("null", json!(null)), ("quoted true", json!("true")), ("number", json!(1)), ("false", json!(false))] {
+        cells.push((format!("closed {name}"), edit(&|data| data["$schema"]["detail"]["$constraints"]["closed"] = value.clone()), "$schema.detail"));
+    }
+    for (name, text, path) in &cells {
+        let at = if name == "$schema absent" { 4 } else {
+            let schema_at = text.find("\n$schema:").map(|at| at + 1).unwrap_or_else(|| panic!("{name}: {text}"));
+            if *path == "$schema" { schema_at } else { schema_at + text[schema_at..].find("detail:").unwrap() }
+        };
+        for (reader, result) in [("full", PreparedTemplate::parse("interpolate/undefined-untyped", text).map(|_| ())),
+            ("declaration", PreparedTemplate::parse_declaration("interpolate/undefined-untyped", text).map(|_| ()))] {
+            let error = result.expect_err(&format!("{name}: {reader} refuses"));
+            assert_eq!((error.classification.as_str(), error.path.as_str(), error.offset), ("schema/malformed", *path, at), "{name}: {reader}");
+        }
+        let error = DetailDeclaration::parse(text).err().unwrap_or_else(|| panic!("{name}: the detail reader refuses"));
+        assert_eq!((error.classification.as_str(), error.path.as_str()), ("schema/malformed", *path), "{name}: detail reader");
+    }
 }
 
 #[test]
@@ -147,6 +193,48 @@ fn yaml_duplicate_trailing_and_unclosed_documents_are_rejected() {
     ] {
         assert!(PreparedTemplate::parse("interpolate/undefined-untyped", &text).is_err(), "{text}");
     }
+
+    // One loader serves every reader. Each refusal is `schema/malformed` with
+    // an empty field path; the prepared readers place loader errors at the
+    // frontmatter's start (offset 4), an unclosed fence at the document's
+    // start, and the message names the key or line the loader saw.
+    let schema_at = source.find("$schema:\n").unwrap();
+    for (name, text, offset, message) in [
+        ("duplicate top-level key", source.replacen("title:", "title: duplicate\ntitle:", 1), 4, "duplicate entry with key \"title\""),
+        ("duplicate nested key", source.replacen("        member: string", "        name: string\n        member: string", 1), 4, "$schema.detail: duplicate entry with key \"name\""),
+        ("duplicate example key", source.replace("name: nmae", "name: first\n        name: nmae"), 4, "example.detail: duplicate entry with key \"name\""),
+        ("second document", source.replacen("\n---\n", "\n...\nsecond: document\n---\n", 1), 4, "more than one document"),
+        ("second document marker", source.replacen("\n---\n", "\n--- # second\nsecond: document\n---\n", 1), 4, "more than one document"),
+        ("invalid", source.replacen("\n---\n", "\n: invalid\n---\n", 1), 4, "did not find expected key"),
+        ("trailing content", source.replacen("$constraints: {closed: true}", "$constraints: {closed: true} garbage", 1), 4, "did not find expected key"),
+        ("unclosed", source.replacen("\n---\n", "\n", 1), 0, "no closing fence"),
+    ] {
+        for (reader, result) in [("full", PreparedTemplate::parse("interpolate/undefined-untyped", &text).map(|_| ())),
+            ("declaration", PreparedTemplate::parse_declaration("interpolate/undefined-untyped", &text).map(|_| ()))] {
+            let error = result.expect_err(&format!("{name}: {reader} refuses"));
+            assert_eq!((error.classification.as_str(), error.path.as_str(), error.offset), ("schema/malformed", "", offset), "{name}: {reader}");
+            assert!(error.message.contains(message), "{name}: {reader}: {}", error.message);
+        }
+        let error = DetailDeclaration::parse(&text).err().unwrap_or_else(|| panic!("{name}: the detail reader refuses"));
+        assert_eq!((error.classification.as_str(), error.path.as_str()), ("schema/malformed", ""), "{name}");
+        assert!(error.message.contains(message), "{name}: {}", error.message);
+    }
+    // `detail:` with no value is YAML null: refused at the declaration's key.
+    let null_detail = format!("{}$schema:\n    detail:\n{}", &source[..schema_at], &source[source.find("example:\n").unwrap()..]);
+    let error = PreparedTemplate::parse("interpolate/undefined-untyped", &null_detail).err().unwrap();
+    assert_eq!((error.classification.as_str(), error.path.as_str(), error.offset),
+        ("schema/malformed", "$schema.detail", schema_at + "$schema:\n    ".len()));
+    // Controls: a quoted declaration and Markdown after the closing fence
+    // (body text, not a second YAML document) both prepare.
+    let line = "member: string -> the member its object's declared type does not have";
+    let quoted = source.replacen(line, "member: \"string -> the member its object's declared type does not have\" # quoted", 1);
+    assert_ne!(quoted, source);
+    assert_eq!(PreparedTemplate::parse("interpolate/undefined-untyped", &quoted).unwrap().detail_declaration(),
+        PreparedTemplate::parse("interpolate/undefined-untyped", source).unwrap().detail_declaration());
+    assert_eq!(DetailDeclaration::parse(&quoted).unwrap().declaration(), DetailDeclaration::parse(source).unwrap().declaration());
+    let body_fence = format!("{source}\n---\nnot: frontmatter\n...\n");
+    assert!(PreparedTemplate::parse("interpolate/undefined-untyped", &body_fence).is_ok());
+    assert!(DetailDeclaration::parse(&body_fence).is_ok());
 }
 
 #[test]
@@ -238,6 +326,17 @@ fn empty_closed_detail_and_quoted_yaml_are_valid() {
     let text = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     assert_eq!(template.render_value(template.example()).unwrap().title, "A fixed title");
+    let empty = DetailDeclaration::parse(&text).unwrap();
+    assert_eq!(empty.declaration(), &json!({"$constraints": {"closed": true}}));
+    assert!(empty.declaration().as_object().unwrap().keys().all(|key| key.starts_with('$')), "no data fields");
+    // A detail-only read ignores `detail-usage`, a header field that full
+    // preparation alone checks; the shipped source carries one.
+    assert!(source.contains("\ndetail-usage:"));
+    let with_usage = DetailDeclaration::parse(source).unwrap();
+    assert_eq!(with_usage.declaration(), PreparedTemplate::parse("interpolate/undefined-untyped", source).unwrap().detail_declaration());
+    let code: darkmatter::user_events::Classification = "agent/exited".parse().unwrap();
+    let shipped = darkmatter::user_events::catalog::embedded_detail(code).expect("agent/exited declares its detail");
+    assert!(shipped.declaration().get("reason").is_some());
     let quoted = source.replace("name: nmae", "name: 'nmae' # comment");
     assert_eq!(PreparedTemplate::parse("interpolate/undefined-untyped", &quoted).unwrap().example()["detail"]["name"], "nmae");
     let offset_time = source.replace("2026-11-30T09:34:00Z", "2026-11-30T12:04:00.123456789+02:30");
@@ -870,3 +969,4 @@ fn completion_queries_offer_only_admitted_names() {
     assert!(location.contains(&"file".to_string()) && !location.iter().any(|name| name == "line" || name == "column"), "{location:?}");
     assert!(prepared.detail_leaves().contains(&"changed[].property".to_string()));
 }
+

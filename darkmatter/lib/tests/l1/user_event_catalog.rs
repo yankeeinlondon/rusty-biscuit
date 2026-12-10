@@ -738,3 +738,67 @@ fn every_template_refuses_an_unread_detail_declaration() {
     let catalog = PreparedCatalog::parse([("lifecycle/not-allowed/resume", justified.as_str())]).unwrap();
     catalog.verify(&["lifecycle/not-allowed/resume"]).unwrap();
 }
+
+/// What `host_profile::builtin_error_codes(host)` publishes, rebuilt here from
+/// a catalog prepared from the embedded sources instead of the process-wide
+/// cache: every active code with its declared non-`$` detail names in order;
+/// `md` omits the event families only Claudine raises, and Claudine adds its
+/// routine cancellation context.
+fn source_built_error_codes(host: &str) -> std::collections::BTreeMap<String, Vec<String>> {
+    const CLAUDINE_ONLY_FAMILIES: [&str; 7] = ["agent", "changes", "integration", "loop", "output", "sequence", "session"];
+    if !matches!(host, "md" | "claudine") {
+        return Default::default();
+    }
+    let catalog = PreparedCatalog::parse(embedded_sources().iter().copied()).unwrap();
+    let mut codes: std::collections::BTreeMap<String, Vec<String>> = ACTIVE_CLASSIFICATIONS
+        .iter()
+        .filter(|code| host == "claudine" || !CLAUDINE_ONLY_FAMILIES.contains(&code.split('/').next().unwrap()))
+        .map(|code| {
+            let template = catalog.select(code.parse().unwrap()).unwrap_or_else(|| panic!("{code} selects a template"));
+            let names = template.detail_declaration().as_object().unwrap_or_else(|| panic!("{code} declares a detail object"))
+                .keys().filter(|name| !name.starts_with('$')).cloned().collect();
+            ((*code).to_string(), names)
+        })
+        .collect();
+    if host == "claudine" {
+        codes.insert("composition.cancelled".to_string(), ["group", "leg", "cause"].map(str::to_string).to_vec());
+    }
+    codes
+}
+
+/// The built-in inventories equal the source-built expectation, code for code
+/// and field for field; every family `md` omits has an active code, so the
+/// exclusion is observable; any other host has no built-in inventory.
+#[test]
+fn builtin_error_codes_equal_the_uncached_source_catalog_for_each_host() {
+    use darkmatter::lifecycle::host_profile::builtin_error_codes;
+
+    let claudine = builtin_error_codes("claudine");
+    assert_eq!(claudine, source_built_error_codes("claudine"));
+    assert_eq!(claudine["composition.cancelled"], ["group", "leg", "cause"]);
+    let md = builtin_error_codes("md");
+    assert_eq!(md, source_built_error_codes("md"));
+    assert!(!md.contains_key("composition.cancelled"));
+    for family in ["agent", "changes", "integration", "loop", "output", "sequence", "session"] {
+        assert!(claudine.keys().any(|code| code.starts_with(&format!("{family}/"))), "{family}");
+        assert!(!md.keys().any(|code| code.starts_with(&format!("{family}/"))), "{family}");
+    }
+    for host in ["other", "relay", ""] {
+        assert!(builtin_error_codes(host).is_empty(), "{host:?}");
+    }
+}
+
+/// The `md` lifecycle artifact's `errors` section is the source-built `md`
+/// inventory, sorted by code with each detail array in declaration order.
+#[test]
+fn the_md_lifecycle_artifact_publishes_the_source_built_inventory() {
+    use darkmatter::lifecycle::host_profile::lifecycle_artifact;
+
+    let artifact = lifecycle_artifact(&darkmatter::lifecycle::md_host::parse_options(None), &[], "pinned");
+    let root: serde_json::Value = serde_json::from_str(&artifact).unwrap();
+    let expected: Vec<serde_json::Value> = source_built_error_codes("md")
+        .into_iter()
+        .map(|(code, detail)| json!({ "code": code, "detail": detail }))
+        .collect();
+    assert_eq!(root["errors"], serde_json::Value::Array(expected));
+}

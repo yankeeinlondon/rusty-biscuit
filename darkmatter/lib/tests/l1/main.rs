@@ -311,6 +311,8 @@ mod layered_validator_identities;
 #[cfg(feature = "work-counters")]
 mod raw_declaration_projection;
 #[cfg(feature = "work-counters")]
+mod hot_path_work_counters;
+#[cfg(feature = "work-counters")]
 mod shared_schema_preparation;
 mod schema_enhancements_matrix;
 mod schema_extraction_characterization;

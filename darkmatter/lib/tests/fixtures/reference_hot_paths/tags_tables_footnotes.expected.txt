@@ -1,0 +1,202 @@
+records: 17
+[0] id: 0000000000000000:3:19
+    kind: Hyperlink
+    target: LocalPath { raw: "./one.md" }
+    attributes: {"display":"one"}
+    origin.source: Unknown
+    origin.line: 3
+    origin.span: 19..38
+    origin.slice: Some("<a href=\"./one.md\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[1] id: 0000000000000000:3:46
+    kind: Image
+    target: LocalPath { raw: "./two.png" }
+    attributes: {"alt":"two"}
+    origin.source: Unknown
+    origin.line: 3
+    origin.span: 46..77
+    origin.slice: Some("<img src=\"./two.png\" alt=\"two\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[2] id: 0000000000000000:3:77
+    kind: HtmlVideo
+    target: LocalPath { raw: "./three.mp4" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 3
+    origin.span: 77..102
+    origin.slice: Some("<video src=\"./three.mp4\">")
+    origin.syntax: HtmlVideoTag
+    origin.authored: None
+    origin.section: None
+[3] id: 0000000000000000:5:118
+    kind: Image
+    target: LocalPath { raw: "./multi.png" }
+    attributes: {"alt":"spans\nlines"}
+    origin.source: Unknown
+    origin.line: 5
+    origin.span: 118..178
+    origin.slice: Some("<img\n  class=\"wide\"\n  src=\"./multi.png\"\n  alt=\"spans\nlines\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[4] id: 0000000000000000:11:191
+    kind: Hyperlink
+    target: LocalPath { raw: "./multi-anchor.md#part" }
+    attributes: {"display":""}
+    origin.source: Unknown
+    origin.line: 11
+    origin.span: 191..237
+    origin.slice: Some("<a\n href=\"./multi-anchor.md#part\"\n data-x=\"y\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[5] id: 0000000000000000:17:301
+    kind: Hyperlink
+    target: LocalPath { raw: "./cell.md" }
+    attributes: {"display":"cell link"}
+    origin.source: Unknown
+    origin.line: 17
+    origin.span: 301..323
+    origin.slice: Some("[cell link](./cell.md)")
+    origin.syntax: MarkdownLink
+    origin.authored: None
+    origin.section: None
+[6] id: 0000000000000000:17:326
+    kind: Image
+    target: LocalPath { raw: "./cell.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 17
+    origin.span: 326..348
+    origin.slice: Some("<img src=\"./cell.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[7] id: 0000000000000000:18:353
+    kind: Image
+    target: LocalPath { raw: "./cell-image.png" }
+    attributes: {"alt":"cell image"}
+    origin.source: Unknown
+    origin.line: 18
+    origin.span: 353..384
+    origin.slice: Some("![cell image](./cell-image.png)")
+    origin.syntax: MarkdownImage
+    origin.authored: None
+    origin.section: None
+[8] id: 0000000000000000:18:387
+    kind: Hyperlink
+    target: LocalPath { raw: "./cell-anchor.md" }
+    attributes: {"display":""}
+    origin.source: Unknown
+    origin.line: 18
+    origin.span: 387..414
+    origin.slice: Some("<a href=\"./cell-anchor.md\">")
+    origin.syntax: HtmlAnchor
+    origin.authored: None
+    origin.section: None
+[9] id: 0000000000000000:22:477
+    kind: Hyperlink
+    target: LocalPath { raw: "./footnote.md" }
+    attributes: {"display":"here"}
+    origin.source: Unknown
+    origin.line: 22
+    origin.span: 477..498
+    origin.slice: Some("[here](./footnote.md)")
+    origin.syntax: MarkdownLink
+    origin.authored: None
+    origin.section: None
+[10] id: 0000000000000000:22:509
+    kind: Image
+    target: LocalPath { raw: "./footnote.png" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 22
+    origin.span: 509..535
+    origin.slice: Some("<img src=\"./footnote.png\">")
+    origin.syntax: HtmlImage
+    origin.authored: None
+    origin.section: None
+[11] id: 0000000000000000:24:538
+    kind: HtmlIframe
+    target: RemoteUrl { raw: "https://example.invalid/embed" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 24
+    origin.span: 538..591
+    origin.slice: Some("<iframe src=\"https://example.invalid/embed\"></iframe>")
+    origin.syntax: HtmlIframeTag
+    origin.authored: None
+    origin.section: None
+[12] id: 0000000000000000:24:592
+    kind: HtmlAudio
+    target: LocalPath { raw: "./sound.mp3" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 24
+    origin.span: 592..617
+    origin.slice: Some("<audio src=\"./sound.mp3\">")
+    origin.syntax: HtmlAudioTag
+    origin.authored: None
+    origin.section: None
+[13] id: 0000000000000000:26:627
+    kind: HtmlSource
+    target: LocalPath { raw: "./clip.ogg" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 26
+    origin.span: 627..673
+    origin.slice: Some("<source\n  src=\"./clip.ogg\"\n  type=\"audio/ogg\">")
+    origin.syntax: HtmlSourceTag
+    origin.authored: None
+    origin.section: None
+[14] id: 0000000000000000:30:675
+    kind: CssImport
+    target: LocalPath { raw: "./site.css" }
+    attributes: {"rel":"stylesheet"}
+    origin.source: Unknown
+    origin.line: 30
+    origin.span: 675..716
+    origin.slice: Some("<link rel=\"stylesheet\" href=\"./site.css\">")
+    origin.syntax: HtmlLinkTag
+    origin.authored: None
+    origin.section: None
+[15] id: 0000000000000000:31:717
+    kind: ScriptImport
+    target: LocalPath { raw: "./app.js" }
+    attributes: {}
+    origin.source: Unknown
+    origin.line: 31
+    origin.span: 717..749
+    origin.slice: Some("<script src=\"./app.js\"></script>")
+    origin.syntax: HtmlScriptTag
+    origin.authored: None
+    origin.section: None
+[16] id: 0000000000000000:32:750
+    kind: MetaTag
+    target: Inline
+    attributes: {"name":"author","content":"Ken"}
+    origin.source: Unknown
+    origin.line: 32
+    origin.span: 750..784
+    origin.slice: Some("<meta name=\"author\" content=\"Ken\">")
+    origin.syntax: HtmlMetaTag
+    origin.authored: None
+    origin.section: None
+links: 2
+[0] Link { kind: File, display: "cell link", link_to: "./cell.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+[1] Link { kind: File, display: "here", link_to: "./footnote.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+image_references: 1
+[0] ImageRef { alt: "cell image", src: Some("./cell-image.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+inline_html_links: 3
+[0] Link { kind: File, display: "one", link_to: "./one.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+[1] Link { kind: File, display: "an anchor", link_to: "./multi-anchor.md#part", class: None, style: None, target: None, title: None, prompt: None, data: {"x": "y"}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+[2] Link { kind: File, display: "a", link_to: "./cell-anchor.md", class: None, style: None, target: None, title: None, prompt: None, data: {}, metadata: LinkMetadata { query: QueryParams([]) }, title_notice: None }
+inline_html_image_references: 4
+[0] ImageRef { alt: "two", src: Some("./two.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+[1] ImageRef { alt: "spans\nlines", src: Some("./multi.png"), srcset: None, style: None, class: Some("wide"), title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+[2] ImageRef { alt: "", src: Some("./cell.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }
+[3] ImageRef { alt: "", src: Some("./footnote.png"), srcset: None, style: None, class: None, title: None, decoding: Auto, fetch_priority: Auto, height: None, width: None, loading: Eager, referrer_policy: None, sizes: None, data: {} }

@@ -701,6 +701,66 @@ mod tests {
         assert_eq!(report.link_resolves_applied, 0);
     }
 
+    /// Only active destinations are rewritten: a tag in a raw-text body keeps
+    /// every byte, and each edit names the authored target's own range.
+    #[test]
+    fn active_relative_html_destinations_are_rewritten_and_raw_text_tags_are_not() {
+        let dir = tempdir().unwrap();
+        let file_a = dir.path().join("a.md");
+        let png = dir.path().join("b.png");
+        let md_target = dir.path().join("b.md");
+        fs::write(&png, "png").unwrap();
+        fs::write(&md_target, "md").unwrap();
+        let content = "Note: <textarea><img src=\"./b.png\"></textarea> <img src=\"./b.png\">\n\n<script>\nconst tag = '<a href=\"./b.md\">x</a>';\n</script>\n\n> <a\n>  href=\"./b.md\">quoted</a>\n";
+        let mut md = Markdown::new(content);
+        let options = test_request(ComposeOptions::new().with_source_file(&file_a));
+        let mut report = ComposeReport::new();
+
+        let edits = link_resolve_with_edits(&mut md, &options, &mut report).unwrap();
+
+        let resolved = |path: &Path| {
+            biscuit_file::to_forward_slash_string(&biscuit_file::canonicalize_simplified(path).unwrap())
+        };
+        let (png_abs, md_abs) = (resolved(&png), resolved(&md_target));
+        assert_eq!(
+            md.content(),
+            format!(
+                "Note: <textarea><img src=\"./b.png\"></textarea> <img src=\"{png_abs}\">\n\n<script>\nconst tag = '<a href=\"./b.md\">x</a>';\n</script>\n\n> <a\n>  href=\"{md_abs}\">quoted</a>\n"
+            )
+        );
+        let png_at = content.rfind("./b.png").unwrap();
+        let md_at = content.rfind("./b.md").unwrap();
+        let ranges: Vec<_> = edits.iter().map(|edit| (edit.range.clone(), edit.replacement_len)).collect();
+        assert_eq!(
+            ranges,
+            [(png_at..png_at + "./b.png".len(), png_abs.len()), (md_at..md_at + "./b.md".len(), md_abs.len())]
+        );
+        assert_eq!(report.link_resolves_applied, 2);
+    }
+
+    /// Masking a raw-text body keeps every offset: the length, each ASCII
+    /// whitespace byte (CR and LF included), the tags, and the text outside
+    /// the body are unchanged, and a multi-byte character becomes one `x` per
+    /// byte. The link stages' spans index the unmasked text, so this is what
+    /// lets a masked reader's offsets be used against it.
+    #[test]
+    fn masking_raw_text_bodies_preserves_offsets_and_whitespace() {
+        let content = "Note: <textarea>é <img src=\"./a.png\">\r\n[b](./b.md)</textarea> <img src=\"./c.png\">\n";
+
+        let masked = crate::markdown::reference::html::blank_raw_text_bodies(content);
+
+        assert_eq!(
+            masked,
+            "Note: <textarea>xx xxxx xxxxxxxxxxxxxx\r\nxxxxxxxxxxx</textarea> <img src=\"./c.png\">\n"
+        );
+        assert_eq!(masked.len(), content.len());
+        for (index, (original, blanked)) in content.bytes().zip(masked.bytes()).enumerate() {
+            if original.is_ascii_whitespace() {
+                assert_eq!(blanked, original, "whitespace at byte {index}");
+            }
+        }
+    }
+
     #[test]
     fn test_link_resolve_preserves_http_urls() {
         let content = "[link](https://example.com/page) and ![img](http://cdn.example.com/img.png)";

@@ -359,14 +359,19 @@ mod lifecycle_artifact {
         }
     }
 
-    /// The artifact publishes active event codes and their prepared template
-    /// detail names, plus the routine cancellation record. Native diagnostic
-    /// registry entries do not reappear as public aliases.
+    /// The artifact publishes active event codes and their template detail
+    /// names, read from a catalog prepared here from the embedded sources
+    /// rather than the process-wide cache, plus the routine cancellation
+    /// record. Native diagnostic registry entries do not reappear as public
+    /// aliases.
     #[test]
     fn the_artifact_publishes_every_registered_code_with_its_detail() {
         let published: Vec<(String, Vec<String>)> =
             profile().error_codes().iter().map(|(code, detail)| (code.clone(), detail.clone())).collect();
-        let catalog = darkmatter::user_events::catalog::embedded_catalog().expect("the shipped event catalog is valid");
+        let catalog = darkmatter::user_events::catalog::PreparedCatalog::parse(
+            darkmatter::user_events::catalog::embedded_sources().iter().copied(),
+        )
+        .expect("the shipped event catalog is valid");
         let mut registered: Vec<(String, Vec<String>)> = darkmatter::user_events::catalog::ACTIVE_CLASSIFICATIONS
             .iter()
             .map(|code| {

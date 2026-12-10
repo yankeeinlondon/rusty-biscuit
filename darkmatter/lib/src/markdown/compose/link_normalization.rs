@@ -557,6 +557,21 @@ mod tests {
         }
     }
 
+    /// An absolute destination in a raw-text body is text: it keeps every
+    /// byte while the same destination on an active tag is normalized.
+    #[test]
+    fn a_raw_text_contained_tag_keeps_its_absolute_destination() {
+        let fixture = RepoFixture::new(&["image.png"]);
+        let absolute = fixture.absolute("assets/image.png");
+        let inert = format!("<textarea><img src=\"{absolute}\"></textarea>");
+        let content = format!("Note: {inert} <img src=\"{absolute}\">\n");
+
+        let (output, report) = normalize(&content, &options_with_repo(&fixture.source));
+
+        assert_eq!(output, format!("Note: {inert} <img src=\"assets/image.png\">\n"));
+        assert_eq!(report.link_normalizations_applied, 1);
+    }
+
     #[test]
     fn deep_and_same_directory_targets() {
         let fixture = RepoFixture::new(&[]);

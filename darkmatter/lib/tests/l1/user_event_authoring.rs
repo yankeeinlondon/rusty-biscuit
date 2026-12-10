@@ -138,4 +138,19 @@ fn authoring_route_prepares_detail_usage_and_locates_its_refusals() {
     std::fs::write(&file, &duplicate).unwrap();
     let error = Markdown::try_from(file.as_path()).unwrap_err().to_string();
     assert!(error.contains("duplicate entry with key \"event\""), "{error}");
+    // The detail declaration reader on the same route: `detail: null` is
+    // refused at its key with the declaration's path, and a duplicate detail
+    // key is refused by the document loader before preparation.
+    let null_detail = STRICT_RESUME.replace(
+        "    detail:\n        $constraints: {closed: true}\n        reason: string(required)\n        event: string\n", "    detail: null\n");
+    assert_ne!(null_detail, STRICT_RESUME);
+    std::fs::write(&file, &null_detail).unwrap();
+    let error = api.prepare_user_event_template(&Markdown::try_from(file.as_path()).unwrap()).unwrap_err();
+    assert_eq!((error.classification.as_str(), error.path.as_str()), ("schema/malformed", "$schema.detail"), "{error}");
+    assert!(null_detail[error.offset..].starts_with("detail: null"), "{error} at {}", error.offset);
+    let duplicate_detail = STRICT_RESUME.replace("        event: string\n", "        event: string\n        reason: string\n");
+    assert_ne!(duplicate_detail, STRICT_RESUME);
+    std::fs::write(&file, &duplicate_detail).unwrap();
+    let error = Markdown::try_from(file.as_path()).unwrap_err().to_string();
+    assert!(error.contains("duplicate entry with key \"reason\""), "{error}");
 }

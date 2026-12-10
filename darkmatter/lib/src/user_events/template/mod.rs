@@ -226,6 +226,7 @@ impl DetailDeclaration {
     }
 
     fn of_frontmatter(frontmatter: &serde_json::Map<String, Value>) -> Result<Self, TemplateError> {
+        crate::note_work!(UserEventDetailPreparation);
         let declaration = schema::required_map(frontmatter, "$schema")?;
         if declaration.len() != 1 || !declaration.contains_key("detail") {
             return Err(TemplateError::schema("$schema", "declare only the closed inline detail object"));
@@ -278,6 +279,7 @@ impl PreparedTemplate {
     }
 
     fn declaration_unlocated(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
+        crate::note_work!(UserEventFullPreparation);
         let _: ClassificationPrefix = prefix.parse().map_err(|e| TemplateError::schema("code", e))?;
         let (frontmatter, body) = schema::frontmatter(source)?;
         for key in frontmatter.keys() {
