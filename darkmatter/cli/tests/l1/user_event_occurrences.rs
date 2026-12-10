@@ -6,6 +6,9 @@ use serde_json::Value;
 const DOCUMENT: &str = "---\ninitialize:\n  - info: 'event:initialize'\ncomposed:\n  - info: 'event:composed'\nfailed:\n  - info: 'event:failed {{ err.code }}'\n  - info: 'clock={{ err.at }}|{{ err.code }}'\n  - info: 'record={{ as_json([err]) }}'\nfinalize:\n  - info: 'event:finalize'\n---\nHello {{ nmae }}\n";
 const OBSERVE: &str = "  - info: 'clock={{ err.at }}|{{ err.code }}'\n  - info: 'record={{ as_json([err]) }}'\n";
 
+/// The plain warning input: one undefined interpolation and no handlers.
+const PLAIN: &str = "Hello {{ nmae }}\n";
+
 fn markers(stderr: &str) -> Vec<&str> {
     stderr.lines().filter_map(|line| line.split("event:").nth(1))
         .map(|line| line.split_whitespace().next().unwrap()).collect()
@@ -22,7 +25,15 @@ fn a_warning_allows_composed_but_a_policy_stop_runs_failed_and_finalize_once() {
     assert_eq!(markers(&stderr), ["initialize", "composed", "finalize"]);
     assert_eq!(String::from_utf8_lossy(&allowed.stdout).trim_end(), "Hello");
 
-    let denied = run(&["--deny", "all", "--timestamps"]);
+    let warned = run(&["--output", "json"]);
+    assert_eq!(warned.status.code(), Some(0), "{}", String::from_utf8_lossy(&warned.stderr));
+    let envelope: Value = serde_json::from_slice(&warned.stdout).unwrap();
+    let stages: Vec<_> = envelope["lifecycle_output"].as_array().unwrap().iter().map(|step| step["stage"].as_str().unwrap()).collect();
+    assert!(stages.contains(&"composed"), "{envelope:#}");
+    assert!(!stages.contains(&"failed"), "a warning alone never enters `failed`: {envelope:#}");
+    assert_undefined_warning(&envelope);
+
+    let denied = run(&["--deny", "all", "--timestamps", "--output", "markdown"]);
     let stderr = String::from_utf8_lossy(&denied.stderr);
     assert_eq!(denied.status.code(), Some(1), "{stderr}");
     assert!(denied.stdout.is_empty(), "a stopped compose writes no document");
@@ -41,17 +52,85 @@ fn a_policy_stop_retains_the_json_envelope_and_warning_grade() {
     assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stderr.is_empty());
     let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(envelope["document"].is_null(), "{envelope:#}");
+    assert_undefined_warning(&envelope);
     let diagnostics = envelope["diagnostics"].as_array().unwrap();
-    assert_eq!(diagnostics.len(), 1, "{envelope}");
-    assert_eq!(diagnostics[0]["code"], "interpolate/undefined-untyped");
-    assert_eq!(diagnostics[0]["severity"], "warn");
-    assert_eq!(diagnostics[0]["type"], "interpolate");
     assert!(diagnostics[0].get("source").is_none());
     assert!(diagnostics[0].get("msg").is_none());
     assert!(diagnostics[0].get("at").is_some());
     assert_eq!(diagnostics[0]["detail"]["name"], "nmae");
     assert!(diagnostics[0]["title"].as_str().unwrap().contains("nmae"));
     assert_eq!(handler_record(&envelope, "failed"), diagnostics[0]);
+
+    let failed: Vec<_> = envelope["lifecycle_output"].as_array().unwrap().iter()
+        .filter(|step| step["stage"] == "failed")
+        .filter_map(|step| step["text"].as_str())
+        .collect();
+    assert_eq!(failed.iter().filter(|text| text.starts_with("event:failed")).count(), 1, "{envelope:#}");
+    let clocks: Vec<_> = failed.iter().filter_map(|text| text.strip_prefix("clock=")).collect();
+    assert_eq!(clocks.len(), 1, "{envelope:#}");
+    let (at, code) = clocks[0].split_once('|').unwrap();
+    assert_eq!(code, diagnostics[0]["code"], "{envelope:#}");
+    assert_eq!(at, diagnostics[0]["at"], "{envelope:#}");
+}
+
+/// Asserts `envelope` reports exactly the one undefined-variable warning.
+fn assert_undefined_warning(envelope: &Value) {
+    let diagnostics = envelope["diagnostics"].as_array().unwrap();
+    assert_eq!(diagnostics.len(), 1, "{envelope:#}");
+    let diagnostic = &diagnostics[0];
+    assert_eq!(diagnostic["code"], "interpolate/undefined-untyped", "{diagnostic:#}");
+    assert_eq!(diagnostic["severity"], "warn", "{diagnostic:#}");
+    assert_eq!(diagnostic["type"], "interpolate", "{diagnostic:#}");
+    assert_eq!(diagnostic["subtype"], "undefined-untyped", "{diagnostic:#}");
+    assert!(diagnostic["trail"].is_array(), "{diagnostic:#}");
+    assert!(diagnostic["related"].is_array(), "{diagnostic:#}");
+}
+
+/// `md compose` over the plain warning input with `args` and `--output json`.
+fn plain_json_run(name: &str, args: &[&str]) -> std::process::Output {
+    let fixture = CliProcessFixture::named(name);
+    let doc = fixture.write_file("cwd/doc.md", PLAIN);
+    fixture.command_builder().build().arg("compose").args(args).args(["--output", "json"]).arg(&doc).output().unwrap()
+}
+
+#[test]
+fn an_undefined_variable_is_one_json_warning() {
+    let output = plain_json_run("event-plain-warning", &[]);
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_undefined_warning(&envelope);
+    assert_eq!(envelope["document"].as_str().map(str::trim_end), Some("Hello"), "{envelope:#}");
+}
+
+#[test]
+fn deny_all_preserves_the_undefined_variable_json_warning() {
+    let output = plain_json_run("event-plain-deny-all", &["--deny", "all"]);
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(envelope["document"].is_null(), "{envelope:#}");
+    assert_undefined_warning(&envelope);
+}
+
+#[test]
+fn exact_interpolation_selector_keeps_warning_grade() {
+    let output = plain_json_run("event-plain-deny-code", &["--deny", "interpolate/undefined-untyped"]);
+    assert_eq!(output.status.code(), Some(1), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    let envelope: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(envelope["document"].is_null(), "{envelope:#}");
+    assert_undefined_warning(&envelope);
+}
+
+#[test]
+fn retired_interpolation_selector_is_refused() {
+    let output = plain_json_run("event-plain-retired", &["--deny", "dm.expression.undeclared_property"]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(2), "{stderr}");
+    assert!(stderr.contains("unknown identifier `dm.expression.undeclared_property`"), "{stderr}");
+    assert!(output.stdout.is_empty(), "a refused argument composes nothing");
 }
 
 fn handler_record(envelope: &Value, stage: &str) -> Value {

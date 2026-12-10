@@ -2,7 +2,7 @@ use crate::common::{CliProcessFixture, stable_entry_times, strip_ansi, write};
 use rstest::rstest;
 
 #[rstest]
-#[case("compose", "--model", "first", "model=second", "model")]
+#[case("compose", "--model", "one", "model=two", "model")]
 #[case("compose", "--provider", "goose", "agent=codex", "agent")]
 #[case("inline-compose", "--model", "first", "model=second", "model")]
 #[case("inline-compose", "--provider", "goose", "agent=codex", "agent")]
@@ -19,7 +19,8 @@ fn selection_conflict_uses_the_active_entry(
     let fixture = CliProcessFixture::named("restored-selection-conflict");
     #[cfg(feature = "test-fixtures")]
     fixture.install_fake_provider("goose");
-    write(&fixture.cwd().join("doc.md"), "---\nprompt: Hello.\n---\nHello.\n");
+    // Goose is the prompt's own agent, so only the conflict stops a launch.
+    write(&fixture.cwd().join("doc.md"), "---\nagent: goose\nprompt: Hello.\n---\nHello.\n");
     write(&fixture.cwd().join("flow.yaml"), "kind: sequence\nsequence:\n  - name: hello\n    prompt: ./doc.md\n");
     let file = if route == "sequence" { "flow.yaml" } else { "doc.md" };
     let marker = fixture.cwd().join("launches.txt");
@@ -47,10 +48,21 @@ fn selection_conflict_uses_the_active_entry(
         assert_eq!(event["detail"]["reason"], "flag_setter_conflict", "{event}");
         return;
     }
+    assert!(output.stdout.is_empty(), "{}", String::from_utf8_lossy(&output.stdout));
+    assert_eq!(stderr.lines().filter(|line| line.trim_start().starts_with('■')).count(), 1, "one classified entry: {stderr}");
     assert_eq!(stderr.matches(&format!("■ Error: Invalid Command Argument: {option} (command/invalid-value)")).count(), 1, "{stderr}");
     assert!(stderr.contains(&format!("`{option}` and the `{property}` setter both choose the same input")), "{stderr}");
     assert_ne!(stable_entry_times(&stderr), stderr, "{stderr}");
     assert!(!stderr.contains("usage.invalid_argument"), "{stderr}");
+
+    // The same prompt and flag without the conflicting setter reach the fake
+    // provider, so the absent marker above is the conflict's doing.
+    #[cfg(feature = "test-fixtures")]
+    if (route, option) == ("compose", "--model") {
+        let launched = fixture.command().env("PROVIDER_MARKER", &marker).args([route, file, option, value]).output().unwrap();
+        assert_eq!(launched.status.code(), Some(0), "{}", strip_ansi(&String::from_utf8_lossy(&launched.stderr)));
+        assert_eq!(std::fs::read_to_string(&marker).unwrap().lines().count(), 1, "one launch");
+    }
 }
 
 #[cfg(feature = "test-fixtures")]

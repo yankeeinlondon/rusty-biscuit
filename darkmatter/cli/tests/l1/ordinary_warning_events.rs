@@ -52,10 +52,11 @@ fn scalar_ctx_replacement_remains_classified() {
 #[test]
 fn unapproved_ping_keeps_its_null_result_and_remedy() {
     let fixture = CliProcessFixture::named("unapproved-ping-warning");
-    let report = compose_json(&fixture, "Before[{{ ping(\"127.0.0.1\") }}]After\n");
+    let report = compose_json(&fixture, "Before[{{ ping(\"10.99.1.5\") }}]After\n");
     let event = warning(&report, "expression/not-allowed");
+    assert_eq!(event["detail"]["reason"], "icmp_not_granted");
     assert_eq!(event["detail"]["name"], "ping");
-    assert_eq!(event["detail"]["reference"], "127.0.0.1");
+    assert_eq!(event["detail"]["reference"], "10.99.1.5");
     assert_eq!(event["detail"]["consequence"], "null");
     let message = event["message"].as_str().unwrap();
     assert!(message.contains("--allow host="), "{event}");

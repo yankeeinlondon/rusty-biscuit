@@ -197,11 +197,19 @@ fn an_absent_link_target_recovers_under_its_allowance() {
     assert_recovered(
         "recovery_absent_link",
         "",
-        "[Guide](./gone.md)\n",
+        "[x](./gone.md)\n",
         &["missing-hyperlinks"],
         "link/missing-file",
-        "[Guide](",
+        // Composition writes the kept target without its `./` prefix.
+        "[x](gone.md)",
     );
+
+    let fixture = CliProcessFixture::named("recovery_absent_link_refused");
+    let document = document(&fixture, "", false, "[x](./gone.md)\n");
+    let (status, report) = report(&fixture, &document, &[]);
+    assert_eq!(status, Some(1), "without the allowance the missing target stops the run: {report:#}");
+    assert_eq!(report["document"], Value::Null, "{report:#}");
+    assert_eq!(codes(&report), ["link/missing-file"], "{report:#}");
 }
 
 #[test]

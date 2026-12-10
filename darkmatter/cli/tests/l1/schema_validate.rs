@@ -95,6 +95,33 @@ fn schema_validate_json_format_reports_problems() {
     assert!(!record["problems"].as_array().unwrap().is_empty(), "{record}");
 }
 
+/// A type mismatch keeps the per-file result's own fields; `md compose`
+/// reports the same document as a classified `parameters/invalid-type`
+/// (`compose_data_output::schema_and_parse_failures_are_located_in_the_frontmatter`).
+#[test]
+fn schema_validate_json_type_problem_keeps_per_file_fields() {
+    let process = CliProcessFixture::new();
+    let doc = write_file(
+        process.cwd(),
+        "count.md",
+        "---\ncount: hello\n$schema:\n  count: number(required)\n---\nBody\n",
+    );
+
+    let output = failing_json_run(&process, &[], &doc);
+
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let record = common::schema_validate_record(&output.stdout);
+    assert_eq!(record["valid"], false, "{record}");
+    let problems = record["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 1, "{record}");
+    let problem = &problems[0];
+    assert_eq!(problem["kind"], "type", "{problem}");
+    assert_eq!(problem["path"], "/count", "{problem}");
+    assert_eq!(problem["line"], 2, "{problem}");
+    assert_eq!(problem["column"], 8, "{problem}");
+    assert!(problem["message"].as_str().is_some_and(|message| !message.is_empty()), "{problem}");
+}
+
 /// A `--output json` run that must exit 1, for reading its problems.
 fn failing_json_run(process: &CliProcessFixture, extra: &[&str], doc: &Path) -> std::process::Output {
     let output = process

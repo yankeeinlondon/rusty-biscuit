@@ -19,10 +19,12 @@ fn timestamp_opt_in_changes_only_human_entries() {
     assert!(baseline_stderr.contains("interpolate/undefined-untyped"), "{baseline_stderr}");
     assert!(stderr.contains("Undefined Variable: nmae"), "{stderr}");
     assert!(stderr.contains("interpolate/undefined-untyped"), "{stderr}");
-    assert!(stderr.lines().take(4).any(|line| line.split_whitespace().any(|part| {
-        let bytes = part.as_bytes();
-        bytes.len() == 8 && bytes[2] == b':' && bytes[5] == b':'
-    })), "header includes the occurrence's local time: {stderr}");
+    assert!(!baseline_stderr.lines().any(local_time_suffix), "the time is opt-in: {baseline_stderr}");
+    let headers: Vec<_> = stderr.lines().filter(|line| line.starts_with("■ Warning:")).collect();
+    assert_eq!(headers.len(), 1, "one spelled-out warning header: {stderr}");
+    assert!(local_time_suffix(headers[0]), "the header ends with the local `HH:MM:SS ±HH:MM`: {stderr}");
+    let offset = chrono::Local::now().format("%:z").to_string();
+    assert!(headers[0].ends_with(&offset), "the offset is the local one, {offset}: {stderr}");
     assert!(!stderr.contains('\u{1b}'), "NO_COLOR and piped stderr stay plain: {stderr}");
 }
 
@@ -45,4 +47,15 @@ fn timestamps_leave_a_parsed_data_failure_on_stdout_only() {
     assert_eq!(baseline_value, timed_value);
     assert_eq!(timed_value["diagnostics"][0]["code"], "interpolate/undefined-untyped");
     assert_eq!(timed_value["diagnostics"][0]["severity"], "warn");
+}
+
+/// Whether `line` ends with a local time and its offset, `HH:MM:SS ±HH:MM`.
+fn local_time_suffix(line: &str) -> bool {
+    let mut words = line.split_whitespace().rev();
+    let (Some(offset), Some(time)) = (words.next(), words.next()) else {
+        return false;
+    };
+    let digits = |text: &str, colons: &[usize]| text.char_indices().all(|(index, c)| if colons.contains(&index) { c == ':' } else { c.is_ascii_digit() });
+    time.len() == 8 && digits(time, &[2, 5])
+        && offset.len() == 6 && (offset.starts_with('+') || offset.starts_with('-')) && digits(&offset[1..], &[2])
 }
