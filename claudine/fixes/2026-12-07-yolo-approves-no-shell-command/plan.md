@@ -725,7 +725,7 @@ were recounted and match. These points changed.
 
 ## Phase 4 — Verify and hand off
 
-- [ ] **Run Focused Checks**
+- [x] **Run Focused Checks**
   - From `claudine/`, run these `just test-slice` filters in order.
     Confirm `test-fixtures` ran the new subprocess cases.
     - `test(/^yolo_shell_approval::/) | test(/^lifecycle_wrapper_identity::/) | test(/^sequence_frozen_graph::/)`
@@ -737,7 +737,7 @@ were recounted and match. These points changed.
     and `just test-slice 'package(darkmatter-lsp) & test(/^(registered_error_codes|claudine_schema_discovery|user_event_templates)::/)'`.
     Inspect the native and lifecycle refusal details
     and confirm the DMLS tests use the updated generated artifact.
-- [ ] **Verify Full Suite**
+- [x] **Verify Full Suite**
   - Run `just test --no-fail-fast` and `just lint` from `claudine/`.
     Diagnose failures and rerun affected slices, then repeat the affected
     full gate before reporting it as passing. Use `git diff --check`.
@@ -748,7 +748,7 @@ were recounted and match. These points changed.
     source, and lifecycle reread gates remain closed. Approved commands,
     especially exact root sources and typed sequence templates, have
     passing controls.
-- [ ] **Publish Caller Skill**
+- [x] **Publish Caller Skill**
   - Run `just publish-skills` from `claudine/`. Read the published
     `use-claudine` text and verify that shell approval guidance and the
     inheritance example survive composition. Review generated skill diffs

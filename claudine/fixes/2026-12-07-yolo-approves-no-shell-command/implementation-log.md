@@ -1014,3 +1014,130 @@ modifier, and `just shipped-schemas --check` (claudine) and
   `just cross-check` does not compile, so the check is left to the final
   phase, which must cover those files on macOS and Windows.
 - No slow tests.
+
+## Phase 4
+
+- Started at `5e73198d7` with a clean tree: Phases 2 and 3 were committed
+  (`3aed5e53b`) after the Phase 3 handoff message was written, so this
+  phase's diff is only its own work.
+
+### Focused checks
+
+| Filter (from `claudine/` unless noted) | Result |
+| --- | --- |
+| `test(/^yolo_shell_approval::/) \| test(/^lifecycle_wrapper_identity::/) \| test(/^sequence_frozen_graph::/)` | 79 passed |
+| `test(/^dry_run_launch_identity::/)` | 47 passed |
+| `test(/^dry_run_launch_values::[a-m]/)` / `[^a-m]` | 186 + 47 passed (the module alone is 233 tests, over the 200 cap, so it ran as two halves) |
+| `test(/^lifecycle_(prep\|shell_templates)::/)` | 44 passed |
+| `shell_options` / `harness::shell::tests` / `system_facts::tests` | 41 passed |
+| `darkmatter/`: `just user-event-catalog --check` | 158 templates, 172 classifications verified |
+| `darkmatter/`: `user_event_(runtime_producers\|catalog\|templates)` | 98 passed |
+| `darkmatter/`: DMLS `registered_error_codes\|claudine_schema_discovery\|user_event_templates` | 87 passed |
+
+- `test-fixtures` ran the subprocess cases: the `yolo_shell_approval::sequence_*`
+  rows launch the `fake_goose` fixture binary and passed (about 2 s each).
+- Native and lifecycle refusal details: `system_facts::tests::a_missing_approval_under_a_bypass_request_tells_every_reader_yolo_approved_nothing`
+  and `a_bypass_request_leaves_every_other_refusal_unmarked` cover the
+  native detail; `yolo_shell_approval::a_blocked_handler_reads_the_fact_from_the_lifecycle_audit`
+  covers the lifecycle handler reading `err.detail.provider_bypass_requested`.
+- DMLS reads the field from the shipped catalog:
+  `registered_error_codes::a_non_interactive_refusal_types_the_provider_bypass_fact`
+  completes `err.detail.provider_bypass_requested` as `boolean | null` and
+  flags a misspelling, which it could only do from the updated artifact.
+
+### Production approval call graph (`rg`)
+
+- `YoloApprovalHandler` and `apply_composition_shell_overrides`: zero
+  references anywhere in source, tests, docs, or skills. The only hit is the
+  closed review snapshot `2026-08-12-cli-or-lib`, a dated record that is not
+  rewritten.
+- `harness_orch/shell_options.rs` and `lib/src/harness/shell.rs` contain no
+  `yolo` read at all, so open-graph and runner policy cannot depend on any
+  YOLO setting. At the seven former override sites, every remaining `yolo`
+  read feeds provider launch (`YOLO` env binding, execution header,
+  `build_child_env_with_launch`) or the diagnostic fact
+  `provider_bypass_requested`, never a `ShellOptions` field.
+- Closed gates: `task_run.rs::admit_deferred_graph` passes
+  `Some(&self.run.approved)` unconditionally; `jit.rs::compose_step_selecting`
+  sets `closed_approvals` and clears the handler outside the validation
+  probe; the lifecycle reread and late-source paths in `task_run.rs` take
+  `request.approved_shell_commands` or `self.run.approved` as
+  `closed_approvals`.
+- Approved controls that pass: `yolo_shell_approval::reproduction_*_runs_an_approved_command`
+  (exact root source under no request, flag, and environment),
+  `lifecycle_shell_templates` (typed templates; exact approval refuses
+  iteration two), and the `sequence_frozen_graph` children.
+
+### Caller skill
+
+- `just publish-skills` from `claudine/` published `use-claudine` to
+  `~/.claude/skills/use-claudine` and refreshed the repo's
+  `.claude/skills/claudine/summaries` with no Git diff.
+- Published text checked: SKILL.md rule 5 and the "YOLO is only the
+  provider's permission bypass" bullet; `composition.md` keeps the
+  `yolo: true` sequence inheritance example (`yolo: false` child,
+  `with: { yolo: false }` call, `yolo: boolean(isolated)`) and the
+  "YOLO approves no shell command" table; `sequences.md`, `lifecycle.md`,
+  and `cli.md` keep their YOLO lines.
+- Pre-existing, not from this fix: composition rewrites the skill's own
+  relative links (`[composition.md](composition.md)`) to repository-root
+  paths (`claudine/docs/use-skills/use-claudine/composition.md`) in the
+  installed copy, where they do not resolve. Every link in the file is
+  rewritten the same way, including lines this fix never touched.
+
+### Full gates on Linux
+
+- `just test --no-fail-fast` from `claudine/`: 17772 run, 17772 passed,
+  16 skipped (not selected by L1), 675 s. `🐢 L1 run recorded: 17772 test(s),
+  none at or above 5.0s`, so no slow tests.
+- `just lint` from `claudine/`: clean (exit 0).
+- `git diff --check`: clean.
+- No `cargo fmt`, no internal workflow, no commit.
+
+### Test scope brackets
+
+- Bracket 1: this phase changed no source, so its changed symbols are
+  empty; the plan's focused slices (above) stand in for it and passed.
+- Bracket 2: `claudine` area full L1 (both `claudine` and `claudine-cli`)
+  passed above. The `darkmatter` and `darkmatter-lsp` edits of earlier
+  phases were covered on this host by the focused darkmatter slices
+  (98 + 87 tests) and are run in full by the cross-OS check below.
+- Bracket 3: skipped. No source changed in this phase, and the seam the
+  earlier phases changed (the `provider_bypass_requested` detail field and
+  registration text) is read by `darkmatter-lsp`, whose tests ran above.
+
+### Record Implementation (closing summary for review)
+
+- **Prompt routes checked, uncovered commands and their migration, the two
+  supervised target edits**: recorded in Phase 3 under "Migrate Internal
+  Prompts" and "Prompt migration inventory" above. In short: `yolo: false`
+  is authored in `prompts/_reviews/review-implementation.md` and
+  `prompts/_reviews/suggestion-review.md`; the Git/Just/`sniff`/`echo`
+  source prefixes cover every audited `just` launch path; the uncovered
+  direct commands are `_reviews/cycles.md` (`tsx …/module-cycles.ts`),
+  `dependency-upgrade.md` (`exact python3 scripts/dependency-report/collect.py`),
+  `format.md` (`exact rust fmt --all` plus its `cd` segment), and
+  `blast-radius.md` (`rg`); `just design` points at a `prompts/design.md`
+  that does not exist (an existing gap, not fixed here).
+- **Diagnostic behavior, open window** (before a sequence's first task, or
+  any direct/inline compose): a missing approval is refused with the
+  existing code (`shell/not-approved/non-interactive`, reason
+  `approval_required`) and its rule suggestions, save target, and exclusion
+  remedy. When the run asked for YOLO (flag, `CLAUDINE_YOLO`, or effective
+  frontmatter), `err.detail.provider_bypass_requested` is `true` and the
+  message says YOLO covers only the provider's tool permissions; otherwise
+  the field is absent.
+- **Diagnostic behavior, closed window** (a command first found after tasks
+  started): refused as `shell/failed` with `err.detail.reason ==
+  'approval_closed'` at the `sequence` value, before the target's
+  `initialize` runs, even on a terminal, and with no bypass fact, since no
+  approval can be granted there whatever YOLO says.
+- **Known limitations for review**:
+  - L3 tests (focused real terminals) and the `prompt-tests` L2
+    implement-plan rows edited in Phase 3 were not run by this pipeline;
+    they are compiled only by their own tiers/OS.
+  - The L2 ac28 `format.md` test builds an exact rule from
+    `fixture.repo.canonicalize()`; on macOS that may differ from
+    `ctx.repo_root` (`/var` vs `/private/var`). L2 did not run here.
+  - Installed caller-skill links are rewritten to repository-root paths by
+    composition (pre-existing; see "Caller skill").
