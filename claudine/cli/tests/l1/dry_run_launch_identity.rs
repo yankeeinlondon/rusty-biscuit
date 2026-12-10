@@ -377,37 +377,66 @@ fn yolo_effects(fixture: &CliProcessFixture) -> (Vec<String>, Vec<String>, Vec<V
     (prompts, modes, shells)
 }
 
-/// The dry run of `files(bypass)` is clean and of `files(!bypass)` composes
-/// an empty body, both with no provider launch or shell effect; the real run
-/// of `files(bypass)` launches once with the token and `GOOSE_MODE` of
-/// `bypass` and runs its approved shell once.
-fn run_yolo(name: &str, files: impl Fn(&str) -> Files, args: &[&str], bypass: bool) {
-    let (value, other) = if bypass { ("true", "false") } else { ("false", "true") };
-    for (suffix, guard, expected) in [("dry", value, Dry::Clean), ("dry-other", other, Dry::Refused(EMPTY))] {
-        let dry = staged_yolo(&format!("{name}-{suffix}"), &files(guard));
-        let output = yolo_command(&dry).args(args).args(["--dry-run", "--json"]).output().unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
-        assert_eq!(yolo_effects(&dry), (Vec::new(), Vec::new(), Vec::new()), "a dry run launched or ran a shell");
-        assert_dry(output.status.code(), &envelope, &expected);
-    }
+/// Which of a row's three runs a test performs. Each is its own test so the
+/// row's process spawns spread across nextest's workers.
+#[derive(Clone, Copy)]
+enum YoloRun {
+    /// The dry run of `files(bypass)`: clean.
+    Dry,
+    /// The dry run of `files(!bypass)`: the guarded body composes empty.
+    DryOther,
+    /// The real run of `files(bypass)`.
+    Real,
+}
 
-    let real = staged_yolo(&format!("{name}-real"), &files(value));
-    let output = yolo_command(&real).args(args).output().unwrap();
-    let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.status.code(), Some(0), "{stderr}");
-    let (prompts, modes, shells) = yolo_effects(&real);
-    let token = if bypass { "Token bypass-on." } else { "Token bypass-off." };
-    assert!(prompts.len() == 1 && prompts[0].contains(token), "{prompts:?}\n{stderr}");
-    assert_eq!(modes, [if bypass { "auto" } else { "" }], "{stderr}");
-    assert_eq!(shells, [vec!["yolo".to_string()]], "{stderr}");
+/// A dry run has no provider launch or shell effect; the real run of
+/// `files(bypass)` launches once with the token and `GOOSE_MODE` of `bypass`
+/// and runs its approved shell once.
+fn run_yolo(name: &str, files: impl Fn(&str) -> Files, args: &[&str], bypass: bool, run: YoloRun) {
+    let (value, other) = if bypass { ("true", "false") } else { ("false", "true") };
+    let (suffix, guard, expected) = match run {
+        YoloRun::Dry => ("dry", value, Dry::Clean),
+        YoloRun::DryOther => ("dry-other", other, Dry::Refused(EMPTY)),
+        YoloRun::Real => {
+            let real = staged_yolo(&format!("{name}-real"), &files(value));
+            let output = yolo_command(&real).args(args).output().unwrap();
+            let stderr = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.status.code(), Some(0), "{stderr}");
+            let (prompts, modes, shells) = yolo_effects(&real);
+            let token = if bypass { "Token bypass-on." } else { "Token bypass-off." };
+            assert!(prompts.len() == 1 && prompts[0].contains(token), "{prompts:?}\n{stderr}");
+            assert_eq!(modes, [if bypass { "auto" } else { "" }], "{stderr}");
+            assert_eq!(shells, [vec!["yolo".to_string()]], "{stderr}");
+            return;
+        }
+    };
+    let dry = staged_yolo(&format!("{name}-{suffix}"), &files(guard));
+    let output = yolo_command(&dry).args(args).args(["--dry-run", "--json"]).output().unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let envelope: Value = serde_json::from_str(&stdout).unwrap_or_else(|error| panic!("{error}: {stdout}"));
+    assert_eq!(yolo_effects(&dry), (Vec::new(), Vec::new(), Vec::new()), "a dry run launched or ran a shell");
+    assert_dry(output.status.code(), &envelope, &expected);
 }
 
 macro_rules! yolo_cases {
     ($($name:ident: $files:expr, [$($arg:expr),*], $bypass:expr;)*) => {$(
-        #[test]
-        fn $name() {
-            run_yolo(concat!("yolo-", stringify!($name)), $files, &["sequence", "seq.yaml", $($arg),*], $bypass);
+        mod $name {
+            use super::*;
+
+            #[test]
+            fn dry() {
+                run_yolo(concat!("yolo-", stringify!($name)), $files, &["sequence", "seq.yaml", $($arg),*], $bypass, YoloRun::Dry);
+            }
+
+            #[test]
+            fn dry_other() {
+                run_yolo(concat!("yolo-", stringify!($name)), $files, &["sequence", "seq.yaml", $($arg),*], $bypass, YoloRun::DryOther);
+            }
+
+            #[test]
+            fn real() {
+                run_yolo(concat!("yolo-", stringify!($name)), $files, &["sequence", "seq.yaml", $($arg),*], $bypass, YoloRun::Real);
+            }
         }
     )*};
 }

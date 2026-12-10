@@ -116,14 +116,11 @@ fn sequence_document() -> String {
     let task_entries: String = TASKS
         .iter()
         .map(|name| {
-            // `ping -n 2 127.0.0.1` is the portable `cmd` sleep, so the loop
-            // ticks about once a second for up to 600s. The redirection wraps
-            // the whole loop, so the task's tree holds its heartbeat file open
-            // until the last member exits.
             format!(
                 "        - name: {name}\n\
                  \x20         timeout: 300s\n\
-                 \x20         shell: \"(for /l %i in (1,1,600) do @(echo tick & ping -n 2 127.0.0.1 > nul)) >> {name}.live\"\n"
+                 \x20         shell: \"{}\"\n",
+                task_command(name),
             )
         })
         .collect();
@@ -139,6 +136,23 @@ fn sequence_document() -> String {
          \x20 - name: must-not-run\n\
          \x20   shell: \"echo ran > later-step-ran.txt\"\n"
     )
+}
+
+/// One parallel task's command. `ping -n 2 127.0.0.1` is the portable `cmd`
+/// sleep, so the loop ticks about once a second for up to 600s. The
+/// redirection wraps the whole loop, so the task's tree holds its heartbeat
+/// file open until the last member exits.
+fn task_command(name: &str) -> String {
+    format!("(for /l %i in (1,1,600) do @(echo tick & ping -n 2 127.0.0.1 > nul)) >> {name}.live")
+}
+
+/// An exact approval for every `shell` step of [`sequence_document`], saved in
+/// the fixture home: without a terminal an unapproved step refuses the run
+/// before any task starts.
+fn shell_rules() -> String {
+    let mut rules: String = TASKS.iter().map(|name| format!("exact {}\n", task_command(name))).collect();
+    rules.push_str("exact echo ran > later-step-ran.txt\n");
+    rules
 }
 
 /// Wait until every task has emitted its first heartbeat, so every child is
@@ -163,6 +177,7 @@ fn await_all_tasks_running(workspace: &Path) {
 fn sequence_ctrl_c_fans_out_to_parallel_children_on_windows() {
     let fixture = CliProcessFixture::named("sequence-ctrl-c-windows");
     fixture.seed_user_config();
+    common::write_shell_permissions(fixture.home(), &shell_rules());
     write_fake_goose(fixture.bin_dir());
 
     let sequence_file = fixture.cwd().join("seq.yaml");
@@ -176,7 +191,7 @@ fn sequence_ctrl_c_fans_out_to_parallel_children_on_windows() {
     // end the run early and turn the fan-out assertion into a false pass.
     let mut claudine = fixture
         .command_std()
-        .args(["sequence", "--goose", "--yolo"])
+        .args(["sequence", "--goose"])
         .arg(&sequence_file)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
