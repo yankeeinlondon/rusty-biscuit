@@ -15,53 +15,22 @@
 //! document's HTML nodes in order, and [`inert_ranges`] lets the other readers
 //! drop what such a body holds.
 
+use super::local::LineIndex;
 use super::types::{
     ReferenceKind, ReferenceOrigin, ReferenceRecord, ReferenceSyntax, ReferenceTarget,
     classify_target, make_reference_id,
 };
 use crate::markdown::compose::ComposeSource;
-use crate::markdown::output;
-use markdown::mdast::Node;
+use pulldown_cmark::{CowStr, Event, Options, Parser, Tag, TagEnd};
 use std::borrow::Cow;
 use std::ops::Range;
-use tracing::trace;
-
-/// Extract HTML `<a>` tags as [`ReferenceRecord`]s with provenance.
-pub(crate) fn extract_html_links(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_a_tag)
-}
-
-/// Extract HTML `<img>` tags as [`ReferenceRecord`]s with provenance.
-pub(crate) fn extract_html_images(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_img_tag)
-}
-
-/// Extract HTML `<video>` tags as [`ReferenceRecord`]s with provenance.
-pub(crate) fn extract_html_videos(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_video_tag)
-}
-
-/// Extract HTML `<audio>` tags as [`ReferenceRecord`]s with provenance.
-pub(crate) fn extract_html_audio(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_audio_tag)
-}
-
-/// Extract HTML `<source>` tags as [`ReferenceRecord`]s with provenance.
-pub(crate) fn extract_html_sources(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_source_tag)
-}
-
-/// Extract HTML `<iframe>` tags as [`ReferenceRecord`]s with provenance.
-pub(crate) fn extract_html_iframes(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_iframe_tag)
-}
 
 /// Extract HTML `<style>` blocks as [`ReferenceRecord`]s with provenance.
 pub(crate) fn extract_html_style_blocks(
     content: &str,
     source: &ComposeSource,
 ) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_style_tag)
+    extract_html_kind(content, source, classify_style_tag)
 }
 
 /// Extract HTML `<script>` blocks as [`ReferenceRecord`]s with provenance.
@@ -69,7 +38,7 @@ pub(crate) fn extract_html_script_blocks(
     content: &str,
     source: &ComposeSource,
 ) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_script_tag)
+    extract_html_kind(content, source, classify_script_tag)
 }
 
 /// Extract HTML `<link>` tags as [`ReferenceRecord`]s with provenance.
@@ -77,7 +46,7 @@ pub(crate) fn extract_html_link_tags(
     content: &str,
     source: &ComposeSource,
 ) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_link_tag)
+    extract_html_kind(content, source, classify_link_tag)
 }
 
 /// Extract HTML `<meta>` tags as [`ReferenceRecord`]s with provenance.
@@ -85,40 +54,74 @@ pub(crate) fn extract_html_meta_tags(
     content: &str,
     source: &ComposeSource,
 ) -> Vec<ReferenceRecord> {
-    collect_from_html_nodes(content, source, classify_meta_tag)
+    extract_html_kind(content, source, classify_meta_tag)
 }
 
 // ── Unified collector ───────────────────────────────────────────────
 
-/// Applies a classifier function to every active HTML element of `content`.
-fn collect_from_html_nodes(
+/// Reads one active HTML element's text as the kind of reference it makes:
+/// `(text, source, line, span_start, span_end)`.
+pub(crate) type HtmlClassifier = fn(&str, &ComposeSource, usize, usize, usize) -> Option<ReferenceRecord>;
+
+/// The reference graph's groups. `<style>` is last: a block's record follows
+/// the CSS records derived from it.
+pub(crate) const GRAPH_CLASSIFIERS: &[HtmlClassifier] = &[
+    classify_a_tag,
+    classify_img_tag,
+    classify_video_tag,
+    classify_audio_tag,
+    classify_source_tag,
+    classify_iframe_tag,
+    classify_script_tag,
+    classify_link_tag,
+    classify_meta_tag,
+    classify_style_tag,
+];
+
+/// The groups whose destinations the composition link stages rewrite, with
+/// link tags before scripts.
+pub(crate) const COMPOSE_CLASSIFIERS: &[HtmlClassifier] = &[
+    classify_a_tag,
+    classify_img_tag,
+    classify_video_tag,
+    classify_audio_tag,
+    classify_source_tag,
+    classify_iframe_tag,
+    classify_link_tag,
+    classify_script_tag,
+];
+
+/// Applies every classifier to each active HTML element during one scan of
+/// `content`. Returns one group of records per classifier, in `classifiers`
+/// order, and the scan's [`inert_ranges`].
+pub(crate) fn extract_html_groups(
     content: &str,
     source: &ComposeSource,
-    classifier: fn(&str, &ComposeSource, usize, usize, usize) -> Option<ReferenceRecord>,
-) -> Vec<ReferenceRecord> {
-    let mut records = Vec::new();
-    visit_html_elements(content, |text, line, span| {
-        records.extend(classifier(text, source, line, span.start, span.end));
+    classifiers: &[HtmlClassifier],
+) -> (Vec<Vec<ReferenceRecord>>, Vec<Range<usize>>) {
+    let mut groups = vec![Vec::new(); classifiers.len()];
+    let inert = visit_html_elements(content, |text, line, span| {
+        for (group, classify) in groups.iter_mut().zip(classifiers) {
+            group.extend(classify(text, source, line, span.start, span.end));
+        }
     });
-    records
+    (groups, inert)
+}
+
+fn extract_html_kind(content: &str, source: &ComposeSource, classifier: HtmlClassifier) -> Vec<ReferenceRecord> {
+    extract_html_groups(content, source, &[classifier]).0.pop().unwrap_or_default()
 }
 
 /// The ranges of `content` holding the body of a raw-text element that spans
 /// Markdown nodes, each running from the end of the opener's node through the
 /// closing tag. Whatever starts inside one is text, not a reference.
 pub(crate) fn inert_ranges(content: &str) -> Vec<Range<usize>> {
-    if !content.contains('<') {
-        return Vec::new();
-    }
     visit_html_elements(content, |_, _, _| {})
 }
 
 /// `content` with the body of every raw-text element masked, offsets and
 /// whitespace unchanged, for a reader that looks for tags in an HTML node's text.
 pub(crate) fn blank_raw_text_bodies(content: &str) -> Cow<'_, str> {
-    if !content.contains('<') {
-        return Cow::Borrowed(content);
-    }
     let mut bodies = Vec::new();
     visit_html_elements(content, |text, _, span| {
         if let Some(name) = tag_name(text).map(str::to_ascii_lowercase)
@@ -153,28 +156,163 @@ pub(crate) fn blank_raw_text_bodies(content: &str) -> Cow<'_, str> {
 
 /// One Markdown HTML node, located in the text it was parsed from.
 struct HtmlNode<'a> {
-    value: &'a str,
+    value: Cow<'a, str>,
     start: usize,
     end: usize,
     line: usize,
 }
 
-fn collect_html_nodes<'a>(node: &'a Node, nodes: &mut Vec<HtmlNode<'a>>) {
-    if let Node::Html(html) = node
-        && let Some(position) = &html.position
-    {
-        nodes.push(HtmlNode {
-            value: &html.value,
-            start: position.start.offset,
-            end: position.end.offset,
-            line: position.start.line,
-        });
+/// The HTML nodes of `content`, in document order. A block is one node whose
+/// text is what CommonMark reads of it, without the container prefixes its span
+/// covers.
+fn collect_html_nodes(content: &str) -> Vec<HtmlNode<'_>> {
+    let lines = LineIndex::new(content);
+    let mut nodes = Vec::new();
+    let mut parse_from = Some(0);
+    while let Some(base) = parse_from {
+        parse_from = collect_html_nodes_from(content, base, &lines, &mut nodes);
     }
-    if let Some(children) = node.children() {
-        for child in children {
-            collect_html_nodes(child, nodes);
+    nodes
+}
+
+/// Adds the HTML nodes from `base` on, the start of a top-level line. Returns
+/// where to parse again when the parser ran a block past its [`raw_block_end`].
+fn collect_html_nodes_from<'a>(
+    content: &'a str,
+    base: usize,
+    lines: &LineIndex,
+    nodes: &mut Vec<HtmlNode<'a>>,
+) -> Option<usize> {
+    let options = Options::ENABLE_TABLES
+        | Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_FOOTNOTES;
+    let mut block: Option<(Cow<'_, str>, Range<usize>)> = None;
+    let mut depth = 0usize;
+    let mut image_depth = 0usize;
+    for (event, range) in Parser::new_ext(&content[base..], options).into_offset_iter() {
+        let range = base + range.start..base + range.end;
+        match &event {
+            Event::Start(tag) => {
+                depth += 1;
+                image_depth += usize::from(matches!(tag, Tag::Image { .. }));
+            }
+            Event::End(tag) => {
+                depth -= 1;
+                image_depth -= usize::from(matches!(tag, TagEnd::Image));
+            }
+            _ => {}
+        }
+        match event {
+            Event::Start(Tag::HtmlBlock) => block = Some((Cow::Borrowed(""), range.start..range.start)),
+            Event::Html(text) if let Some((value, span)) = &mut block => {
+                // The parser reports a CRLF line end as its `\n` alone.
+                if &*text == "\n" && content[..range.start].ends_with('\r') {
+                    value.to_mut().push('\r');
+                }
+                append_text(value, text);
+                span.end = span.end.max(range.end);
+            }
+            Event::End(TagEnd::HtmlBlock) => {
+                let Some((value, span)) = block.take() else { continue };
+                if depth == 0 && let Some(end) = raw_block_end(&content[span.clone()]) {
+                    let end = span.start + end;
+                    nodes.push(block_node(content, Cow::Borrowed(&content[span.start..end]), span.start..end, lines));
+                    return Some(end);
+                }
+                nodes.push(block_node(content, value, span, lines));
+            }
+            // An image's alt text is plain text: a tag in it makes no element.
+            Event::Html(text) | Event::InlineHtml(text) if image_depth == 0 => {
+                let value = inline_text(text);
+                nodes.push(HtmlNode { value, start: range.start, end: range.end, line: lines.line_at(range.start) });
+            }
+            _ => {}
         }
     }
+    None
+}
+
+/// The elements whose HTML block runs to a closing tag, across blank lines.
+const RAW_BLOCK_ELEMENTS: [&str; 4] = ["pre", "script", "style", "textarea"];
+
+/// Where the block opened by a [`RAW_BLOCK_ELEMENTS`] tag ends, when that is
+/// before the end of `block`. CommonMark ends it at the first line holding any
+/// of their closing tags in any case; the parser waits for the opener's own
+/// closing tag in lower case.
+fn raw_block_end(block: &str) -> Option<usize> {
+    let name = tag_name(block.trim_start())?.to_ascii_lowercase();
+    if !RAW_BLOCK_ELEMENTS.contains(&name.as_str()) {
+        return None;
+    }
+    let mut end = 0;
+    for line in block.split_inclusive('\n') {
+        end += line.len();
+        if closes_raw_block(line) {
+            return (end < block.len()).then_some(end);
+        }
+    }
+    None
+}
+
+fn closes_raw_block(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    RAW_BLOCK_ELEMENTS.iter().any(|name| text.contains(&format!("</{name}>")))
+}
+
+fn append_text<'a>(value: &mut Cow<'a, str>, text: CowStr<'a>) {
+    match text {
+        CowStr::Borrowed(text) if value.is_empty() => *value = Cow::Borrowed(text),
+        text => value.to_mut().push_str(&text),
+    }
+}
+
+/// An inline node's text. CommonMark drops the indentation of a paragraph's
+/// continuation lines, inside a tag too, which the parser leaves in.
+fn inline_text(text: CowStr<'_>) -> Cow<'_, str> {
+    if text.contains("\n ") || text.contains("\n\t") {
+        let lines = text.split_inclusive('\n').enumerate();
+        return lines.map(|(index, line)| if index == 0 { line } else { line.trim_start_matches([' ', '\t']) }).collect();
+    }
+    let mut value = Cow::Borrowed("");
+    append_text(&mut value, text);
+    value
+}
+
+/// Whether an HTML block reached the end condition of its kind: a raw-text
+/// element's closing tag, or the terminator of a comment or other markup. Any
+/// other block ends at a blank line.
+fn block_is_closed(text: &str) -> bool {
+    match tag_name(text).map(str::to_ascii_lowercase) {
+        Some(name) if RAW_BLOCK_ELEMENTS.contains(&name.as_str()) => closes_raw_block(text),
+        Some(_) => true,
+        None => text.starts_with("</") || markup_terminator(text).is_none_or(|terminator| text.contains(terminator)),
+    }
+}
+
+/// The node of an HTML block, from the first character of its first tag to the
+/// end of its last line. A block the document's end leaves unclosed also keeps
+/// the line ends after that line, which are part of its body. `span.end` comes from the parser's events: the length
+/// of `value` says nothing about the source when a container prefixes its lines.
+fn block_node<'a>(content: &str, value: Cow<'a, str>, span: Range<usize>, lines: &LineIndex) -> HtmlNode<'a> {
+    let unclosed = span.end == content.len() && !block_is_closed(value.trim_start_matches([' ', '\t']));
+    let trim = |text: &str| {
+        let start = text.len() - text.trim_start_matches([' ', '\t']).len();
+        let end = if unclosed { text.len() } else { text.trim_end_matches(['\r', '\n']).len() };
+        start..end.max(start)
+    };
+    let source = trim(&content[span.clone()]);
+    let text = trim(&value);
+    let value = match value {
+        Cow::Borrowed(value) => Cow::Borrowed(&value[text]),
+        Cow::Owned(mut value) => {
+            value.truncate(text.end);
+            value.drain(..text.start);
+            Cow::Owned(value)
+        }
+    };
+    let start = span.start + source.start;
+    HtmlNode { value, start, end: span.start + source.end, line: lines.line_at(start) }
 }
 
 /// Calls `visit` with the text, line, and span in `content` of every active
@@ -190,24 +328,19 @@ fn visit_html_elements(
     content: &str,
     mut visit: impl FnMut(&str, usize, Range<usize>),
 ) -> Vec<Range<usize>> {
+    if !content.contains('<') {
+        return Vec::new();
+    }
     crate::note_work!(HtmlReferenceParse);
-    let root = match output::parse_mdast(content) {
-        Ok(root) => root,
-        Err(error) => {
-            trace!("html reference extraction skipped: {error}");
-            return Vec::new();
-        }
-    };
-    let mut nodes = Vec::new();
-    collect_html_nodes(&root, &mut nodes);
+    let nodes = collect_html_nodes(content);
 
     let mut inert = Vec::new();
     let mut index = 0;
     let mut resume_at = 0;
     while let Some(node) = nodes.get(index) {
-        let lines = LineMap::new(content, node.start, node.value);
+        let lines = LineMap::new(content, node.start, &node.value);
         let mut next = (index + 1, 0);
-        for element in scan_elements(node.value, resume_at) {
+        for element in scan_elements(&node.value, resume_at) {
             let line = node.line + node.value[..element.span.start].matches('\n').count();
             let start = lines.to_content(element.span.start);
             let text = &node.value[element.text];
@@ -245,11 +378,11 @@ fn closer_in_later_node(text: &str, later: &[HtmlNode<'_>], content: &str) -> Op
         return None;
     }
     later.iter().enumerate().find_map(|(nodes_ahead, node)| {
-        let closer = closing_tag(node.value, &name)?;
+        let closer = closing_tag(&node.value, &name)?;
         Some(LaterCloser {
             nodes_ahead,
             value_end: closer.end,
-            content_end: LineMap::new(content, node.start, node.value).to_content(closer.end),
+            content_end: LineMap::new(content, node.start, &node.value).to_content(closer.end),
         })
     })
 }
@@ -690,18 +823,24 @@ fn scan_elements(html: &str, from: usize) -> Vec<ScannedElement> {
 /// processing instruction, declaration, or closing tag. An unterminated one
 /// runs to the end, and a bare `<` is one character of text.
 fn markup_len(rest: &str) -> usize {
-    let terminator = if rest.starts_with("<!--") {
-        "-->"
-    } else if rest.starts_with("<![CDATA[") {
-        "]]>"
-    } else if rest.starts_with("<?") {
-        "?>"
-    } else if rest.starts_with("<!") || rest.starts_with("</") {
-        ">"
-    } else {
-        return 1;
-    };
+    let Some(terminator) = markup_terminator(rest) else { return 1 };
     rest.find(terminator).map_or(rest.len(), |end| end + terminator.len())
+}
+
+/// What ends the comment, CDATA section, processing instruction, declaration,
+/// or closing tag `rest` opens.
+fn markup_terminator(rest: &str) -> Option<&'static str> {
+    if rest.starts_with("<!--") {
+        Some("-->")
+    } else if rest.starts_with("<![CDATA[") {
+        Some("]]>")
+    } else if rest.starts_with("<?") {
+        Some("?>")
+    } else if rest.starts_with("<!") || rest.starts_with("</") {
+        Some(">")
+    } else {
+        None
+    }
 }
 
 /// The range of the first `</name>` closing tag in `text`, ignoring case.
@@ -737,19 +876,26 @@ fn last_closing_tag(text: &str, lower_name: &str) -> Option<Range<usize>> {
 
 /// Maps offsets in text copied from an Html node back to `content`.
 ///
-/// The copy lacks what each line carries in `content` around it: a `\r` and a
+/// The copy may lack what each line carries in `content` around it: a `\r` and a
 /// container prefix such as `> `. Lines therefore shift independently.
-pub(super) struct LineMap {
-    /// `(offset in the text, offset in content)` of each line's start.
-    lines: Vec<(usize, usize)>,
+pub(super) struct LineMap<'a> {
+    content: &'a str,
+    lines: Vec<MappedLine>,
     /// Whether every line was found verbatim in `content`, and so whether
     /// [`LineMap::to_content`] is exact rather than the line's start plus a guess.
     pub(super) exact: bool,
 }
 
-impl LineMap {
+struct MappedLine {
+    text_start: usize,
+    content_start: usize,
+    /// Where the line's text ends in `content`, before its line end.
+    content_end: usize,
+}
+
+impl<'a> LineMap<'a> {
     /// Aligns `text`, whose first byte is at `start` in `content`.
-    pub(super) fn new(content: &str, start: usize, text: &str) -> Self {
+    pub(super) fn new(content: &'a str, start: usize, text: &str) -> Self {
         let mut lines = Vec::new();
         let mut exact = true;
         let mut text_offset = 0;
@@ -764,18 +910,30 @@ impl LineMap {
                 column_past_prefix(content_line, line_text)
             };
             exact &= column.is_some();
-            lines.push((text_offset, line_start + column.unwrap_or(0)));
+            lines.push(MappedLine {
+                text_start: text_offset,
+                content_start: line_start + column.unwrap_or(0),
+                content_end: line_start + content_line.len(),
+            });
             text_offset += line.len();
-            line_start += content_line.len() + 1;
+            line_start = (line_start + content_line.len() + 1).min(content.len());
         }
-        Self { lines, exact }
+        // The end of a text that ends its last line is the next line's start.
+        if text.ends_with('\n') {
+            lines.push(MappedLine { text_start: text_offset, content_start: line_start, content_end: line_start });
+        }
+        Self { content, lines, exact }
     }
 
-    /// The `content` offset of `text_offset`.
+    /// The `content` offset of `text_offset`: a character boundary, never past
+    /// the end of its line.
     pub(super) fn to_content(&self, text_offset: usize) -> usize {
-        let index = self.lines.partition_point(|(line_start, _)| *line_start <= text_offset);
-        match index.checked_sub(1).map(|line| self.lines[line]) {
-            Some((line_start, content_start)) => content_start + (text_offset - line_start),
+        let index = self.lines.partition_point(|line| line.text_start <= text_offset);
+        match index.checked_sub(1).map(|line| &self.lines[line]) {
+            Some(line) => {
+                let offset = line.content_start + (text_offset - line.text_start);
+                self.content.floor_char_boundary(offset.min(line.content_end))
+            }
             None => text_offset,
         }
     }
@@ -923,6 +1081,160 @@ pub(super) fn extract_inner_text(html: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn extract_html_links(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
+        extract_html_kind(content, source, classify_a_tag)
+    }
+
+    fn extract_html_images(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
+        extract_html_kind(content, source, classify_img_tag)
+    }
+
+    fn extract_html_videos(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
+        extract_html_kind(content, source, classify_video_tag)
+    }
+
+    fn extract_html_audio(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
+        extract_html_kind(content, source, classify_audio_tag)
+    }
+
+    fn extract_html_sources(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
+        extract_html_kind(content, source, classify_source_tag)
+    }
+
+    fn extract_html_iframes(content: &str, source: &ComposeSource) -> Vec<ReferenceRecord> {
+        extract_html_kind(content, source, classify_iframe_tag)
+    }
+
+    #[test]
+    fn groups_follow_the_requested_order_and_equal_the_one_kind_readers() {
+        let source = ComposeSource::Unknown;
+        let content = "<script src=\"./s.js\"></script>\n\n<a href=\"./a.md\">a</a> <link rel=\"stylesheet\" href=\"./l.css\"> <img src=\"./i.png\">\n\nNote <textarea>\n\n[x](./x.md)\n\n</textarea> end\n";
+
+        for classifiers in [GRAPH_CLASSIFIERS, COMPOSE_CLASSIFIERS] {
+            let (groups, inert) = extract_html_groups(content, &source, classifiers);
+            assert_eq!(groups.len(), classifiers.len());
+            for (group, classifier) in groups.iter().zip(classifiers) {
+                assert_eq!(format!("{group:?}"), format!("{:?}", extract_html_kind(content, &source, *classifier)));
+            }
+            assert_eq!(inert, inert_ranges(content));
+            assert_eq!(inert.len(), 1);
+        }
+        let kinds = |classifiers| {
+            extract_html_groups(content, &source, classifiers).0.into_iter().flatten()
+                .map(|record| record.target.raw().unwrap().to_string()).collect::<Vec<_>>()
+        };
+        assert_eq!(kinds(&GRAPH_CLASSIFIERS[..9]), ["./a.md", "./i.png", "./s.js", "./l.css"]);
+        assert_eq!(kinds(COMPOSE_CLASSIFIERS), ["./a.md", "./i.png", "./l.css", "./s.js"]);
+    }
+
+    #[test]
+    fn a_contained_blocks_inert_range_starts_at_the_blocks_end_in_the_source() {
+        for (opener, block_end) in [
+            ("> <div><textarea>\n> gefüllt\n> <b>letzte</b>", "letzte</b>"),
+            ("- <div><textarea>\n  gefüllt\n  <b>letzte</b>", "letzte</b>"),
+            ("> - <div><textarea>\n>   gefüllt\n>   <b>letzte</b>", "letzte</b>"),
+        ] {
+            let lf = format!("{opener}\n\n[inert](./in.md)\n\n</textarea> <a href=\"./out.md\">out</a>\n");
+            for content in [lf.clone(), lf.replace('\n', "\r\n")] {
+                let end = content.find(block_end).unwrap() + block_end.len();
+                let closer_end = content.find("</textarea>").unwrap() + "</textarea>".len();
+
+                assert_eq!(inert_ranges(&content), vec![end..closer_end], "{content:?}");
+                let links = extract_html_links(&content, &ComposeSource::Unknown);
+                assert_eq!(links.len(), 1, "{content:?}");
+                assert_eq!(&content[links[0].origin.span.clone()], "<a href=\"./out.md\">", "{content:?}");
+                assert_eq!(links[0].origin.line, 7, "{content:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn masking_a_contained_raw_body_changes_no_offset_prefix_space_or_tag() {
+        for (text, body) in [
+            ("> <textarea>\n> <a href=\"./é.md\">é</a>\n> </textarea> <a href=\"./out.md\">out</a>\n", "<a href=\"./é.md\">é</a>"),
+            ("- <script>\n  <a href=\"./é.md\">é</a>\n  </script> <a href=\"./out.md\">out</a>\n", "<a href=\"./é.md\">é</a>"),
+        ] {
+            for content in [text.to_string(), text.replace('\n', "\r\n")] {
+                let masked = blank_raw_text_bodies(&content);
+
+                assert_eq!(masked.len(), content.len(), "{content:?}");
+                for (kept, byte) in masked.bytes().zip(content.bytes()) {
+                    assert!(kept == byte || (kept == b'x' && !byte.is_ascii_whitespace()), "{masked:?}");
+                }
+                let start = content.find(body).unwrap();
+                assert!(!masked[start..start + body.len()].contains(['<', '.', 'é']), "{masked:?}");
+                let after = content.find("</textarea>").or_else(|| content.find("</script>")).unwrap();
+                assert_eq!(masked[after..], content[after..], "{content:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn line_map_offsets_stay_in_their_source_line_and_on_character_boundaries() {
+        // `(content, start, text)`: a verbatim CRLF copy, one normalized to LF
+        // out of a block quote, and one whose second line is not in `content`.
+        for (content, start, text, exact) in [
+            ("<b>é\r\nü</b>\r\nnext", 0, "<b>é\r\nü</b>\r\n", true),
+            ("> <b>é\r\n> ü</b>\r\n> next", 2, "<b>é\nü</b>\n", true),
+            ("> <b>\r\n> üü\r\n> next", 2, "<b>\n    üü</b> and more\n", false),
+        ] {
+            let map = LineMap::new(content, start, text);
+            assert_eq!(map.exact, exact, "{content:?}");
+            let mut last = start;
+            for offset in (0..=text.len()).filter(|offset| text.is_char_boundary(*offset)) {
+                let mapped = map.to_content(offset);
+                assert!(content.is_char_boundary(mapped), "{content:?} {offset} -> {mapped}");
+                assert!(mapped >= last, "{content:?} {offset} -> {mapped}");
+                assert_eq!(
+                    content[..mapped].matches('\n').count(),
+                    text[..offset].matches('\n').count(),
+                    "{content:?} {offset} -> {mapped}"
+                );
+                if let Some(ch) = text[offset..].chars().next()
+                    && exact && !ch.is_control()
+                {
+                    assert!(content[mapped..].starts_with(ch), "{content:?} {offset} -> {mapped}");
+                }
+                last = mapped;
+            }
+        }
+    }
+
+    #[test]
+    fn a_crlf_body_keeps_its_line_ends_whatever_contains_it() {
+        for content in [
+            "<style>\r\na {}\r\n\r\nb {}\r\n</style>\r\n",
+            "> <style>\r\n> a {}\r\n>\r\n> b {}\r\n> </style>\r\n",
+        ] {
+            let styles = extract_html_style_blocks(content, &ComposeSource::Unknown);
+            assert_eq!(styles[0].attributes["css_content"], "\r\na {}\r\n\r\nb {}\r\n", "{content:?}");
+            assert_eq!(content[styles[0].origin.span.clone()].get(..7), Some("<style>"));
+            assert!(content[styles[0].origin.span.clone()].ends_with("</style>"), "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_raw_block_left_open_at_the_end_of_the_document_keeps_its_line_ends() {
+        for (content, body) in [
+            ("<style>\na {}\n\n", "\na {}\n\n"),
+            ("<style>\na {}", "\na {}"),
+            ("<style>\na {}\n</style>\n\n", "\na {}\n"),
+        ] {
+            let styles = extract_html_style_blocks(content, &ComposeSource::Unknown);
+            assert_eq!(styles[0].attributes["css_content"], body, "{content:?}");
+            let end = if content.contains("</style>") { content.find("</style>").unwrap() + 8 } else { content.len() };
+            assert_eq!(styles[0].origin.span, 0..end, "{content:?}");
+        }
+    }
+
+    #[test]
+    fn a_tag_attribute_drops_a_paragraph_continuations_indentation() {
+        for content in ["See <img\n  src=\"./a.png\"\n  alt=\"one\n\t two\">\n", "> See <img\n>   src=\"./a.png\" alt=\"one\n>   two\">\n"] {
+            let images = extract_html_images(content, &ComposeSource::Unknown);
+            assert_eq!(images[0].attributes["alt"], "one\ntwo", "{content:?}");
+        }
+    }
 
     #[test]
     fn extract_html_anchor_link() {

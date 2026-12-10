@@ -12,7 +12,7 @@ use renderable::tree::{NodeKind, RenderNode};
 use serde_json::Value;
 use simplified_schema::{PropertyAtom, PropertyDef, SchemaShape, SimplifiedSchema, SimplifiedType, TypeExpr};
 
-use super::{Slot, TemplateError, TemplateReason};
+use super::{DetailDeclaration, Slot, TemplateError, TemplateReason};
 use crate::markdown::compose::expression::call_binding::{CallBindingError, SignatureProblem};
 use crate::markdown::compose::expression::functions::{self, SlotClass};
 use crate::markdown::compose::expression::{BindingPattern, CallArgument, ComparisonOp, Expr, ExpressionFinder, ObjectEntry};
@@ -469,17 +469,10 @@ pub(super) fn proven_cause(condition: &Expr) -> Option<String> {
     }
 }
 
-/// The detail declaration of the embedded template `code` selects; only that
+/// The detail schema of the embedded template `code` selects; only that
 /// template is read, never the whole catalog.
-fn cause_detail_schema(code: &str) -> Option<SimplifiedSchema> {
-    let code: crate::user_events::Classification = code.parse().ok()?;
-    let (_, source) = crate::user_events::embedded_templates::EMBEDDED_TEMPLATES.iter()
-        .filter(|(prefix, _)| prefix.parse::<crate::user_events::ClassificationPrefix>().is_ok_and(|prefix| prefix.matches(code)))
-        .max_by_key(|(prefix, _)| prefix.len())?;
-    let (frontmatter, _) = super::schema::frontmatter(source).ok()?;
-    let detail = super::schema::required_map(&frontmatter, "$schema").ok()?.get("detail")?;
-    crate::note_work!(UserEventDetailPreparation);
-    super::schema::compile(detail, "$schema.detail").ok()
+fn cause_detail_schema(code: &str) -> Option<&'static SimplifiedSchema> {
+    crate::user_events::catalog::embedded_detail(code.parse().ok()?).ok()?.map(DetailDeclaration::schema)
 }
 
 fn admit_intrinsic(args: &[Expr]) -> Result<(), TemplateError> {

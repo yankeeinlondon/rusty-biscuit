@@ -65,7 +65,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 
 use serde_json::{Map, Value, json};
@@ -190,19 +190,30 @@ pub fn lifecycle_artifact_with_errors(
     text
 }
 
-/// Built-in event inventory and retained routine context, with template detail names.
-/// External host metadata remains authoritative for external classifications.
-pub fn builtin_error_codes(host: &str) -> BTreeMap<String, Vec<String>> {
-    if !matches!(host, "md" | "claudine") { return BTreeMap::new(); }
+/// Built-in event inventory and retained routine context, with template detail
+/// names, built once per host for the process. Empty for any other host, whose
+/// own metadata is authoritative.
+pub fn builtin_error_codes(host: &str) -> &'static BTreeMap<String, Vec<String>> {
+    static MD: OnceLock<BTreeMap<String, Vec<String>>> = OnceLock::new();
+    static CLAUDINE: OnceLock<BTreeMap<String, Vec<String>>> = OnceLock::new();
+    static EMPTY: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    match host {
+        "md" => MD.get_or_init(|| build_error_codes(host)),
+        "claudine" => CLAUDINE.get_or_init(|| build_error_codes(host)),
+        _ => &EMPTY,
+    }
+}
+
+fn build_error_codes(host: &str) -> BTreeMap<String, Vec<String>> {
     let mut codes: BTreeMap<String, Vec<String>> = crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.iter().filter(|code| {
         host == "claudine" || !matches!(code.split('/').next(),
             Some("agent" | "changes" | "integration" | "loop" | "output" | "sequence" | "session"))
     }).map(|code| {
         let classification = code.parse().expect("active classification is registered");
-        let detail = crate::user_events::catalog::embedded_detail(classification).expect("active classification has a valid template");
-        let fields = detail.declaration().as_object().expect("closed detail object").keys()
-            .filter(|name| !name.starts_with('$')).cloned().collect();
-        ((*code).to_string(), fields)
+        let detail = crate::user_events::catalog::embedded_detail(classification)
+            .expect("active classification has a valid template")
+            .expect("active classification has a template");
+        ((*code).to_string(), detail.field_names().to_vec())
     }).collect();
     if host == "claudine" {
         codes.insert("composition.cancelled".to_string(), ["group", "leg", "cause"].map(str::to_string).to_vec());

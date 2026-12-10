@@ -1,11 +1,11 @@
 //! The compiled message catalog and memoized preparation of one occurrence.
 
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 
 use super::embedded_templates::EMBEDDED_TEMPLATES;
 use super::source::{CapturedSite, CapturedSources, ExcerptTarget};
-use super::template::{DetailDeclaration, PreparedTemplate, TemplateError, declared_severity, example_cause_code};
+use super::template::{DetailDeclaration, PreparedTemplate, TemplateError, declared_severity, example_cause_code, locate};
 use super::{Classification, ClassificationPrefix, EventFacts, EventFactsError, UserEvent, UserEventCause};
 
 /// Producers migrated so far. The complete registry also contains planned codes.
@@ -242,6 +242,15 @@ pub struct PreparedCatalog {
 impl PreparedCatalog {
     /// Admit a complete inventory, including each example's deepest-template selection.
     pub fn parse<'a>(sources: impl IntoIterator<Item = (&'a str, &'a str)>) -> Result<Self, CatalogError> {
+        Self::admit(sources, PreparedTemplate::parse_with_cause_severity)
+    }
+
+    /// The checks every inventory passes, over templates `prepare` builds from
+    /// `(prefix, source, cause severity)`.
+    fn admit<'a>(
+        sources: impl IntoIterator<Item = (&'a str, &'a str)>,
+        prepare: impl Fn(&'a str, &'a str, Option<super::EventSeverity>) -> Result<PreparedTemplate, TemplateError>,
+    ) -> Result<Self, CatalogError> {
         let mut templates = Vec::new();
         let mut prefixes = std::collections::BTreeSet::new();
         let mut problems = Vec::new();
@@ -278,7 +287,7 @@ impl PreparedCatalog {
                     }
                 }
             } else { None };
-            match PreparedTemplate::parse_with_cause_severity(prefix, source, cause_severity) {
+            match prepare(prefix, source, cause_severity) {
                 Ok(template) => templates.push(template),
                 Err(error) => problems.push(template_problem(prefix, error)),
             }
@@ -391,20 +400,59 @@ static EMBEDDED_CATALOG: OnceLock<Result<PreparedCatalog, CatalogError>> = OnceL
 /// Prepare all declarations once for authoring, metadata publication and verification.
 /// Runtime occurrences prepare only their selected templates until this is requested.
 pub fn embedded_catalog() -> Result<&'static PreparedCatalog, &'static CatalogError> {
-    EMBEDDED_CATALOG.get_or_init(|| PreparedCatalog::parse(EMBEDDED_TEMPLATES.iter().copied())).as_ref()
+    EMBEDDED_CATALOG.get_or_init(|| PreparedCatalog::admit(EMBEDDED_TEMPLATES.iter().copied(), |prefix, _, _| {
+        let index = embedded_index(prefix).expect("an embedded prefix selects its own template");
+        EMBEDDED[index].prepared(index).cloned()
+    })).as_ref()
 }
 
-/// The detail declaration of the embedded template `classification`
-/// selects, prepared on first use from that template's frontmatter alone.
-/// Unlike [`embedded_catalog`] it prepares no facts schema, example, or body
-/// of any template, which is most of the catalog's cost; `None` when no
-/// template is selected or its declaration is invalid (the catalog's own
-/// verification reports why).
-pub fn embedded_detail(classification: Classification) -> Option<&'static DetailDeclaration> {
-    static DETAILS: OnceLock<Vec<OnceLock<Option<DetailDeclaration>>>> = OnceLock::new();
-    let details = DETAILS.get_or_init(|| EMBEDDED_TEMPLATES.iter().map(|_| OnceLock::new()).collect());
-    let index = embedded_index(classification.as_str())?;
-    details[index].get_or_init(|| DetailDeclaration::parse(EMBEDDED_TEMPLATES[index].1).ok()).as_ref()
+/// What has been prepared of one embedded template. Each part is prepared
+/// once per process, on first use; caller-supplied sources never reach it.
+#[derive(Default)]
+struct EmbeddedEntry {
+    /// Shared by detail-only readers and [`Self::template`]. A refusal is kept
+    /// without its source location.
+    detail: OnceLock<Result<Arc<DetailDeclaration>, TemplateError>>,
+    template: OnceLock<Result<PreparedTemplate, TemplateError>>,
+    /// Whether `template` preserves its ancestors' declarations.
+    inherits: OnceLock<Result<(), TemplateError>>,
+}
+
+static EMBEDDED: LazyLock<Vec<EmbeddedEntry>> =
+    LazyLock::new(|| EMBEDDED_TEMPLATES.iter().map(|_| EmbeddedEntry::default()).collect());
+
+impl EmbeddedEntry {
+    fn detail(&self, index: usize) -> Result<&Arc<DetailDeclaration>, TemplateError> {
+        let (prefix, source) = EMBEDDED_TEMPLATES[index];
+        self.detail.get_or_init(|| DetailDeclaration::parse_unlocated(prefix, source).map(Arc::new))
+            .as_ref()
+            .map_err(|error| locate(error.clone(), source))
+    }
+
+    fn prepared(&self, index: usize) -> Result<&PreparedTemplate, TemplateError> {
+        self.template.get_or_init(|| {
+            let source = EMBEDDED_TEMPLATES[index].1;
+            let cause_severity = example_cause_code(source)?.and_then(|code| embedded_index(code.as_str()))
+                .map(|cause| declared_severity(EMBEDDED_TEMPLATES[cause].1)).transpose()?;
+            PreparedTemplate::parse_embedded(source, self.detail(index)?, cause_severity)
+        }).as_ref().map_err(Clone::clone)
+    }
+}
+
+/// The detail declaration of the embedded template `classification` selects,
+/// lent for the process and prepared on first use from that template's
+/// frontmatter alone. Unlike [`embedded_catalog`] it prepares no facts schema,
+/// example, or body of any template, which is most of the catalog's cost.
+///
+/// `Ok(None)` means no embedded template covers the code.
+///
+/// ## Errors
+///
+/// The located refusal of a selected template whose declaration is invalid.
+pub fn embedded_detail(classification: Classification) -> Result<Option<&'static DetailDeclaration>, TemplateError> {
+    embedded_index(classification.as_str())
+        .map(|index| EMBEDDED[index].detail(index).map(Arc::as_ref))
+        .transpose()
 }
 
 fn finish_template(
@@ -446,20 +494,17 @@ fn embedded_index(code: &str) -> Option<usize> {
 fn embedded_template_at(index: usize) -> Result<&'static PreparedTemplate, TemplateError> {
     // CLI startup prepares only the selected template and its ancestors. The
     // required full-catalog verifier still judges every shipped declaration.
-    static TEMPLATES: OnceLock<Vec<OnceLock<Result<PreparedTemplate, TemplateError>>>> = OnceLock::new();
-    let templates = TEMPLATES.get_or_init(|| EMBEDDED_TEMPLATES.iter().map(|_| OnceLock::new()).collect());
-    templates[index].get_or_init(|| {
-        let (prefix, source) = EMBEDDED_TEMPLATES[index];
-        let cause_severity = example_cause_code(source)?.and_then(|code| embedded_index(code.as_str()))
-            .map(|cause| declared_severity(EMBEDDED_TEMPLATES[cause].1)).transpose()?;
-        let template = PreparedTemplate::parse_with_cause_severity(prefix, source, cause_severity)?;
+    let entry = &EMBEDDED[index];
+    let template = entry.prepared(index)?;
+    entry.inherits.get_or_init(|| {
         for (parent, (parent_prefix, _)) in EMBEDDED_TEMPLATES.iter().enumerate() {
-            if prefix.strip_prefix(*parent_prefix).is_some_and(|suffix| suffix.starts_with('/')) {
+            if template.prefix().strip_prefix(*parent_prefix).is_some_and(|suffix| suffix.starts_with('/')) {
                 template.check_inherits(embedded_template_at(parent)?)?;
             }
         }
-        Ok(template)
-    }).as_ref().map_err(Clone::clone)
+        Ok(())
+    }).clone()?;
+    Ok(template)
 }
 
 fn finish_embedded(facts: &EventFacts, cause: Option<&UserEventCause>, sources: &CapturedSources) -> Result<UserEvent, TemplateError> {

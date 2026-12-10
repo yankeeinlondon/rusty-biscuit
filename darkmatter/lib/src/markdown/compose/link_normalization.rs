@@ -12,12 +12,8 @@ use crate::markdown::Markdown;
 use crate::markdown::compose::{ComposeReport, ComposeWarning};
 use crate::markdown::reference::{
     ReferenceKind, ReferenceSyntax, ReferenceTarget,
-    html::{
-        extract_html_audio, extract_html_iframes, extract_html_images, extract_html_link_tags,
-        extract_html_links, extract_html_script_blocks, extract_html_sources,
-        extract_html_videos,
-    },
-    local::{extract_markdown_images, extract_markdown_links},
+    html::{COMPOSE_CLASSIFIERS, extract_html_groups},
+    local::{extract_markdown_images_with_inert, extract_markdown_links_with_inert},
 };
 use crate::markdown::types::MarkdownResult;
 use crate::user_events::{Classification, classification::{Config, Link, System, SystemFile}};
@@ -134,17 +130,10 @@ pub fn normalize_links(
     let source = options.source.clone();
     let content = markdown.content();
 
-    let mut records = Vec::new();
-    records.extend(extract_markdown_links(content, &source));
-    records.extend(extract_markdown_images(content, &source));
-    records.extend(extract_html_links(content, &source));
-    records.extend(extract_html_images(content, &source));
-    records.extend(extract_html_videos(content, &source));
-    records.extend(extract_html_audio(content, &source));
-    records.extend(extract_html_sources(content, &source));
-    records.extend(extract_html_iframes(content, &source));
-    records.extend(extract_html_link_tags(content, &source));
-    records.extend(extract_html_script_blocks(content, &source));
+    let (html_groups, inert) = extract_html_groups(content, &source, COMPOSE_CLASSIFIERS);
+    let mut records = extract_markdown_links_with_inert(content, &source, &inert);
+    records.extend(extract_markdown_images_with_inert(content, &source, &inert));
+    records.extend(html_groups.into_iter().flatten());
 
     let mut to_normalize = Vec::new();
     for record in records {
@@ -511,7 +500,7 @@ mod tests {
 
         assert_eq!(output, "[image](<assets/image name.png#details>)\n[web](https://example.com/image.png)\n");
         assert_eq!(
-            extract_markdown_links(&output, &crate::markdown::compose::ComposeSource::Unknown).len(),
+            crate::markdown::reference::local::extract_markdown_links(&output, &crate::markdown::compose::ComposeSource::Unknown).len(),
             2
         );
         assert_eq!(report.link_normalizations_applied, 1);

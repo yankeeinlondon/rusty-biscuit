@@ -26,23 +26,71 @@ fn embedded_examples_and_active_classifications_are_verified() {
     assert!(std::ptr::eq(catalog, embedded_catalog().unwrap()));
 }
 
-/// The detail-only reading an editor takes agrees with the prepared catalog
-/// for every active code: the same declaration and the same typed fields.
+/// The detail-only reading an editor takes agrees, for every active code,
+/// with a catalog prepared from the sources alone, so an entry of the embedded
+/// storage cannot vouch for itself.
 #[test]
 fn the_detail_only_reading_equals_each_prepared_templates_detail() {
     use darkmatter::user_events::catalog::embedded_detail;
 
-    let catalog = embedded_catalog().unwrap();
+    let catalog = PreparedCatalog::parse(embedded_sources().iter().copied()).unwrap();
     for code in ACTIVE_CLASSIFICATIONS {
         let classification = code.parse().unwrap();
         let template = catalog.select(classification).unwrap();
-        let detail = embedded_detail(classification).unwrap_or_else(|| panic!("{code} has a detail declaration"));
+        let detail = embedded_detail(classification).unwrap().unwrap_or_else(|| panic!("{code} has a detail declaration"));
+        assert_eq!(detail.prefix(), template.prefix(), "{code}");
+        let declared: Vec<_> = template.detail_declaration().as_object().unwrap().keys()
+            .filter(|name| !name.starts_with('$')).collect();
+        assert_eq!(detail.field_names().iter().collect::<Vec<_>>(), declared, "{code}");
+        assert!(!std::ptr::eq(detail.schema(), template.detail_schema()), "{code}: a supplied source keeps its own entry");
+        // `Value` equality ignores mapping order; the serialized text does not.
+        assert_eq!(detail.declaration().to_string(), template.detail_declaration().to_string(), "{code}");
         assert_eq!(detail.declaration(), template.detail_declaration(), "{code}");
         assert_eq!(
             detail.schema().to_json_schema().unwrap(),
             template.detail_schema().to_json_schema().unwrap(),
             "{code}"
         );
+    }
+}
+
+#[test]
+fn a_code_reads_the_declaration_of_its_longest_whole_segment_prefix() {
+    use darkmatter::user_events::catalog::embedded_detail;
+
+    for (code, prefix) in [
+        ("agent/plan-capped", "agent/plan-capped"),
+        ("agent/plan-capped/5-hour", "agent/plan-capped"),
+        ("agent/plan-capped/weekly", "agent/plan-capped/weekly"),
+    ] {
+        assert_eq!(embedded_detail(code.parse().unwrap()).unwrap().unwrap().prefix(), prefix, "{code}");
+    }
+    // Registered but not shipped: absence is not an error.
+    let catalog = embedded_catalog().unwrap();
+    let unshipped = Classification::all().iter().copied().find(|code| catalog.select(*code).is_none())
+        .expect("the registry holds a code with no template");
+    assert!(embedded_detail(unshipped).unwrap().is_none());
+}
+
+/// Full preparation of the embedded templates agrees with preparation from
+/// their sources, and lends the detail entry a detail-only lookup reads.
+#[test]
+fn embedded_templates_equal_their_sources_and_share_their_detail_entry() {
+    use darkmatter::user_events::catalog::embedded_detail;
+
+    let from_source = PreparedCatalog::parse(embedded_sources().iter().copied()).unwrap();
+    let embedded = embedded_catalog().unwrap();
+    assert_eq!(embedded.templates().len(), from_source.templates().len());
+    for (template, expected) in embedded.templates().iter().zip(from_source.templates()) {
+        let prefix = template.prefix();
+        assert_eq!(prefix, expected.prefix());
+        assert_eq!(template.severity(), expected.severity(), "{prefix}");
+        assert_eq!(template.example(), expected.example(), "{prefix}");
+        assert_eq!(template.facts_schema().to_json_schema().unwrap(), expected.facts_schema().to_json_schema().unwrap(), "{prefix}");
+        assert_eq!(format!("{:?}", template.facts_shape()), format!("{:?}", expected.facts_shape()), "{prefix}");
+        let detail = embedded_detail(prefix.parse().unwrap()).unwrap().unwrap();
+        assert!(std::ptr::eq(detail.schema(), template.detail_schema()), "{prefix}");
+        assert!(std::ptr::eq(detail.declaration(), template.detail_declaration()), "{prefix}");
     }
 }
 
@@ -774,10 +822,10 @@ fn builtin_error_codes_equal_the_uncached_source_catalog_for_each_host() {
     use darkmatter::lifecycle::host_profile::builtin_error_codes;
 
     let claudine = builtin_error_codes("claudine");
-    assert_eq!(claudine, source_built_error_codes("claudine"));
+    assert_eq!(*claudine, source_built_error_codes("claudine"));
     assert_eq!(claudine["composition.cancelled"], ["group", "leg", "cause"]);
     let md = builtin_error_codes("md");
-    assert_eq!(md, source_built_error_codes("md"));
+    assert_eq!(*md, source_built_error_codes("md"));
     assert!(!md.contains_key("composition.cancelled"));
     for family in ["agent", "changes", "integration", "loop", "output", "sequence", "session"] {
         assert!(claudine.keys().any(|code| code.starts_with(&format!("{family}/"))), "{family}");
@@ -786,6 +834,20 @@ fn builtin_error_codes_equal_the_uncached_source_catalog_for_each_host() {
     for host in ["other", "relay", ""] {
         assert!(builtin_error_codes(host).is_empty(), "{host:?}");
     }
+}
+
+/// Each built-in host's inventory is one map for the process, and the hosts
+/// that have none share one empty map.
+#[test]
+fn builtin_error_codes_are_one_map_per_host() {
+    use darkmatter::lifecycle::host_profile::builtin_error_codes;
+
+    for host in ["md", "claudine", "relay"] {
+        assert!(std::ptr::eq(builtin_error_codes(host), builtin_error_codes(host)), "{host}");
+    }
+    assert!(!std::ptr::eq(builtin_error_codes("md"), builtin_error_codes("claudine")));
+    assert!(!std::ptr::eq(builtin_error_codes("md"), builtin_error_codes("relay")));
+    assert!(std::ptr::eq(builtin_error_codes("relay"), builtin_error_codes("")));
 }
 
 /// The `md` lifecycle artifact's `errors` section is the source-built `md`

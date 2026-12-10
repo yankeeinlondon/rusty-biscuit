@@ -127,7 +127,7 @@ fn declaration_refuses_imports_slots_defaults_and_missing_closure() {
     // replaced body no longer reads every field, which only full preparation
     // judges, after the declaration).
     assert!(PreparedTemplate::parse_declaration("interpolate/undefined-untyped", &text_of(&original)).is_ok(), "control");
-    assert!(DetailDeclaration::parse(&text_of(&original)).is_ok(), "control");
+    assert!(DetailDeclaration::parse("interpolate/undefined-untyped", &text_of(&original)).is_ok(), "control");
     let edit = |change: &dyn Fn(&mut Value)| { let mut data = original.clone(); change(&mut data); text_of(&data) };
     let mut cells: Vec<(String, String, &str)> = Vec::new();
     for (name, value) in [("null", json!(null)), ("number", json!(123)), ("string", json!("x")), ("list", json!([valid.clone()])),
@@ -158,8 +158,9 @@ fn declaration_refuses_imports_slots_defaults_and_missing_closure() {
             let error = result.expect_err(&format!("{name}: {reader} refuses"));
             assert_eq!((error.classification.as_str(), error.path.as_str(), error.offset), ("schema/malformed", *path, at), "{name}: {reader}");
         }
-        let error = DetailDeclaration::parse(text).err().unwrap_or_else(|| panic!("{name}: the detail reader refuses"));
+        let error = DetailDeclaration::parse("interpolate/undefined-untyped", text).err().unwrap_or_else(|| panic!("{name}: the detail reader refuses"));
         assert_eq!((error.classification.as_str(), error.path.as_str()), ("schema/malformed", *path), "{name}: detail reader");
+        assert_eq!(error.offset, at, "{name}: detail reader");
     }
 }
 
@@ -195,18 +196,19 @@ fn yaml_duplicate_trailing_and_unclosed_documents_are_rejected() {
     }
 
     // One loader serves every reader. Each refusal is `schema/malformed` with
-    // an empty field path; the prepared readers place loader errors at the
-    // frontmatter's start (offset 4), an unclosed fence at the document's
-    // start, and the message names the key or line the loader saw.
+    // an empty field path, placed where the loader says it failed: the start
+    // of the mapping that repeats a key, or the text YAML could not read. A
+    // refusal the loader does not place is at the frontmatter's start.
     let schema_at = source.find("$schema:\n").unwrap();
+    let detail_at = source.find("$constraints:").unwrap();
     for (name, text, offset, message) in [
         ("duplicate top-level key", source.replacen("title:", "title: duplicate\ntitle:", 1), 4, "duplicate entry with key \"title\""),
-        ("duplicate nested key", source.replacen("        member: string", "        name: string\n        member: string", 1), 4, "$schema.detail: duplicate entry with key \"name\""),
-        ("duplicate example key", source.replace("name: nmae", "name: first\n        name: nmae"), 4, "example.detail: duplicate entry with key \"name\""),
+        ("duplicate nested key", source.replacen("        member: string", "        name: string\n        member: string", 1), detail_at, "$schema.detail: duplicate entry with key \"name\""),
+        ("duplicate example key", source.replace("name: nmae", "name: first\n        name: nmae"), source.find("name: nmae").unwrap(), "example.detail: duplicate entry with key \"name\""),
         ("second document", source.replacen("\n---\n", "\n...\nsecond: document\n---\n", 1), 4, "more than one document"),
         ("second document marker", source.replacen("\n---\n", "\n--- # second\nsecond: document\n---\n", 1), 4, "more than one document"),
-        ("invalid", source.replacen("\n---\n", "\n: invalid\n---\n", 1), 4, "did not find expected key"),
-        ("trailing content", source.replacen("$constraints: {closed: true}", "$constraints: {closed: true} garbage", 1), 4, "did not find expected key"),
+        ("invalid", source.replacen("\n---\n", "\n: invalid\n---\n", 1), source.find("\n---\n").unwrap() + 1, "did not find expected key"),
+        ("trailing content", source.replacen("$constraints: {closed: true}", "$constraints: {closed: true} garbage", 1), detail_at + "$constraints: {closed: true} ".len(), "did not find expected key"),
         ("unclosed", source.replacen("\n---\n", "\n", 1), 0, "no closing fence"),
     ] {
         for (reader, result) in [("full", PreparedTemplate::parse("interpolate/undefined-untyped", &text).map(|_| ())),
@@ -215,8 +217,8 @@ fn yaml_duplicate_trailing_and_unclosed_documents_are_rejected() {
             assert_eq!((error.classification.as_str(), error.path.as_str(), error.offset), ("schema/malformed", "", offset), "{name}: {reader}");
             assert!(error.message.contains(message), "{name}: {reader}: {}", error.message);
         }
-        let error = DetailDeclaration::parse(&text).err().unwrap_or_else(|| panic!("{name}: the detail reader refuses"));
-        assert_eq!((error.classification.as_str(), error.path.as_str()), ("schema/malformed", ""), "{name}");
+        let error = DetailDeclaration::parse("interpolate/undefined-untyped", &text).err().unwrap_or_else(|| panic!("{name}: the detail reader refuses"));
+        assert_eq!((error.classification.as_str(), error.path.as_str(), error.offset), ("schema/malformed", "", offset), "{name}");
         assert!(error.message.contains(message), "{name}: {}", error.message);
     }
     // `detail:` with no value is YAML null: refused at the declaration's key.
@@ -231,10 +233,10 @@ fn yaml_duplicate_trailing_and_unclosed_documents_are_rejected() {
     assert_ne!(quoted, source);
     assert_eq!(PreparedTemplate::parse("interpolate/undefined-untyped", &quoted).unwrap().detail_declaration(),
         PreparedTemplate::parse("interpolate/undefined-untyped", source).unwrap().detail_declaration());
-    assert_eq!(DetailDeclaration::parse(&quoted).unwrap().declaration(), DetailDeclaration::parse(source).unwrap().declaration());
+    assert_eq!(DetailDeclaration::parse("interpolate/undefined-untyped", &quoted).unwrap().declaration(), DetailDeclaration::parse("interpolate/undefined-untyped", source).unwrap().declaration());
     let body_fence = format!("{source}\n---\nnot: frontmatter\n...\n");
     assert!(PreparedTemplate::parse("interpolate/undefined-untyped", &body_fence).is_ok());
-    assert!(DetailDeclaration::parse(&body_fence).is_ok());
+    assert!(DetailDeclaration::parse("interpolate/undefined-untyped", &body_fence).is_ok());
 }
 
 #[test]
@@ -326,16 +328,18 @@ fn empty_closed_detail_and_quoted_yaml_are_valid() {
     let text = format!("---\n{}---\nBody", serde_yaml_ng::to_string(&data).unwrap());
     let template = PreparedTemplate::parse("interpolate/undefined-untyped", &text).unwrap();
     assert_eq!(template.render_value(template.example()).unwrap().title, "A fixed title");
-    let empty = DetailDeclaration::parse(&text).unwrap();
+    let empty = DetailDeclaration::parse("interpolate/undefined-untyped", &text).unwrap();
     assert_eq!(empty.declaration(), &json!({"$constraints": {"closed": true}}));
+    assert!(empty.field_names().is_empty());
+    assert_eq!(empty.prefix(), "interpolate/undefined-untyped");
     assert!(empty.declaration().as_object().unwrap().keys().all(|key| key.starts_with('$')), "no data fields");
     // A detail-only read ignores `detail-usage`, a header field that full
     // preparation alone checks; the shipped source carries one.
     assert!(source.contains("\ndetail-usage:"));
-    let with_usage = DetailDeclaration::parse(source).unwrap();
+    let with_usage = DetailDeclaration::parse("interpolate/undefined-untyped", source).unwrap();
     assert_eq!(with_usage.declaration(), PreparedTemplate::parse("interpolate/undefined-untyped", source).unwrap().detail_declaration());
     let code: darkmatter::user_events::Classification = "agent/exited".parse().unwrap();
-    let shipped = darkmatter::user_events::catalog::embedded_detail(code).expect("agent/exited declares its detail");
+    let shipped = darkmatter::user_events::catalog::embedded_detail(code).unwrap().expect("agent/exited declares its detail");
     assert!(shipped.declaration().get("reason").is_some());
     let quoted = source.replace("name: nmae", "name: 'nmae' # comment");
     assert_eq!(PreparedTemplate::parse("interpolate/undefined-untyped", &quoted).unwrap().example()["detail"]["name"], "nmae");

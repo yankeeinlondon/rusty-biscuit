@@ -224,6 +224,10 @@ not_a_reference_rows! {
     closing_tag: "</img>\n";
     empty_media_target: "<iframe src=\"\"></iframe>\n\n<source\n  src=\" \">\n\n<video src=\"\"></video>\n";
     empty_anchor_target: "<a href=\"\">text</a>\n";
+    tag_in_an_images_alt_text: "![before <img src=\"./gone.png\"> after](https://example.invalid/a.png)\n";
+    tag_in_a_fence_after_an_uppercase_closing_tag: "<STYLE>\nb {}\n</STYLE>\n\n```html\n<img src=\"./gone.png\">\n```\n";
+    tag_in_a_fence_after_another_elements_closing_tag: "<pre>\ntext\n</script>\n\n```html\n<img src=\"./gone.png\">\n```\n";
+    tag_in_inline_code_after_a_crlf_uppercase_closing_tag: "<SCRIPT>\r\nx()\r\n</Script>\r\n\r\n`<img src=\"./gone.png\">`\r\n";
 }
 
 /// Targets that are not local files: a media record of these must not read as
@@ -477,6 +481,8 @@ missing_target_rows! {
     link_after_a_multi_paragraph_body: "Note: <textarea>\n\n[a](./a.md)\n\n</textarea>\n\n[d](./gone.md)\n", "./gone.md", MarkdownLink, (7, 1);
     tag_after_a_block_quote_body: "> Note: <textarea>[a](./a.md)\n> <img src=\"./b.png\">\n> </textarea>\n\n<img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (5, 1);
     link_after_a_crlf_body: "Note: <textarea><img src=\"./a.png\">\r\n</textarea>\r\n[x](./gone.md)\r\n", "./gone.md", MarkdownLink, (3, 1);
+    tag_after_an_uppercase_closing_tag_and_a_fence: "<STYLE>\nb {}\n</STYLE>\n\n```\nx\n```\n\n<img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (9, 1);
+    tag_after_two_uppercase_blocks: "<STYLE>a {}</STYLE>\n\n<PRE>\nx\n</PRE>\n\n<img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (7, 1);
     tag_after_two_raw_elements: "Note: <textarea>[a](./a.md)</textarea> and <title>[b](./b.md)</title> <img src=\"./gone.png\">\n", "./gone.png", HtmlImage, (1, 71);
 }
 
@@ -586,6 +592,23 @@ fn a_file_directive_in_a_raw_body_is_still_a_composition_directive() {
 
     assert_eq!(errors(&report).len(), 1, "{:#?}", report.issues);
     assert_eq!(errors(&report)[0].reference_display, "./gone.md");
+}
+
+#[test]
+fn composing_leaves_a_code_sample_after_an_uppercase_closing_tag_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "sub/a.png", "x");
+    let sample = "```html\n<img src=\"./a.png\">\n```";
+    write(dir.path(), "sub/child.md", &format!("<STYLE>\nb {{}}\n</STYLE>\n\n{sample}\n\n<img src=\"./a.png\">\n"));
+    let root = write(dir.path(), "root.md", "::file sub/child.md\n");
+    let request = crate::request_support::request_at(dir.path(), ComposeOptions::new().with_source_file(&root));
+
+    let (composed, _report) = Markdown::try_from(root.as_path()).unwrap().compose_with(&request).unwrap();
+
+    let content = composed.content();
+    assert!(content.contains(sample), "{content}");
+    let active = content.split(sample).nth(1).unwrap();
+    assert!(active.contains("sub/a.png") && !active.contains("\"./a.png\""), "{content}");
 }
 
 #[test]

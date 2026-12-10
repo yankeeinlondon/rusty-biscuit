@@ -87,7 +87,7 @@ impl PreparedTemplate {
     /// The declared detail leaf paths, the keys a `detail-usage` entry names
     /// (`changed[].property`).
     pub fn detail_leaves(&self) -> Vec<String> {
-        super::usage::declared_leaves(&self.detail).unwrap_or_default()
+        super::usage::declared_leaves(self.detail_declaration()).unwrap_or_default()
     }
 
     /// Inside a `::map` opened on an earlier line: `Some` of the mapped

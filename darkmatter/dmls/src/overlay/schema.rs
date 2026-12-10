@@ -10,6 +10,7 @@
 //! result to [`DarkmatterSchemas::site_schema_for`], whose pending-template
 //! answer becomes an [`AssemblyError`] carrying the document template.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -254,9 +255,10 @@ pub fn frontmatter_authoring(
         let (kinds, table) = if schema_reference && path == ["$schema"] {
             (vec![MetaSchemaKind::Schema], false)
         } else {
-            def_at_path(&shape, &path, definitions)
-                .map(|definition| (meta_schema_kinds(&definition, definitions), is_schema_table(&definition, definitions)))
-                .unwrap_or_default()
+            with_def_at_path(&shape, &path, definitions, |definition| {
+                (meta_schema_kinds(definition, definitions), is_schema_table(definition, definitions))
+            })
+            .unwrap_or_default()
         };
         if !kinds.is_empty() {
             values.push(FrontmatterSchemaValue {
@@ -867,27 +869,44 @@ fn merge_shape(base: &mut SchemaShape, incoming: &SchemaShape) {
     }
 }
 
-/// The definition at a key path, descending each ancestor's merged
+/// Reads the definition at a key path, descending each ancestor's merged
 /// inline-object alternatives and opening one recursive reference per step.
-fn def_at_path(root: &SchemaShape, path: &[&str], definitions: &dyn DefinitionLookup) -> Option<PropertyDef> {
-    let (leaf, ancestors) = path.split_last()?;
-    let mut shape = root.clone();
-    for ancestor in ancestors {
-        let definition = shape.properties.get(*ancestor)?;
-        shape = merged_inline_shape(definition, definitions)?;
+///
+/// `read` borrows the definition because it may live in a merge that lasts
+/// only as long as the walk.
+fn with_def_at_path<R>(
+    shape: &SchemaShape,
+    path: &[&str],
+    definitions: &dyn DefinitionLookup,
+    read: impl FnOnce(&PropertyDef) -> R,
+) -> Option<R> {
+    let (key, rest) = path.split_first()?;
+    let definition = shape.properties.get(*key)?;
+    if rest.is_empty() {
+        return Some(read(definition));
     }
-    shape.properties.get(*leaf).cloned()
+    with_def_at_path(&*inline_shape(definition, definitions)?, rest, definitions, read)
 }
 
-fn merged_inline_shape(definition: &PropertyDef, definitions: &dyn DefinitionLookup) -> Option<SchemaShape> {
-    let mut merged = None;
-    for atom in alternatives(definition, definitions) {
-        let TypeExpr::InlineObject(shape) = &atom.ty else {
-            continue;
-        };
-        merge_shape(merged.get_or_insert_with(SchemaShape::default), shape);
+/// The properties of a definition's inline objects: one object borrowed as
+/// authored, several merged in alternative order.
+fn inline_shape<'a>(
+    definition: &'a PropertyDef,
+    definitions: &'a dyn DefinitionLookup,
+) -> Option<Cow<'a, SchemaShape>> {
+    let mut shapes = alternatives(definition, definitions).into_iter().filter_map(|atom| match &atom.ty {
+        TypeExpr::InlineObject(shape) => Some(shape),
+        _ => None,
+    });
+    let first = shapes.next()?;
+    let Some(second) = shapes.next() else {
+        return Some(Cow::Borrowed(first));
+    };
+    let mut merged = SchemaShape::default();
+    for shape in [first, second].into_iter().chain(shapes) {
+        merge_shape(&mut merged, shape);
     }
-    merged
+    Some(Cow::Owned(merged))
 }
 
 fn merge_defs(existing: &PropertyDef, incoming: &PropertyDef) -> PropertyDef {
@@ -1874,5 +1893,120 @@ mod tests {
             assert!(!region.key_span.is_empty(), "{region:#?}");
             assert_eq!(region.kind, MetaSchemaKind::TypeDefinition);
         }
+    }
+
+    fn shape(yaml: &str) -> SchemaShape {
+        let SchemaRoot::Single(shape) =
+            simplified_schema::parse_yaml_schema(&serde_yaml_ng::from_str(yaml).unwrap()).unwrap()
+        else {
+            panic!("one object");
+        };
+        shape
+    }
+
+    #[test]
+    fn def_lookup_reads_the_root_and_a_single_object_in_place() {
+        let root = shape("title: string\nouter: '{ middle: { leaf: schema } }'\n");
+        fn object(definition: &PropertyDef) -> &SchemaShape {
+            match definition {
+                PropertyDef::Single(PropertyAtom { ty: TypeExpr::InlineObject(shape), .. }) => shape,
+                other => panic!("one inline object: {other:?}"),
+            }
+        }
+        let at = |path: &[&str]| with_def_at_path(&root, path, &NoDefinitions, std::ptr::from_ref);
+
+        assert_eq!(at(&["title"]), Some(std::ptr::from_ref(&root.properties["title"])));
+        let middle = &object(&root.properties["outer"]).properties["middle"];
+        assert_eq!(at(&["outer", "middle"]), Some(std::ptr::from_ref(middle)));
+        let leaf = &object(middle).properties["leaf"];
+        assert_eq!(at(&["outer", "middle", "leaf"]), Some(std::ptr::from_ref(leaf)));
+
+        assert_eq!(at(&[]), None);
+        assert_eq!(at(&["absent"]), None);
+        assert_eq!(at(&["outer", "absent"]), None);
+        assert_eq!(at(&["title", "leaf"]), None, "a scalar has no properties");
+        assert_eq!(at(&["outer.middle"]), None, "a dotted key is one key");
+    }
+
+    /// The semantic classification of every authored value typed by a union
+    /// of objects, a schema table, a literal dotted key, and a recursive type
+    /// reached through a merge.
+    #[test]
+    fn authoring_classifies_through_merged_unions_and_recursive_types() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("types.yaml"),
+            concat!(
+                "$schema:\n",
+                "  node: \"{ leaf: schema, table: schema(mapping), next: node }\"\n",
+                "  wrap:\n",
+                "    - \"{ both: schema, same: type-definition, next: node }\"\n",
+                "    - string\n",
+                "    - \"{ both: type-definition, same: type-definition, second: schema }\"\n",
+                "  mixed:\n",
+                "    - \"{ t: schema(mapping) }\"\n",
+                "    - \"{ t: schema }\"\n",
+                "  build.target: type-definition\n",
+            ),
+        )
+        .unwrap();
+        let text = concat!(
+            "---\n$schema: ./types.yaml\n",
+            "wrap:\n",
+            "  both: string\n",
+            "  same: string\n",
+            "  second: {a: string}\n",
+            "  undeclared: string\n",
+            "  next:\n",
+            "    leaf: {a: string}\n",
+            "    next:\n",
+            "      table: {a: string}\n",
+            "      next:\n",
+            "        leaf: {a: string}\n",
+            "mixed:\n",
+            "  t: {a: string}\n",
+            "build.target: string\n",
+            "---\nBody\n",
+        );
+        let path = dir.path().join("doc.md");
+        let roots = [dir.path().to_path_buf()];
+        let bundle = assemble(
+            &path,
+            text,
+            &DmlsConfig::default(),
+            &roots,
+            None,
+            None,
+            &crate::context::test_support::workspace_context(),
+            SlotUse::None,
+        )
+        .unwrap_or_else(|error| panic!("assembles: {}", error.error))
+        .expect("has frontmatter");
+        let ast = FrontmatterAst::parse(text).unwrap().ast.unwrap();
+
+        let state = frontmatter_authoring(Some(&ast), &SchemaOutcome::Ready(Some(Arc::new(bundle))));
+
+        let SchemaAuthoringState::Frontmatter(values) = state else {
+            panic!("expected frontmatter activation: {state:?}");
+        };
+        let found: Vec<_> = values
+            .iter()
+            .map(|value| (value.pointer.as_str(), value.kinds.as_slice(), value.table))
+            .collect();
+        use MetaSchemaKind::{Schema, TypeDefinition};
+        assert_eq!(
+            found,
+            [
+                ("/$schema", &[Schema][..], false),
+                ("/wrap/both", &[Schema, TypeDefinition][..], false),
+                ("/wrap/same", &[TypeDefinition][..], false),
+                ("/wrap/second", &[Schema][..], false),
+                ("/wrap/next/leaf", &[Schema][..], false),
+                ("/wrap/next/next/table", &[Schema][..], true),
+                ("/wrap/next/next/next/leaf", &[Schema][..], false),
+                ("/mixed/t", &[Schema][..], false),
+                ("/build.target", &[TypeDefinition][..], false),
+            ]
+        );
     }
 }

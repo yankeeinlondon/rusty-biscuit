@@ -1455,30 +1455,18 @@ fn build_node(
     Ok((main_node, all_descendant_nodes))
 }
 
-/// Extract all reference types from prepared content in a single pass.
+/// Extract all reference types from prepared content.
 ///
-/// Avoids repeated extraction passes over the same HTML (rec #17) by
-/// extracting style blocks once and reusing them for CSS/font extraction.
+/// The HTML kinds share one HTML scan, whose inert ranges also filter the
+/// Markdown-native links and images; those two readers parse on their own.
 pub(super) fn extract_all_references(content: &str, source: &ComposeSource) -> ReferenceSet {
-    let mut records = Vec::new();
+    let (mut groups, inert) = super::html::extract_html_groups(content, source, super::html::GRAPH_CLASSIFIERS);
+    let style_blocks = groups.pop().unwrap_or_default();
 
-    // Markdown-native references
-    records.extend(super::local::extract_markdown_links(content, source));
-    records.extend(super::local::extract_markdown_images(content, source));
-
-    // HTML references
-    records.extend(super::html::extract_html_links(content, source));
-    records.extend(super::html::extract_html_images(content, source));
-    records.extend(super::html::extract_html_videos(content, source));
-    records.extend(super::html::extract_html_audio(content, source));
-    records.extend(super::html::extract_html_sources(content, source));
-    records.extend(super::html::extract_html_iframes(content, source));
-    records.extend(super::html::extract_html_script_blocks(content, source));
-    records.extend(super::html::extract_html_link_tags(content, source));
-    records.extend(super::html::extract_html_meta_tags(content, source));
-
-    // Extract style blocks once and reuse for CSS/font extraction (rec #17)
-    let style_blocks = super::html::extract_html_style_blocks(content, source);
+    // The sort below is stable, so this order decides records at one location.
+    let mut records = super::local::extract_markdown_links_with_inert(content, source, &inert);
+    records.extend(super::local::extract_markdown_images_with_inert(content, source, &inert));
+    records.extend(groups.into_iter().flatten());
     for style_record in &style_blocks {
         records.extend(super::css::style_references(content, style_record, super::css::extract_css_imports));
         records.extend(super::css::style_references(content, style_record, super::css::extract_font_face_sources));

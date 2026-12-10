@@ -6,11 +6,14 @@ mod expressions;
 mod schema;
 mod usage;
 
+use std::sync::{Arc, OnceLock};
+
 use renderable::tree::{Document, NodeKind, RenderNode, SourceDescriptor};
 use renderable::tree::render::markdown::{MarkdownRenderOptions, render_markdown_document};
 use serde_json::Value;
 use simplified_schema::{SchemaShape, SimplifiedSchema};
 
+pub(super) use schema::locate;
 pub use completion::{CODE_OPTIONS, DIRECTIVES, USAGE_CONSUMERS, admitted_functions};
 
 use super::source::CapturedSources;
@@ -189,14 +192,12 @@ pub(super) struct Slot {
 /// A checked declaration whose preparation never evaluates an expression.
 #[derive(Debug, Clone)]
 pub struct PreparedTemplate {
-    prefix: String,
     severity: EventSeverity,
     title: String,
     body: String,
-    detail: Value,
-    detail_schema: SimplifiedSchema,
-    facts_schema: SimplifiedSchema,
-    facts_shape: SchemaShape,
+    detail: Arc<DetailDeclaration>,
+    facts_schema: Arc<SimplifiedSchema>,
+    facts_shape: Arc<SchemaShape>,
     example: Value,
     /// Absent and `{}` are distinct: absence justifies nothing, an empty map
     /// is an explicit empty set.
@@ -213,19 +214,36 @@ pub struct PreparedTemplate {
 /// is prepared, and none of them is judged. A reader that needs only the
 /// names and types a code's detail declares takes this; whether the template
 /// is valid as a whole is [`PreparedTemplate`]'s to say.
+#[derive(Debug)]
 pub struct DetailDeclaration {
+    prefix: String,
     detail: Value,
+    field_names: Vec<String>,
     schema: SimplifiedSchema,
+    /// Filled by the first full preparation of the template. A refusal is
+    /// kept without its source location.
+    facts: OnceLock<Result<PreparedFacts, TemplateError>>,
+}
+
+#[derive(Debug, Clone)]
+struct PreparedFacts {
+    schema: Arc<SimplifiedSchema>,
+    shape: Arc<SchemaShape>,
 }
 
 #[allow(missing_docs)]
 impl DetailDeclaration {
-    pub fn parse(source: &str) -> Result<Self, TemplateError> {
-        let (frontmatter, _) = schema::frontmatter(source)?;
-        Self::of_frontmatter(&frontmatter)
+    /// Read the declaration of the template at `prefix` from supplied text.
+    pub fn parse(prefix: &str, source: &str) -> Result<Self, TemplateError> {
+        Self::parse_unlocated(prefix, source).map_err(|error| schema::locate(error, source))
     }
 
-    fn of_frontmatter(frontmatter: &serde_json::Map<String, Value>) -> Result<Self, TemplateError> {
+    pub(super) fn parse_unlocated(prefix: &str, source: &str) -> Result<Self, TemplateError> {
+        let (frontmatter, _) = schema::frontmatter(source)?;
+        Self::of_frontmatter(prefix, &frontmatter)
+    }
+
+    fn of_frontmatter(prefix: &str, frontmatter: &serde_json::Map<String, Value>) -> Result<Self, TemplateError> {
         crate::note_work!(UserEventDetailPreparation);
         let declaration = schema::required_map(frontmatter, "$schema")?;
         if declaration.len() != 1 || !declaration.contains_key("detail") {
@@ -234,10 +252,24 @@ impl DetailDeclaration {
         let detail = declaration["detail"].clone();
         schema::check_detail(&detail, "$schema.detail")?;
         let schema = schema::compile(&detail, "$schema.detail")?;
-        Ok(Self { detail, schema })
+        let field_names = detail.as_object().expect("closed detail object").keys()
+            .filter(|name| !name.starts_with('$')).cloned().collect();
+        Ok(Self { prefix: prefix.into(), detail, field_names, schema, facts: OnceLock::new() })
     }
 
+    fn facts(&self) -> Result<PreparedFacts, TemplateError> {
+        self.facts.get_or_init(|| {
+            let (schema, shape) = schema::facts_schema(&self.detail)?;
+            Ok(PreparedFacts { schema: Arc::new(schema), shape: Arc::new(shape) })
+        }).clone()
+    }
+
+    /// The template the declaration was read from: for an inherited code,
+    /// the ancestor that declares it.
+    pub fn prefix(&self) -> &str { &self.prefix }
     pub fn declaration(&self) -> &Value { &self.detail }
+    /// The declared fields in authored order, without `$` metadata keys.
+    pub fn field_names(&self) -> &[String] { &self.field_names }
     pub fn schema(&self) -> &SimplifiedSchema { &self.schema }
 }
 
@@ -251,16 +283,23 @@ impl PreparedTemplate {
     }
 
     pub(crate) fn parse_with_cause_severity(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
-        Self::parse_unlocated(prefix, source, cause_severity).map_err(|error| schema::locate(error, source))
+        Self::parse_unlocated(prefix, source, cause_severity, own_detail(prefix)).map_err(|error| schema::locate(error, source))
     }
 
-    fn parse_unlocated(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
-        let mut prepared = Self::declaration_unlocated(prefix, source, cause_severity)?;
+    /// Prepare an embedded template over its shared `detail` entry, so the
+    /// declaration is not read again.
+    pub(super) fn parse_embedded(source: &str, detail: &Arc<DetailDeclaration>, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
+        Self::parse_unlocated(detail.prefix(), source, cause_severity, |_| Ok(detail.clone())).map_err(|error| schema::locate(error, source))
+    }
+
+    fn parse_unlocated(prefix: &str, source: &str, cause_severity: Option<EventSeverity>,
+        detail: impl FnOnce(&serde_json::Map<String, Value>) -> Result<Arc<DetailDeclaration>, TemplateError>) -> Result<Self, TemplateError> {
+        let mut prepared = Self::declaration_unlocated(prefix, source, cause_severity, detail)?;
         let scope = expressions::Scope::new(&prepared.facts_schema);
         let mut reads = Vec::new();
         let (title, title_slots) = expressions::prepare(&prepared.title, &scope, true, &mut reads)?;
         let program = directives::compile(&prepared.body, &scope, &mut reads)?;
-        let leaves = usage::declared_leaves(&prepared.detail)?;
+        let leaves = usage::declared_leaves(prepared.detail_declaration())?;
         usage::account(prefix, &leaves, &reads, prepared.detail_usage.as_ref())?;
         let mut instance_salt = 0;
         while source.contains(&format!("DMEVENTVALUE{instance_salt}X")) { instance_salt += 1; }
@@ -273,12 +312,13 @@ impl PreparedTemplate {
 
     /// Prepare the facts declaration while an editor may hold incomplete body text.
     pub fn parse_declaration(prefix: &str, source: &str) -> Result<Self, TemplateError> {
-        let prepared = Self::declaration_unlocated(prefix, source, None).map_err(|error| schema::locate(error, source))?;
+        let prepared = Self::declaration_unlocated(prefix, source, None, own_detail(prefix)).map_err(|error| schema::locate(error, source))?;
         schema::validate_embedded_cause_detail(prepared.example()).map_err(|error| schema::locate(error, source))?;
         Ok(prepared)
     }
 
-    fn declaration_unlocated(prefix: &str, source: &str, cause_severity: Option<EventSeverity>) -> Result<Self, TemplateError> {
+    fn declaration_unlocated(prefix: &str, source: &str, cause_severity: Option<EventSeverity>,
+        detail: impl FnOnce(&serde_json::Map<String, Value>) -> Result<Arc<DetailDeclaration>, TemplateError>) -> Result<Self, TemplateError> {
         crate::note_work!(UserEventFullPreparation);
         let _: ClassificationPrefix = prefix.parse().map_err(|e| TemplateError::schema("code", e))?;
         let (frontmatter, body) = schema::frontmatter(source)?;
@@ -296,8 +336,8 @@ impl PreparedTemplate {
             "info" => EventSeverity::Info, "debug" => EventSeverity::Debug,
             _ => return Err(TemplateError::schema("severity", "expected error, warn, info, or debug")),
         };
-        let DetailDeclaration { detail, schema: detail_schema } = DetailDeclaration::of_frontmatter(&frontmatter)?;
-        let (facts_schema, facts_shape) = schema::facts_schema(&detail)?;
+        let detail = detail(&frontmatter)?;
+        let PreparedFacts { schema: facts_schema, shape: facts_shape } = detail.facts()?;
         let mut example = Value::Object(schema::required_map(&frontmatter, "example")?.clone());
         let cause_severity = if let Some(severity) = cause_severity { Some(severity) }
             else { schema::cause_severity(&example)? };
@@ -311,16 +351,16 @@ impl PreparedTemplate {
             None => None,
             Some(value) => Some(schema::detail_usage(value)?),
         };
-        let prepared = Self { prefix: prefix.into(), severity, title, body, detail, detail_schema, facts_schema, facts_shape, example, detail_usage,
+        let prepared = Self { severity, title, body, detail, facts_schema, facts_shape, example, detail_usage,
             title_slots: Vec::new(), program: Vec::new(), instance_salt: 0 };
         prepared.validate_facts(&prepared.example).map_err(|mut error| { error.path = if error.path.is_empty() { "example".into() } else { format!("example.{}", error.path) }; error })?;
         Ok(prepared)
     }
 
-    pub fn prefix(&self) -> &str { &self.prefix }
+    pub fn prefix(&self) -> &str { self.detail.prefix() }
     pub fn severity(&self) -> EventSeverity { self.severity }
-    pub fn detail_schema(&self) -> &SimplifiedSchema { &self.detail_schema }
-    pub fn detail_declaration(&self) -> &Value { &self.detail }
+    pub fn detail_schema(&self) -> &SimplifiedSchema { self.detail.schema() }
+    pub fn detail_declaration(&self) -> &Value { self.detail.declaration() }
     pub fn facts_schema(&self) -> &SimplifiedSchema { &self.facts_schema }
     pub fn facts_shape(&self) -> &SchemaShape { &self.facts_shape }
     /// The declared root a template expression reads: one required `err`
@@ -329,7 +369,7 @@ impl PreparedTemplate {
     pub fn expression_root(&self) -> simplified_schema::SchemaRoot {
         let mut scope = SchemaShape::default();
         scope.properties.insert("err".to_string(), simplified_schema::PropertyDef::Single(simplified_schema::PropertyAtom {
-            ty: simplified_schema::TypeExpr::InlineObject(self.facts_shape.clone()),
+            ty: simplified_schema::TypeExpr::InlineObject(self.facts_shape().clone()),
             is_array: false,
             constraints: vec![simplified_schema::Constraint::Required],
             array_constraints: Vec::new(),
@@ -343,25 +383,25 @@ impl PreparedTemplate {
     pub fn validate_facts(&self, facts: &Value) -> Result<(), TemplateError> {
         schema::validate_identity(facts)?;
         let code: Classification = facts["code"].as_str().expect("validated code").parse().expect("validated classification");
-        if !self.prefix.parse::<ClassificationPrefix>().expect("prepared prefix").matches(code) {
+        if !self.prefix().parse::<ClassificationPrefix>().expect("prepared prefix").matches(code) {
             return Err(TemplateError::schema("code", "facts do not select this template"));
         }
         self.facts_schema.validate_strict(facts).map_err(|e| schema::validation_error(e, ""))?;
         let detail = facts.get("detail").ok_or_else(|| TemplateError::schema("detail", "detail is required"))?;
-        self.detail_schema.validate_strict(detail).map_err(|e| schema::validation_error(e, "detail"))?;
-        schema::validate_optional_nulls(facts, &self.detail_schema)?;
+        self.detail_schema().validate_strict(detail).map_err(|e| schema::validation_error(e, "detail"))?;
+        schema::validate_optional_nulls(facts, self.detail_schema())?;
         Ok(())
     }
 
     pub fn check_inherits(&self, parent: &PreparedTemplate) -> Result<(), TemplateError> {
-        for key in parent.detail.as_object().expect("detail mapping").keys().filter(|key| !key.starts_with('$')) {
+        for key in parent.detail.field_names() {
             let changed = |message: &str| TemplateError::typed("schema/conflict", &format!("$schema.detail.{key}"),
                 TemplateReason::InheritedContractChanged, Some(key.clone()), message);
-            let old = parent.detail_schema.query_steps(&[simplified_schema::completion::PathStep::Key(key)])
+            let old = parent.detail_schema().query_steps(&[simplified_schema::completion::PathStep::Key(key)])
                 .ok_or_else(|| changed("missing inherited field"))?;
-            let new = self.detail_schema.query_steps(&[simplified_schema::completion::PathStep::Key(key)])
+            let new = self.detail_schema().query_steps(&[simplified_schema::completion::PathStep::Key(key)])
                 .ok_or_else(|| changed("missing inherited field"))?;
-            if schema::normalized_field(&parent.detail_schema, key)? != schema::normalized_field(&self.detail_schema, key)?
+            if schema::normalized_field(parent.detail_schema(), key)? != schema::normalized_field(self.detail_schema(), key)?
                 || old.is_required() != new.is_required()
                 || !simplified_schema::is_definition_subtype_with_definitions(new.def(), old.def(), new.definitions())
                 || !simplified_schema::is_definition_subtype_with_definitions(old.def(), new.def(), old.definitions()) {
@@ -418,6 +458,12 @@ impl PreparedTemplate {
             .map_err(|e| TemplateError::schema("body", e))?.output;
         Ok(PreparedMessage { title, message, document, plan: PresentationPlan { blocks } })
     }
+}
+
+/// Reads a caller-supplied template's own declaration, into an entry only that
+/// template holds.
+fn own_detail(prefix: &str) -> impl FnOnce(&serde_json::Map<String, Value>) -> Result<Arc<DetailDeclaration>, TemplateError> {
+    move |frontmatter| DetailDeclaration::of_frontmatter(prefix, frontmatter).map(Arc::new)
 }
 
 /// Fold expanded Markdown and fill its instance markers with literal text.

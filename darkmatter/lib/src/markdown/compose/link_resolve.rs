@@ -10,11 +10,8 @@ use crate::markdown::Markdown;
 use crate::markdown::compose::{ComposeReport, ComposeSource};
 use crate::markdown::reference::{
     ReferenceKind, ReferenceTarget,
-    html::{
-        extract_html_audio, extract_html_iframes, extract_html_images, extract_html_link_tags,
-        extract_html_links, extract_html_script_blocks, extract_html_sources, extract_html_videos,
-    },
-    local::{extract_markdown_images, extract_markdown_links},
+    html::{COMPOSE_CLASSIFIERS, extract_html_groups},
+    local::{extract_markdown_images_with_inert, extract_markdown_links_with_inert},
 };
 use crate::markdown::types::{MarkdownError, MarkdownResult};
 use biscuit_file::try_forward_slash_string;
@@ -54,21 +51,14 @@ pub(crate) fn link_resolve_with_edits(
     let content = markdown.content();
 
     // 2.3 Extract local path references
-    let mut records = Vec::new();
-    records.extend(extract_markdown_links(content, &source));
-    records.extend(extract_markdown_images(content, &source));
-    records.extend(extract_html_links(content, &source));
-    records.extend(extract_html_images(content, &source));
-    records.extend(extract_html_videos(content, &source));
-    records.extend(extract_html_audio(content, &source));
-    records.extend(extract_html_sources(content, &source));
-    records.extend(extract_html_iframes(content, &source));
-    records.extend(extract_html_link_tags(content, &source));
-    records.extend(extract_html_script_blocks(content, &source));
+    let (html_groups, inert) = extract_html_groups(content, &source, COMPOSE_CLASSIFIERS);
+    let mut records = extract_markdown_links_with_inert(content, &source, &inert);
+    records.extend(extract_markdown_images_with_inert(content, &source, &inert));
+    records.extend(html_groups.into_iter().flatten());
 
     // 2.4 Filter to link-like references only
     // ReferenceKind::Hyperlink, ReferenceKind::Image cover most of them.
-    // extract_html_link_tags returns CssImport/FontImport/Hyperlink.
+    // `<link>` tags yield CssImport/FontImport/Hyperlink.
     let mut to_resolve = Vec::new();
     trace!("Total records extracted: {}", records.len());
     for record in records {
@@ -736,6 +726,32 @@ mod tests {
             [(png_at..png_at + "./b.png".len(), png_abs.len()), (md_at..md_at + "./b.md".len(), md_abs.len())]
         );
         assert_eq!(report.link_resolves_applied, 2);
+    }
+
+    /// Each stage scans its own text once, whatever it rewrites: this one's
+    /// edits change the text normalization reads.
+    #[cfg(feature = "work-counters")]
+    #[test]
+    fn each_link_stage_scans_its_text_for_html_once() {
+        use crate::work_counters::{Work, snapshot};
+
+        let dir = tempdir().unwrap();
+        fs::write(dir.path().join("b.png"), "png").unwrap();
+        let options = test_request(ComposeOptions::new().with_source_file(dir.path().join("a.md")));
+        for (content, scans) in [
+            ("[l](./b.png) ![i](./b.png) <img src=\"./b.png\"> <a href=\"./b.png\">x</a>\n", 1),
+            ("[l](./b.png) ![i](./b.png)\n", 0),
+        ] {
+            let mut md = Markdown::new(content);
+            let mut report = ComposeReport::new();
+            let before = snapshot();
+            link_resolve_with_edits(&mut md, &options, &mut report).unwrap();
+            let after_resolve = snapshot();
+            assert_eq!(after_resolve.since(&before).get(Work::HtmlReferenceParse), scans, "resolve: {content}");
+            assert!(report.link_resolves_applied >= 2, "{content}");
+            super::super::link_normalization::normalize_links(&mut md, &options, &mut report).unwrap();
+            assert_eq!(snapshot().since(&after_resolve).get(Work::HtmlReferenceParse), scans, "normalize: {content}");
+        }
     }
 
     /// Masking a raw-text body keeps every offset: the length, each ASCII

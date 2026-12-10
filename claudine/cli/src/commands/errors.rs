@@ -19,10 +19,10 @@ pub struct ErrorsArgs {
 
 fn inventory() -> Result<Vec<serde_json::Value>> {
     let catalog = embedded_catalog().map_err(color_eyre::eyre::Report::new)?;
-    Ok(darkmatter::lifecycle::host_profile::builtin_error_codes("claudine").into_iter().map(|(code, detail)| {
+    Ok(darkmatter::lifecycle::host_profile::builtin_error_codes("claudine").iter().map(|(code, detail)| {
         let Ok(classification) = code.parse::<Classification>() else {
             assert_eq!(code, "composition.cancelled", "only admitted routine context is inventoried");
-            return serde_json::json!({"code":code, "severity":claudine::diagnostics::code_spec(&code).expect("registered routine context").severity().as_str(), "detail":detail});
+            return serde_json::json!({"code":code, "severity":claudine::diagnostics::code_spec(code).expect("registered routine context").severity().as_str(), "detail":detail});
         };
         let template = catalog.select(classification).expect("active classification has a template");
         let mut entry = serde_json::json!({

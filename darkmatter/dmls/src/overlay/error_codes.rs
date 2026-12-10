@@ -113,10 +113,21 @@ impl KnownCodes {
         host: &str,
         states: Option<&darkmatter::config::registration::MarkdownSequenceStates>,
     ) -> Arc<Self> {
-        Self::from_metadata(&darkmatter::lifecycle::host_profile::builtin_error_codes(host), states, true)
+        static MD: OnceLock<Arc<KnownCodes>> = OnceLock::new();
+        static CLAUDINE: OnceLock<Arc<KnownCodes>> = OnceLock::new();
+        let build = |states| Self::from_metadata(darkmatter::lifecycle::host_profile::builtin_error_codes(host), states, true);
+        // States change the table only through `errors`.
+        if states.is_some_and(|states| !states.errors.is_empty()) {
+            return build(states);
+        }
+        match host {
+            "md" => Arc::clone(MD.get_or_init(|| build(None))),
+            "claudine" => Arc::clone(CLAUDINE.get_or_init(|| build(None))),
+            _ => build(states),
+        }
     }
 
-    /// A built-in host's closed active event surface.
+    /// A built-in host's closed active event surface, shared by every document.
     pub fn builtin(host: &str) -> Arc<Self> {
         Self::builtin_with_states(host, None)
     }
@@ -232,7 +243,7 @@ impl KnownCodes {
 
 fn template_detail(code: &str) -> Option<&'static SimplifiedSchema> {
     let classification = code.parse().ok()?;
-    Some(darkmatter::user_events::catalog::embedded_detail(classification)?.schema())
+    Some(darkmatter::user_events::catalog::embedded_detail(classification).ok()??.schema())
 }
 
 fn intersect(fields: &mut Vec<DetailField>, other: &[DetailField]) {
@@ -770,6 +781,62 @@ mod tests {
         let external = KnownCodes::for_host(&BTreeMap::from([("type:agent".into(), vec!["external_field".into()])]));
         let proofs = proven_codes(&parsed("err.code == 'type:agent'"));
         assert_eq!(external.narrowed_detail(&codes_for(&proofs, Subject::Error)).unwrap()[0].name, "external_field");
+    }
+
+    fn states(errors: serde_json::Value) -> darkmatter::config::registration::MarkdownSequenceStates {
+        serde_json::from_value(serde_json::json!({"action-keys": [], "task-option-keys": [], "errors": errors})).unwrap()
+    }
+
+    #[test]
+    fn documents_without_state_errors_share_one_table_per_builtin_host() {
+        let empty = states(serde_json::json!({}));
+        for host in ["md", "claudine"] {
+            let base = KnownCodes::builtin(host);
+            assert!(Arc::ptr_eq(&base, &KnownCodes::builtin(host)), "{host}");
+            assert!(Arc::ptr_eq(&base, &KnownCodes::builtin_with_states(host, None)), "{host}");
+            assert!(Arc::ptr_eq(&base, &KnownCodes::builtin_with_states(host, Some(&empty))), "{host}");
+        }
+        assert!(!Arc::ptr_eq(&KnownCodes::builtin("md"), &KnownCodes::builtin("claudine")));
+        assert!(Arc::ptr_eq(&KnownCodes::builtin("relay"), &KnownCodes::open()), "a host that is not built in has no inventory");
+    }
+
+    #[test]
+    fn a_documents_state_errors_override_a_code_in_that_documents_table_only() {
+        let names = |codes: &KnownCodes, code: &str| codes.detail(code)
+            .map(|fields| fields.iter().map(|field| field.name.clone()).collect::<Vec<_>>());
+        let types = |codes: &KnownCodes, code: &str, member: &str| codes.template_types().unwrap()
+            .members(&[PathStep::Key(member)], &[("code", code)]);
+        for host in ["md", "claudine"] {
+            let base = KnownCodes::builtin(host);
+            let code = "data/malformed";
+            let untouched = format!("{:?}", base.detail(code));
+            assert!(!types(&base, code, "data_location").fields.is_empty(), "{host}: the control: the template types this field");
+
+            let first = states(serde_json::json!({
+                code: {"step": {"type": "number", "optional": false}},
+                "relay/first-only": {"own": {"type": "string", "optional": true}},
+            }));
+            let second = states(serde_json::json!({"relay/second-only": {"own": {"type": "string", "optional": true}}}));
+            let first = KnownCodes::builtin_with_states(host, Some(&first));
+            let second = KnownCodes::builtin_with_states(host, Some(&second));
+            assert!(!Arc::ptr_eq(&first, &base) && !Arc::ptr_eq(&second, &base) && !Arc::ptr_eq(&first, &second), "{host}");
+
+            assert_eq!(first.detail(code).unwrap(), &[DetailField { name: "step".into(), kind: Some("number".into()), optional: false }], "{host}");
+            let cleared = types(&first, code, "data_location");
+            assert!(cleared.fields.is_empty() && cleared.open, "{host}: an overridden code loses its template's types");
+            assert_eq!(first.detail("expression/unknown"), base.detail("expression/unknown"), "{host}");
+            assert_eq!(names(&first, "relay/first-only").unwrap(), ["own"], "{host}");
+            assert!(first.unguarded_fields().any(|field| field.name == "step"), "{host}");
+
+            assert_eq!(second.detail(code), base.detail(code), "{host}");
+            assert_eq!(names(&second, "relay/first-only"), None, "{host}");
+
+            let after = KnownCodes::builtin(host);
+            assert!(Arc::ptr_eq(&base, &after), "{host}");
+            assert_eq!(format!("{:?}", after.detail(code)), untouched, "{host}");
+            assert_eq!(names(&after, "relay/first-only"), None, "{host}");
+            assert_eq!(after.unguarded_fields().count(), 0, "{host}");
+        }
     }
 
     #[test]

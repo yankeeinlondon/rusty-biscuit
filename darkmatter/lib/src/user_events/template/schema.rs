@@ -215,7 +215,7 @@ pub(super) fn validation_error(error: simplified_schema::ValidationFailure, pref
         TemplateError::schema(&path, &problem.message)
     } else { TemplateError::schema(prefix, format!("{error:?}")) }
 }
-pub(super) fn locate(error: TemplateError, source: &str) -> TemplateError {
+pub(in crate::user_events) fn locate(error: TemplateError, source: &str) -> TemplateError {
     locate_all(vec![error], source).pop().expect("one located error")
 }
 
@@ -225,6 +225,8 @@ pub(super) fn locate_all(mut errors: Vec<TemplateError>, source: &str) -> Vec<Te
     let Ok(Some(extracted)) = biscuit_file::frontmatter::extract_frontmatter_block(source) else { return errors; };
     let locations = biscuit_file::yaml::YamlLocations::new(extracted.yaml);
     for error in &mut errors {
+        // The YAML loader already placed a refusal that names no field.
+        if error.path.is_empty() && error.offset > 0 { continue; }
         if error.path == "body" { error.offset += extracted.body_span.start; continue; }
         let mut path = error.path.split('.').map(|key| biscuit_file::yaml::YamlPathSegment::Key(key.into())).collect::<Vec<_>>();
         error.offset = extracted.yaml_span.start;
@@ -281,18 +283,12 @@ pub(super) fn cause_severity(example: &Value) -> Result<Option<EventSeverity>, T
 pub(super) fn validate_embedded_cause_detail(example: &Value) -> Result<(), TemplateError> {
     let Some(cause) = example.get("cause") else { return Ok(()); };
     let code: Classification = cause["code"].as_str().expect("normalized cause code").parse().expect("normalized cause classification");
-    let (_, source) = crate::user_events::embedded_templates::EMBEDDED_TEMPLATES.iter()
-        .filter(|(prefix, _)| prefix.parse::<crate::user_events::ClassificationPrefix>().is_ok_and(|prefix| prefix.matches(code)))
-        .max_by_key(|(prefix, _)| prefix.len())
-        .ok_or_else(|| TemplateError::schema("example.cause.code", "cause has no embedded detail declaration"))?;
-    let (frontmatter, _) = frontmatter(source)?;
-    let declaration = required_map(&frontmatter, "$schema")?;
-    let detail = declaration.get("detail").ok_or_else(|| TemplateError::schema("example.cause.detail", "detail declaration is required"))?;
-    crate::note_work!(UserEventDetailPreparation);
-    check_detail(detail, "example.cause.detail")?;
-    let schema = compile(detail, "example.cause.detail")?;
+    let schema = crate::user_events::catalog::embedded_detail(code)
+        .map_err(|error| TemplateError { path: "example.cause.detail".into(), ..error })?
+        .ok_or_else(|| TemplateError::schema("example.cause.code", "cause has no embedded detail declaration"))?
+        .schema();
     schema.validate_strict(&cause["detail"]).map_err(|error| validation_error(error, "example.cause.detail"))?;
-    validate_optional_nulls(cause, &schema).map_err(|mut error| { error.path = format!("example.cause.{}", error.path); error })
+    validate_optional_nulls(cause, schema).map_err(|mut error| { error.path = format!("example.cause.{}", error.path); error })
 }
 
 pub(super) fn normalized_field(schema: &SimplifiedSchema, key: &str) -> Result<Value, TemplateError> {
