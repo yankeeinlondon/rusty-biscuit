@@ -307,11 +307,14 @@ to check the included section's commands.
 | `CLAUDINE_YOLO=true` | yes, for the invocation's launches | no |
 | `yolo: true` | yes, for that document and the documents it calls | no |
 
-When a run that asked for YOLO is refused for a missing approval,
-`err.detail.provider_bypass_requested` is `true` and the message says YOLO
-covers only the provider's tool permissions. Handle the refusal by code and
-reason: in `blocked` for the document's own command, or in the caller's
-`failure` when a called document's command was refused.
+When a document's own preflight refuses a missing approval just before a
+launch that asked for YOLO, `err.detail.provider_bypass_requested` is `true`
+and the message adds that YOLO covers only the provider's tool permissions.
+A refusal made before the launch settings are known, such as a sequence's
+audit of its whole task graph, carries neither, even under YOLO, so the
+field's absence does not mean YOLO was off. Handle the refusal by code and
+reason, which works either way: in `blocked` for the document's own command,
+or in the caller's `failure` when a called document's command was refused.
 
 ```yaml
 failure:

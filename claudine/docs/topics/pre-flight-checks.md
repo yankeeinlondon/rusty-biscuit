@@ -719,8 +719,11 @@ Where the refusal arrives depends on where the command is:
   `failure` handler receives the refusal with the same `err.code` and
   `err.detail`, so the selector above matches there too.
 
-Add `&& err.detail.provider_bypass_requested == true` to treat a run that
-asked for YOLO differently; the field is absent otherwise.
+Add `&& err.detail.provider_bypass_requested == true` to treat a refusal
+differently when the check that made it knew the run asked for YOLO. That
+selector misses a YOLO run refused before its launch settings were known
+(see [Command needs approval and nothing can ask](#command-needs-approval-and-nothing-can-ask)),
+so do not read the field's absence as "YOLO was off".
 
 ## Interaction with Existing Features
 

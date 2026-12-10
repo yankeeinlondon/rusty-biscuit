@@ -23,7 +23,7 @@ $schema:
         provider: string -> the provider whose tool asked to run the command
         provider_message: string -> the provider's own account of the refusal, quoted
         certain: boolean -> whether the refusal is proven rather than inferred
-        provider_bypass_requested: boolean -> whether the run asked the provider to bypass its own tool permissions (YOLO), which approves no shell command
+        provider_bypass_requested: boolean -> true when the refusing check already knew the run asked the provider to bypass its own tool permissions (YOLO), which approves no shell command; absent from refusals made before launch settings are known, even under YOLO
 example:
     code: shell/not-approved
     origin: author
