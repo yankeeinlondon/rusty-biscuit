@@ -3,9 +3,43 @@ kind: plan
 total-phases: 6
 created: 2026-12-04
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.1-sol
 yolo: true
+source_files_during_phase_1:
+    - darkmatter/lib/src/work_counters.rs
+    - darkmatter/lib/src/user_events/template/mod.rs
+    - darkmatter/lib/src/user_events/template/schema.rs
+    - darkmatter/lib/src/user_events/template/expressions.rs
+    - darkmatter/lib/src/markdown/reference/html.rs
+    - darkmatter/lib/src/markdown/compose/link_resolve.rs
+    - darkmatter/lib/src/markdown/compose/link_normalization.rs
+    - darkmatter/lib/tests/l1/main.rs
+    - darkmatter/lib/tests/l1/hot_path_work_counters.rs
+    - darkmatter/lib/tests/l1/reference_html_discovery.rs
+    - darkmatter/lib/tests/l1/user_event_catalog.rs
+    - darkmatter/lib/tests/l1/user_event_templates.rs
+    - darkmatter/lib/tests/l1/user_event_authoring.rs
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/tags_tables_footnotes.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/tags_tables_footnotes.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/quoted_listed_crlf.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/quoted_listed_crlf.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/style_imports_fonts.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/style_imports_fonts.expected.txt
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/raw_text_spans.md
+    - darkmatter/lib/tests/fixtures/reference_hot_paths/raw_text_spans.expected.txt
+    - darkmatter/cli/tests/l1/schema_validate_shipped_artifacts.rs
+    - claudine/cli/src/commands/errors.rs
+    - claudine/cli/tests/l1/errors_command.rs
+    - claudine/lib/tests/l1/host_catalog.rs
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+    - darkmatter
+    - darkmatter-cli
+    - claudine
+    - claudine-cli
 ---
 
 # DMLS hot-path implementation plan
@@ -565,7 +599,7 @@ Tasks 1.1 and 1.2 may then run concurrently. Assign disjoint files; the
 coordinator owns shared test-root registration and runs validation once after
 the wave.
 
-- [ ] **1.1 Reference baselines**
+- [x] **1.1 Reference baselines**
   - Extend `darkmatter/lib/tests/l1/reference_html_discovery.rs` with a compact
     fixed corpus and complete serialized reference-record expectations captured
     from the current parser before changes. Keep fixture input and expected
@@ -582,7 +616,7 @@ the wave.
     tag left byte-identical, and offset-preserving masking. Capture the existing
     CLI reference-report goldens without blessing or rewriting them.
 
-- [ ] **1.2 Work instrumentation**
+- [x] **1.2 Work instrumentation**
   - Add the four counter kinds from Rule 15 and instrument the existing full
     declaration, detail compile, facts preparation, and HTML-node parser sites.
     Establish that a direct template parse and an HTML reference extraction
@@ -597,7 +631,7 @@ the wave.
     for CLI template admission coverage; retain its `CliProcessFixture`,
     shipped trigger, repository initialization, and existing test module.
 
-- [ ] **1.3 Starting-state checks**
+- [x] **1.3 Starting-state checks**
   - Confirm `2026-12-05-event-templates-own-their-messages` is complete, as
     Rule 1 describes, and that `just user-event-catalog --check` passes from
     `darkmatter/` before any edit. Stop and report if not.
