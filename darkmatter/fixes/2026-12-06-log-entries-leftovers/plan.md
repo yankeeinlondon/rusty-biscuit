@@ -3,9 +3,23 @@ kind: plan
 total-phases: 3
 created: 2026-12-06
 status: planned
-phase: 1
-agent: "codex/gpt-6.2-sol"
-yolo: "true"
+phase: 2
+agent: codex/gpt-6.2-sol
+yolo: 'true'
+source_files_during_phase_1:
+    - darkmatter/dmls/tests/l1/claudine_schema_discovery.rs
+    - darkmatter/cli/tests/l1/compose_after_initialize.rs
+    - darkmatter/cli/tests/l1/supplied_section_recovery.rs
+    - claudine/cli/tests/l1/dry_run_body_mode.rs
+docs_updated_during_phase_1:
+    - biscuit-terminal/docs/components/index.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+    - darkmatter-lsp
+    - darkmatter-cli
+    - claudine-cli
+    - biscuit-terminal
 ---
 
 # Close the log entries follow-up
@@ -241,7 +255,7 @@ Not changed here, because each needs the author's decision:
 
 ### Wave 1 — Independent source changes
 
-- [ ] DMLS bundle staging
+- [x] DMLS bundle staging
   - Implement the two-format staging cache and private copies. Exercise
     `Fixture::new`, `Fixture::with_sequence_states`, and
     `Fixture::install_fresh` through the existing modules.
@@ -252,20 +266,20 @@ Not changed here, because each needs the author's decision:
     publication race with a focused nextest run selecting multiple cases
     from each format. Preserve the module's existing `include_str!` inputs
     and the no-Claudine-dependency check.
-- [ ] Claudine process cases
+- [x] Claudine process cases
   - Implement the splits in `initialize_state_matrix.rs` and
     `dry_run_body_mode.rs`. Record the old and new number of invocations
     per scheduled case and the retained assertions for the two named
     dry-run cases. Preserve `assert_collision_guidance` and its
     hyphen-joined line-wrap coverage from the dependency.
-- [ ] Darkmatter process cases
+- [x] Darkmatter process cases
   - Implement the scheduled rows in `compose_after_initialize.rs` and
     `supplied_section_recovery.rs`. Record old and new invocation counts
     for each changed loop. Carry forward the original matrix dimensions
     and compare the new rows against the original cells, including
     assigned and authored controls, JSON and plain output, and draft
     document mutations.
-- [ ] Component index introduction
+- [x] Component index introduction
   - Apply the wording and two link targets from the rendering rule. From
     the repository root, run
     `md compose biscuit-terminal/docs/components/index.md --output markdown | md render - --output html`
@@ -277,7 +291,7 @@ Not changed here, because each needs the author's decision:
 
 ### Wave 2 — Focused checks and samples
 
-- [ ] Fixture smoke checks
+- [x] Fixture smoke checks
   - Run `just test-slice` from Darkmatter with
     `package(darkmatter-lsp) & (test(/^claudine_schema_discovery::/) | test(/^claudine_schema_key_parity::/))`
     and with
@@ -286,7 +300,7 @@ Not changed here, because each needs the author's decision:
     `dry_run_body_mode` modules in separate `package(claudine-cli)` slices.
     Run slices sequentially on a host. Preserve the selected names and
     confirm the fake-provider fixtures execute.
-- [ ] Native timing samples
+- [x] Native timing samples
   - From the root run `just cross-check <package> --os windows` with these
     name fragments per package, sequentially on the native rig.
     - `darkmatter-lsp`: `a_catalog_root_keeps_its_open_data`,
