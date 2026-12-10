@@ -11,9 +11,9 @@ packages:
     - darkmatter-lsp
 needs-rulings: false
 reviewed: true
-reviewed-by: "codex/gpt-6.2-sol"
-reviewed-on: "2026-12-07"
-review-iterations: 0
+reviewed-by: codex/gpt-6.2-sol
+reviewed-on: 2026-12-07
+review-iterations: 2
 implemented: true
 depends-on:
     - 2026-12-06-one-state-passing-rule
@@ -37,7 +37,9 @@ $schema:
     clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
     implemented: boolean -> indicates whether this spec's plan has been implemented
     implemented-by: string -> the agent who implemented the plan
-implemented-by: "claude/opus"
+implemented-by: claude/opus
+ready: true
+human-review: false
 ---
 
 # YOLO approves no shell command

@@ -1252,10 +1252,12 @@ modifier, and `just shipped-schemas --check` (claudine) and
   any direct/inline compose): a missing approval is refused with the
   existing code (`shell/not-approved/non-interactive`, reason
   `approval_required`) and its rule suggestions, save target, and exclusion
-  remedy. When the run asked for YOLO (flag, `CLAUDINE_YOLO`, or effective
-  frontmatter), `err.detail.provider_bypass_requested` is `true` and the
-  message says YOLO covers only the provider's tool permissions; otherwise
-  the field is absent.
+  remedy. When the refusing launch boundary already knows the run requested
+  YOLO (flag, `CLAUDINE_YOLO`, or effective frontmatter),
+  `err.detail.provider_bypass_requested` is `true` and the message says YOLO
+  covers only the provider's tool permissions. Earlier checks, including the
+  known-graph audit and root sequence-source approval, keep the ordinary
+  guidance and omit the field even when the invocation requests YOLO.
 - **Diagnostic behavior, closed window** (a command first found after tasks
   started): refused as `shell/failed` with `err.detail.reason ==
   'approval_closed'` at the `sequence` value, before the target's
@@ -1270,6 +1272,17 @@ modifier, and `just shipped-schemas --check` (claudine) and
     `ctx.repo_root` (`/var` vs `/private/var`). L2 did not run here.
   - Installed caller-skill links are rewritten to repository-root paths by
     composition (pre-existing; see "Caller skill").
+
+**Review correction, 2026-12-10:** The open-window summary previously said
+every missing approval under YOLO carried the bypass fact and guidance. That
+was too broad: early checks intentionally omit them. Verified by running
+`just test-slice 'test(/^yolo_shell_approval::/) | test(/^dry_run_launch_identity::/) | test(/^sequence_frozen_graph::/) | test(/shell_options::tests::/)'`
+from `claudine/` (191 passed, nextest run
+`7f7293dd-a412-4dd6-96ac-f3da8e70a1e9`), including
+`yolo_shell_approval::a_known_graph_refusal_keeps_the_ordinary_guidance` and
+the refused sequence rows, and by inspecting the known-graph approval path.
+The summary above now states the condition. This corrects the implementation
+record; it does not change the spec or runtime behavior.
 
 ### Resumed attempt: cross-OS check and slow tests
 
