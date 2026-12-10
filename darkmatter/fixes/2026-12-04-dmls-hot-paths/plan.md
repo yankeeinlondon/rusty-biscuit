@@ -3,7 +3,7 @@ kind: plan
 total-phases: 6
 created: 2026-12-04
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.1-sol
 yolo: true
 source_files_during_phase_1:
@@ -65,6 +65,26 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/user_event_occurrences.rs
+docs_updated_during_phase_4:
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/lsp/indexing.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/user-events.md
+    - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_5:
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/cold-index.rs
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/run.sh
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/stage-times.py
+docs_updated_during_phase_5:
+    - darkmatter/docs/lsp/indexing.md
+docs_created_during_phase_5:
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/README.md
+skills_files_updated_during_phase_5: []
 packages:
     - darkmatter
     - darkmatter-cli
@@ -816,7 +836,7 @@ These tasks depend on Phase 3 and can run concurrently: one owns tests, the
 other owns docs and skill sources. The coordinator serializes test execution
 and caller-skill publication after their edits are integrated.
 
-- [ ] **4.1 Cold editor contracts**
+- [x] **4.1 Cold editor contracts**
   - Add separate fresh-process L1 tests in
     `dmls/tests/l1/registered_error_codes.rs` for a clean Markdown document and
     a valid installed-Claudine document using
@@ -836,7 +856,7 @@ and caller-skill publication after their edits are integrated.
   - Complete the public-result YAML matrix and CLI wiring checks from Phase 1;
     perform the parse-default smell audit on the final reader implementation.
 
-- [ ] **4.2 Document shared lifetimes**
+- [x] **4.2 Document shared lifetimes**
   - Update the user-event guide with a small Rust example borrowing
     `embedded_detail`, its typed error/absence result, ordered names, and
     the distinction between detail-only and explicit full preparation. Keep
@@ -862,7 +882,7 @@ examples and literal expression syntax. No installed skill is edited directly.
 The following tasks run sequentially. Run one test/build workload at a time;
 performance sampling begins after those workloads have stopped.
 
-- [ ] **5.1 Required validation**
+- [x] **5.1 Required validation**
   - From `darkmatter/`, run `just build`, `just test`, `just lint`, and
     `just user-event-catalog --check`. Use canonical nextest recipes; do not
     invoke `cargo test` or a formatting rewrite. During iteration use anchored
@@ -889,7 +909,7 @@ performance sampling begins after those workloads have stopped.
     `./implementation.md`. A failing deterministic contract is unfinished
     implementation work, not a deferred ruling.
 
-- [ ] **5.2 Release measurements**
+- [x] **5.2 Release measurements**
   - Build `cargo build --release --locked -p darkmatter-lsp --bin dmls` and use
     that exact binary for every sample. Resolve Cargo's configured target
     directory from `cargo metadata --no-deps --format-version 1`; do not assume
@@ -916,7 +936,7 @@ performance sampling begins after those workloads have stopped.
     the cold-only process alongside the cold-fill counts and times from its
     JSON report. Do not run a second cold pass through `--bench-index`.
 
-- [ ] **5.3 Completion record**
+- [x] **5.3 Completion record**
   - Re-read changed comments and docs against the final behavior, review
     cache initialization paths for reentrancy and supplied-source insertion,
     and confirm both independent `err` subjects and state overrides remain

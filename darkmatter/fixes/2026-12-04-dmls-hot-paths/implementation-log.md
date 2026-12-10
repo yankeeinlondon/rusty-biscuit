@@ -62,6 +62,26 @@ source_files_during_phase_3:
 docs_updated_during_phase_3: []
 docs_created_during_phase_3: []
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+    - darkmatter/dmls/tests/l1/registered_error_codes.rs
+    - darkmatter/dmls/tests/l1/user_event_occurrences.rs
+docs_updated_during_phase_4:
+    - darkmatter/docs/errors/user-events.md
+    - darkmatter/docs/lsp/indexing.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+    - .claude/skills/darkmatter/SKILL.md
+    - .claude/skills/darkmatter/user-events.md
+    - .claude/skills/darkmatter/dmls.md
+source_files_during_phase_5:
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/cold-index.rs
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/run.sh
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/stage-times.py
+docs_updated_during_phase_5:
+    - darkmatter/docs/lsp/indexing.md
+docs_created_during_phase_5:
+    - darkmatter/fixes/2026-12-04-dmls-hot-paths/measurements/README.md
+skills_files_updated_during_phase_5: []
 packages:
     - darkmatter
     - darkmatter-cli
@@ -84,11 +104,12 @@ decisions-for-review:
     - |-
         Small record differences the parser change leaves in place. I compared the old and new parsers on 3,913 repository documents and on random inputs. In the repository two documents differ, and neither changes a reference: `<runtime wording>` and some `<table>`/`<tr>`/`<td>` tags in table rows are no longer seen. On made-up inputs these remain: (1) a tag in a table cell beyond the header's column count, which GitHub drops from the page, is expected to be ignored now (the likely cause of the two above, not separately proven); an `<img>` there would stop being a reference. (2) A line indented four spaces directly after a table is read as another row, so `| a | b |\n|---|---|\n| \n    <img src="x">` now yields an image and before yielded none. (3) An unclosed `<style>` or `<script>` at the end of a list item or quote loses the line end after its last line from its recorded text. (4) A tag after a tab in a list or quote is now placed at its `<`; before, it was placed at the tab. (5) In a file using bare carriage returns as line ends, HTML references now report line 1, as Markdown links already did. Some of the same inputs made the old parser panic; for example "1. ```\n- `" did, and no longer does. The specification asks the author to rule on any change in public behavior; I kept these because each needs unusual input and matching them means re-implementing parts of the old parser. If any must match, only `collect_html_nodes` needs work, and existing editor indexes remain readable either way.
 message-to-agent: |-
-    Phase 3 is done (both tasks). What Phase 4 needs to know:
-    1. `host_profile::builtin_error_codes` returns `&'static BTreeMap`. `KnownCodes::builtin("md"|"claudine")` returns the same `Arc` every time, and so does `builtin_with_states` when there are no states or their `errors` map is empty. Unit tests for that identity and for state-view isolation are in `dmls/src/overlay/error_codes.rs`; Phase 4 does not need to repeat them.
-    2. No full-catalog call is left in `darkmatter/lib/src` or `darkmatter/dmls/src` outside `catalog.rs` itself; `claudine errors` is the one allowed caller.
-    3. For the indexing guide: HTML nodes come from pulldown-cmark in one pass per text. The exception is a top-level raw-text block whose closing tag differs in case or name, after which the rest of the text is parsed again. The work counter counts one per scan, not per re-parse.
-    4. The reference baselines still match byte for byte; do not re-bless them.
+    Phase 5 is done (all three tasks): the gates pass on Linux and every local target is met. What Phase 6 needs to know:
+    1. Other operating systems have not been tested by this phase. Phase 6 is the last phase, so the plan-wide cross-OS check is yours. Packages changed by the plan: `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, `claudine-cli`.
+    2. The `with_def_at_path` callback and the shared `KnownCodes` tables are as your task 6.1 describes them. The shared table is used only when the document's sequence states declare no `errors`; a document whose states declare some still gets its own table.
+    3. The HTML scan is pulldown-cmark with one repair: a top-level raw-text block the parser runs too far is cut at its real end and parsing resumes there. The scan still counts once in `Work::HtmlReferenceParse`.
+    4. Never run `just publish-skills` while tests run: it rebuilds `target/debug/md` without the test features and makes CLI tests fail.
+    5. The plan calls the log `./implementation.md`; the real file is `implementation-log.md`.
 ---
 
 # Implementation Log for 2026-12-04-dmls-hot-paths (6 phases)
@@ -486,3 +507,188 @@ are L1.
   process spawning; left to the final phase.
 - One build used `cargo test --no-run` for the comparison test; every reported
   result comes from the `just` recipes.
+
+## Phase 4
+
+### Work
+
+- **4.1** `dmls/tests/l1/registered_error_codes.rs::cold_sessions` holds two
+  fresh-process tests. Each takes its work count before any fixture exists,
+  then opens, edits, closes and reopens, and completes a document, checking
+  the published version each time and that no diagnostic is published. After
+  shutdown, full-template and facts preparations must both be zero.
+    - `a_clean_markdown_document_prepares_no_event_template`: a link to another
+      document's heading, whose completion offers the heading.
+    - `a_typed_failure_handler_prepares_no_event_template`: the installed
+      Claudine fixture, guarded on `agent/exited` and reading
+      `err.detail.reason`. It also requires that detail declarations were read
+      on the first open and that nothing later read one again.
+- The rendered-warning case is
+  `user_event_occurrences::authored_typo_keeps_legacy_range_and_prepares_passive_shipped_message`,
+  which already pinned range and payload. It now also requires exactly one full
+  preparation, so it is the positive control that the counter moves in a
+  DMLS process.
+- **Publication order.** `take_buffered_diagnostics` returns the newest
+  publication first, so a loop that keeps its last value keeps the oldest. The
+  helper in `user_event_occurrences.rs` did that and was fixed. The same loop
+  remains in `document_user_events`, `schema_key_diagnostics`,
+  `review_cycle_schema`, `expression_call_diagnostics`, and
+  `host_function_diagnostics`; `required_defaults`, `object_spread_editor`, and
+  `lifecycle_host_profile` drain the same way and were not inspected further.
+  All are outside this phase's files.
+- **Retained tests.** The negative member and code, partial guard, nested
+  detail, independent cause, routine cancellation, and rendered-event tests
+  are unchanged. State-override tests are the Phase 3 unit tests in
+  `dmls/src/overlay/error_codes.rs`.
+- **YAML matrix.** Read against the plan's list; complete since Phase 1 and 2,
+  so nothing was added. `$schema`, `detail`, `$constraints`, and `closed`:
+  `declaration_refuses_imports_slots_defaults_and_missing_closure` covers absent,
+  null, wrong type, and empty for all three readers with classification,
+  path, and offset. Loader shapes:
+  `yaml_duplicate_trailing_and_unclosed_documents_are_rejected`. Valid
+  exceptions, and a detail-only read of a template that has `detail-usage`:
+  `empty_closed_detail_and_quoted_yaml_are_valid`. CLI wiring (control, null
+  detail, duplicate key):
+  `event_template_authoring_uses_the_shipped_passive_contract`.
+- **Smell audit** of `user_events/template/{mod,schema,completion,expressions,usage}.rs`
+  and `catalog.rs`: no `#[serde(default)]`, and no `filter_map(.. as_str())`
+  over a declaration. The `.ok()` and `unwrap_or_default()` uses are editor
+  lookups (an unknown path, an embedded cause with no valid declaration, the
+  completion list) or the RFC 3339 check; none supplies a default for a
+  declaration field.
+- **4.2** Guide: "Read a code's detail fields" in `docs/errors/user-events.md`.
+  Indexing: "How a document's references are found" in `docs/lsp/indexing.md`.
+  Skills: accessor and cache ownership (`user-events.md`), the grouped HTML
+  scan (`SKILL.md`), built-in table reuse and the callback lookup (`dmls.md`).
+
+### Requirement to test
+
+| Requirement | Test |
+| --- | --- |
+| clean Markdown: no full or facts preparation | `cold_sessions::a_clean_markdown_document_prepares_no_event_template` |
+| guarded handler: same, typed completion, no diagnostic | `cold_sessions::a_typed_failure_handler_prepares_no_event_template` |
+| repeated opens and edits reuse the declarations | same test, second assertion; table identity in the Phase 3 unit tests |
+| a published event still prepares lazily, range and payload kept | `user_event_occurrences::authored_typo_…` |
+
+Boundary: the LSP protocol, in process (L1). Mutation check: an
+`embedded_catalog()` call added to `frontmatter_authoring` made all three
+fail (158 preparations where 0, 0, and 1 were expected); it was then removed.
+
+### Gates
+
+- **Bracket 1**: `just test-slice` over `registered_error_codes::` (37 passed)
+  and `user_event_occurrences::`. `hug blast-radius` reports no changed
+  shipped declaration, so the bracket is the changed test files.
+- **Bracket 2**: `just test --no-fail-fast` from `darkmatter/`: 20,299 passed,
+  10 skipped, none slow. `just lint`, `just check-tier-coverage darkmatter`,
+  and `just user-event-catalog --check` pass.
+    - An earlier run had 13 failures in three `darkmatter-cli` test modules and
+      one slow test (5.4 s). `just publish-skills` was started during it, which
+      rebuilds `target/debug/md` without the features tests build it with.
+      All of them passed when rerun with nothing else building (the slow
+      test took 1.5 s), and again in the clean run.
+- **Bracket 3**: skipped. No exported declaration changed and no existing test
+  needed a new expected value.
+- **Cross-OS**: not needed; only tests and docs changed, with no OS-specific
+  code, path handling, or process spawning. Left to the final phase.
+- `just publish-skills` published `use-darkmatter` and `use-dmls`; the composed
+  passage kept its Rust example, tables, and literal `{{ err.detail.name }}`.
+
+## Phase 5
+
+No shipped code changed. This phase ran the gates, took the release sample,
+and reviewed the finished work.
+
+### Gates (5.1)
+
+All on Linux, one at a time, with no subagents.
+
+| Command | Result |
+| --- | --- |
+| `just build` (`darkmatter/`) | passed |
+| `just test --no-fail-fast` (`darkmatter/`) | 20,299 passed, 10 skipped, none slow |
+| `just lint` (`darkmatter/`) | passed |
+| `just check-tier-coverage darkmatter` (repository root) | no stranded test |
+| `just user-event-catalog --check` (`darkmatter/`) | 158 templates and 172 active classifications verified |
+| `just test-library host_catalog::` (`claudine/`) | 12 passed |
+| `just test-cli errors_command::` (`claudine/`) | 6 passed |
+| `just test-cli commands::errors::tests::` (`claudine/`) | 2 passed |
+| `just _build` and `just _lint` for `claudine` and `claudine-cli` | passed |
+
+- **Unchanged artifacts.** Compared with `9796654c1`, the commit before this
+  fix's Phase 1: no event template, generated inventory, lifecycle
+  registration artifact, gallery file, CLI report golden, or index-store
+  source changed, and so neither did the index format or version.
+- **Work counts** (asserted by tests): opening, editing, and completing a clean
+  Markdown document or a valid failure handler prepares 0 templates and 0
+  facts schemas; a published warning prepares 1 template; the whole catalog
+  prepares each of the 158 details and facts schemas once; a text with a `<`
+  is scanned once and one without is never scanned.
+- **Test brackets.** 1: none, no declaration changed in this phase. 2: the
+  Darkmatter area in full, above. 3: the Claudine tests above, named by the
+  plan; nothing else, since this phase changed no seam.
+- **Environments.** Linux has evidence. macOS, native Windows, and WSL2 have
+  none from this phase, which has no OS-specific, path, or process code; the
+  check is left to the final phase.
+
+### Release sample (5.2)
+
+Full report: [`measurements/README.md`](./measurements/README.md). Every local
+target is met.
+
+| Measure | Target | Measured |
+| --- | --- | --- |
+| First diagnostics, tiny workspace | 120 ms | 65.8 ms |
+| Resident memory after the first document, tiny workspace | 90 MB | 71 MB |
+| Keystroke, tiny workspace | 3.5 ms | 1.6 ms |
+| Cold index, this repository | 8 CPU-seconds | 4.60 CPU-seconds |
+| Keystroke, large document | 30 ms | 18.7 ms |
+| Completion, lifecycle document | 6 ms | 3.3 ms |
+| Semantic tokens, lifecycle document | 6 ms | 2.6 ms |
+
+- The tiny document is the plan's fixed substitute; the original was never
+  committed.
+- The full-catalog lookup on the open path was already gone when this fix
+  started, so part of the first-diagnostics and memory gain over the
+  specification's "before" figures is not this fix's.
+- The host's load average was 7 to 11 with nothing of this session running.
+- `dmls/examples/cold_index_sample.rs` existed only while it was built.
+- `run.sh` and the stage extraction were run a second time from scratch, to a
+  temporary directory, after the recorded sample.
+
+### Review of the finished work (5.3)
+
+- **Reentrancy.** Filling a template's detail cell reads only that template's
+  frontmatter and never calls the catalog. Full preparation reads other
+  templates only through their detail cells, and the inheritance check runs
+  in its own cell and only towards shorter prefixes. No cell can wait on
+  itself.
+- **Supplied text.** `PreparedTemplate::parse`, `parse_declaration`,
+  `DetailDeclaration::parse`, and `PreparedCatalog::parse` build their own
+  declaration (`own_detail`); only `parse_embedded` is handed a shared one.
+- **Independent `err` subjects and state overrides.** Still covered by
+  `classification_guards_intersect_reachable_detail_and_keep_cause_independent`
+  and `a_documents_state_errors_override_a_code_in_that_documents_table_only`.
+- **Baselines.** The four `reference_hot_paths` fixtures compare whole
+  records, with their spans, against the files captured before the parser
+  changed.
+- **Drift.** Comments and docs agree with the code. One link that Phase 4
+  added to `docs/lsp/indexing.md` climbed two levels and was rewritten.
+
+### Ownership changes and departures from the specification
+
+| What | Now |
+| --- | --- |
+| `embedded_detail` | lends a `&'static DetailDeclaration`, and reports an invalid one as an error |
+| `builtin_error_codes` | lends a map built once per built-in host |
+| `KnownCodes` | one shared table per built-in host; a document whose sequence states declare `errors` gets its own |
+| `DetailDeclaration` | shared with full preparation through an `Arc`, holding the facts schema |
+| `with_def_at_path` | lends the definition to a callback |
+
+- **No sharing between templates** (Rule 4): 6 of 158 templates repeat another's
+  declaration, under the one-third threshold. The spec's 610 ms → 96 ms
+  full-catalog figure depended on it and is not a target.
+- **One HTML repair beside the parser**, small record differences, and the
+  other choices are in this log's `decisions-for-review`.
+- The typed field in the cold editor test is `reason`; the spec's
+  `native_line` no longer exists.
