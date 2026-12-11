@@ -1,0 +1,358 @@
+{
+  "baseline": [
+    {
+      "frontmatter": "title: Plain",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "unknown_key: kept",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "title: 12",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "title: null",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "tags: [a, b]",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "tags: [a, [b]]",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/tags/1",
+          "code": "TypeMismatch",
+          "property": null,
+          "message": "[\"b\"] is not of type \"string\"",
+          "description": null
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "draft: maybe",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/draft",
+          "code": "ConstraintViolation",
+          "property": null,
+          "message": "\"maybe\" is not a \"darkmatter-boolish\"",
+          "description": "Author-controlled draft marker. Darkmatter does not use this for compose control but commonly ignores it during hash workflows."
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "last_updated: 2026-12-05",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "last_updated: yesterday",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/last_updated",
+          "code": "ConstraintViolation",
+          "property": null,
+          "message": "\"yesterday\" is not a \"date\"",
+          "description": "Managed content-change date in YYYY-MM-DD form. Hash save and downstream tools may update it when content changes."
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "content_policy: []",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/content_policy",
+          "code": "ConstraintViolation",
+          "property": null,
+          "message": "[] has less than 1 item",
+          "description": null
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "content_policy: [Evergreen]",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "metadata: { any: [1, { deep: true }] }",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "metadata: text",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/metadata",
+          "code": "TypeMismatch",
+          "property": null,
+          "message": "\"text\" is not of type \"object\"",
+          "description": "Arbitrary author metadata. Darkmatter preserves it and leaves interpretation to downstream tools."
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "hash: 0123456789abcdef-0123456789abcdef",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "hash: { value: abc }",
+      "valid": true,
+      "problems": [],
+      "defaults": [
+        {
+          "path": [
+            "hash",
+            "kind"
+          ],
+          "value": "simple"
+        }
+      ]
+    },
+    {
+      "frontmatter": "hash: { kind: null, value: abc }",
+      "valid": true,
+      "problems": [],
+      "defaults": [
+        {
+          "path": [
+            "hash",
+            "kind"
+          ],
+          "value": "simple"
+        }
+      ]
+    },
+    {
+      "frontmatter": "hash: { kind: body, value: abc }",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "hash: { kind: other, value: abc }",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/hash/kind",
+          "code": "ConstraintViolation",
+          "property": null,
+          "message": "\"other\" is not one of \"fm\", \"body\" or 3 other candidates",
+          "description": "Hash resolution stored in longhand form."
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "prologue: null",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "prologue: ./intro.md",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "epilogue: [./a.md, ./b.md]",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "epilogue: { file: ./a.md }",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/epilogue",
+          "code": "ConstraintViolation",
+          "property": null,
+          "message": "{\"file\":\"./a.md\"} is not valid under any of the schemas listed in the 'anyOf' keyword",
+          "description": "a union type of: File reference, inline text, or bare filename inserted after the body during transclusion. | Ordered epilogue references inserted after the body during transclusion."
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "style: { page: 12 }",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/style/page",
+          "code": "TypeMismatch",
+          "property": null,
+          "message": "12 is not of type \"object\"",
+          "description": null
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "style: {}",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "ctx: { note: authored }",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/ctx",
+          "code": "UnknownKey",
+          "property": null,
+          "message": "Additional properties are not allowed ('note' was unexpected)",
+          "description": null
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "initialize: [{ info: hello }]",
+      "valid": true,
+      "problems": [],
+      "defaults": [
+        {
+          "path": [
+            "initialize",
+            "0",
+            "no_error"
+          ],
+          "value": false
+        }
+      ]
+    },
+    {
+      "frontmatter": "failed: [{ shell: 12 }]",
+      "valid": true,
+      "problems": [],
+      "defaults": [
+        {
+          "path": [
+            "failed",
+            "0",
+            "no_error"
+          ],
+          "value": false
+        }
+      ]
+    },
+    {
+      "frontmatter": "cancelled: text",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/cancelled",
+          "code": "ConstraintViolation",
+          "property": null,
+          "message": "\"text\" is not valid under any of the schemas listed in the 'anyOf' keyword",
+          "description": "actions run when the run is cancelled"
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: { ANY_NAME: 1 }",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: text",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    }
+  ],
+  "env": [
+    {
+      "frontmatter": "title: no env at all",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: {}",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: { HOME: /home/me, lower-case: text, 'with space': text }",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: { NUMBER: 1, LIST: [1, two], NESTED: { deep: true }, NOTHING: null }",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: null",
+      "valid": true,
+      "problems": [],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: text",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/env",
+          "code": "TypeMismatch",
+          "property": null,
+          "message": "\"text\" is not of type \"object\"",
+          "description": "environment variables captured once at the start of the document's lifecycle"
+        }
+      ],
+      "defaults": []
+    },
+    {
+      "frontmatter": "env: [HOME]",
+      "valid": false,
+      "problems": [
+        {
+          "path": "/env",
+          "code": "TypeMismatch",
+          "property": null,
+          "message": "[\"HOME\"] is not of type \"object\"",
+          "description": "environment variables captured once at the start of the document's lifecycle"
+        }
+      ],
+      "defaults": []
+    }
+  ]
+}

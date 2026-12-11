@@ -593,3 +593,36 @@ fn changed_under(
     }
     Ok(changed)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The permissions Darkmatter's shipped configuration schema grants by
+    /// default, in each scope, to a configuration with no `permissions` and
+    /// to one with an empty block. The base revision's checker cannot compare
+    /// a schema that moved, so this proves a move keeps them.
+    #[test]
+    fn the_shipped_permission_defaults_are_unchanged() {
+        let schema = DefaultSchema {
+            path: "darkmatter/schemas/darkmatter-config.yaml".to_string(),
+            format: SchemaFormat::DarkmatterConfig,
+        };
+        let text = include_str!("../../../schemas/darkmatter-config.yaml");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let context = FileResolutionContext::from_snapshot(dir.path(), None, Default::default());
+        let mut defaults = serde_json::Map::new();
+        for scope in [ConfigScope::User, ConfigScope::Repository] {
+            for probe in [DefaultProbe::NoBlock, DefaultProbe::EmptyBlock] {
+                let label = probe.label(scope);
+                let policy = default_policy(&context, Some(text.as_bytes()), &schema, scope, probe)
+                    .unwrap_or_else(|error| panic!("{label}: {error}"));
+                defaults.insert(label.to_string(), serde_json::to_value(policy).expect("a policy serializes"));
+            }
+        }
+        let golden: serde_json::Value =
+            serde_json::from_str(include_str!("../../tests/fixtures/registration_baseline/permission_defaults.json"))
+                .expect("the golden parses");
+        assert_eq!(serde_json::Value::Object(defaults), golden);
+    }
+}

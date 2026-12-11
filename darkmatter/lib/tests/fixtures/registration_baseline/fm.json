@@ -1,0 +1,15 @@
+{
+  "name": "fm",
+  "description": "the frontmatter; its resolved definition is the built-in document baseline",
+  "definition": {
+    "compact-bytes": 435780,
+    "compact-blake3": "6ba84d5c39ebd4117e418dcc68be57af2c6ecda2ca70108d1a55e0a8b1828f16"
+  },
+  "availability": {
+    "initialize": "namespace",
+    "composed": "namespace",
+    "failed": "namespace",
+    "finalize": "namespace",
+    "cancelled": "namespace"
+  }
+}

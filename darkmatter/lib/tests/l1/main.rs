@@ -118,6 +118,7 @@ mod isolated_inheritance;
 mod isolated_keys;
 mod registered_list_kinds;
 mod registered_yaml_kinds;
+mod registration_baseline;
 mod shell_child_environment;
 mod schemas_effective_presence;
 mod schemas_core_type_values;
