@@ -258,7 +258,7 @@ fn other_hosts_gain_no_claudine_definition_targets() {
 /// context partial when the workspace holds it, and goes nowhere otherwise.
 #[test]
 fn a_base_member_defines_in_the_context_partial_of_the_checkout() {
-    const PARTIAL: &str = include_str!("../../../schemas/partials/context-variables.yaml");
+    const PARTIAL: &str = include_str!("../../../registration/partials/context-variables.yaml");
     let workspace = LspWorkspace::new();
     let mut fixture = session(&workspace, &host(false));
     let text = "---\ntitle: day\n---\n\n{{ current.today }}\n";
@@ -269,7 +269,7 @@ fn a_base_member_defines_in_the_context_partial_of_the_checkout() {
     fixture.shutdown();
 
     let workspace = LspWorkspace::new();
-    let partial = workspace.path().join("darkmatter/schemas/partials/context-variables.yaml");
+    let partial = workspace.path().join("darkmatter/registration/partials/context-variables.yaml");
     std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
     std::fs::write(&partial, PARTIAL).unwrap();
     let mut fixture = session(&workspace, &host(false));

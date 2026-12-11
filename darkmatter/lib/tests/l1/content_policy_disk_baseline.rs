@@ -1,7 +1,7 @@
 //! The `content_policy: "policy[](min(1))@…"` baseline declaration, loaded
 //! from disk through the normal resolver with the repository's layout: the
-//! global catalog at `darkmatter/schemas/darkmatter.yaml`, whose `fm` partial
-//! (`darkmatter/schemas/partials/fm.yaml`) imports Content Policy's editor
+//! aggregate catalog placed in `darkmatter/registration/`, whose `fm` partial
+//! (`darkmatter/registration/partials/fm.yaml`) imports Content Policy's editor
 //! schema three directories up. A catalog loaded as a baseline file
 //! contributes its resolved `fm`.
 //!
@@ -58,14 +58,14 @@ fn baseline_api(root: &Path) -> Result<DarkmatterSchemas, SchemaError> {
 macro_rules! shipped_catalog {
     () => {
         Catalog {
-            catalog: include_str!("../../../schemas/darkmatter.yaml"),
+            catalog: include_str!("../fixtures/aggregate_catalog.yaml"),
             others: [
-                include_str!("../../../schemas/partials/style.yaml"),
-                include_str!("../../../schemas/partials/context-variables.yaml"),
-                include_str!("../../../schemas/partials/error.yaml"),
-                include_str!("../../../schemas/partials/timing.yaml"),
-                include_str!("../../../schemas/partials/classification.yaml"),
-                include_str!("../../../schemas/partials/user-event.yaml"),
+                include_str!("../../../registration/partials/style.yaml"),
+                include_str!("../../../registration/partials/context-variables.yaml"),
+                include_str!("../../../registration/partials/error.yaml"),
+                include_str!("../../../registration/partials/timing.yaml"),
+                include_str!("../../../registration/partials/classification.yaml"),
+                include_str!("../../../registration/partials/user-event.yaml"),
             ],
         }
     };
@@ -98,7 +98,7 @@ fn kind_name(kind: &ValidationProblemKind) -> &'static str {
 
 #[test]
 fn the_authoring_example_and_a_policy_free_document_validate_against_the_baseline() {
-    let shipped_baseline = include_str!("../../../schemas/partials/fm.yaml");
+    let shipped_baseline = include_str!("../../../registration/partials/fm.yaml");
     let catalog = shipped_catalog!();
     let shipped_policy = include_str!("../../../../content-policy/schemas/content-policy.yaml");
     let (_dir, root) = temp_root();
@@ -123,7 +123,7 @@ fn the_authoring_example_and_a_policy_free_document_validate_against_the_baselin
 /// expected problems at the authored node.
 #[test]
 fn declarations_meet_their_baseline_expectations() {
-    let shipped_baseline = include_str!("../../../schemas/partials/fm.yaml");
+    let shipped_baseline = include_str!("../../../registration/partials/fm.yaml");
     let catalog = shipped_catalog!();
     let shipped_policy = include_str!("../../../../content-policy/schemas/content-policy.yaml");
     let (_dir, root) = temp_root();
@@ -260,7 +260,7 @@ macro_rules! mutation_columns {
                 run_column(
                     $column,
                     &shipped_catalog!(),
-                    include_str!("../../../schemas/partials/fm.yaml"),
+                    include_str!("../../../registration/partials/fm.yaml"),
                     include_str!("../../../../content-policy/schemas/content-policy.yaml"),
                 );
             }
@@ -305,7 +305,7 @@ fn trigger_context(root: &Path) -> biscuit_file::FileResolutionContext {
 /// other documents.
 #[test]
 fn triggers_and_documents_replace_the_baseline_declaration_without_name_collisions() {
-    let shipped_baseline = include_str!("../../../schemas/partials/fm.yaml");
+    let shipped_baseline = include_str!("../../../registration/partials/fm.yaml");
     let catalog = shipped_catalog!();
     let shipped_policy = include_str!("../../../../content-policy/schemas/content-policy.yaml");
     let (_dir, root) = temp_root();

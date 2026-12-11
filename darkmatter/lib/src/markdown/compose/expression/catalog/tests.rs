@@ -842,7 +842,7 @@ fn callback_example_arrows_preserve_nested_calls_patterns_and_quoted_text() {
 
 #[test]
 fn shipped_callback_examples_passively_parse_through_the_catalog() {
-    let source = include_str!("../../../../../../schemas/partials/functions.yaml");
+    let source = include_str!("../../../../../../registration/partials/functions.yaml");
     let catalog = load(source, CATALOG_PATH, EXAMPLE_FILES).unwrap();
     for name in ["map", "filter"] {
         let descriptors = catalog.descriptors_for(name);

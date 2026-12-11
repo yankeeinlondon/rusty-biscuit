@@ -425,7 +425,7 @@ fn embedded_baseline_documents_are_never_watched_dependencies() {
     assert!(
         dependencies.iter().all(|dependency| {
             !dependency.ends_with("content-policy/schemas/content-policy.yaml")
-                && !dependency.to_string_lossy().contains("darkmatter/schemas/")
+                && !dependency.to_string_lossy().contains("darkmatter/registration/")
         }),
         "{dependencies:?}"
     );

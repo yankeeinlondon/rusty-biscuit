@@ -341,7 +341,7 @@ mod reserved_namespace {
         )
         .expect("resolves in the shipped table");
         assert!(keys(&resolved.json_schema, "talk").contains("info"));
-        assert!(reads.contains(&PathBuf::from("darkmatter/schemas/partials/lifecycle.yaml")), "{reads:?}");
+        assert!(reads.contains(&PathBuf::from("darkmatter/registration/partials/lifecycle.yaml")), "{reads:?}");
     }
 
     #[test]
@@ -360,7 +360,7 @@ mod reserved_namespace {
         assert!(keys(&resolved.json_schema, "talk").contains("say"));
         // A plain relative climb out of the bundle is still refused.
         let escape = prepare_embedded_inline_schema(
-            &yaml("talk: communicate@../darkmatter/schemas/partials/lifecycle.yaml\n"),
+            &yaml("talk: communicate@../darkmatter/registration/partials/lifecycle.yaml\n"),
             "host/trigger.yaml",
             &documents,
             "host",

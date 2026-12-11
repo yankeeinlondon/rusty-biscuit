@@ -105,7 +105,7 @@ fn control_a_valid_list_document_validates() {
         .arg(&doc)
         .assert()
         .success()
-        .stdout(predicate::str::contains("is valid based on its definition built-in darkmatter/schemas/list.yaml"));
+        .stdout(predicate::str::contains("is valid based on its definition built-in darkmatter/registration/list.yaml"));
 }
 
 #[test]
@@ -816,10 +816,10 @@ fn a_mixed_batch_exits_1_and_keeps_each_failure_kind_in_its_record() {
 
 /// The shared valid host catalog (also DMLS's control).
 const HOST_CATALOG: &str = include_str!("../../../lib/tests/fixtures/host_functions/project.yaml");
-const FUNCTIONS_CATALOG: &str = include_str!("../../../schemas/partials/functions.yaml");
-const MUTATIONS_CATALOG: &str = include_str!("../../../schemas/partials/mutations.yaml");
-const FUNCTIONS_PATH: &str = "darkmatter/schemas/partials/functions.yaml";
-const MUTATIONS_PATH: &str = "darkmatter/schemas/partials/mutations.yaml";
+const FUNCTIONS_CATALOG: &str = include_str!("../../../registration/partials/functions.yaml");
+const MUTATIONS_CATALOG: &str = include_str!("../../../registration/partials/mutations.yaml");
+const FUNCTIONS_PATH: &str = "darkmatter/registration/partials/functions.yaml";
+const MUTATIONS_PATH: &str = "darkmatter/registration/partials/mutations.yaml";
 const CATALOG_CODE: &str = "dm.schema.callable_catalog";
 /// The fixture's one category line, which the sentinel edit extends.
 const CATEGORY_LINE: &str = "    - Project -> Ask about the files and names of the test host's project.";

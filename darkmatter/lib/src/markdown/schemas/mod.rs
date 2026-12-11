@@ -41,6 +41,7 @@
 //!
 
 pub mod about;
+mod builtin_namespaces;
 pub mod catalog;
 mod bound_operands;
 pub mod clean;
@@ -111,7 +112,7 @@ pub use yaml_documents::{CALLABLE_CATALOG_CODE, Route, YamlContract, YamlOutcome
 pub use triggers::{scan, scan_with_embedded};
 
 /// Darkmatter's reserved shipped namespace (`Name@darkmatter:<stem>`) over
-/// its compiled-in catalog and partials: what a caller passes to a
+/// its compiled-in partials and the schemas they import: what a caller passes to a
 /// [`simplified_schema`] entry point that takes
 /// [`ShippedSources`](simplified_schema::embedded::ShippedSources) to resolve
 /// exactly as Darkmatter does.
@@ -161,7 +162,8 @@ pub(crate) fn inline_baseline_from_sources() -> &'static SchemaRoot {
     static INLINE_BASELINE: std::sync::OnceLock<SchemaRoot> = std::sync::OnceLock::new();
     INLINE_BASELINE.get_or_init(|| {
         crate::note_work!(ShippedRuntimePreparation);
-        catalog::darkmatter_inline_baseline()
+        builtin_namespaces::inline_baseline(simplified_schema::shipped::PreparationMode::Runtime)
+            .unwrap_or_else(|error| panic!("the embedded baseline must resolve inline: {error}"))
     })
 }
 
@@ -182,9 +184,9 @@ fn darkmatter_base_json_schema_arc() -> &'static Arc<Value> {
 
 /// Returns the Darkmatter baseline frontmatter schema as a [`SchemaRoot`].
 ///
-/// The baseline is the resolved `fm` definition of Darkmatter's global
-/// catalog, `darkmatter/schemas/darkmatter.yaml`, compiled into the library
-/// with its partials ([`catalog::GlobalCatalog::darkmatter`]). Its imports,
+/// The baseline is the resolved `fm` namespace,
+/// `darkmatter/registration/fm.yaml`, compiled into the library with the
+/// partials it imports ([`catalog::GlobalCatalog::darkmatter`]). Its imports,
 /// such as `content_policy`'s Content Policy types, resolve against the other
 /// compiled-in schema documents, never the disk.
 ///

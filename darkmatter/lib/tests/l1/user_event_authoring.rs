@@ -11,7 +11,7 @@ fn matched_template_keeps_declarations_passive_and_reports_detail_location() {
     std::fs::create_dir(dir.path().join("schemas")).unwrap();
     let file = dir.path().join("user-events/interpolate/undefined-untyped/event.md");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-    std::fs::write(dir.path().join("schemas/user-event-template.trigger.yaml"), trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template")).unwrap();
+    std::fs::write(dir.path().join("schemas/user-event-template.trigger.yaml"), trigger).unwrap();
     std::fs::write(&file, source).unwrap();
     let context = FileResolutionContext::from_snapshot(dir.path().to_path_buf(), None, HashMap::new()).with_repository_root(dir.path());
     let api = DarkmatterSchemas::new(context).with_trigger_discovery().unwrap();
@@ -73,7 +73,7 @@ fn unregistered_template_path_still_blocks_document_schema_reads() {
     let path = dir.path().join("user-events/not-registered/event.md");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, source.replace("name: string(required)", "name: Secret@./must-not-read.yaml")).unwrap();
-    std::fs::write(dir.path().join("schemas/user-event-template.trigger.yaml"), trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template")).unwrap();
+    std::fs::write(dir.path().join("schemas/user-event-template.trigger.yaml"), trigger).unwrap();
     let context = FileResolutionContext::from_snapshot(dir.path().to_path_buf(), None, HashMap::new()).with_repository_root(dir.path());
     let api = DarkmatterSchemas::new(context).with_trigger_discovery().unwrap();
     let md = Markdown::try_from(path.as_path()).unwrap();
@@ -115,7 +115,7 @@ fn authoring_route_prepares_detail_usage_and_locates_its_refusals() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join(".git")).unwrap();
     std::fs::create_dir(dir.path().join("schemas")).unwrap();
-    std::fs::write(dir.path().join("schemas/user-event-template.trigger.yaml"), trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template")).unwrap();
+    std::fs::write(dir.path().join("schemas/user-event-template.trigger.yaml"), trigger).unwrap();
     let file = dir.path().join("user-events/lifecycle/not-allowed/resume/event.md");
     std::fs::create_dir_all(file.parent().unwrap()).unwrap();
     let context = FileResolutionContext::from_snapshot(dir.path().to_path_buf(), None, HashMap::new()).with_repository_root(dir.path());
@@ -153,4 +153,24 @@ fn authoring_route_prepares_detail_usage_and_locates_its_refusals() {
     std::fs::write(&file, &duplicate_detail).unwrap();
     let error = Markdown::try_from(file.as_path()).unwrap_err().to_string();
     assert!(error.contains("duplicate entry with key \"reason\""), "{error}");
+}
+
+/// The `darkmatter` area's `schemas/` folder is a schema root, so it holds
+/// only what a document there may find by name. The registration sources sit
+/// outside every root.
+#[test]
+fn the_package_area_schema_root_holds_the_trigger_and_no_registration_file() {
+    let _ = include_str!("../../../schemas/user-event-template.trigger.yaml");
+    let area = biscuit_test_harness::manifest_dir!().parent().unwrap().to_path_buf();
+    let root = area.join("schemas");
+    let context = FileResolutionContext::from_snapshot(area.clone(), None, HashMap::new())
+        .with_repository_root(area.parent().unwrap())
+        .with_package_area(&area);
+    let roots = simplified_schema::roots::SchemaRoots::for_document(&context).unwrap();
+    assert!(roots.search_paths().contains(&root), "{roots:?}");
+    assert!(!roots.search_paths().iter().any(|path| path.starts_with(area.join("registration"))), "{roots:?}");
+    let files = simplified_schema::triggers::enumerate_root_files(&root).unwrap();
+    assert_eq!(files, [root.join("user-event-template.trigger.yaml")]);
+    let api = DarkmatterSchemas::new(context).with_trigger_discovery().unwrap();
+    assert!(api.discovery_findings().is_empty(), "{:?}", api.discovery_findings());
 }

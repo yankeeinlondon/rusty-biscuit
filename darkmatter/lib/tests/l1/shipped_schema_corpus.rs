@@ -77,9 +77,8 @@ enum Class {
     /// A `kind: schema-trigger` envelope: never a standalone schema, and its
     /// `$schema` payload parses and resolves inline from its own directory.
     Trigger,
-    /// A global catalog (`kind: schema` with `$schema` declarations) or a
-    /// host namespace (`kind: namespace-schema`), which a host registers
-    /// through its own loader. Its envelope parses as an
+    /// A built-in or host namespace (`kind: namespace-schema`), read only by
+    /// the catalog it declares a global of. Its envelope parses as an
     /// ordinary tagged schema document, and its declarations parse and
     /// resolve inline from its own directory.
     GlobalCatalog,
@@ -128,12 +127,43 @@ const EXCEPTIONS: &[Exception] = &[
         Class::EnvelopeRejected,
         "a draft master sheet whose `$provider` header the envelope does not admit",
     ),
-    // darkmatter/schemas: the global catalog; its partials are libraries.
+    // darkmatter/registration: the built-in globals, one namespace each; the
+    // partials they import are libraries.
     exception(
-        "darkmatter/schemas",
-        "darkmatter.yaml",
+        "darkmatter/registration",
+        "fm.yaml",
         Class::GlobalCatalog,
-        "Darkmatter's global catalog, registered explicitly",
+        "the built-in `fm` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "ctx.yaml",
+        Class::GlobalCatalog,
+        "the built-in `ctx` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "current.yaml",
+        Class::GlobalCatalog,
+        "the built-in `current` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "env.yaml",
+        Class::GlobalCatalog,
+        "the built-in `env` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "err.yaml",
+        Class::GlobalCatalog,
+        "the built-in `err` namespace, read only by the built-in catalog",
+    ),
+    exception(
+        "darkmatter/registration",
+        "timing.yaml",
+        Class::GlobalCatalog,
+        "the built-in `timing` namespace, read only by the built-in catalog",
     ),
     exception(
         "darkmatter/schemas",
@@ -141,10 +171,10 @@ const EXCEPTIONS: &[Exception] = &[
         Class::Trigger,
         "the event-template authoring contract, applied by placement and match",
     ),
-    // darkmatter/schemas: Darkmatter's own shipped `kind: yaml-schema`
+    // darkmatter/registration: Darkmatter's own shipped `kind: yaml-schema`
     // definition, shipped after the library's.
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "list.yaml",
         Class::YamlSchemaDefinition,
         "the definition of a `kind: list` YAML file, applied by `kind`",
@@ -190,37 +220,37 @@ const EXCEPTIONS: &[Exception] = &[
         "the definition of `kind: mutation-schema` callable catalogs, applied by `kind`",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/functions.yaml",
         Class::CallableCatalog,
         "the built-in expression-schema catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/mutations.yaml",
         Class::CallableCatalog,
         "the built-in mutation-schema catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_line_separated.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_ordered_list.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_tsv.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
     ),
     exception(
-        "darkmatter/schemas",
+        "darkmatter/registration",
         "partials/function-examples/as_unordered_list.yaml",
         Class::NotASchema,
         "a `kind: example` artifact embedded by the expression-function catalog",
@@ -383,11 +413,11 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     // operand is `unknown` (or `null`) where its catalog parameter is, the
     // deprecated untyped verb values are `unknown`, and `shell` types the
     // shell command.
-    ("darkmatter/schemas/partials/lifecycle.yaml", &["null", "shell", "unknown"]),
+    ("darkmatter/registration/partials/lifecycle.yaml", &["null", "shell", "unknown"]),
     // The md profile's open keys and loose bodies.
-    ("darkmatter/schemas/partials/md-lifecycle.yaml", &["unknown"]),
+    ("darkmatter/registration/partials/md-lifecycle.yaml", &["unknown"]),
     // A list's rows are open here; the list checker judges each one.
-    ("darkmatter/schemas/list.yaml", &["unknown"]),
+    ("darkmatter/registration/list.yaml", &["unknown"]),
     // `cancelled-stop`'s short forms; the rest is referenced from Darkmatter.
     ("claudine/registration/action.yaml", &["null", "unknown"]),
     // Loose bodies and loop-action values.
@@ -414,7 +444,7 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
         "claudine/docs/schemas/partials/side-effect.yaml",
         &["null", "unknown"],
     ),
-    ("darkmatter/schemas/partials/fm.yaml", &["unknown"]),
+    ("darkmatter/registration/partials/fm.yaml", &["unknown"]),
 ];
 
 struct Artifact {
@@ -780,6 +810,7 @@ fn shipped_schema_artifacts_parse_passively() {
             root.join("darkmatter/docs/schemas"),
         ),
         ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),
         (
             "content-policy/schemas",
@@ -985,6 +1016,7 @@ fn loadable_shipped_schemas_resolve_and_lower() {
             root.join("darkmatter/docs/schemas"),
         ),
         ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),
         (
             "content-policy/schemas",
@@ -1978,7 +2010,7 @@ fn shipped_catalog_narrows_clauses_compile_facts_passively() {
     use darkmatter::markdown::compose::expression::call_binding::{FactKind, FactType, FunctionRegistration};
     use darkmatter::markdown::compose::expression::expression_function_descriptors;
 
-    let path = repo_root().join("darkmatter/schemas/partials/functions.yaml");
+    let path = repo_root().join("darkmatter/registration/partials/functions.yaml");
     let before = fingerprint([path.as_path()]);
     let counters = effect_counters();
 
@@ -2150,7 +2182,7 @@ fn every_shipped_yaml_schema_definition_is_in_the_shipped_table() {
     let root = repo_root();
     let mut on_disk = Vec::new();
     for (dir, path) in [
-        ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),
     ] {
         for file in files_below(&path, "yaml") {
@@ -2187,6 +2219,7 @@ fn every_kinded_schema_artifact_passes_its_definition_through_the_registry() {
     let root = repo_root();
     let areas = [
         ("darkmatter/schemas", root.join("darkmatter/schemas")),
+        ("darkmatter/registration", root.join("darkmatter/registration")),
         ("darkmatter/docs/schemas", root.join("darkmatter/docs/schemas")),
         ("darkmatter/example-docs/schemas", root.join("darkmatter/example-docs/schemas")),
         ("simplified-schema/schemas", root.join("simplified-schema/schemas")),

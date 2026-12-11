@@ -35,7 +35,7 @@ use crate::config::load::{SourcePosition, line_column};
 pub const HOST_MANIFEST_SCHEMA_PATH: &str = crate::markdown::schemas::embedded::HOST_MANIFEST_SCHEMA_PATH;
 
 /// The manifest schema's text, as shipped: the format 3 and 4 contract.
-pub const HOST_MANIFEST_SCHEMA_SOURCE: &str = include_str!("../../../../schemas/darkmatter-host.yaml");
+pub const HOST_MANIFEST_SCHEMA_SOURCE: &str = include_str!("../../../../registration/darkmatter-host.yaml");
 
 /// The named type a whole manifest satisfies.
 pub const HOST_MANIFEST_TYPE: &str = "darkmatter-host";

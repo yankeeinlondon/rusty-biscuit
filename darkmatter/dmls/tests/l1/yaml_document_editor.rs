@@ -392,6 +392,48 @@ fn a_namespace_file_is_judged_as_registration_prepares_it() {
     assert!(diagnostic.message.contains("must not be null"), "{diagnostic:#?}");
 }
 
+/// Darkmatter's own namespace files are namespace documents like any host's,
+/// though no host may declare their names.
+#[test]
+fn the_built_in_namespace_files_are_valid_namespace_documents() {
+    let probe = Probe::new();
+    let folder = probe.path("darkmatter/registration");
+    for (name, text) in [
+        ("classification", include_str!("../../../registration/partials/classification.yaml")),
+        ("context-variables", include_str!("../../../registration/partials/context-variables.yaml")),
+        ("error", include_str!("../../../registration/partials/error.yaml")),
+        ("fm", include_str!("../../../registration/partials/fm.yaml")),
+        ("functions", include_str!("../../../registration/partials/functions.yaml")),
+        ("lifecycle", include_str!("../../../registration/partials/lifecycle.yaml")),
+        ("mutations", include_str!("../../../registration/partials/mutations.yaml")),
+        ("md-lifecycle", include_str!("../../../registration/partials/md-lifecycle.yaml")),
+        ("style", include_str!("../../../registration/partials/style.yaml")),
+        ("timing", include_str!("../../../registration/partials/timing.yaml")),
+        ("user-event", include_str!("../../../registration/partials/user-event.yaml")),
+    ] {
+        write(&folder.join(format!("partials/{name}.yaml")), text);
+    }
+    write(
+        &probe.path("content-policy/schemas/content-policy.yaml"),
+        include_str!("../../../../content-policy/schemas/content-policy.yaml"),
+    );
+    for (name, text) in [
+        ("fm", include_str!("../../../registration/fm.yaml")),
+        ("ctx", include_str!("../../../registration/ctx.yaml")),
+        ("current", include_str!("../../../registration/current.yaml")),
+        ("env", include_str!("../../../registration/env.yaml")),
+        ("err", include_str!("../../../registration/err.yaml")),
+        ("timing", include_str!("../../../registration/timing.yaml")),
+    ] {
+        let file = format!("darkmatter/registration/{name}.yaml");
+        assert_eq!(probe.outcome(&file, text), "validated", "{name}");
+        assert_eq!(probe.schema_diagnostics(&file, text), Vec::new(), "{name}");
+    }
+    // The same check refuses one that does not resolve.
+    let broken = "kind: namespace-schema\nnamespace: ctx\n$schema:\n    $extends: nothing@./partials/context-variables.yaml\n";
+    assert!(!probe.schema_diagnostics("darkmatter/registration/ctx.yaml", broken).is_empty());
+}
+
 /// The editor publishes a declaration failing inside a union arm at that
 /// arm, as `md schema validate` reports it: an unresolved type in a
 /// namespace's second property arm, never the carrier or a valid sibling.

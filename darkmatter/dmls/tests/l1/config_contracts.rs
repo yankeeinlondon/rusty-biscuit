@@ -165,8 +165,8 @@ fn start(diagnostic: &Diagnostic) -> (u32, u32) {
 fn each_configuration_path_selects_its_host_and_scope_contract() {
     let probe = Probe::new();
     for (name, definition) in [
-        (USER_DARKMATTER, "`user-config` in darkmatter/schemas/darkmatter-config.yaml"),
-        (REPOSITORY_DARKMATTER, "`repository-config` in darkmatter/schemas/darkmatter-config.yaml"),
+        (USER_DARKMATTER, "`user-config` in darkmatter/registration/darkmatter-config.yaml"),
+        (REPOSITORY_DARKMATTER, "`repository-config` in darkmatter/registration/darkmatter-config.yaml"),
         (USER_CLAUDINE, "`user-config` in claudine/registration/claudine-config.yaml"),
         (REPOSITORY_CLAUDINE, "`repository-config` in claudine/registration/claudine-config.yaml"),
     ] {

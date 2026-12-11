@@ -30,7 +30,7 @@ use crate::markdown::compose::expression::host::artifact::ReasonSite;
 
 /// A file and, when known, the 1-based line and character column in it.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Site {
+pub(crate) struct Site {
     pub file: PathBuf,
     pub at: Option<SourcePosition>,
 }
@@ -42,7 +42,7 @@ impl Site {
 }
 
 /// The text of a file the bundle verified, by its location.
-pub(super) type Texts<'a> = dyn Fn(&Path) -> Option<&'a str> + 'a;
+pub(crate) type Texts<'a> = dyn Fn(&Path) -> Option<&'a str> + 'a;
 
 /// The top-level keys a member's payload declaration may be under, most
 /// likely first: a payload resolves its `$schema` with its private `types`.
@@ -53,7 +53,7 @@ const TYPES: &[&str] = &["types", "$schema"];
 
 /// Where `error`, raised while preparing the payload of the file `file`, is
 /// about.
-pub(super) fn schema_error(error: &SchemaError, file: &Path, texts: &Texts<'_>) -> Site {
+pub(crate) fn schema_error(error: &SchemaError, file: &Path, texts: &Texts<'_>) -> Site {
     located(error, file, texts, PAYLOAD)
 }
 
@@ -167,6 +167,11 @@ fn definition(error: &SchemaError, property: &str, text: &str, file: &Path, carr
 fn reference_site(site: &SchemaReferenceSite, name: Option<&str>, file: &Path, texts: &Texts<'_>, carriers: &[&str]) -> Site {
     let (file, carriers) = match &site.source {
         SchemaSourceId::File(path) => (path.as_path(), carriers_in(path, file, carriers)),
+        // A compiled-in document whose text the caller holds.
+        SchemaSourceId::Embedded(path) if texts(Path::new(path)).is_some() => {
+            let path = Path::new(path);
+            (path, carriers_in(path, file, carriers))
+        }
         SchemaSourceId::InlineDocument | SchemaSourceId::Embedded(_) => (file, carriers),
     };
     let at = texts(file).and_then(|text| declaration(text, file, &site.path, carriers, name));

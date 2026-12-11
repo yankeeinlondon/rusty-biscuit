@@ -157,7 +157,7 @@ fn a_mutated_source_fails_freshness_and_acceptance_naming_the_command() {
         .iter()
         .map(|document| EmbeddedDocument {
             path: document.path,
-            text: if document.path == "darkmatter/schemas/partials/timing.yaml" {
+            text: if document.path == "darkmatter/registration/partials/timing.yaml" {
                 Box::leak(format!("{}\n# edited\n", document.text).into_boxed_str())
             } else {
                 document.text
@@ -217,7 +217,7 @@ fn the_checked_in_artifact_round_trips_to_uncached_preparation_in_order() {
     let uncached_fm = &uncached.catalog.globals[0];
     assert!(fm.definitions().iter().map(|(key, _)| key).eq(uncached_fm.definitions.iter().map(|(key, _)| key)));
     let tables: Vec<&str> = uncached.named_types.tables.iter().map(|table| table.identity.as_str()).collect();
-    assert_eq!(tables.first(), Some(&"darkmatter/schemas/partials/fm.yaml"), "tables follow the source table");
+    assert_eq!(tables.first(), Some(&"darkmatter/registration/partials/fm.yaml"), "tables follow the source table");
     assert_eq!(registry.inline_baseline(), &uncached.inline_baseline);
     assert_eq!(registry.baseline_json_schema(), &uncached.baseline.json_schema);
     assert_eq!(
@@ -271,8 +271,8 @@ fn compact<T: serde::Serialize + ?Sized>(value: &T) -> String {
 /// The served global catalog as its compact record. `GlobalCatalog` equality
 /// ignores the order inside each global's definition and table.
 fn globals_view(registry: &Registry) -> String {
-    use darkmatter::markdown::schemas::catalog::{DARKMATTER_CATALOG_PATH, GlobalCatalogRecord};
-    compact(&GlobalCatalogRecord::of(DARKMATTER_CATALOG_PATH, registry.global_catalog()))
+    use darkmatter::markdown::schemas::catalog::{DARKMATTER_CATALOG_IDENTITY, GlobalCatalogRecord};
+    compact(&GlobalCatalogRecord::of(DARKMATTER_CATALOG_IDENTITY, registry.global_catalog()))
 }
 
 /// Loads `bytes` over `lower`, checks the refusal (of the whole artifact,
@@ -434,13 +434,13 @@ fn a_custom_shipped_sources_under_darkmatter_s_paths_is_parsed_not_served() {
     // the resolver parses this one.
     const DOCUMENTS: &[EmbeddedDocument<'static>] = &[
         EmbeddedDocument {
-            path: "darkmatter/schemas/partials/timing.yaml",
+            path: "darkmatter/registration/partials/timing.yaml",
             text: "kind: schema\ntypes:\n  timing:\n    document_ms: string\n",
         },
         EmbeddedDocument { path: "host/main.yaml", text: "kind: schema\n$schema:\n  t: timing@darkmatter:timing\n" },
     ];
     assert!(shipped::registry().named_types().is_some(), "the process artifact is accepted");
-    let custom = ShippedSources::new("darkmatter:", "darkmatter/schemas/partials", DOCUMENTS).with_prepared(&shipped::NAMED_TYPES);
+    let custom = ShippedSources::new("darkmatter:", "darkmatter/registration/partials", DOCUMENTS).with_prepared(&shipped::NAMED_TYPES);
     let resolved = simplified_schema::resolve::prepare_embedded_schema("host/main.yaml", DOCUMENTS, custom).expect("resolves");
     // `t` stores its object once; the stored body is the custom text's.
     let member = resolved.json_schema["properties"]["t"].to_string();
@@ -491,6 +491,25 @@ fn a_null_catalog_description_is_none_and_an_absent_one_is_malformed() {
     );
 }
 
+/// A valid authored position for the `ctx` global.
+fn provenance() -> Value {
+    let member = json!({ "source": "darkmatter/partials/context.yaml", "line": 3, "column": 5 });
+    json!({ "source": "darkmatter/ctx.yaml", "line": 2, "column": 12, "members": { "cwd": member } })
+}
+
+#[test]
+fn a_recorded_position_is_served_and_a_null_one_is_none() {
+    let served = |provenance: Value| {
+        let registry = Registry::load(Some(&edited(|value| value["payload"]["catalog"]["globals"][1]["provenance"] = provenance)));
+        assert_eq!(registry.check_all(), Ok(()));
+        registry.global_catalog().global("ctx").expect("ctx").provenance().cloned()
+    };
+    let located = served(provenance()).expect("the position is served");
+    assert_eq!((located.source.as_str(), located.line, located.column), ("darkmatter/ctx.yaml", 2, 12));
+    assert_eq!(located.members["cwd"].line, 3);
+    assert_eq!(served(Value::Null), None);
+}
+
 refused! {
     // A payload member: required, of its type.
     an_absent_payload_member: |value| remove(value, "/payload/effects") => UnusableRecord at "/payload/effects";
@@ -507,14 +526,21 @@ refused! {
     kind_definitions_of_the_wrong_type: |value| value["payload"]["kind_definitions"] = json!({}) => MalformedArtifact at "/payload/kind_definitions";
 
     // Named-type tables: only the shipped table's documents, once each.
-    a_table_outside_the_inventory: |value| value["payload"]["named_types"]["tables"][0]["identity"] = json!("darkmatter/schemas/partials/other.yaml") => UnusableRecord at "/payload/named_types/tables/0";
+    a_table_outside_the_inventory: |value| value["payload"]["named_types"]["tables"][0]["identity"] = json!("darkmatter/registration/partials/other.yaml") => UnusableRecord at "/payload/named_types/tables/0";
     a_repeated_table: |value| { let first = value["payload"]["named_types"]["tables"][0].clone(); value["payload"]["named_types"]["tables"].as_array_mut().unwrap().push(first); } => UnusableRecord at "/payload/named_types/tables";
     an_inventory_that_is_not_the_shipped_table: |value| { value["payload"]["named_types"]["inventory"].as_array_mut().unwrap().pop(); } => UnusableRecord at "/payload/named_types/inventory";
 
-    // The global catalog: its own path, exactly the required globals.
-    a_catalog_at_another_path: |value| value["payload"]["catalog"]["identity"] = json!("darkmatter/schemas/other.yaml") => UnusableRecord at "/payload/catalog/identity";
+    // The global catalog: the built-in inventory's identity (never the path of
+    // the one file that used to declare it), exactly the required globals.
+    a_catalog_of_another_identity: |value| value["payload"]["catalog"]["identity"] = json!("darkmatter/schemas/darkmatter.yaml") => UnusableRecord at "/payload/catalog/identity";
     a_missing_global: |value| { value["payload"]["catalog"]["globals"].as_array_mut().unwrap().pop(); } => UnusableRecord at "/payload/catalog/globals";
     a_global_of_the_wrong_kind: |value| value["payload"]["catalog"]["globals"][0]["definition"] = json!({"Single": {"ty": {"Primitive": "String"}, "is_array": false, "constraints": [], "array_constraints": [], "description": null}}) => UnusableRecord at "/payload/catalog/globals/0";
+
+    // Where a global is authored: always written, of its exact shape.
+    an_absent_provenance: |value| remove(value, "/payload/catalog/globals/1/provenance") => MalformedArtifact at "/payload/catalog/globals/1";
+    a_provenance_of_the_wrong_type: |value| value["payload"]["catalog"]["globals"][1]["provenance"] = json!("ctx.yaml") => MalformedArtifact at "/payload/catalog/globals/1/provenance";
+    an_unknown_provenance_member: |value| { let mut provenance = provenance(); provenance["extra"] = json!(1); value["payload"]["catalog"]["globals"][1]["provenance"] = provenance; } => MalformedArtifact at "/payload/catalog/globals/1/provenance";
+    a_member_position_of_the_wrong_type: |value| { let mut provenance = provenance(); provenance["members"]["cwd"]["line"] = json!("two"); value["payload"]["catalog"]["globals"][1]["provenance"] = provenance; } => MalformedArtifact at "/payload/catalog/globals/1/provenance/members/cwd/line";
 
     // Kind definitions: one per compiled definition, in table order.
     a_repeated_kind_definition: |value| { let first = value["payload"]["kind_definitions"][0].clone(); value["payload"]["kind_definitions"].as_array_mut().unwrap().insert(1, first); } => UnusableRecord at "/payload/kind_definitions";
@@ -561,9 +587,13 @@ fn the_generator_checks_emits_and_writes() {
     assert_eq!(run_generator(&["--check"], &artifact, lower, generated), (0, Vec::new(), String::new()));
     let (code, stdout, _) = run_generator(&[], &artifact, b"stale lower", generated);
     assert_eq!((code, stdout.as_slice()), (0, fresh().1.artifact()), "emitting does not require the compiled-in lower artifact to equal fresh generation");
-    std::fs::write(&artifact, b"stale").unwrap();
-    assert_eq!(run_generator(&["--write"], &artifact, lower, generated).0, 0);
-    assert_eq!(std::fs::read(&artifact).unwrap(), fresh().1.artifact());
+    // What is being replaced is never read: an artifact of another catalog, or
+    // no artifact at all.
+    for previous in [edited(|value| value["payload"]["catalog"]["identity"] = json!("darkmatter/schemas/darkmatter.yaml")), b"stale".to_vec()] {
+        std::fs::write(&artifact, previous).unwrap();
+        assert_eq!(run_generator(&["--write"], &artifact, lower, generated).0, 0);
+        assert_eq!(std::fs::read(&artifact).unwrap(), fresh().1.artifact());
+    }
     assert_eq!(run_generator(&["--check", "--write"], &artifact, lower, generated).0, 2);
 }
 

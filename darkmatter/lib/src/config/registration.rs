@@ -49,7 +49,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod bundle;
-mod locate;
+pub(crate) mod locate;
 pub mod manifest;
 
 pub use manifest::{MarkdownSequenceStates, SequenceDetailField, SequenceDetailType};

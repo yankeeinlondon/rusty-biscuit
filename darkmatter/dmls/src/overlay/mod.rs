@@ -2815,12 +2815,10 @@ mod tests {
     fn user_event_template_never_schedules_property_reads_or_schema_imports() {
         let template = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
         let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
-        let definition = include_str!("../../../schemas/partials/user-event-template.yaml");
         let directory = tempfile::tempdir().unwrap();
         let root = biscuit_file::canonicalize_simplified(directory.path()).unwrap();
-        std::fs::create_dir_all(root.join("schemas/partials")).unwrap();
+        std::fs::create_dir_all(root.join("schemas")).unwrap();
         std::fs::write(root.join("schemas/user-event-template.trigger.yaml"), trigger).unwrap();
-        std::fs::write(root.join("schemas/partials/user-event-template.yaml"), definition).unwrap();
         let path = root.join("user-events/interpolate/undefined-untyped/event.md");
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path.parent().unwrap().join("unread.yaml"), "kind: schema\ntypes:\n  Missing: string\n").unwrap();

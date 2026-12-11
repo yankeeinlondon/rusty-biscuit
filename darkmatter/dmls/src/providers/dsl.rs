@@ -22,7 +22,7 @@ use darkmatter::markdown::compose::target_chain::TargetSelection;
 use darkmatter::markdown::compose::directive_targets::{
     TargetNullability, analyze_directive_targets,
 };
-use darkmatter::markdown::compose::expression::{DeclaredTypes, ExpressionFinder, SpannedExpr, TypeScope};
+use darkmatter::markdown::compose::expression::{DeclaredTypes, ExpressionFinder, SpannedExpr, TypeScope, reserved_root_descriptors};
 use darkmatter::markdown::compose::{
     FRONTMATTER_SHELL_SUFFIXES, FrontmatterShellValue, describe_suffix,
     parse_frontmatter_shell_suffixes, parse_frontmatter_shell_value_spanned,
@@ -727,7 +727,7 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
 }
 
 /// A bare interpolation variable's frontmatter-key declaration location, or
-/// where the `current` or host-global member under the cursor is declared.
+/// where the global or member under the cursor is declared.
 fn interpolation_definition(ctx: &DocumentContext, offset: usize) -> Option<Location> {
     let body_base = body_base(ctx.text);
     let interpolation = expressions::interpolation_at(ctx.text, body_base, offset)?;
@@ -740,49 +740,87 @@ fn interpolation_definition(ctx: &DocumentContext, offset: usize) -> Option<Loca
         if expressions::current_member_path(&name).is_some() {
             return current_member_definition(ctx, &name);
         }
-        if let Some(location) = host_global_definition(ctx, &name) {
+        if let Some(location) = host_global_definition(ctx, &name).or_else(|| built_in_global_definition(ctx, &name)) {
             return Some(location);
         }
     }
     let name = expressions::root_identifier(&expr)?;
-    let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_ref())?;
-    let entry = ast.entry_by_dotted(&name)?;
-    let range = ctx.source_map.byte_range_to_lsp(entry.key_span.clone()?)?;
-    Some(Location::new(ctx.uri.clone(), range))
+    property_key_location(ctx, &name)
 }
 
 /// Where the `current` member `name` (`current.<member>…`) is declared under
 /// the document's selected host: an extension member at its key in the
-/// installed namespace file, a built-in member at its key in the shipped
-/// context type when the document's repository holds that file. `None` for a
-/// member the catalog does not admit, or a built-in member outside such a
-/// checkout (its hover names the shipped path). Reads no schema file: the
-/// positions are the registration's and the compiled-in partial's.
+/// installed namespace file, a built-in member where
+/// [`built_in_location`] finds it. `None` for a member the catalog does not
+/// admit, or a built-in member outside a matching checkout.
 pub(crate) fn current_member_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
-    use darkmatter::markdown::schemas::catalog::{CURRENT_BASE_PATH, CurrentMemberOrigin, GlobalCatalog, current_base_position};
+    use darkmatter::markdown::schemas::catalog::{CURRENT_ROOT, CurrentMemberOrigin, GlobalCatalog};
 
     let member = expressions::current_member_path(name)?.split('.').next()?;
     let catalog = call_check::host_catalog(ctx).unwrap_or_else(|| GlobalCatalog::darkmatter());
-    let (path, line, column) = match catalog.current_member(member)?.origin {
+    match catalog.current_member(member)?.origin {
         CurrentMemberOrigin::Extension => {
             let view = ctx.host_view();
             let darkmatter::config::registration::HostSelection::Registered(profile) = view.selection() else {
                 return None;
             };
-            let namespace = profile.namespace(darkmatter::markdown::schemas::catalog::CURRENT_ROOT)?;
+            let namespace = profile.namespace(CURRENT_ROOT)?;
             let at = namespace.members.iter().find(|(key, _)| key == member)?.1.clone()?;
-            (namespace.location.clone(), at.line, at.column)
+            declaration_location(&namespace.location, at.line, at.column, member)
         }
-        CurrentMemberOrigin::Base => {
-            let (line, column) = current_base_position(member)?;
-            let path = ctx.file_context().ok()?.repository_root()?.join(CURRENT_BASE_PATH);
-            if !path.is_file() {
-                return None;
-            }
-            (path, line, column)
+        CurrentMemberOrigin::Base => built_in_location(ctx, expressions::built_in_declaration(CURRENT_ROOT, Some(member))?),
+    }
+}
+
+/// Where the built-in global or member `name` reads (`ctx`, `err.code`) is
+/// declared, when [`built_in_location`] finds its file. A document property
+/// the name reads instead is located in the document (`fm.<key>` it sets) or
+/// nowhere (`fm.<key>` its own schema types, or an `err` or `timing` key of
+/// its own, which those roots shadow only inside an event).
+fn built_in_global_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
+    let mut segments = name.split('.');
+    let (root, member) = (segments.next()?, segments.next());
+    let declaration = expressions::built_in_declaration(root, member)?;
+    if !reserved_root_descriptors().iter().any(|reserved| reserved.name == root)
+        && property_key_location(ctx, root).is_some()
+    {
+        return None;
+    }
+    if let Some(member) = member.filter(|_| root == expressions::document_root().name) {
+        if let Some(location) = property_key_location(ctx, member) {
+            return Some(location);
         }
-    };
-    declaration_location(&path, line, column, member)
+        let origin = ctx.overlay.and_then(|overlay| overlay.bundle()).and_then(|bundle| bundle.effective.origins.get(member));
+        if origin.is_some_and(|origin| origin.kind != simplified_schema::SchemaOriginKind::Baseline) {
+            return None;
+        }
+    }
+    built_in_location(ctx, declaration)
+}
+
+/// Where the document's frontmatter sets the dotted property `name`.
+fn property_key_location(ctx: &DocumentContext, name: &str) -> Option<Location> {
+    let ast = ctx.overlay.and_then(|overlay| overlay.ast.as_ref())?;
+    let entry = ast.entry_by_dotted(name)?;
+    let range = ctx.source_map.byte_range_to_lsp(entry.key_span.clone()?)?;
+    Some(Location::new(ctx.uri.clone(), range))
+}
+
+/// `declaration`'s place in the document's repository, when that repository
+/// holds the file Darkmatter was compiled from: the same path with the same
+/// text, line endings aside. Any other file there is unrelated, and the
+/// recorded position means nothing in it.
+fn built_in_location(ctx: &DocumentContext, declaration: expressions::BuiltInDeclaration<'_>) -> Option<Location> {
+    let expressions::BuiltInDeclaration { source, line, column, label } = declaration;
+    let compiled = darkmatter::markdown::schemas::shipped::sources().iter().find(|document| document.path == source)?.text;
+    let path = ctx.file_context().ok()?.repository_root()?.join(source);
+    let authored = std::fs::read_to_string(&path).ok()?;
+    let lines_match = authored.split('\n').map(without_return).eq(compiled.split('\n').map(without_return));
+    lines_match.then(|| declaration_location(&path, line, column, label))?
+}
+
+fn without_return(line: &str) -> &str {
+    line.strip_suffix('\r').unwrap_or(line)
 }
 
 /// Where the host global or member `name` reads (`seq`, `seq.index`) is
@@ -813,14 +851,15 @@ fn declaration_location(path: &Path, line: usize, column: usize, label: &str) ->
 }
 
 /// Where the member the dotted read `name` selects is declared: a `current`
-/// member ([`current_member_definition`]) or a host global
-/// ([`host_global_definition`]). The one lookup body and frontmatter
+/// member ([`current_member_definition`]), a host global
+/// ([`host_global_definition`]), or a built-in one
+/// ([`built_in_global_definition`]). The one lookup body and frontmatter
 /// expressions share.
 pub(crate) fn expression_member_definition(ctx: &DocumentContext, name: &str) -> Option<Location> {
     if expressions::current_member_path(name).is_some() {
         return current_member_definition(ctx, name);
     }
-    host_global_definition(ctx, name)
+    host_global_definition(ctx, name).or_else(|| built_in_global_definition(ctx, name))
 }
 
 /// Document links for `::file`/`::code`/`::toc-linking` targets and
@@ -1939,8 +1978,10 @@ mod tests {
         assert!(markdown.contains(&block));
         // The interpolation-specific passive note follows the block, and the
         // hover carries no captured value — `ctx.*` is never evaluated here.
-        assert!(markdown
-            .ends_with("The `ctx` variable is evaluated at _compose_ time (rather than now)."));
+        assert!(markdown.ends_with(
+            "The `ctx` variable is evaluated at _compose_ time (rather than now). \
+             Declared in `darkmatter/registration/partials/context-variables.yaml`."
+        ));
         assert!(!markdown.contains("Static value"));
     }
 

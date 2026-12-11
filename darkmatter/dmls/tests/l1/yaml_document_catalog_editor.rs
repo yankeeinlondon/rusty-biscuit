@@ -26,7 +26,7 @@ use crate::yaml_document_session as session;
 const CATALOG: &str = include_str!("../../../lib/tests/fixtures/host_functions/project.yaml");
 
 /// The built-in expression catalog, as a Rusty Biscuit checkout holds it.
-const BUILT_IN_FUNCTIONS: &str = include_str!("../../../schemas/partials/functions.yaml");
+const BUILT_IN_FUNCTIONS: &str = include_str!("../../../registration/partials/functions.yaml");
 
 /// The control's second callable, replaced whole by the overload case.
 const PROJECT_LABEL: &str = "    project_label: |-
@@ -253,7 +253,7 @@ fn a_repeated_yaml_key_is_the_loaders_error_at_the_repetition_with_the_first_spe
 #[test]
 fn a_reused_built_in_name_relates_the_built_in_declaration_under_the_repository_root() {
     let probe = Probe::new();
-    let built_in = "darkmatter/schemas/partials/functions.yaml";
+    let built_in = "darkmatter/registration/partials/functions.yaml";
     write(&probe.path(built_in), BUILT_IN_FUNCTIONS);
     let text = edited("project_label:", "is_array:");
     let diagnostics = probe.diagnostics(NAME, &text);
@@ -269,7 +269,7 @@ fn a_reused_built_in_name_relates_the_built_in_declaration_under_the_repository_
 
 #[test]
 fn a_built_in_alias_without_a_checkout_reports_embedded_coordinates_and_links_matching_source() {
-    let built_in = "darkmatter/schemas/partials/functions.yaml";
+    let built_in = "darkmatter/registration/partials/functions.yaml";
     let text = edited("project_label:", "KEBABCASE:");
     let offset = BUILT_IN_FUNCTIONS.find("\n    kebab_case:").unwrap() + "\n    ".len();
     let at = position_at(BUILT_IN_FUNCTIONS, offset);

@@ -605,10 +605,10 @@ mod tests {
     #[test]
     fn the_shipped_permission_defaults_are_unchanged() {
         let schema = DefaultSchema {
-            path: "darkmatter/schemas/darkmatter-config.yaml".to_string(),
+            path: "darkmatter/registration/darkmatter-config.yaml".to_string(),
             format: SchemaFormat::DarkmatterConfig,
         };
-        let text = include_str!("../../../schemas/darkmatter-config.yaml");
+        let text = include_str!("../../../registration/darkmatter-config.yaml");
         let dir = tempfile::tempdir().expect("temp dir");
         let context = FileResolutionContext::from_snapshot(dir.path(), None, Default::default());
         let mut defaults = serde_json::Map::new();

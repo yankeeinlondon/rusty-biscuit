@@ -1,10 +1,10 @@
 //! Schema documents compiled into the binary, addressed by repository-relative
 //! virtual paths.
 //!
-//! Darkmatter's global catalog imports its partials, and its `fm` partial
+//! Darkmatter's namespace files import its partials, and its `fm` partial
 //! imports Content Policy's editor schema, with ordinary relative references.
 //! Resolving them from a table of embedded texts lets an installed binary
-//! prepare the catalog and its baseline without a checkout. This is
+//! prepare the global catalog and its baseline without a checkout. This is
 //! a source for shipped schemas only: a user `$schema` reaches it solely
 //! through the reserved namespace (`SHIPPED_NAMESPACE`,
 //! `Name@darkmatter:<stem>`), and an embedded import never falls back to the
@@ -23,74 +23,92 @@ use simplified_schema::embedded::ShippedSources;
 
 /// Virtual path of Darkmatter's configuration schema, served as
 /// `Name@darkmatter:config` ([`SHIPPED_ALIASES`]).
-pub(crate) const CONFIG_SCHEMA_PATH: &str = "darkmatter/schemas/darkmatter-config.yaml";
+pub(crate) const CONFIG_SCHEMA_PATH: &str = "darkmatter/registration/darkmatter-config.yaml";
 
 /// Virtual path of Darkmatter's host registration manifest schema, served as
 /// `Name@darkmatter:host` ([`SHIPPED_ALIASES`]).
-pub(crate) const HOST_MANIFEST_SCHEMA_PATH: &str = "darkmatter/schemas/darkmatter-host.yaml";
+pub(crate) const HOST_MANIFEST_SCHEMA_PATH: &str = "darkmatter/registration/darkmatter-host.yaml";
 
 /// Virtual path of Content Policy's editor schema.
 pub(crate) const CONTENT_POLICY_PATH: &str = "content-policy/schemas/content-policy.yaml";
 
-/// The shipped documents: Darkmatter's global catalog, its partials
+/// Virtual path of the namespace file that declares `fm`, whose resolved
+/// members are the runtime baseline.
+pub(crate) const FM_NAMESPACE_PATH: &str = "darkmatter/registration/fm.yaml";
+
+/// Darkmatter's `kind: namespace-schema` files, one per built-in global, in
+/// catalog order. They are catalog inputs only
+/// ([`super::builtin_namespaces`]): kept out of [`SHIPPED`], none of them is
+/// a named-type import source.
+pub(crate) const NAMESPACES: &[EmbeddedDocument<'static>] = &[
+    EmbeddedDocument { path: FM_NAMESPACE_PATH, text: include_str!("../../../../registration/fm.yaml") },
+    EmbeddedDocument { path: "darkmatter/registration/ctx.yaml", text: include_str!("../../../../registration/ctx.yaml") },
+    EmbeddedDocument {
+        path: "darkmatter/registration/current.yaml",
+        text: include_str!("../../../../registration/current.yaml"),
+    },
+    EmbeddedDocument { path: "darkmatter/registration/env.yaml", text: include_str!("../../../../registration/env.yaml") },
+    EmbeddedDocument { path: "darkmatter/registration/err.yaml", text: include_str!("../../../../registration/err.yaml") },
+    EmbeddedDocument {
+        path: "darkmatter/registration/timing.yaml",
+        text: include_str!("../../../../registration/timing.yaml"),
+    },
+];
+
+/// The shipped import sources: Darkmatter's partials
 /// (including the neutral lifecycle action definitions, the `md` profile's
 /// stacks, and the expression-function catalog, whose `recent-commits` helper
 /// type the context partial imports), the configuration schema, the host
 /// registration manifest schema, and the Content Policy editor schema the
 /// `fm` partial imports.
-/// The runtime baseline is the catalog's resolved `fm` definition.
 pub(crate) const SHIPPED: &[EmbeddedDocument<'static>] = &[
     EmbeddedDocument {
-        path: super::catalog::DARKMATTER_CATALOG_PATH,
-        text: include_str!("../../../../schemas/darkmatter.yaml"),
+        path: "darkmatter/registration/partials/fm.yaml",
+        text: include_str!("../../../../registration/partials/fm.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/fm.yaml",
-        text: include_str!("../../../../schemas/partials/fm.yaml"),
+        path: "darkmatter/registration/partials/style.yaml",
+        text: include_str!("../../../../registration/partials/style.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/style.yaml",
-        text: include_str!("../../../../schemas/partials/style.yaml"),
+        path: "darkmatter/registration/partials/context-variables.yaml",
+        text: include_str!("../../../../registration/partials/context-variables.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/context-variables.yaml",
-        text: include_str!("../../../../schemas/partials/context-variables.yaml"),
+        path: "darkmatter/registration/partials/classification.yaml",
+        text: include_str!("../../../../registration/partials/classification.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/classification.yaml",
-        text: include_str!("../../../../schemas/partials/classification.yaml"),
+        path: "darkmatter/registration/partials/user-event-template.yaml",
+        text: include_str!("../../../../registration/partials/user-event-template.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/user-event-template.yaml",
-        text: include_str!("../../../../schemas/partials/user-event-template.yaml"),
+        path: "darkmatter/registration/partials/user-event.yaml",
+        text: include_str!("../../../../registration/partials/user-event.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/user-event.yaml",
-        text: include_str!("../../../../schemas/partials/user-event.yaml"),
+        path: "darkmatter/registration/partials/error.yaml",
+        text: include_str!("../../../../registration/partials/error.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/error.yaml",
-        text: include_str!("../../../../schemas/partials/error.yaml"),
+        path: "darkmatter/registration/partials/timing.yaml",
+        text: include_str!("../../../../registration/partials/timing.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/timing.yaml",
-        text: include_str!("../../../../schemas/partials/timing.yaml"),
+        path: "darkmatter/registration/partials/lifecycle.yaml",
+        text: include_str!("../../../../registration/partials/lifecycle.yaml"),
     },
     EmbeddedDocument {
-        path: "darkmatter/schemas/partials/lifecycle.yaml",
-        text: include_str!("../../../../schemas/partials/lifecycle.yaml"),
-    },
-    EmbeddedDocument {
-        path: "darkmatter/schemas/partials/md-lifecycle.yaml",
-        text: include_str!("../../../../schemas/partials/md-lifecycle.yaml"),
+        path: "darkmatter/registration/partials/md-lifecycle.yaml",
+        text: include_str!("../../../../registration/partials/md-lifecycle.yaml"),
     },
     EmbeddedDocument {
         path: CONFIG_SCHEMA_PATH,
-        text: include_str!("../../../../schemas/darkmatter-config.yaml"),
+        text: include_str!("../../../../registration/darkmatter-config.yaml"),
     },
     EmbeddedDocument {
         path: HOST_MANIFEST_SCHEMA_PATH,
-        text: include_str!("../../../../schemas/darkmatter-host.yaml"),
+        text: include_str!("../../../../registration/darkmatter-host.yaml"),
     },
     EmbeddedDocument {
         path: CONTENT_POLICY_PATH,
@@ -99,13 +117,13 @@ pub(crate) const SHIPPED: &[EmbeddedDocument<'static>] = &[
 ];
 
 /// Virtual path of Darkmatter's `kind: list` definition.
-pub(crate) const LIST_SCHEMA_PATH: &str = "darkmatter/schemas/list.yaml";
+pub(crate) const LIST_SCHEMA_PATH: &str = "darkmatter/registration/list.yaml";
 
 /// Darkmatter's own `kind: yaml-schema` definitions, shipped after the
 /// library's `ENVELOPE_DEFINITIONS` ([`super::shipped::kind_definition_documents`]).
 /// They claim kinds; they are not served through the reserved namespace.
 pub(crate) const KIND_DEFINITIONS: &[EmbeddedDocument<'static>] =
-    &[EmbeddedDocument { path: LIST_SCHEMA_PATH, text: include_str!("../../../../schemas/list.yaml") }];
+    &[EmbeddedDocument { path: LIST_SCHEMA_PATH, text: include_str!("../../../../registration/list.yaml") }];
 
 /// Stems of the reserved namespace that name a shipped document outside the
 /// partials folder: `permissions@darkmatter:config` names `permissions` in
@@ -116,7 +134,7 @@ pub(crate) const SHIPPED_ALIASES: &[(&str, &str)] =
 
 /// The reserved namespace of a named-type reference to one of Darkmatter's
 /// shipped partials: `Name@darkmatter:<stem>` names the type `Name` in the
-/// [`SHIPPED`] document `darkmatter/schemas/partials/<stem>.yaml` (or the
+/// [`SHIPPED`] document `darkmatter/registration/partials/<stem>.yaml` (or the
 /// document a [`SHIPPED_ALIASES`] stem names), whoever
 /// writes it and wherever it is written. It names no host file, so the disk
 /// is never consulted, and references inside the partial resolve among the
@@ -128,7 +146,7 @@ pub(crate) const SHIPPED_NAMESPACE: &str = "darkmatter:";
 /// come from the accepted shipped artifact ([`super::shipped::NAMED_TYPES`])
 /// and are parsed from [`SHIPPED`] when that artifact was refused.
 pub(crate) const SHIPPED_SOURCES: ShippedSources =
-    ShippedSources::new(SHIPPED_NAMESPACE, "darkmatter/schemas/partials", SHIPPED)
+    ShippedSources::new(SHIPPED_NAMESPACE, "darkmatter/registration/partials", SHIPPED)
         .with_aliases(SHIPPED_ALIASES)
         .with_prepared(&super::shipped::NAMED_TYPES);
 
@@ -153,7 +171,7 @@ mod tests {
     #[test]
     fn the_fm_partial_import_climbs_three_directories_to_the_policy_schema() {
         assert_eq!(
-            resolve_path("darkmatter/schemas/partials/fm.yaml", "../../../content-policy/schemas/content-policy.yaml"),
+            resolve_path("darkmatter/registration/partials/fm.yaml", "../../../content-policy/schemas/content-policy.yaml"),
             Ok(CONTENT_POLICY_PATH.to_string())
         );
     }
@@ -165,7 +183,7 @@ mod tests {
         assert_eq!(reserved_stem("this"), None);
         for stem in ["lifecycle", "md-lifecycle", "fm", "timing"] {
             let document = shipped_partial(stem).unwrap_or_else(|| panic!("`{stem}` is shipped"));
-            assert_eq!(document.path, format!("darkmatter/schemas/partials/{stem}.yaml"));
+            assert_eq!(document.path, format!("darkmatter/registration/partials/{stem}.yaml"));
         }
         assert_eq!(shipped_partial("config").map(|document| document.path), Some(CONFIG_SCHEMA_PATH));
         assert_eq!(shipped_partial("host").map(|document| document.path), Some(HOST_MANIFEST_SCHEMA_PATH));
@@ -175,22 +193,21 @@ mod tests {
     }
 
     #[test]
-    fn the_shipped_table_registers_exactly_the_catalog_its_partials_and_policy_schema() {
+    fn the_shipped_table_registers_exactly_the_partials_and_policy_schema() {
         let paths: Vec<_> = SHIPPED.iter().map(|document| document.path).collect();
         assert_eq!(
             paths,
             [
-                super::super::catalog::DARKMATTER_CATALOG_PATH,
-                "darkmatter/schemas/partials/fm.yaml",
-                "darkmatter/schemas/partials/style.yaml",
-                "darkmatter/schemas/partials/context-variables.yaml",
-                "darkmatter/schemas/partials/classification.yaml",
-                "darkmatter/schemas/partials/user-event-template.yaml",
-                "darkmatter/schemas/partials/user-event.yaml",
-                "darkmatter/schemas/partials/error.yaml",
-                "darkmatter/schemas/partials/timing.yaml",
-                "darkmatter/schemas/partials/lifecycle.yaml",
-                "darkmatter/schemas/partials/md-lifecycle.yaml",
+                "darkmatter/registration/partials/fm.yaml",
+                "darkmatter/registration/partials/style.yaml",
+                "darkmatter/registration/partials/context-variables.yaml",
+                "darkmatter/registration/partials/classification.yaml",
+                "darkmatter/registration/partials/user-event-template.yaml",
+                "darkmatter/registration/partials/user-event.yaml",
+                "darkmatter/registration/partials/error.yaml",
+                "darkmatter/registration/partials/timing.yaml",
+                "darkmatter/registration/partials/lifecycle.yaml",
+                "darkmatter/registration/partials/md-lifecycle.yaml",
                 CONFIG_SCHEMA_PATH,
                 HOST_MANIFEST_SCHEMA_PATH,
                 CONTENT_POLICY_PATH,
@@ -198,6 +215,23 @@ mod tests {
         );
         assert_eq!(find(SHIPPED, CONTENT_POLICY_PATH).map(|d| d.text), Some(content_policy::EDITOR_SCHEMA));
         assert!(find(SHIPPED, "darkmatter/docs/schemas/darkmatter.yaml").is_none());
+    }
+
+    #[test]
+    fn the_namespace_files_cover_every_global_outside_the_import_table() {
+        let paths: Vec<_> = NAMESPACES.iter().map(|document| document.path.to_string()).collect();
+        let globals: Vec<_> = super::super::catalog::DARKMATTER_GLOBALS
+            .iter()
+            .map(|requirement| format!("darkmatter/registration/{}.yaml", requirement.name))
+            .collect();
+        assert_eq!(paths, globals);
+        for path in &paths {
+            assert!(find(SHIPPED, path).is_none(), "`{path}` is not an import source");
+        }
+        // `err` has no partial of its name to be mistaken for.
+        for stem in ["current", "env", "err"] {
+            assert!(shipped_partial(stem).is_none(), "`{stem}` names no shipped partial");
+        }
     }
 
     #[test]

@@ -4,4 +4,4 @@ description: Passive authoring contract for embedded user-event message template
 match:
     $path: './user-events/**/event.md'
 $schema:
-    $extends: user_event_template@./partials/user-event-template.yaml
+    $extends: user_event_template@darkmatter:user-event-template

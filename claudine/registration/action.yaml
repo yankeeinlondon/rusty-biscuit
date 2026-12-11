@@ -2,7 +2,7 @@
 # event-specific dictionary-bundle types. Hand-maintained; see claudine/docs/topics/schemas.md.
 #
 # Darkmatter owns the shape of every lifecycle verb
-# (darkmatter/schemas/partials/lifecycle.yaml); this file selects the verbs
+# (darkmatter/registration/partials/lifecycle.yaml); this file selects the verbs
 # Claudine provides and names each shape through the reserved `darkmatter:`
 # namespace rather than copying it. Claudine provides every verb it parses,
 # so its categories and bundles hold exactly Darkmatter's neutral ones and

@@ -1,5 +1,5 @@
 //! Generator for the expression-function documentation rendered from the
-//! catalog (`darkmatter/schemas/partials/functions.yaml`). It has two outputs:
+//! catalog (`darkmatter/registration/partials/functions.yaml`). It has two outputs:
 //!
 //! - the function table in `docs/topics/darkmatter-expressions.md`, the region
 //!   between `<!-- BEGIN GENERATED FUNCTION TABLE -->` and

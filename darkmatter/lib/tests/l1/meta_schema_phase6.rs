@@ -10,7 +10,7 @@ use simplified_schema::{
 #[test]
 fn shipped_base_schema_exposes_structural_spans_across_anchors_and_aliases() {
     // The baseline's `style` type, a types-only partial of the global catalog.
-    let path = biscuit_test_harness::manifest_dir!().join("../schemas/partials/style.yaml");
+    let path = biscuit_test_harness::manifest_dir!().join("../registration/partials/style.yaml");
     let source = std::fs::read_to_string(&path).expect("read shipped base schema");
     let document = parse_standalone_schema_document(&source, &path)
         .expect("classify shipped base schema")

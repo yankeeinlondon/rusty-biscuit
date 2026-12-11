@@ -5831,12 +5831,12 @@ fn write_shipped_baseline_layout(
 fn meta_schema_phase7_shipped_schema_provider_path() {
     let workspace = LspWorkspace::new();
     let shipped =
-        biscuit_test_harness::manifest_dir!().join("../schemas/partials/fm.yaml");
+        biscuit_test_harness::manifest_dir!().join("../registration/partials/fm.yaml");
     let text = std::fs::read_to_string(&shipped).expect("read shipped Darkmatter schema");
     let policy = include_str!("../../../../content-policy/schemas/content-policy.yaml");
     let siblings = [
-        ("style.yaml", include_str!("../../../schemas/partials/style.yaml")),
-        ("context-variables.yaml", include_str!("../../../schemas/partials/context-variables.yaml")),
+        ("style.yaml", include_str!("../../../registration/partials/style.yaml")),
+        ("context-variables.yaml", include_str!("../../../registration/partials/context-variables.yaml")),
     ];
     let path = write_shipped_baseline_layout(&workspace, &text, siblings, policy);
 
@@ -5869,12 +5869,12 @@ fn meta_schema_phase7_shipped_schema_provider_path() {
 fn meta_schema_phase6_shipped_schema_activation_and_current_error() {
     let workspace = LspWorkspace::new();
     let shipped =
-        biscuit_test_harness::manifest_dir!().join("../schemas/partials/fm.yaml");
+        biscuit_test_harness::manifest_dir!().join("../registration/partials/fm.yaml");
     let text = std::fs::read_to_string(&shipped).expect("read shipped Darkmatter schema");
     let policy = include_str!("../../../../content-policy/schemas/content-policy.yaml");
     let siblings = [
-        ("style.yaml", include_str!("../../../schemas/partials/style.yaml")),
-        ("context-variables.yaml", include_str!("../../../schemas/partials/context-variables.yaml")),
+        ("style.yaml", include_str!("../../../registration/partials/style.yaml")),
+        ("context-variables.yaml", include_str!("../../../registration/partials/context-variables.yaml")),
     ];
     let path = write_shipped_baseline_layout(&workspace, &text, siblings, policy);
 

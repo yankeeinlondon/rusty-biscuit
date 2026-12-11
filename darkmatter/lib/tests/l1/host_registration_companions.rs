@@ -563,7 +563,7 @@ fn a_name_spelled_as_a_built_in_is_refused_where_it_is_written() {
     assert_eq!(site(&diagnostic).1, Some(CATALOG_MEMBER), "{diagnostic:#?}");
     assert_eq!(diagnostic.line, Some(nth_position(&catalog, "MIN", 0, 0).0), "at the declaration: {diagnostic:#?}");
     assert!(diagnostic.message.contains("MIN"), "{}", diagnostic.message);
-    let built_in = include_str!("../../../schemas/partials/functions.yaml");
+    let built_in = include_str!("../../../registration/partials/functions.yaml");
     let min = nth_position(built_in, "\n    min:", 0, "\n    ".len());
     assert_eq!(diagnostic.related.len(), 1, "{diagnostic:#?}");
     assert_eq!(diagnostic.related[0].line.zip(diagnostic.related[0].column), Some(min), "{diagnostic:#?}");

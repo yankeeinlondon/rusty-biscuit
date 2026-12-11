@@ -1,7 +1,7 @@
 //! The shipped configuration schema: the one authority for the shape and
 //! defaults of `~/.darkmatter.yaml` and `{repo-root}/.darkmatter.yaml`.
 //!
-//! The schema text is `darkmatter/schemas/darkmatter-config.yaml`, compiled
+//! The schema text is `darkmatter/registration/darkmatter-config.yaml`, compiled
 //! in among Darkmatter's shipped documents. Other schemas import its types
 //! through the reserved namespace alias `config`
 //! ([`PERMISSIONS_TYPE_REFERENCE`]); [`super::load`] validates a
@@ -17,7 +17,7 @@ use simplified_schema::SimplifiedSchema;
 pub const CONFIG_SCHEMA_PATH: &str = crate::markdown::schemas::embedded::CONFIG_SCHEMA_PATH;
 
 /// The configuration schema's text, as shipped.
-pub const CONFIG_SCHEMA_SOURCE: &str = include_str!("../../../schemas/darkmatter-config.yaml");
+pub const CONFIG_SCHEMA_SOURCE: &str = include_str!("../../../registration/darkmatter-config.yaml");
 
 /// How another schema imports the shared permissions block. The scope
 /// projections are `user-permissions@darkmatter:config` and

@@ -41,8 +41,8 @@ fn references_shared(atom: &PropertyAtom, reference: &str) -> bool {
 #[test]
 fn ctx_recent_commits_references_the_partials_named_type() {
     let types = authored_types(
-        include_str!("../../../schemas/partials/context-variables.yaml"),
-        "darkmatter/schemas/partials/context-variables.yaml",
+        include_str!("../../../registration/partials/context-variables.yaml"),
+        "darkmatter/registration/partials/context-variables.yaml",
     );
     let context = single(types.properties.get("context").expect("`context` type"));
     let TypeExpr::InlineObject(context) = &context.ty else { panic!("`context` is a shape: {context:?}") };
@@ -63,8 +63,8 @@ fn ctx_recent_commits_references_the_partials_named_type() {
 #[test]
 fn recent_commits_returns_the_catalog_named_type() {
     let types = authored_types(
-        include_str!("../../../schemas/partials/functions.yaml"),
-        "darkmatter/schemas/partials/functions.yaml",
+        include_str!("../../../registration/partials/functions.yaml"),
+        "darkmatter/registration/partials/functions.yaml",
     );
     assert!(types.properties.contains_key(SHARED), "the catalog defines `{SHARED}`");
 

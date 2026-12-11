@@ -1,5 +1,5 @@
 //! Projects Darkmatter's typed catalogs into the generated lifecycle verb
-//! types of `darkmatter/schemas/partials/lifecycle.yaml`.
+//! types of `darkmatter/registration/partials/lifecycle.yaml`.
 //!
 //! Every expression function (canonical name) and every side-effect verb but
 //! `set` is a generated lifecycle verb. Each gets a `<verb>-short` type, the
@@ -109,9 +109,9 @@ impl GeneratedRegion {
 /// Which catalog a generated verb comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum VerbOrigin {
-    /// `darkmatter/schemas/partials/mutations.yaml`.
+    /// `darkmatter/registration/partials/mutations.yaml`.
     SideEffect,
-    /// `darkmatter/schemas/partials/functions.yaml`.
+    /// `darkmatter/registration/partials/functions.yaml`.
     ExpressionFunction,
 }
 

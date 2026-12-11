@@ -10,7 +10,7 @@ use simplified_schema::simplified::{SchemaRoot, parse_yaml_schema};
 /// cleanly so a regression in either extension is caught immediately.
 #[test]
 fn darkmatter_baseline_schema_yaml_parses() {
-    let raw = include_str!("../../../../../schemas/partials/fm.yaml");
+    let raw = include_str!("../../../../../registration/partials/fm.yaml");
     let frontmatter: YamlValue =
         serde_yaml_ng::from_str(raw).expect("baseline yaml must parse");
     // The `fm` partial is a types-only library: the baseline body is its
@@ -63,7 +63,7 @@ fn darkmatter_baseline_schema_yaml_parses() {
 /// only after preparation expands them.
 #[test]
 fn darkmatter_baseline_schema_converts_to_json_schema() {
-    let raw = include_str!("../../../../../schemas/partials/fm.yaml");
+    let raw = include_str!("../../../../../registration/partials/fm.yaml");
     assert!(raw.contains("content_policy: "), "the baseline declares an import");
     let json = crate::markdown::schemas::darkmatter_base_json_schema();
     let obj = json.as_object().expect("root must be a JSON object");

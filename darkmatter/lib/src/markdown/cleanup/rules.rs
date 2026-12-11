@@ -479,7 +479,7 @@ fn read_leaf(overrides: &mut MarkdownRuleOverrides, name: &str, value: &Value) -
 static RULE_SHAPES: LazyLock<HashMap<String, Shape>> = LazyLock::new(|| {
     let document = crate::markdown::schemas::embedded::find(
         crate::markdown::schemas::embedded::SHIPPED,
-        "darkmatter/schemas/partials/style.yaml",
+        "darkmatter/registration/partials/style.yaml",
     )
     .expect("the style partial is embedded");
     let yaml: serde_yaml_ng::Value =

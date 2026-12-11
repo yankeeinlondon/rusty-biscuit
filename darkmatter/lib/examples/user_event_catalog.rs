@@ -11,7 +11,7 @@ fn main() -> ExitCode {
         eprintln!("usage: user_event_catalog (--check | --write)");
         return ExitCode::from(2);
     }
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../schemas/partials/classification.yaml");
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../registration/partials/classification.yaml");
     let schema = Classification::as_schema();
     if arguments[0] == "--write" {
         // The compiled partial may be stale; the recipe rebuilds before checking it.

@@ -1,0 +1,5 @@
+kind: namespace-schema
+namespace: err
+description: the active failure
+$schema:
+    $extends: err@./partials/error.yaml

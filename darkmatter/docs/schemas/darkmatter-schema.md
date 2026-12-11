@@ -38,9 +38,9 @@ works the same in an installed binary as in a checkout (see
   `content_policy: null` passes schema validation; the policy parser rejects it.
 - The lifecycle events `md compose` runs (`initialize`, `composed`, `failed`,
   `cancelled`, and `finalize`), typed with md's actions from the shipped
-  [`md-lifecycle.yaml`](../../schemas/partials/md-lifecycle.yaml) partial,
+  [`md-lifecycle.yaml`](../../registration/partials/md-lifecycle.yaml) partial,
   which builds on the neutral action types of
-  [`lifecycle.yaml`](../../schemas/partials/lifecycle.yaml). An action md does
+  [`lifecycle.yaml`](../../registration/partials/lifecycle.yaml). An action md does
   not provide passes untyped, and another host's event keys stay ordinary
   frontmatter; see
   [Lifecycle Event Typing](../topics/schemas/definition.md#lifecycle-event-typing).
@@ -73,4 +73,4 @@ works the same in an installed binary as in a checkout (see
 
 ## Schema source
 
-::code ../../schemas/partials/fm.yaml
+::code ../../registration/partials/fm.yaml

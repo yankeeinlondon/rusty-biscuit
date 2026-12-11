@@ -2,7 +2,7 @@
 //!
 //! Each [`ContextVariableDescriptor`] describes a single variable that may be
 //! captured into `ComposeContext` at runtime. The catalog is **projected from
-//! the global catalog's `ctx` declaration** (`darkmatter/schemas/darkmatter.yaml`,
+//! the global catalog's `ctx` declaration** (`darkmatter/registration/ctx.yaml`,
 //! typed by `partials/context-variables.yaml`) rather than hand-declared:
 //! `name`, type, `description`, and the `generated` / `required` / `default`
 //! flags all come from that resolved declaration, read once via

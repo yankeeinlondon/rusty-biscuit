@@ -2,7 +2,7 @@
 //!
 //! [`EFFECT_DESCRIPTORS`](super::EFFECT_DESCRIPTORS) carries untyped signature
 //! strings; the parameter and return types live in the catalog-grammar file
-//! `darkmatter/schemas/partials/mutations.yaml`, embedded here and loaded with
+//! `darkmatter/registration/partials/mutations.yaml`, embedded here and loaded with
 //! the same loader as the expression-function catalog. Effects are kept out
 //! of `functions.yaml` so they never become callable in expressions. A unit
 //! test holds the two in step: every descriptor signature has a typed overload
@@ -17,9 +17,9 @@ use simplified_schema::simplified::StandaloneSchemaEnvelope;
 use crate::markdown::compose::expression::{ExpressionFunctionDescriptor, FunctionCatalog, FunctionRegistration};
 
 /// The embedded file's repository path, used in load errors.
-pub(crate) const MUTATIONS_PATH: &str = "darkmatter/schemas/partials/mutations.yaml";
+pub(crate) const MUTATIONS_PATH: &str = "darkmatter/registration/partials/mutations.yaml";
 
-pub(crate) const MUTATIONS_SOURCE: &str = include_str!("../../../schemas/partials/mutations.yaml");
+pub(crate) const MUTATIONS_SOURCE: &str = include_str!("../../../registration/partials/mutations.yaml");
 
 /// The typed side-effect catalog: the accepted shipped artifact's
 /// ([`crate::markdown::schemas::shipped`]), or, when that artifact or its

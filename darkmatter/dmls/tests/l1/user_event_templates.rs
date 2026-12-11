@@ -42,14 +42,12 @@ fn position(text: &str, offset: usize) -> Value {
 fn shipped_template_in_memory_edit_checks_detail_and_completes_facts_only() {
     let template = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
-    let definition = include_str!("../../../schemas/partials/user-event-template.yaml");
     let workspace = LspWorkspace::new();
     write(&workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n");
     write(&workspace.path().join(".git/config"), "[core]\nrepositoryformatversion = 0\nbare = false\n");
     std::fs::create_dir_all(workspace.path().join(".git/objects")).unwrap();
     std::fs::create_dir_all(workspace.path().join(".git/refs/heads")).unwrap();
     write(&workspace.path().join("schemas/user-event-template.trigger.yaml"), trigger);
-    write(&workspace.path().join("schemas/partials/user-event-template.yaml"), definition);
     let path = workspace.path().join("user-events/interpolate/undefined-untyped/event.md");
     write(&path, template);
     let uri = url::Url::from_file_path(&path).unwrap().to_string();
@@ -113,14 +111,12 @@ fn template_dead_branch_call_is_forbidden_without_evaluation() {
     let effects_before = (darkmatter::effects::engine_build_count(), darkmatter::effects::network_attempt_count());
     let template = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
-    let definition = include_str!("../../../schemas/partials/user-event-template.yaml");
     let workspace = LspWorkspace::new();
     write(&workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n");
     write(&workspace.path().join(".git/config"), "[core]\nrepositoryformatversion = 0\nbare = false\n");
     std::fs::create_dir_all(workspace.path().join(".git/objects")).unwrap();
     std::fs::create_dir_all(workspace.path().join(".git/refs/heads")).unwrap();
     write(&workspace.path().join("schemas/user-event-template.trigger.yaml"), trigger);
-    write(&workspace.path().join("schemas/partials/user-event-template.yaml"), definition);
     let text = format!("{template}\n{{{{ false ? load_data('missing.yaml') : err.detail.name }}}}\n");
     let path = workspace.path().join("user-events/interpolate/undefined-untyped/event.md");
     write(&path, &text);
@@ -147,14 +143,12 @@ fn template_dead_branch_call_is_forbidden_without_evaluation() {
 fn template_missing_and_malformed_frontmatter_keep_passive_authoring_identity() {
     let template = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
-    let definition = include_str!("../../../schemas/partials/user-event-template.yaml");
     let workspace = LspWorkspace::new();
     write(&workspace.path().join(".git/HEAD"), "ref: refs/heads/main\n");
     write(&workspace.path().join(".git/config"), "[core]\nrepositoryformatversion = 0\nbare = false\n");
     std::fs::create_dir_all(workspace.path().join(".git/objects")).unwrap();
     std::fs::create_dir_all(workspace.path().join(".git/refs/heads")).unwrap();
     write(&workspace.path().join("schemas/user-event-template.trigger.yaml"), trigger);
-    write(&workspace.path().join("schemas/partials/user-event-template.yaml"), definition);
     let missing = template.split_once("\n---\n").unwrap().1;
     let path = workspace.path().join("user-events/interpolate/undefined-untyped/event.md");
     write(&path, missing);
@@ -189,7 +183,6 @@ fn open_template<'w>(workspace: &'w LspWorkspace, relative: &str, text: &str) ->
     std::fs::create_dir_all(workspace.path().join(".git/objects")).unwrap();
     std::fs::create_dir_all(workspace.path().join(".git/refs/heads")).unwrap();
     write(&workspace.path().join("schemas/user-event-template.trigger.yaml"), include_str!("../../../schemas/user-event-template.trigger.yaml"));
-    write(&workspace.path().join("schemas/partials/user-event-template.yaml"), include_str!("../../../schemas/partials/user-event-template.yaml"));
     let path = workspace.path().join(relative);
     write(&path, text);
     let uri = url::Url::from_file_path(&path).unwrap().to_string();

@@ -147,7 +147,7 @@ fn the_shipped_registry_claims_every_shipped_envelope_kind_and_list() {
         ("namespace-schema", "simplified-schema/schemas/namespace-schema.yaml"),
         ("expression-schema", "simplified-schema/schemas/expression-schema.yaml"),
         ("mutation-schema", "simplified-schema/schemas/mutation-schema.yaml"),
-        ("list", "darkmatter/schemas/list.yaml"),
+        ("list", "darkmatter/registration/list.yaml"),
     ] {
         assert_eq!(healthy_source(&registry, kind), DefinitionSource::Shipped(path));
     }
@@ -166,7 +166,7 @@ fn the_shipped_registry_claims_every_shipped_envelope_kind_and_list() {
     // Darkmatter ships the library's definitions, then its own.
     let host: Vec<PathBuf> = kind_host().shipped.iter().map(|definition| PathBuf::from(definition.path())).collect();
     let mut expected = shipped_kind_definition_paths();
-    expected.push(PathBuf::from("darkmatter/schemas/list.yaml"));
+    expected.push(PathBuf::from("darkmatter/registration/list.yaml"));
     assert_eq!(host, expected);
 }
 
@@ -208,7 +208,7 @@ list: []
     ] {
         let valid = validated(fixture.validate(&dir.join(name), text));
         assert_eq!(valid.route, Route::Kind("list".into()), "{name}");
-        assert_eq!(valid.definition, "built-in darkmatter/schemas/list.yaml", "{name}");
+        assert_eq!(valid.definition, "built-in darkmatter/registration/list.yaml", "{name}");
         assert!(valid.report.valid && valid.report.problems.is_empty(), "{name}: {:?}", valid.report.problems);
     }
 }

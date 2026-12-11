@@ -9392,7 +9392,7 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
             "biscuit-hash/lib/src/xx.rs": ("simplified-schema", "darkmatter", "claudine"),
             "simplified-schema/lib/generated/shipped.json": ("darkmatter", "claudine"),
             "content-policy/schemas/content-policy.yaml": ("darkmatter", "claudine"),
-            "darkmatter/schemas/partials/function-examples/as_tsv.yaml": ("claudine",),
+            "darkmatter/registration/partials/function-examples/as_tsv.yaml": ("claudine",),
             "darkmatter/lib/src/markdown/schemas/catalog.rs": ("claudine",),
             "simplified-schema/lib/src/triggers/grammar.rs": ("claudine",),
             "darkmatter/lib/generated/shipped.json": ("claudine",),

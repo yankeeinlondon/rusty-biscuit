@@ -316,7 +316,7 @@ mod tests {
 
     #[test]
     fn generated_schema_is_shipped_and_valid() {
-        let shipped = include_str!("../../../schemas/partials/classification.yaml");
+        let shipped = include_str!("../../../registration/partials/classification.yaml");
         assert_eq!(Classification::as_schema(), shipped);
         assert_eq!(schema_values(shipped, "code").len(), 186);
         assert_eq!(schema_values(shipped, "type").len(), 30);

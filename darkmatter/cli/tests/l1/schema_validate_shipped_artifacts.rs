@@ -22,8 +22,8 @@ type Case = (&'static str, String, bool, Option<&'static str>);
 
 #[test]
 fn classified_event_records_validate_through_the_shipped_partial() {
-    let _ = include_str!("../../../schemas/partials/classification.yaml");
-    let _ = include_str!("../../../schemas/partials/user-event.yaml");
+    let _ = include_str!("../../../registration/partials/classification.yaml");
+    let _ = include_str!("../../../registration/partials/user-event.yaml");
     let process = CliProcessFixture::new();
     let valid = "\
 $schema:
@@ -303,13 +303,79 @@ fn generated_required_object_state_stays_an_object() {
     assert_cases(&process, &["--disable", "schema-triggers"], &cases, &documents);
 }
 
+/// Shipped schemas are compiled in: their reserved names, and the shipped
+/// `kind: list`, need no checkout.
+#[test]
+fn shipped_schemas_resolve_outside_any_checkout() {
+    let process = CliProcessFixture::new();
+    let cases: Vec<Case> = vec![
+        ("config.md", "$schema:\n  p: permissions@darkmatter:config\np: {network: ask}\n".into(), true, None),
+        ("config_invalid.md", "$schema:\n  p: permissions@darkmatter:config\np: {network: maybe}\n".into(), false, Some("maybe")),
+        ("host.md", "$schema:\n  d: detail-field@darkmatter:host\nd: 5\n".into(), false, Some("5")),
+        ("partial.md", "$schema:\n  t: timing@darkmatter:timing\nt: {total_ms: 5}\n".into(), true, None),
+        ("partial_invalid.md", "$schema:\n  t: timing@darkmatter:timing\nt: {total_ms: soon}\n".into(), false, Some("soon")),
+    ];
+    let documents = write_cases(process.cwd(), &cases);
+    assert_cases(&process, &[], &cases, &documents);
+
+    let list = process.cwd().join("list.yaml");
+    for (text, valid) in [("kind: list\nlist: [a]\n", true), ("kind: list\nlist: 5\n", false)] {
+        write(&list, text);
+        let record = &validate(&process, &[], std::slice::from_ref(&list))["list.yaml"];
+        assert_eq!(record["valid"], valid, "{text}: {record}");
+    }
+}
+
+/// `md` reads Darkmatter's own namespace files as it reads any host's.
+#[test]
+fn each_built_in_namespace_file_validates_in_a_checkout() {
+    let process = CliProcessFixture::new();
+    let folder = process.cwd().join("darkmatter/registration");
+    for (name, text) in [
+        ("classification", include_str!("../../../registration/partials/classification.yaml")),
+        ("context-variables", include_str!("../../../registration/partials/context-variables.yaml")),
+        ("error", include_str!("../../../registration/partials/error.yaml")),
+        ("fm", include_str!("../../../registration/partials/fm.yaml")),
+        ("functions", include_str!("../../../registration/partials/functions.yaml")),
+        ("lifecycle", include_str!("../../../registration/partials/lifecycle.yaml")),
+        ("mutations", include_str!("../../../registration/partials/mutations.yaml")),
+        ("md-lifecycle", include_str!("../../../registration/partials/md-lifecycle.yaml")),
+        ("style", include_str!("../../../registration/partials/style.yaml")),
+        ("timing", include_str!("../../../registration/partials/timing.yaml")),
+        ("user-event", include_str!("../../../registration/partials/user-event.yaml")),
+    ] {
+        write(&folder.join(format!("partials/{name}.yaml")), text);
+    }
+    write(
+        &process.cwd().join("content-policy/schemas/content-policy.yaml"),
+        include_str!("../../../../content-policy/schemas/content-policy.yaml"),
+    );
+    let files = [
+        ("fm.yaml", include_str!("../../../registration/fm.yaml")),
+        ("ctx.yaml", include_str!("../../../registration/ctx.yaml")),
+        ("current.yaml", include_str!("../../../registration/current.yaml")),
+        ("env.yaml", include_str!("../../../registration/env.yaml")),
+        ("err.yaml", include_str!("../../../registration/err.yaml")),
+        ("timing.yaml", include_str!("../../../registration/timing.yaml")),
+        ("broken.yaml", "kind: namespace-schema\nnamespace: broken\n$schema:\n    $extends: nothing@./partials/timing.yaml\n"),
+    ];
+    let documents: Vec<PathBuf> = files.iter().map(|(name, _)| folder.join(name)).collect();
+    for ((_, text), path) in files.iter().zip(&documents) {
+        write(path, text);
+    }
+    let records = validate(&process, &[], &documents);
+    for (name, _) in files {
+        assert_eq!(records[name]["valid"], name != "broken.yaml", "{}", records[name]);
+    }
+}
+
 #[test]
 fn event_template_authoring_uses_the_shipped_passive_contract() {
     let source = include_str!("../../../user-events/interpolate/undefined-untyped/event.md");
     let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
     let process = CliProcessFixture::new();
     assert!(process.initialize_repository());
-    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), &trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template"));
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), trigger);
     let path = process.cwd().join("user-events/interpolate/undefined-untyped/event.md");
     for (text, valid, field) in [
         (source.to_string(), true, ""),
@@ -369,7 +435,7 @@ fn document_event_template_uses_the_shipped_contract_and_reports_invalid_detail(
     let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
     let process = CliProcessFixture::new();
     assert!(process.initialize_repository());
-    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), &trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template"));
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), trigger);
     let path = process.cwd().join("user-events/schema/malformed/event.md");
     let invalid = source.replace("        reason: grammar\n", "        reason: 123\n");
     assert_ne!(invalid, source, "the example's reason must be load-bearing");
@@ -396,7 +462,7 @@ fn execution_template_round_trip_uses_the_shipped_authoring_path() {
     let trigger = include_str!("../../../schemas/user-event-template.trigger.yaml");
     let process = CliProcessFixture::new();
     assert!(process.initialize_repository());
-    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), &trigger.replace("user_event_template@./partials/user-event-template.yaml", "user_event_template@darkmatter:user-event-template"));
+    write(&process.cwd().join("schemas/user-event-template.trigger.yaml"), trigger);
     let path = process.cwd().join("user-events/agent/plan-capped/weekly/event.md");
     let invalid = source.replace("provider: example-provider", "provider: 123");
     assert_ne!(invalid, source, "the example's provider must be load-bearing");

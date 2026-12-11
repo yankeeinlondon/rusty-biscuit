@@ -169,8 +169,8 @@ fn schema_problems(schemas: &DarkmatterSchemas, kind: &str, value: Value) -> Vec
 
 #[test]
 fn shipped_fact_and_finished_schemas_accept_public_records_and_reject_wrong_shape() {
-    let _ = include_str!("../../../schemas/partials/user-event.yaml");
-    let _ = include_str!("../../../schemas/partials/classification.yaml");
+    let _ = include_str!("../../../registration/partials/user-event.yaml");
+    let _ = include_str!("../../../registration/partials/classification.yaml");
     let dir = tempfile::tempdir().unwrap();
     let schemas = DarkmatterSchemas::new(crate::request_support::context_at(dir.path()));
     let facts = serde_json::to_value(warning()).unwrap();

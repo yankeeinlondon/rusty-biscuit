@@ -17,6 +17,7 @@ mod host_fixtures;
 mod affected_refresh;
 mod analysis_reuse;
 mod bench_index;
+mod built_in_definitions;
 mod claudine_editor_parity;
 mod claudine_schema_key_parity;
 mod claudine_task_guards;

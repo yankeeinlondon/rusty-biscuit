@@ -2986,7 +2986,7 @@ pub fn definition(ctx: &DocumentContext, offset: usize) -> Vec<Location> {
         .collect()
 }
 
-/// Where the `current` or host-global member read under the cursor is
+/// Where the global or member read under the cursor is
 /// declared, for the frontmatter expression [`cursor_expression::select`]
 /// finds there: the body's lookup
 /// ([`dsl::expression_member_definition`](super::dsl::expression_member_definition)),

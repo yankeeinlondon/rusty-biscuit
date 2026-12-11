@@ -350,7 +350,9 @@ fn prepare_one(
                     .and_then(|(_, bytes)| std::str::from_utf8(bytes).ok())
             };
             let site = match &error {
-                NamespaceDocumentError::Invalid(error) | NamespaceDocumentError::Unresolved(error) => {
+                NamespaceDocumentError::Invalid(error)
+                | NamespaceDocumentError::Unresolved(error)
+                | NamespaceDocumentError::UnresolvedTypes(error) => {
                     super::locate::schema_error(error, location, &texts)
                 }
                 NamespaceDocumentError::NotOneObject => here(None),
@@ -371,13 +373,17 @@ fn prepare_one(
             // Only an invalid envelope leaves the name and members unread.
             let member = match &error {
                 NamespaceDocumentError::Invalid(_) => None,
-                NamespaceDocumentError::Unresolved(_) | NamespaceDocumentError::NotOneObject => {
+                NamespaceDocumentError::Unresolved(_)
+                | NamespaceDocumentError::UnresolvedTypes(_)
+                | NamespaceDocumentError::NotOneObject => {
                     simplified_schema::parse_namespace_schema_document(text, location).ok().flatten().map(|document| identity(&document))
                 }
             };
             let (failure, behind) = match &error {
                 NamespaceDocumentError::Invalid(schema) => ("envelope", Some(schema)),
-                NamespaceDocumentError::Unresolved(schema) => ("unresolved_schema", Some(schema)),
+                NamespaceDocumentError::Unresolved(schema) | NamespaceDocumentError::UnresolvedTypes(schema) => {
+                    ("unresolved_schema", Some(schema))
+                }
                 NamespaceDocumentError::NotOneObject => ("not_one_object", None),
             };
             let (cause, parser_message, grammar) = behind.map(super::schema_cause).map_or((None, None, None), |(cause, quoted, grammar)| (Some(cause), quoted, grammar));

@@ -394,7 +394,7 @@ impl DarkmatterSchemas {
     /// registration uses; `Ok` for every other document. Passive: nothing is
     /// resolved, read, or evaluated.
     ///
-    /// The built-in catalogs (`darkmatter/schemas/partials/functions.yaml`
+    /// The built-in catalogs (`darkmatter/registration/partials/functions.yaml`
     /// and `mutations.yaml`, matched by path identity: that relative path, or
     /// the same path under this instance's captured repository root) admit
     /// their own names and read their compiled-in file-form examples. Every

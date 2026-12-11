@@ -326,7 +326,7 @@ fn execution_coverage_keeps_future_detectors_inactive() {
 
 #[test]
 fn classification_schema_matches_the_committed_artifact() {
-    assert_eq!(Classification::as_schema(), include_str!("../../../schemas/partials/classification.yaml"));
+    assert_eq!(Classification::as_schema(), include_str!("../../../registration/partials/classification.yaml"));
 }
 
 #[test]
