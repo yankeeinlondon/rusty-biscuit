@@ -14,6 +14,7 @@
 //! construction.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -35,7 +36,7 @@ use lsp_types::request::{
     WillRenameFiles, WorkDoneProgressCreate, WorkspaceSymbolRequest,
 };
 use lsp_types::{
-    CancelParams, CodeActionParams, CompletionParams, CompletionResponse,
+    CodeActionParams, CompletionParams, CompletionResponse,
     DidChangeConfigurationParams, DidChangeTextDocumentParams, DidChangeWatchedFilesParams,
     DidCloseTextDocumentParams, DidOpenTextDocumentParams, DidSaveTextDocumentParams,
     DocumentFormattingParams, DocumentHighlightParams, DocumentLinkParams, DocumentSymbolParams,
@@ -60,6 +61,7 @@ use crate::config::{ConfigSeverity, ConfigState};
 use crate::context::{DocumentResolution, RepositoryContexts};
 use crate::diagnostics::DiagnosticsScheduler;
 use crate::graph::{WorkspaceGraph, WorkspaceIndex};
+use crate::inbox::{Inbox, cancelled_request};
 use crate::index_build::{Build, FactsPlan, IndexBuildState, PassTotals, Trigger, Waiter};
 use crate::index_store::{PassReport, WorkspaceFacts};
 use crate::overlay::{OverlayState, ProbeOutcome, RegistryNeed, RegistrySummary};
@@ -69,7 +71,7 @@ use crate::registry_jobs::{
 };
 use crate::validation_timing;
 use crate::request_timing::{
-    CompletionEvent, MessageKind, Outcome, RequestTimings, Stage, Wait, document_uri,
+    BatchEvent, CompletionEvent, MessageKind, Outcome, RequestTimings, Stage, Wait, document_uri,
 };
 use crate::workspace::snapshot::SharedSnapshot;
 use crate::graph::Listing;
@@ -82,6 +84,9 @@ use crate::workspace::watch::{
 use crate::workspace::{DocumentStore, uri_to_file_path, workspace_identifier, workspace_roots};
 
 mod facts;
+mod pending_refresh;
+
+use pending_refresh::{PendingRefresh, Refresh};
 
 /// Fatal server errors (protocol violations, not per-request failures).
 #[derive(Debug, Error)]
@@ -188,10 +193,16 @@ pub struct StartupHooks {
     /// reload, so a test can reload at once (`Duration::ZERO`) or drive the
     /// window with a [`ManualClock`](crate::clock::ManualClock).
     pub registration_settle: Option<Duration>,
+    /// When set, and [`observer`](Self::observer) is too, a
+    /// `dmls/test/hold` notification blocks dispatch until this receives a
+    /// message or disconnects, so a test can queue messages behind it. While
+    /// set, the inbox reports each message it reads ahead as
+    /// [`StartupEvent::InboxAdmitted`].
+    pub inbox_gate: Option<Receiver<()>>,
 }
 
 /// A background step that completed.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartupEvent {
     /// Every startup workspace scope's trigger registry is prepared,
     /// including those of the repositories the file-list walk found, and the
@@ -201,7 +212,7 @@ pub enum StartupEvent {
     /// startup [`RegistryPrepared`](Self::RegistryPrepared).
     RegistryReady,
     /// The workspace file list is installed and open documents' diagnostics
-    /// were refreshed against it.
+    /// were published against it.
     FileListInstalled,
     /// An index build round finished its store pass (sent from the worker,
     /// before the [`StartupHooks::index_round_gate`] wait).
@@ -220,17 +231,17 @@ pub enum StartupEvent {
     /// The dispatch thread handled the end of a startup phase.
     StartupPhaseFinished(StartupPhase),
     /// A trigger-registry preparation finished on `thread` and the dispatch
-    /// thread handled its result: answered the requests and published the
-    /// diagnostics that waited on it.
+    /// thread handled its result: answered the requests that waited on it,
+    /// and asked for the diagnostics that did, which the next flush
+    /// publishes.
     RegistryPrepared {
         job: RegistryJobKind,
         thread: std::thread::ThreadId,
     },
     /// The number of trigger-registry jobs queued or running changed to
     /// this (sent from the dispatch thread as it queues a job, and after it
-    /// has handled a finished one). A test that saw a request's response
-    /// and then waits for zero has seen every effect of the jobs that
-    /// request's handling queued.
+    /// has handled a finished one). Diagnostics a finished job released may
+    /// still be pending, and publishing them may queue another job.
     RegistryJobsOutstanding(usize),
     /// The dispatch thread queued a schema-slot job on the slot worker.
     SlotJobQueued,
@@ -238,10 +249,23 @@ pub enum StartupEvent {
     /// [`StartupHooks::slot_gate`] wait).
     SlotPreparing,
     /// The dispatch thread handled a finished slot job: `installed` when its
-    /// snapshot replaced the document's (and its diagnostics were
-    /// republished), `false` when a newer job or a cancellation superseded
+    /// snapshot replaced the document's (whose diagnostics the next
+    /// flush republishes), `false` when a newer job or a cancellation superseded
     /// it.
     SlotPrepared { installed: bool },
+    /// The dispatch thread reached the `dmls/test/barrier` notification
+    /// carrying this token: every message before it has been handled, the
+    /// diagnostics pending then have been published (those waiting on a
+    /// worker job excepted), and the worker jobs they demanded have been
+    /// submitted.
+    Barrier(u64),
+    /// The inbox read a request or notification ahead of dispatch, which can
+    /// now see it. Sent only while [`StartupHooks::inbox_gate`] is set, from
+    /// the inbox thread.
+    InboxAdmitted { method: String },
+    /// The dispatch thread reached a `dmls/test/hold` and now waits on
+    /// [`StartupHooks::inbox_gate`].
+    InboxHeld,
 }
 
 /// A result background work hands to the dispatch thread, which owns every
@@ -414,11 +438,13 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         registration_files: std::cell::RefCell::default(),
         hosts_generation: std::cell::Cell::new(0),
         sequence_sources: Default::default(),
+        pending: Default::default(),
     };
     let mut router = Router::new(connection, state).with_internal(
         (internal_tx, internal_rx),
         options.startup.observer,
         options.startup.index_round_gate,
+        options.startup.inbox_gate,
     );
     router.register_workspace_watchers(false);
     router.run()
@@ -802,9 +828,43 @@ pub struct ServerState {
     hosts_generation: std::cell::Cell<u64>,
     /// Current cross-file sequence findings published by each open owner.
     sequence_sources: std::cell::RefCell<HashMap<Uri, Vec<crate::overlay::sequence_states::Finding>>>,
+    /// Edits to index and diagnostics to publish before the loop next idles.
+    pending: std::cell::RefCell<PendingRefresh>,
 }
 
 impl ServerState {
+    /// Asks for `uri`'s diagnostics to be published again (see
+    /// [`Router::flush_refresh`]).
+    fn request_refresh(&self, uri: &Uri) {
+        self.pending.borrow_mut().request(uri, self.clock.now());
+    }
+
+    /// Asks for every open document's diagnostics to be published again: a
+    /// change to one file can flip another's link validity.
+    fn request_refresh_all(&self) {
+        self.pending.borrow_mut().request_all(self.clock.now());
+    }
+
+    /// Brings the index and the schema buffers up to date with every edit
+    /// applied since the last commit. Nothing that reads or changes document
+    /// state may run before it, or positions would not match the text.
+    fn commit_edits(&self) {
+        let edited = self.pending.borrow_mut().take_unindexed();
+        for uri in edited {
+            let Some(text) = self.documents.get(&uri).map(|open| open.text()) else {
+                continue;
+            };
+            if catch_unwind(AssertUnwindSafe(|| {
+                self.note_schema_buffer(&uri, Some(text));
+                self.index_buffer(&uri, text);
+            }))
+            .is_err()
+            {
+                tracing::error!(uri = uri.as_str(), "indexing an edit panicked");
+            }
+        }
+    }
+
     /// Re-indexes an open buffer into the workspace index and publishes the
     /// resulting snapshot. A URI without a filesystem path is ignored.
     fn index_buffer(&self, uri: &lsp_types::Uri, text: &str) {
@@ -1169,12 +1229,6 @@ impl ServerState {
     /// A refresh whose overlay looked up the document's effective schema
     /// logs one slow-validation event ([`crate::validation_timing`]).
     fn refresh_diagnostics(&self, uri: &Uri) {
-        crate::work_counters::record_refresh_batch();
-        self.refresh_in_batch(uri);
-    }
-
-    /// [`Self::refresh_diagnostics`] as part of a batch already counted.
-    fn refresh_in_batch(&self, uri: &Uri) {
         let mut pending = std::collections::VecDeque::from([uri.clone()]);
         while let Some(uri) = pending.pop_front() {
             pending.extend(self.refresh_one_document(&uri).into_iter().filter(|target| self.documents.is_open(target)));
@@ -1277,23 +1331,21 @@ impl ServerState {
         }
     }
 
-    /// Refreshes diagnostics for every open document — a change to one file can
-    /// flip another's link validity, so the whole open set is re-published.
+    /// Refreshes diagnostics for every open document.
     fn refresh_all_diagnostics(&self) {
-        crate::work_counters::record_refresh_batch();
         self.sequence_sources.borrow_mut().retain(|uri, _| self.documents.is_open(uri));
         for uri in self.documents.open_uris() {
-            self.refresh_in_batch(&uri);
+            self.refresh_diagnostics(&uri);
         }
-        self.publish_transitions(&|uri| self.refresh_in_batch(uri));
     }
 
     /// Publishes the skipped-trigger warnings registry preparations changed
     /// since the last call (see
     /// [`OverlayState::take_trigger_diagnostic_transitions`]), then the host
-    /// registration warnings ([`Self::publish_registration_files`]).
+    /// registration warnings ([`Self::publish_registration_files`]). An open
+    /// document they reach joins the pending refresh.
     fn publish_trigger_transitions(&self) {
-        self.publish_transitions(&|uri| self.refresh_diagnostics(uri));
+        self.publish_transitions(&|uri| self.request_refresh(uri));
     }
 
     /// [`Self::publish_trigger_transitions`], refreshing each open document
@@ -1509,7 +1561,7 @@ impl ServerState {
         if *after == before {
             if contexts_dropped {
                 self.relink();
-                self.refresh_all_diagnostics();
+                self.request_refresh_all();
             }
             return false;
         }
@@ -1545,7 +1597,7 @@ impl ServerState {
         // Conservative: any effective change may reach what a registry read.
         self.overlay.invalidate_all_trigger_registries();
         self.prepare_workspace_registries();
-        self.refresh_all_diagnostics();
+        self.request_refresh_all();
         refresh_semantic_tokens
     }
 
@@ -1762,6 +1814,11 @@ impl CancelLedger {
     const CAPACITY: usize = 64;
 
     fn record(&mut self, id: RequestId) {
+        // One entry however often a request is cancelled, so `take` leaves
+        // nothing for a later request to inherit.
+        if self.contains(&id) {
+            return;
+        }
         if self.ids.len() == Self::CAPACITY {
             self.ids.remove(0);
         }
@@ -1837,6 +1894,9 @@ impl RefreshLedger {
 
 /// The dispatch loop.
 pub struct Router {
+    /// Every message after the handshake comes from here; nothing reads
+    /// `connection.receiver` once [`run`](Router::run) starts.
+    inbox: Inbox,
     connection: Connection,
     state: ServerState,
     cancelled: CancelLedger,
@@ -1849,6 +1909,8 @@ pub struct Router {
     observer: Option<Sender<StartupEvent>>,
     /// The [`StartupHooks::index_round_gate`].
     index_round_gate: Option<Receiver<()>>,
+    /// The [`StartupHooks::inbox_gate`].
+    inbox_gate: Option<Receiver<()>>,
     watches: WatchLedger,
     index_build: IndexBuildState,
     /// The id the next index build gets.
@@ -1865,6 +1927,7 @@ impl Router {
     /// Builds a router over an initialized connection.
     pub fn new(connection: Connection, state: ServerState) -> Self {
         Self {
+            inbox: Inbox::default(),
             connection,
             state,
             cancelled: CancelLedger::default(),
@@ -1873,6 +1936,7 @@ impl Router {
             internal_tx: None,
             observer: None,
             index_round_gate: None,
+            inbox_gate: None,
             watches: WatchLedger::default(),
             index_build: IndexBuildState::NotStarted,
             next_build: 0,
@@ -1886,87 +1950,252 @@ impl Router {
         (internal_tx, internal): (Sender<Internal>, Receiver<Internal>),
         observer: Option<Sender<StartupEvent>>,
         index_round_gate: Option<Receiver<()>>,
+        inbox_gate: Option<Receiver<()>>,
     ) -> Self {
         self.internal = internal;
         self.internal_tx = Some(internal_tx);
         self.observer = observer;
         self.index_round_gate = index_round_gate;
+        self.inbox_gate = inbox_gate;
         self
     }
 
     /// Runs until `shutdown`/`exit` (Ok) or a protocol-fatal error.
     pub fn run(mut self) -> Result<(), ServerError> {
+        // Returning or unwinding drops `self`, which stops and joins the
+        // inbox's thread.
+        self.inbox = Inbox::start(
+            self.connection.receiver.clone(),
+            self.inbox_gate.as_ref().and(self.observer.clone()),
+        );
         loop {
-            // An installed property observation whose cached remote response
-            // expires is refreshed at that instant, by its document's own
-            // refresh path.
-            // The deadline is on the store's clock, which a test advances by
-            // hand, so the wait is measured from that clock's now.
-            let slots = self.state.overlay.slots();
-            let now = slots.clock().now();
-            let expiry = match slots.next_deadline() {
-                Some(deadline) => crossbeam_channel::after(deadline.saturating_duration_since(now)),
-                None => crossbeam_channel::never(),
+            self.inbox.fill();
+            let message = match self.inbox.next_admitted() {
+                Some(message) => Some(message),
+                None => self.wait_for_message()?,
             };
-            // A changed host registration reloads once its inputs have been
-            // quiet for the settle window, on the same clock.
-            let host_reload = match self.state.overlay.next_host_reload() {
-                Some(deadline) => crossbeam_channel::after(deadline.saturating_duration_since(now)),
-                None => crossbeam_channel::never(),
-            };
-            let message = crossbeam_channel::select! {
-                recv(self.connection.receiver) -> message => {
-                    message.map_err(|_| ServerError::ChannelClosed)?
-                }
-                recv(self.internal) -> event => {
-                    match event {
-                        Ok(event) => self.handle_internal(event),
-                        // The background worker is gone; stop selecting on it.
-                        Err(_) => self.internal = crossbeam_channel::never(),
-                    }
-                    continue;
-                }
-                recv(expiry) -> _ => {
-                    self.expire_observations();
-                    continue;
-                }
-                recv(host_reload) -> _ => {
-                    self.start_due_host_reloads();
-                    self.after_message();
-                    continue;
-                }
-            };
-            // Before the message, so a reload whose window ended (on a
-            // clock a test advances) is queued ahead of the message's reply.
-            self.start_due_host_reloads();
-            match message {
-                Message::Request(request) => {
-                    if request.method == lsp_types::request::Shutdown::METHOD {
-                        self.abandon_index_build();
-                        self.abandon_registry_waiters();
-                    }
-                    if self.connection.handle_shutdown(&request)? {
-                        return Ok(());
-                    }
-                    self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
-                    self.handle_request(request);
-                }
-                Message::Notification(notification) => {
-                    if notification.method == "exit" {
-                        return Err(ServerError::ExitWithoutShutdown);
-                    }
-                    self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
-                    self.handle_notification(notification);
-                }
-                Message::Response(response) => {
-                    // Retire an outstanding refresh (logging a client rejection);
-                    // an untracked id keeps the original ignore behavior.
-                    if !self.refresh.consume(&response) && !self.consume_watch_response(&response) {
-                        tracing::debug!(id = %response.id, "ignoring client response");
+            if let Some(message) = message
+                && self.dispatch(message)?.is_break()
+            {
+                return Ok(());
+            }
+            self.service_ready_work();
+            self.flush_if_due();
+        }
+    }
+
+    /// Publishes the pending refresh once no message waits behind it, or
+    /// once it has waited
+    /// [`MAX_PENDING_REFRESH_WAIT`](pending_refresh::MAX_PENDING_REFRESH_WAIT)
+    /// on an inbox that stays busy.
+    fn flush_if_due(&mut self) {
+        if self.state.pending.borrow().is_empty() {
+            return;
+        }
+        self.inbox.fill();
+        if self.inbox.is_empty() || self.state.pending.borrow().is_overdue(self.state.clock.now()) {
+            self.flush_refresh();
+        }
+    }
+
+    /// Publishes the pending refresh now, if there is one, at the newest
+    /// text of each document.
+    fn flush_refresh(&mut self) {
+        let Some(refresh) = self.state.pending.borrow_mut().take() else {
+            return;
+        };
+        crate::work_counters::record_refresh_batch();
+        self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
+        self.state.commit_edits();
+        if let Some(indexing) = self.state.pending.borrow_mut().take_indexing() {
+            self.state.timings.add(Stage::IndexBuild, indexing);
+        }
+        let state = &self.state;
+        let documents = match &refresh {
+            Refresh::All => state.documents.open_uris().len(),
+            Refresh::Documents(uris) => uris.len(),
+        };
+        let refreshed = catch_unwind(AssertUnwindSafe(|| {
+            match &refresh {
+                Refresh::All => state.refresh_all_diagnostics(),
+                Refresh::Documents(uris) => {
+                    for uri in uris {
+                        state.refresh_diagnostics(uri);
                     }
                 }
             }
+            state.publish_transitions(&|uri| state.refresh_diagnostics(uri));
+        }));
+        if refreshed.is_err() {
+            tracing::error!("diagnostics refresh panicked");
+        }
+        BatchEvent { documents }.emit(&state.timings);
+        self.after_message();
+    }
+
+    /// [`ServerState::commit_edits`] ahead of work that is no message of the
+    /// client's, whose indexing time the next flush reports.
+    fn commit_edits_between_messages(&mut self) {
+        if !self.state.pending.borrow().has_unindexed() {
+            return;
+        }
+        self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
+        self.state.commit_edits();
+        let indexing = self.state.timings.stage(Stage::IndexBuild);
+        self.state.pending.borrow_mut().add_indexing(indexing);
+    }
+
+    /// Blocks until a message arrives (`Some`) or a background result or
+    /// timer is ready, which it handles (`None`).
+    fn wait_for_message(&mut self) -> Result<Option<Message>, ServerError> {
+        // An installed property observation whose cached remote response
+        // expires is refreshed at that instant, by its document's own
+        // refresh path.
+        // The deadline is on the store's clock, which a test advances by
+        // hand, so the wait is measured from that clock's now.
+        let slots = self.state.overlay.slots();
+        let now = slots.clock().now();
+        let expiry = match slots.next_deadline() {
+            Some(deadline) => crossbeam_channel::after(deadline.saturating_duration_since(now)),
+            None => crossbeam_channel::never(),
+        };
+        // A changed host registration reloads once its inputs have been
+        // quiet for the settle window, on the same clock.
+        let host_reload = match self.state.overlay.next_host_reload() {
+            Some(deadline) => crossbeam_channel::after(deadline.saturating_duration_since(now)),
+            None => crossbeam_channel::never(),
+        };
+        crossbeam_channel::select! {
+            recv(self.inbox.receiver()) -> message => {
+                return message.map(Some).map_err(|_| ServerError::ChannelClosed);
+            }
+            recv(self.internal) -> event => match event {
+                Ok(event) => self.handle_internal(event),
+                // The background worker is gone; stop selecting on it.
+                Err(_) => self.internal = crossbeam_channel::never(),
+            },
+            recv(expiry) -> _ => self.expire_observations(),
+            recv(host_reload) -> _ => {
+                self.start_due_host_reloads();
+                self.after_message();
+            }
+        }
+        Ok(None)
+    }
+
+    /// Handles one ready background result and any due timer without
+    /// waiting. Runs between messages, so a queue that never empties cannot
+    /// hold them back.
+    fn service_ready_work(&mut self) {
+        if let Ok(event) = self.internal.try_recv() {
+            self.handle_internal(event);
+        }
+        let slots = self.state.overlay.slots();
+        let now = slots.clock().now();
+        if slots.next_deadline().is_some_and(|deadline| deadline <= now) {
+            self.expire_observations();
+        }
+        if self.state.overlay.next_host_reload().is_some_and(|deadline| deadline <= now) {
+            self.start_due_host_reloads();
             self.after_message();
+        }
+    }
+
+    /// Handles one message; `Break` after a completed `shutdown`/`exit`.
+    fn dispatch(&mut self, message: Message) -> Result<ControlFlow<()>, ServerError> {
+        // Before the message, so a reload whose window ended (on a
+        // clock a test advances) is queued ahead of the message's reply.
+        self.start_due_host_reloads();
+        match message {
+            Message::Request(request) => {
+                if request.method == lsp_types::request::Shutdown::METHOD {
+                    // Leaving the loop without a flush drops the pending
+                    // refresh, as `exit` and a disconnect do.
+                    self.abandon_index_build();
+                    self.abandon_registry_waiters();
+                    self.answer_shutdown(&request)?;
+                    return Ok(ControlFlow::Break(()));
+                }
+                self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
+                self.state.commit_edits();
+                self.handle_request(request);
+            }
+            Message::Notification(notification) => {
+                if notification.method == "exit" {
+                    return Err(ServerError::ExitWithoutShutdown);
+                }
+                if self.handle_test_message(&notification) {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
+                if !matches!(notification.method.as_str(), DidChangeTextDocument::METHOD | Cancel::METHOD) {
+                    self.state.commit_edits();
+                }
+                self.handle_notification(notification);
+            }
+            Message::Response(response) => {
+                self.commit_edits_between_messages();
+                // Retire an outstanding refresh (logging a client rejection);
+                // an untracked id keeps the original ignore behavior.
+                if !self.refresh.consume(&response) && !self.consume_watch_response(&response) {
+                    tracing::debug!(id = %response.id, "ignoring client response");
+                }
+            }
+        }
+        self.after_message();
+        Ok(ControlFlow::Continue(()))
+    }
+
+    /// Answers `shutdown` and waits for the `exit` that must follow it.
+    ///
+    /// `lsp-server` implements that wait against a connection's receiver. It
+    /// is handed the inbox here, because the pump may already have taken the
+    /// `exit` off the transport.
+    fn answer_shutdown(&mut self, request: &Request) -> Result<(), ServerError> {
+        self.inbox.fill();
+        let receiver = match self.inbox.next_admitted() {
+            Some(message) => {
+                let (sender, receiver) = crossbeam_channel::bounded(1);
+                let _ = sender.send(message);
+                receiver
+            }
+            None => self.inbox.receiver().clone(),
+        };
+        Connection { sender: self.connection.sender.clone(), receiver }.handle_shutdown(request)?;
+        Ok(())
+    }
+
+    /// Handles a test fixture's `dmls/test/barrier` or `dmls/test/hold` (see
+    /// [`StartupEvent::Barrier`] and [`StartupHooks::inbox_gate`]), which
+    /// only a server with an observer honors.
+    ///
+    /// ## Returns
+    ///
+    /// Whether `notification` was one; otherwise it is an ordinary (unknown)
+    /// notification.
+    fn handle_test_message(&mut self, notification: &Notification) -> bool {
+        if self.observer.is_none() {
+            return false;
+        }
+        match notification.method.as_str() {
+            "dmls/test/barrier" => {
+                let Some(token) = notification.params["token"].as_u64() else {
+                    return false;
+                };
+                self.flush_refresh();
+                self.after_message();
+                self.notify_observer(StartupEvent::Barrier(token));
+                true
+            }
+            "dmls/test/hold" => {
+                let Some(gate) = &self.inbox_gate else {
+                    return false;
+                };
+                self.notify_observer(StartupEvent::InboxHeld);
+                let _ = gate.recv();
+                true
+            }
+            _ => false,
         }
     }
 
@@ -2063,8 +2292,9 @@ impl Router {
     /// have; its completion republishes them.
     fn start_due_host_reloads(&mut self) {
         if self.state.overlay.take_due_host_reloads() {
+            self.commit_edits_between_messages();
             self.state.prepare_workspace_registries();
-            self.state.refresh_all_diagnostics();
+            self.state.request_refresh_all();
         }
     }
 
@@ -2072,9 +2302,10 @@ impl Router {
     /// response has expired and refreshes its open document, which demands
     /// a new observation.
     fn expire_observations(&mut self) {
+        self.commit_edits_between_messages();
         for uri in self.state.overlay.slots().expire_due() {
             if self.state.documents.is_open(&uri) {
-                self.state.refresh_diagnostics(&uri);
+                self.state.request_refresh(&uri);
             }
         }
         self.dispatch_slot_jobs();
@@ -2158,6 +2389,7 @@ impl Router {
     /// Installs a background result. Runs on the dispatch thread, between
     /// client messages, like any notification.
     fn handle_internal(&mut self, event: Internal) {
+        self.commit_edits_between_messages();
         self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
         if catch_unwind(AssertUnwindSafe(|| self.install_internal(event))).is_err() {
             tracing::error!("background result handler panicked");
@@ -2196,7 +2428,10 @@ impl Router {
                 if repositories_changed && !starting {
                     self.state.prepare_workspace_registries();
                 }
-                self.state.refresh_all_diagnostics();
+                // Published now, so the progress end and the event both
+                // follow diagnostics computed against the list.
+                self.state.request_refresh_all();
+                self.flush_refresh();
                 progress.end();
                 self.notify_observer(StartupEvent::FileListInstalled);
                 if matches!(&self.index_build, IndexBuildState::Building(build) if build.awaiting_list) {
@@ -2216,14 +2451,9 @@ impl Router {
                 // document demands the job again.
                 let refresh = installed || outcome == crate::slot_jobs::InstallOutcome::Outdated;
                 if refresh && self.state.documents.is_open(&uri) {
-                    self.state.refresh_diagnostics(&uri);
+                    self.state.request_refresh(&uri);
                 }
                 self.notify_observer(StartupEvent::SlotPrepared { installed });
-                // The refresh may have demanded a job (an outdated result, or
-                // an input that changed before the install's re-`stat`).
-                if refresh {
-                    self.dispatch_slot_jobs();
-                }
             }
         }
     }
@@ -2233,7 +2463,7 @@ impl Router {
     /// retires startup's outstanding job.
     fn finish_startup(&mut self, ready: StartupReady) {
         log_registry_ready(&ready.summary, ready.preparing.as_millis(), &self.state.workspace);
-        self.state.refresh_all_diagnostics();
+        self.state.request_refresh_all();
         self.state.registries.borrow_mut().finished();
         self.notify_observer(StartupEvent::RegistryReady);
         self.notify_observer(StartupEvent::RegistryPrepared { job: RegistryJobKind::Startup, thread: ready.thread });
@@ -2495,7 +2725,7 @@ impl Router {
         if let Some(uri) = pending.as_ref().and_then(|pending| pending.refresh.as_ref())
             && self.state.documents.is_open(uri)
         {
-            self.state.refresh_diagnostics(uri);
+            self.state.request_refresh(uri);
         }
         self.state.publish_trigger_transitions();
         for waiter in pending.into_iter().flat_map(|pending| pending.waiters) {
@@ -2558,10 +2788,16 @@ impl Router {
 
     /// Answers a request once its prerequisites are in place, parking it on
     /// the first one that is not: the index build, then the trigger registry
-    /// of its document. A parked request comes back here when that
+    /// of its document. A cancellation already in the inbox answers it first. A parked request comes back here when that
     /// prerequisite finishes, so each is checked again.
     fn proceed(&mut self, waiter: Waiter) {
         waiter.timings.end_registry_wait();
+        // Handled now rather than in their turn, so the request is answered
+        // before it starts or waits for anything.
+        for cancellation in self.inbox.take_cancellations(&waiter.request.id) {
+            self.state.timings = RequestTimings::start(Arc::clone(&self.state.clock));
+            self.handle_notification(cancellation);
+        }
         if !self.cancelled.contains(&waiter.request.id) {
             if let Some(trigger) = Trigger::for_method(&waiter.request.method)
                 && self.needs_index_build(&waiter.request)
@@ -2893,7 +3129,7 @@ impl Router {
                 return Response::new_err(id, ErrorCode::InvalidParams as i32, format!("dmls has no command `{other}`"));
             }
         }
-        self.state.refresh_all_diagnostics();
+        self.state.request_refresh_all();
         Response::new_ok(id, serde_json::Value::Null)
     }
 
@@ -3047,7 +3283,7 @@ impl Router {
                     .open(uri.clone(), document.version, text.clone());
                 self.state.note_schema_buffer(&uri, Some(&text));
                 self.state.index_buffer(&uri, &text);
-                self.state.refresh_all_diagnostics();
+                self.state.request_refresh_all();
             }
             DidChangeTextDocument::METHOD => {
                 let Some(params) =
@@ -3075,8 +3311,9 @@ impl Router {
                 // keeps (a skipped trigger's warning), then refresh the rest
                 // (its links may have propped up another document's validity).
                 let kept = self.state.closed_file_diagnostics(&uri);
+                self.state.pending.borrow_mut().closed(&uri);
                 self.state.diagnostics.publish(uri, None, kept);
-                self.state.refresh_all_diagnostics();
+                self.state.request_refresh_all();
             }
             DidSaveTextDocument::METHOD => {
                 let Some(params) =
@@ -3108,7 +3345,7 @@ impl Router {
                     self.state.overlay.invalidate_trigger_inputs(&[path]);
                     self.state.prepare_workspace_registries();
                     if self.state.watch_mode == WatchMode::ClientWatched {
-                        self.state.refresh_all_diagnostics();
+                        self.state.request_refresh_all();
                     }
                 }
                 if self.state.watch_mode == WatchMode::ClientWatched && self.state.schema_watch_fallback {
@@ -3119,7 +3356,7 @@ impl Router {
                     self.state.overlay.invalidate_unwatched_inputs();
                     self.state.prepare_workspace_registries();
                     self.state.recheck_dependencies();
-                    self.state.refresh_all_diagnostics();
+                    self.state.request_refresh_all();
                 }
                 if self.state.watch_mode == WatchMode::ServerRescan {
                     // The relist reports what joined or left the list; the
@@ -3131,7 +3368,7 @@ impl Router {
                     // Schema-root YAML is intentionally outside Markdown
                     // workspace discovery, but a save is also the watcher-less
                     // trigger-registry rescan boundary.
-                    self.state.refresh_all_diagnostics();
+                    self.state.request_refresh_all();
                 }
             }
             DidChangeConfiguration::METHOD => {
@@ -3147,7 +3384,7 @@ impl Router {
                 // A slot can read the environment or context, which no file
                 // event reports: every snapshot is refreshed.
                 self.state.overlay.slots().invalidate_all();
-                self.state.refresh_all_diagnostics();
+                self.state.request_refresh_all();
             }
             DidChangeWatchedFiles::METHOD => {
                 let Some(params) =
@@ -3158,12 +3395,9 @@ impl Router {
                 self.apply_watched_changes(params);
             }
             Cancel::METHOD => {
-                let Some(params) = parse_params::<CancelParams>(notification.params) else {
+                let Some(id) = cancelled_request(&notification.params) else {
+                    tracing::warn!("malformed notification params: `$/cancelRequest` names no request");
                     return;
-                };
-                let id = match params.id {
-                    NumberOrString::Number(number) => RequestId::from(number),
-                    NumberOrString::String(string) => RequestId::from(string),
                 };
                 tracing::debug!(id = %id, "cancelRequest");
                 if !self.cancel_index_waiter(&id) && !self.cancel_registry_waiter(&id) {
@@ -3190,12 +3424,14 @@ impl Router {
         }
     }
 
+    /// Applies a change to the document's text. Indexing it waits for
+    /// [`ServerState::commit_edits`], so a burst indexes its last text only.
     fn apply_change(&mut self, params: DidChangeTextDocumentParams) {
         let uri = params.text_document.uri;
         let version = params.text_document.version;
         tracing::debug!(uri = uri.as_str(), version, "didChange");
         // Full-document sync: only whole-text replacement events are valid.
-        let mut applied_text: Option<String> = None;
+        let mut applied = false;
         for change in params.content_changes {
             if change.range.is_some() {
                 tracing::warn!(
@@ -3205,16 +3441,13 @@ impl Router {
                 continue;
             }
             match self.state.documents.change(&uri, version, change.text) {
-                Ok(()) => {
-                    applied_text = self.state.documents.get(&uri).map(|d| d.text().to_string());
-                }
+                Ok(()) => applied = true,
                 Err(error) => tracing::warn!("{error}"),
             }
         }
-        if let Some(text) = applied_text {
-            self.state.note_schema_buffer(&uri, Some(&text));
-            self.state.index_buffer(&uri, &text);
-            self.state.refresh_all_diagnostics();
+        if applied {
+            self.state.pending.borrow_mut().edited(&uri);
+            self.state.request_refresh_all();
         }
     }
 
@@ -3282,7 +3515,7 @@ impl Router {
         // store even though its buffer stays authoritative.
         self.state.facts_changed(facts_paths);
         // A disk change can flip an open document's link validity.
-        self.state.refresh_all_diagnostics();
+        self.state.request_refresh_all();
     }
 
     fn respond(&self, response: Response) {
@@ -3441,6 +3674,15 @@ mod tests {
         ledger.record(RequestId::from("42".to_string()));
         assert!(!ledger.take(&RequestId::from(42)));
         assert!(ledger.take(&RequestId::from("42".to_string())));
+    }
+
+    #[test]
+    fn test_cancel_ledger_keeps_one_entry_per_request() {
+        let mut ledger = CancelLedger::default();
+        ledger.record(RequestId::from(7));
+        ledger.record(RequestId::from(7));
+        assert!(ledger.take(&RequestId::from(7)));
+        assert!(!ledger.take(&RequestId::from(7)));
     }
 
     /// A client profile whose only interesting bit is refresh support.

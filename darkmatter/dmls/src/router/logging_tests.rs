@@ -43,6 +43,9 @@ struct Session {
     client: Connection,
     server: std::thread::JoinHandle<()>,
     logs: CapturedLogs,
+    /// Lets dispatch past a `dmls/test/hold`, one per message.
+    inbox_gate: Sender<()>,
+    events: Receiver<StartupEvent>,
 }
 
 fn init_repository(root: &Path) {
@@ -61,15 +64,28 @@ fn uri_of(path: &Path) -> String {
 }
 
 impl Session {
-    /// Starts an initialized session whose clock moves `step` per read.
+    /// Starts an initialized session whose clock moves `step` per read, and
+    /// which treats the test fixture's messages as unknown.
     fn start(step: Duration) -> Self {
+        Self::start_observed(step, false)
+    }
+
+    /// [`Session::start`]; `holdable` honors the test fixture's messages.
+    fn start_observed(step: Duration, holdable: bool) -> Self {
+        let (inbox_gate, gate) = crossbeam_channel::unbounded();
+        let (observer, events) = crossbeam_channel::unbounded();
+        let hooks = if holdable {
+            StartupHooks { inbox_gate: Some(gate), observer: Some(observer), ..StartupHooks::default() }
+        } else {
+            StartupHooks::default()
+        };
         let dir = tempfile::tempdir().unwrap();
         let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
         init_repository(&root);
         std::fs::create_dir_all(root.join("home")).unwrap();
         let snapshot = RequestSnapshot::new(&root).with_home(Some(root.join("home")));
         let clock = Arc::new(SteppingClock { now: Mutex::new(Instant::now()), step });
-        let options = RunOptions::new(snapshot).with_clock(clock);
+        let options = RunOptions::new(snapshot).with_clock(clock).with_startup_hooks(hooks);
 
         let logs = CapturedLogs::default();
         let dispatch = logs.dispatch();
@@ -79,7 +95,7 @@ impl Session {
                 run_server(server_side, options).expect("server exits cleanly");
             });
         });
-        let session = Self { _dir: dir, root, client, server, logs };
+        let session = Self { _dir: dir, root, client, server, logs, inbox_gate, events };
         session.send(Message::Request(Request::new(
             RequestId::from(0),
             "initialize".to_string(),
@@ -268,6 +284,21 @@ fn a_cancelled_request_emits_one_cancelled_completion() {
     assert!(!line.contains("provider_chain_ms"), "{line}");
 }
 
+/// A server with no observer, such as the shipped binary, treats the test
+/// fixture's messages as any unknown notification: a hold does not block it.
+#[test]
+fn test_fixture_messages_are_unknown_notifications_without_an_observer() {
+    let session = Session::start(Duration::ZERO);
+    session.notify("dmls/test/hold", json!({}));
+    session.notify("dmls/test/barrier", json!({ "token": 1 }));
+    let response = session.request(12, "textDocument/hover", session.hover_params());
+    assert!(response.error.is_none(), "{response:?}");
+    let logs = session.finish();
+    for method in ["dmls/test/hold", "dmls/test/barrier"] {
+        assert_eq!(logs.matching(&format!("ignoring notification method=\"{method}\"")).len(), 1, "{:#?}", logs.lines());
+    }
+}
+
 #[test]
 fn notifications_log_their_own_completion_without_response_timing() {
     let session = Session::start(Duration::from_secs(1));
@@ -297,10 +328,8 @@ fn notifications_log_their_own_completion_without_response_timing() {
     assert!(!cancels[0].contains("uri="), "{}", cancels[0]);
 }
 
-#[test]
-fn an_edit_logs_its_indexing_time_and_a_request_does_not() {
-    let session = Session::start(Duration::from_secs(1));
-    session.open_doc();
+/// Sends version 2 of the document.
+fn edit_doc(session: &Session) {
     session.notify(
         "textDocument/didChange",
         json!({
@@ -308,22 +337,74 @@ fn an_edit_logs_its_indexing_time_and_a_request_does_not() {
             "contentChanges": [{ "text": "# Heading\n\nEdited.\n" }]
         }),
     );
+}
+
+/// The batch lines that report indexing time.
+fn indexing_batches(logs: &CapturedLogs) -> Vec<String> {
+    logs.matching("diagnostics batch").into_iter().filter(|line| line.contains("index_ms")).collect()
+}
+
+#[test]
+fn an_edits_indexing_is_logged_by_the_batch_that_publishes_it() {
+    let session = Session::start(Duration::from_secs(1));
+    session.open_doc();
+    edit_doc(&session);
+    loop {
+        match session.client.receiver.recv_timeout(Duration::from_secs(30)).expect("the edit is published") {
+            Message::Notification(published) if published.params["version"] == json!(2) => break,
+            _ => {}
+        }
+    }
     session.request(7, "textDocument/hover", session.hover_params());
     let logs = session.finish();
 
-    let changes: Vec<_> = logs
-        .matching("method=\"textDocument/didChange\"")
-        .into_iter()
-        .filter(|line| line.contains("slow notification"))
-        .collect();
-    let [change] = &changes[..] else { panic!("{:#?}", logs.lines()) };
+    let changes = logs.matching("method=\"textDocument/didChange\"");
+    assert!(!changes.is_empty() && changes.iter().all(|line| !line.contains("index_ms")), "{changes:#?}");
+    let batches = indexing_batches(&logs);
+    let [batch] = &batches[..] else { panic!("{:#?}", logs.lines()) };
+    assert!(batch.starts_with(" WARN dmls::request_timing: diagnostics batch"), "{batch}");
+    assert!(batch.contains("documents=1 "), "{batch}");
     // The index and the schema buffer are timed once each, and the clock
-    // moves one second between the two reads of each.
-    assert!(change.contains("index_ms=2000 "), "{change}");
-
+    // moves one step between the two reads of each.
+    assert!(batch.contains("index_ms=2000"), "{batch}");
     let lines = request_completions(&logs, 7);
     assert_eq!(lines.len(), 1, "{:#?}", logs.lines());
     assert!(!lines[0].contains("index_ms"), "{}", lines[0]);
+}
+
+#[test]
+fn an_edits_indexing_is_logged_by_the_request_that_needed_it() {
+    // A step small enough that the edit's refresh is not overdue before the
+    // hover is dispatched.
+    let session = Session::start_observed(Duration::from_millis(10), true);
+    let wait_for = |expected: fn(&StartupEvent) -> bool| {
+        while !expected(&session.events.recv_timeout(Duration::from_secs(30)).expect("the server reports the event")) {}
+    };
+    // Past startup, so no background result indexes the edit first. The
+    // document has no frontmatter, so opening it prepares no registry.
+    wait_for(|event| matches!(event, StartupEvent::RegistryPrepared { .. }));
+    session.notify(
+        "textDocument/didOpen",
+        json!({ "textDocument": {
+            "uri": session.doc_uri(), "languageId": "markdown", "version": 1, "text": "# Heading\n"
+        } }),
+    );
+    session.notify("dmls/test/hold", json!({}));
+    edit_doc(&session);
+    session.send(Message::Request(Request::new(
+        RequestId::from(7),
+        "textDocument/hover".to_string(),
+        session.hover_params(),
+    )));
+    wait_for(|event| matches!(event, StartupEvent::InboxAdmitted { method } if method == "textDocument/hover"));
+    session.inbox_gate.send(()).unwrap();
+    session.response(RequestId::from(7));
+    let logs = session.finish();
+
+    let lines = request_completions(&logs, 7);
+    assert_eq!(lines.len(), 1, "{:#?}", logs.lines());
+    assert!(lines[0].contains("index_ms=20 "), "{}", lines[0]);
+    assert!(indexing_batches(&logs).is_empty(), "{:#?}", logs.lines());
 }
 
 #[test]

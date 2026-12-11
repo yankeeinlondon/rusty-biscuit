@@ -1303,6 +1303,7 @@ each.
 | `workspace discovery incomplete` | `warn` | a listing walk hit an error |
 | `slow request` / `request complete` | `warn` / `debug` | every request, by elapsed time |
 | `slow notification` / `notification complete` | `warn` / `debug` | every notification, by elapsed time |
+| `diagnostics batch` | `warn` / `debug` | every time pending diagnostics are published, by elapsed time |
 | `slow schema validation` / `schema validation complete` | `warn` / `debug` | every diagnostics refresh of a document with frontmatter, by its schema work |
 
 Earlier versions logged `startup index complete documents=…` after parsing
@@ -1523,7 +1524,13 @@ code is [`request_timing.rs`](../../dmls/src/request_timing.rs) and
   file list, or its document's trigger registry.
 - A **notification** has no response; it is measured until its handler
   returns. Work it hands off (the startup walk, a trigger-registry
-  preparation) is not included.
+  preparation) or leaves for later (publishing diagnostics) is not included.
+- **Publishing diagnostics** is no message's work: a flush publishes for all
+  the edits before it (see
+  [When diagnostics are published](./architecture.md#when-diagnostics-are-published)).
+  Each flush logs its own `diagnostics batch` event, a `warn` at the same
+  500 ms, with `documents` (how many open documents it was asked to check),
+  `elapsed_ms`, and the stage times below.
 - At or above **500 ms** (a constant, `SLOW_THRESHOLD`), the event is a
   `warn`: `slow request` or `slow notification`. Below it, the event is a
   `debug`: `request complete` or `notification complete`. To see every
@@ -1560,10 +1567,14 @@ elapsed_ms                       dequeue to response sent, including waits
 └── index_ms                     applying an opened, edited, or closed document to the index
 ```
 
+An edit's `index_ms` is not on the edit's own line. It is on whatever first
+needed the new text: the next request or notification, or else the
+`diagnostics batch` that published it.
+
 When the document is itself a schema-trigger file being authored,
 `trigger_registry_ms` is timed directly under the overlay build. A stage that
-runs more than once in one message, such as a notification that refreshes
-every open document, reports the sum of its runs. In the hover sample above,
+runs more than once for one event, such as a batch that refreshes every open
+document, reports the sum of its runs. In the hover sample above,
 almost all the time is outside every stage, and `trigger_registry_wait_ms=571`
 says it was spent waiting for the document's registry to be prepared; in the
 references sample, almost all of it is the wait for the index build.

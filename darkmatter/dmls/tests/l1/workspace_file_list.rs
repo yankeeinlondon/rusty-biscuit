@@ -135,11 +135,10 @@ fn path_diagnostics_wait_for_the_file_list() {
     fixture.initialize_unlisted(watched_params(workspace.path()));
     open(&fixture, &uri(&source), text);
     // Startup counts as an outstanding registry job until discovery returns,
-    // so `latest`'s flush would wait for the gated walk; a document request
-    // alone settles the open's diagnostics (the document has no frontmatter,
-    // so it queues no registry job).
-    let response = fixture.request("textDocument/documentSymbol", json!({ "textDocument": { "uri": uri(&source) } }));
-    assert!(response.error.is_none(), "{response:?}");
+    // so `latest`'s flush would wait for the gated walk; a barrier alone
+    // settles the open's diagnostics (the document has no frontmatter, so it
+    // queues no registry job).
+    fixture.barrier();
     let early = fixture.take_buffered_diagnostics(&uri(&source)).expect("diagnostics were published");
     let early = codes(early["diagnostics"].as_array().expect("diagnostics array"));
     let duplicate = "heading/conflict".to_string();

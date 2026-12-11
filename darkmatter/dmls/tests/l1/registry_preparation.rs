@@ -229,7 +229,7 @@ fn a_held_diagnostics_refresh_is_published_when_its_registry_installs() {
     fixture.initialize(watched_params(workspace.path()));
     open(&fixture, &doc, "markdown", DOC);
     fixture.wait_for_event(StartupEvent::RegistryPreparing);
-    fixture.round_trip();
+    fixture.barrier();
     assert!(fixture.take_buffered_diagnostics(&doc).is_none(), "nothing published before the registry installs");
 
     fixture.release_registry_job();
@@ -259,6 +259,7 @@ fn a_flush_through_any_request_buffers_a_held_refresh() {
     fixture.wait_for_event(StartupEvent::RegistryPreparing);
     let symbols = fixture.request("textDocument/documentSymbol", document(&plain));
     assert!(symbols.error.is_none(), "{symbols:?}");
+    fixture.barrier();
     assert!(fixture.take_buffered_diagnostics(&doc).is_none(), "answered while the refresh is held");
 
     fixture.open_registry_gate();

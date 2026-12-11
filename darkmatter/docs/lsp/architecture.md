@@ -24,6 +24,70 @@ overlay, and file-resolution context) and runs the provider chain against
 it. The [DMLS README](../../dmls/README.md#architecture) covers the graph,
 source map, provider registry, and concurrency model in more detail.
 
+## Reading messages ahead
+
+The server handles one message at a time, on one thread (the *dispatch
+thread*). While it works, a second thread reads what the editor sends next
+into an **inbox** ([`inbox.rs`](../../dmls/src/inbox.rs)), so the dispatch
+thread can look at messages it has not reached yet.
+
+```mermaid
+flowchart LR
+    E[editor] --> P["inbox thread"] --> I["inbox<br/>(bounded)"] --> D["dispatch thread<br/>one message at a time"]
+    B["background results<br/>and timers"] --> D
+```
+
+- **Messages are handled in the order they were sent.** The one exception is
+  a cancellation. If the editor sends a hover and then cancels it before the
+  server gets to the hover, the server sees the waiting `$/cancelRequest` and
+  answers `RequestCanceled` without computing the hover. The same check runs
+  when a request that was waiting for background work is about to continue. A
+  request whose handler is already running is not interrupted.
+- **The inbox holds a limited number of messages** (about 65). When it is
+  full the server stops reading until it catches up, so an editor sending
+  large documents cannot make it buffer without limit.
+- **A busy inbox holds nothing back.** Between two messages the server
+  handles a background result that is ready and any timer that is due.
+
+## When diagnostics are published
+
+Checking a document is the slowest thing the server does on a keystroke, so
+it does not check after every edit. It notes that diagnostics are due, keeps
+reading, and publishes once the editor has gone quiet.
+
+```mermaid
+flowchart TD
+    M["handle one message,<br/>background result, or timer"] --> Q{"diagnostics due?"}
+    Q -- no --> M
+    Q -- yes --> E{"inbox empty?"}
+    E -- yes --> F["<b>flush</b>: index the newest text<br/>and publish"]
+    E -- no --> W{"due for 500 ms<br/>or more?"}
+    W -- yes --> F
+    W -- no --> M
+    F --> M
+```
+
+For example, when you type 20 characters while the server is busy, the 20
+edits wait in the inbox. The server applies them one after another, finds
+the inbox empty, and publishes **once**, for the last text. If messages
+keep arriving and the inbox never empties, it publishes anyway once the
+oldest change has waited 500 ms.
+
+- **Only diagnostics wait.** A request always sees every edit sent before it.
+  In `edit to version 2`, `hover`, `edit to version 3`, the hover answers for
+  version 2, and only version 3's diagnostics are published.
+- **An edit is indexed when something needs it.** Applying an edit only
+  replaces the document's text. The server updates the link graph and the
+  schema caches before the next request, notification other than another
+  edit, background result, or timer, or else during the flush. Ten edits in a
+  row cost one update.
+- **Closing a document publishes at once**, and drops whatever was due for it.
+- **After `shutdown`, `exit`, or a lost connection nothing more is
+  published.**
+
+A request's answer therefore does not mean that the diagnostics of the edit
+before it have arrived.
+
 ## Graphs and the wiki universe
 
 DMLS never holds a graph over every workspace file. It builds a
@@ -54,8 +118,8 @@ no caller can silently judge ambiguity against a partial set.
 
 ### Rebuilding the live snapshot
 
-Every change the live snapshot must reflect (a keystroke that alters an open
-buffer, a target parsed for the first time, a file joining the list)
+Every change the live snapshot must reflect (an edit that alters an open
+buffer, once it is [indexed](#when-diagnostics-are-published), a target parsed for the first time, a file joining the list)
 publishes a new `WorkspaceGraph` with the next generation.
 `WorkspaceIndex::rebuild` in
 [`graph/invalidate.rs`](../../dmls/src/graph/invalidate.rs) builds it. A

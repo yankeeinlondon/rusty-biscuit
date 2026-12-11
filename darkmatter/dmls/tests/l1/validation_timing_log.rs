@@ -126,7 +126,7 @@ fn next_event(
 /// threshold now selects.
 ///
 /// A change drops the cached document contexts. The document is refreshed
-/// immediately, its trigger registry is prepared again, and installing that
+/// at the next flush, its trigger registry is prepared again, and installing that
 /// registry refreshes it once more. Under load both refreshes can validate,
 /// so the number of events per change is not fixed.
 fn settled_events(fixture: &mut LspFixture<'_>, logs: &CapturedLogs, uri: &str, path: &Path, seen: &mut usize, slow: bool) {

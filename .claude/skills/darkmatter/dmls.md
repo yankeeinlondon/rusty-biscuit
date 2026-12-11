@@ -187,6 +187,39 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   stale). `OverlayState::for_document` (no server) prepares inline; the
   router uses `for_document_timed`, lookup only. Cancelling a registry
   waiter keeps the job; shutdown answers waiters `ServerCancelled`.
+- Read-ahead (`inbox.rs`): the `dmls-inbox` pump thread feeds a bounded
+  channel and `Router::run` drains it into the admitted queue (32 each);
+  nothing reads `connection.receiver` after the handshake. Each loop turn
+  handles one message, then `service_ready_work` (one ready `Internal`, due
+  timers). `Router::proceed` handles every admitted `$/cancelRequest` for its
+  request first, so a request cancelled before dispatch or resumption starts
+  nothing. `shutdown` waits for its `exit` on the inbox, through
+  `lsp-server`'s own `handle_shutdown`. Dropping `Inbox` joins the pump. Test
+  seams: `LspFixture::barrier()` (`dmls/test/barrier`, honored only with an
+  observer) waits for its own `StartupEvent::Barrier(token)`;
+  `start_with_inbox_gate` + `hold_inbox` (waits until dispatch is blocked,
+  `InboxHeld`) / `queue_inbox_hold` / `wait_for_admitted(method)` /
+  `release_inbox_hold` stage messages behind a held dispatch. An admitted
+  hold is not yet a blocked dispatch: wait for `InboxHeld` before asserting
+  what happens behind it. `StartupEvent` is not `Copy`. Tests:
+  `tests/l1/inbox.rs`, `stdio_subprocess.rs`.
+- Coalescing (`router/pending_refresh.rs`): handlers never publish open
+  documents; they call `ServerState::request_refresh`/`request_refresh_all`,
+  and `Router::flush_if_due` (last in each loop turn) flushes when the inbox
+  is empty or the oldest request waited 500 ms on `ServerState::clock`. Two
+  direct exceptions: `didClose` publishes the closed file's diagnostics, and
+  the startup file list flushes before it ends its progress. `didChange` only
+  stores text; `ServerState::commit_edits` indexes it before any other
+  message (`commit_edits_between_messages` for internals, timers, and
+  responses). A new entry point into dispatch must commit first. Flush =
+  `refresh_batches` counter + one `BatchEvent` log line.
+- Tests: **a response does not prove a publication or a slot/registry job
+  demand.** Use `barrier()` (commits, flushes, acknowledges);
+  `flush_server`, `wait_for_registry_jobs`, and `registry_jobs_until_idle`
+  include one. `barrier()` discards the startup events before its own, so
+  wait for an expected worker event first. Behind `hold_inbox`, a ready
+  background result is handled right after the hold ends, before the next
+  queued message. Model: `tests/l1/coalescing.rs`.
 - L1 sessions: `LspFixture::initialize` waits for the list
   (`StartupEvent::FileListInstalled`, which now **precedes** `RegistryReady`)
   and for the startup `RegistryPrepared` (`wait_for_startup_events`),
@@ -565,7 +598,8 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
 - Request timing (`request_timing`): the router starts a `RequestTimings` on
   `ServerState` at each dequeue and emits exactly one `CompletionEvent` per
   request or notification (`slow request`/`slow notification` at `warn` from
-  500 ms, else `request complete`/`notification complete` at `debug`). Wrap
+  500 ms, else `request complete`/`notification complete` at `debug`); a
+  flush emits one `BatchEvent` (`diagnostics batch`) instead. Wrap
   new measured work in `timings.time(Stage::…, ..)`, call
   `record_wait(Wait::…)` when a request blocks on the file list or the
   index build (`Wait::Index`), and call `OverlayState::for_document_timed` from dispatch paths.

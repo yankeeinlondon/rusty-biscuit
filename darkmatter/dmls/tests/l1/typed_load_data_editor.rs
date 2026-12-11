@@ -502,11 +502,11 @@ fn a_superseded_job_never_installs() {
     let mut fixture = LspFixture::start_with_slot_options(&workspace, snapshot(&root), true, None, None);
     fixture.initialize(params(&root, true));
     open(&fixture, &doc, text, 1);
-    fixture.round_trip();
+    fixture.barrier();
     change(&fixture, &doc, &text.replace("age: number", "age: string"), 2);
-    fixture.round_trip();
+    fixture.barrier();
     change(&fixture, &doc, &text.replace("age: number", "age: boolean"), 3);
-    fixture.round_trip();
+    fixture.barrier();
     fixture.open_slot_gate();
     let mut installed = Vec::new();
     loop {
@@ -574,6 +574,54 @@ fn a_cached_remote_response_is_judged_until_it_expires() {
     fixture.round_trip();
     let diagnostics = settle(&mut fixture, &doc);
     assert!(destination_findings(&diagnostics).is_empty(), "the expired response is withdrawn: {diagnostics:#?}");
+}
+
+/// An observation's expiry is handled between queued messages, so a busy
+/// inbox cannot hold it back. It is handled at the first hold's end, so the
+/// refresh it asks for has waited long enough by the second's: the
+/// replacement job is queued while dispatch is stopped at the third.
+#[test]
+fn an_expiry_is_handled_while_messages_wait() {
+    let workspace = LspWorkspace::new();
+    let root = workspace_root(&workspace, &[]);
+    write_user_config(&root, "permissions:\n    file-read: []\n    network: allow\n");
+    let cache = tempfile::tempdir().unwrap();
+    let start = SystemTime::now();
+    let clock = Arc::new(dmls::clock::ManualClock::starting_at(start));
+    darkmatter::markdown::compose::cache_test_hooks::seed_remote_entry(
+        cache.path(),
+        &url::Url::parse(REMOTE).unwrap(),
+        PEOPLE_OLD,
+        start,
+        start + Duration::from_secs(60),
+    )
+    .unwrap();
+    let doc = root.join("doc.md");
+    let text = direct_doc(&format!("load_data('{REMOTE}')"), "");
+    let mut fixture = LspFixture::start_with_inbox_gate_and_slot_cache(
+        &workspace,
+        snapshot(&root),
+        cache.path().to_path_buf(),
+        Arc::clone(&clock) as Arc<dyn dmls::clock::Clock>,
+    );
+    fixture.initialize(params(&root, true));
+    let diagnostics = open_and_observe(&mut fixture, &doc, &text);
+    assert_eq!(at_property(&diagnostics, "direct").len(), 1, "judged from the cache: {diagnostics:#?}");
+
+    fixture.hold_inbox();
+    fixture.queue_inbox_hold();
+    fixture.queue_inbox_hold();
+    for _ in 0..2 {
+        fixture.wait_for_admitted("dmls/test/hold");
+    }
+    clock.advance(Duration::from_secs(61));
+    fixture.release_inbox_hold();
+    fixture.wait_for_event(dmls::StartupEvent::InboxHeld);
+    clock.advance(Duration::from_millis(500));
+    fixture.release_inbox_hold();
+    fixture.wait_for_event(dmls::StartupEvent::SlotJobQueued);
+    fixture.release_inbox_hold();
+    fixture.shutdown();
 }
 
 /// A URL the request does not allow never consults the cache, even with a

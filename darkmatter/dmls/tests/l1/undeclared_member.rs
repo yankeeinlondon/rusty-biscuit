@@ -409,7 +409,7 @@ P {{ server.nmae }}
     std::fs::write(&data, "- web\n- db\n").unwrap();
     fixture.notify("workspace/didChangeWatchedFiles", json!({ "changes": [ { "uri": uri(&data), "type": 2 } ] }));
     fixture.wait_for_event(dmls::StartupEvent::SlotPreparing);
-    fixture.round_trip();
+    fixture.barrier();
     let held = fixture.wait_for_diagnostics(&uri(&doc));
     assert_eq!(
         held.iter().filter(|diagnostic| crate::common::matches_event_code(diagnostic, "dm.schema.slot_pending")).count(),

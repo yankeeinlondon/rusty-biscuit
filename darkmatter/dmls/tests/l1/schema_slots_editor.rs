@@ -390,7 +390,7 @@ fn while_a_refresh_is_held_the_last_good_snapshot_is_served_marked_stale() {
     write_members(&data, &["Linux", "Haiku"]);
     watched_change(&fixture, &data, 2);
     fixture.wait_for_event(dmls::StartupEvent::SlotPreparing);
-    fixture.round_trip();
+    fixture.barrier();
     let held = fixture.wait_for_diagnostics(&uri(&doc));
     assert!(invalid_os(&held).is_some(), "the last-good verdict is kept: {held:#?}");
     let pending = with_code(&held, "dm.schema.slot_pending");
@@ -521,7 +521,7 @@ fn a_newer_edit_of_the_template_cancels_the_job_in_flight() {
     fixture.wait_for_event(dmls::StartupEvent::SlotPreparing);
 
     change(&fixture, &doc, &SCHEMA_DOC.replace("./os.yaml", "./other.yaml"), 2);
-    fixture.round_trip();
+    fixture.barrier();
     fixture.release_slot_job();
     assert!(!fixture.wait_for_slot_prepared(), "the superseded job is not installed");
     fixture.release_slot_job();
@@ -1204,7 +1204,7 @@ mod stale_responses {
         std::fs::write(data, after).unwrap();
         watched_change(fixture, data, 2);
         fixture.wait_for_event(dmls::StartupEvent::SlotPreparing);
-        fixture.round_trip();
+        fixture.barrier();
         fixture.wait_for_diagnostics(&uri(doc))
     }
 
@@ -1768,7 +1768,7 @@ mod template_types {
         fixture.wait_for_event(dmls::StartupEvent::SlotPreparing);
 
         change(&fixture, &doc, &TEMPLATE_DOC.replace("./status.yaml", "./other.yaml"), 2);
-        fixture.round_trip();
+        fixture.barrier();
         fixture.release_slot_job();
         assert!(!fixture.wait_for_slot_prepared(), "the superseded job publishes nothing");
         fixture.release_slot_job();
@@ -1799,7 +1799,7 @@ mod template_types {
         write_type(&root, "enum(");
         watched_change(&fixture, &root.join("status.yaml"), 2);
         fixture.wait_for_event(dmls::StartupEvent::SlotPreparing);
-        fixture.round_trip();
+        fixture.barrier();
         let held = fixture.wait_for_diagnostics(&uri(&doc));
         assert!(verdict_at(&held, "/status").is_some(), "the last-good verdict is kept: {held:#?}");
         assert_eq!(with_code(&held, "dm.schema.slot_pending").len(), 1, "marked stale: {held:#?}");

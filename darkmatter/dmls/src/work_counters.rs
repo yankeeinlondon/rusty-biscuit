@@ -127,8 +127,8 @@ pub struct WorkCounts {
     /// Runs of every provider's diagnostics over one document, whether to
     /// publish them, hover over one, or offer code actions for one.
     pub provider_diagnostic_runs: usize,
-    /// Diagnostics refreshes run, each over one or more documents. The
-    /// refreshes a batch's own findings cause are part of it.
+    /// Flushes of the pending diagnostics refresh, each over one or more
+    /// documents. The refreshes a batch's own findings cause are part of it.
     pub refresh_batches: usize,
     /// `publishDiagnostics` notifications sent.
     pub publishes: usize,

@@ -407,7 +407,7 @@ fn nothing_is_typed_before_the_observation_installs() {
     let text = doc(CALL, "app.slugg");
     let mut fixture = gated_server(&workspace, &root);
     open(&fixture, &doc_path, &text);
-    fixture.round_trip();
+    fixture.barrier();
     let labels = members_after(&mut fixture, &doc_path, &text, "app.");
     assert!(!labels.iter().any(|label| label == "app.slug"), "loading: {labels:?}");
     let diagnostics = fixture.wait_for_diagnostics(&uri(&doc_path));
@@ -450,7 +450,7 @@ fn a_stale_result_is_not_reintroduced_after_a_buffer_replaces_the_list() {
     let text = doc(CALL, "app.slugg");
     let mut fixture = gated_server(&workspace, &root);
     open(&fixture, &doc_path, &text);
-    fixture.round_trip();
+    fixture.barrier();
     let (_, diagnostics) = settle_gated(&mut fixture, &doc_path);
     assert_eq!(with_code(&diagnostics, MEMBER).len(), 1, "{diagnostics:#?}");
 
@@ -459,9 +459,9 @@ fn a_stale_result_is_not_reintroduced_after_a_buffer_replaces_the_list() {
         "textDocument/didChange",
         json!({ "textDocument": { "uri": uri(&doc_path), "version": 2 }, "contentChanges": [ { "text": format!("{text}\n") } ] }),
     );
-    fixture.round_trip();
+    fixture.barrier();
     open(&fixture, &list, &open_roster());
-    fixture.round_trip();
+    fixture.barrier();
     let labels = members_after(&mut fixture, &doc_path, &text, "app.");
     assert!(!labels.iter().any(|label| label == "app.slug"), "stale, withheld: {labels:?}");
 

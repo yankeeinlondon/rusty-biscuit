@@ -1,9 +1,9 @@
 //! Diagnostics scheduling tiers and the document publish path.
 //!
 //! The design defines three scheduling tiers; Phase 4 ships the substrate
-//! subset. Because dispatch is currently synchronous (AD-3's worker pool moves
-//! diagnostics off the loop thread in a later slice), the scheduler publishes
-//! immediately after each re-index. Supersession is by document `version`: a
+//! subset. Dispatch is currently synchronous (AD-3's worker pool moves
+//! diagnostics off the loop thread in a later slice): the router decides when
+//! to publish (`router/pending_refresh.rs`). Supersession is by document `version`: a
 //! client drops a publish a newer edit has already replaced.
 
 use crossbeam_channel::Sender;

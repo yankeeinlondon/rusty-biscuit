@@ -187,6 +187,15 @@ pub struct LspFixture<'workspace> {
     /// dropped, for a fixture started with
     /// [`LspFixture::start_with_slot_gate`].
     slot_gate: Option<crossbeam_channel::Sender<()>>,
+    /// Blocks dispatch at each [`LspFixture::hold_inbox`] until sent to (one
+    /// hold per message) or dropped, for a fixture started with
+    /// [`LspFixture::start_with_inbox_gate`].
+    inbox_gate: Option<crossbeam_channel::Sender<()>>,
+    /// The last token [`LspFixture::barrier`] sent.
+    last_barrier: u64,
+    /// Responses that arrived while a barrier buffered messages, for
+    /// [`LspFixture::expect_response`].
+    responses: Vec<Response>,
     /// The last [`dmls::StartupEvent::RegistryJobsOutstanding`] count seen.
     registry_jobs: usize,
 }
@@ -344,6 +353,138 @@ impl<'workspace> LspFixture<'workspace> {
         fixture
     }
 
+    /// [`LspFixture::start_with_inbox_gate`], with the slot worker reading
+    /// the transport cache under `cache_root` and the server timed by
+    /// `clock`, as [`LspFixture::start_with_slot_options`] sets them.
+    pub fn start_with_inbox_gate_and_slot_cache(
+        workspace: &'workspace LspWorkspace,
+        snapshot: RequestSnapshot,
+        cache_root: PathBuf,
+        clock: Arc<dyn dmls::clock::Clock>,
+    ) -> Self {
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        let hooks = dmls::StartupHooks {
+            inbox_gate: Some(gate_rx),
+            slot_cache_root: Some(cache_root),
+            ..dmls::StartupHooks::default()
+        };
+        let mut fixture = Self::spawn_with_clock(workspace, Duration::ZERO, snapshot, hooks, Some(clock));
+        fixture.inbox_gate = Some(gate_tx);
+        fixture
+    }
+
+    /// Like [`LspFixture::start`], but [`LspFixture::hold_inbox`] blocks the
+    /// server's dispatch until [`LspFixture::release_inbox_hold`], so a test
+    /// can queue messages the server has read and not reached.
+    pub fn start_with_inbox_gate(workspace: &'workspace LspWorkspace) -> Self {
+        Self::start_with_inbox_gate_and_hooks(workspace, dmls::StartupHooks::default())
+    }
+
+    /// [`LspFixture::start_with_inbox_gate`] on a server timed by `clock`.
+    pub fn start_with_inbox_gate_and_clock(
+        workspace: &'workspace LspWorkspace,
+        clock: Arc<dyn dmls::clock::Clock>,
+    ) -> Self {
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        let hooks = dmls::StartupHooks { inbox_gate: Some(gate_rx), ..dmls::StartupHooks::default() };
+        let mut fixture =
+            Self::spawn_with_clock(workspace, Duration::ZERO, Self::fixture_snapshot(workspace), hooks, Some(clock));
+        fixture.inbox_gate = Some(gate_tx);
+        fixture
+    }
+
+    /// [`LspFixture::start_with_inbox_gate`] with each trigger-registry job
+    /// held too, as [`LspFixture::start_with_registry_gate`] holds it.
+    pub fn start_with_inbox_and_registry_gates(workspace: &'workspace LspWorkspace) -> Self {
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        let hooks = dmls::StartupHooks { registry_gate: Some(gate_rx), ..dmls::StartupHooks::default() };
+        let mut fixture = Self::start_with_inbox_gate_and_hooks(workspace, hooks);
+        fixture.registry_gate = Some(gate_tx);
+        fixture
+    }
+
+    /// [`LspFixture::start_with_inbox_gate`] with each index build round
+    /// held too, as [`LspFixture::start_with_index_round_gate`] holds it.
+    pub fn start_with_inbox_and_index_round_gates(workspace: &'workspace LspWorkspace) -> Self {
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        let hooks = dmls::StartupHooks { index_round_gate: Some(gate_rx), ..dmls::StartupHooks::default() };
+        let mut fixture = Self::start_with_inbox_gate_and_hooks(workspace, hooks);
+        fixture.index_round_gate = Some(gate_tx);
+        fixture
+    }
+
+    fn start_with_inbox_gate_and_hooks(workspace: &'workspace LspWorkspace, mut hooks: dmls::StartupHooks) -> Self {
+        let (gate_tx, gate_rx) = crossbeam_channel::unbounded();
+        hooks.inbox_gate = Some(gate_rx);
+        let mut fixture = Self::spawn_with_all_hooks(workspace, Duration::ZERO, Self::fixture_snapshot(workspace), hooks);
+        fixture.inbox_gate = Some(gate_tx);
+        fixture
+    }
+
+    /// Blocks dispatch once it has handled every message sent so far, and
+    /// returns when it is blocked.
+    pub fn hold_inbox(&mut self) {
+        self.queue_inbox_hold();
+        self.wait_for_event(dmls::StartupEvent::InboxHeld);
+    }
+
+    /// Queues a hold behind the messages sent so far, for a server already
+    /// held: dispatch blocks there once the earlier holds are released.
+    pub fn queue_inbox_hold(&mut self) {
+        assert!(self.inbox_gate.is_some(), "only a fixture with an inbox gate can hold its inbox");
+        self.notify("dmls/test/hold", json!({}));
+    }
+
+    /// Lets dispatch past one hold.
+    pub fn release_inbox_hold(&self) {
+        if let Some(gate) = &self.inbox_gate {
+            gate.send(()).expect("inbox gate open");
+        }
+    }
+
+    /// Waits until the server has read a message with `method` ahead of
+    /// dispatch. Each wait consumes the events before the one it finds, so
+    /// wait for messages in the order they were sent.
+    pub fn wait_for_admitted(&mut self, method: &str) {
+        loop {
+            match self.next_event() {
+                Ok(dmls::StartupEvent::InboxAdmitted { method: seen }) if seen == method => return,
+                Ok(_) => {}
+                Err(error) => panic!("`{method}` not read within {MESSAGE_BOUND:?}: {error}"),
+            }
+        }
+    }
+
+    /// Waits until the server has handled every message sent so far,
+    /// published the diagnostics then pending, and submitted the worker jobs
+    /// they demanded, with every message it sent meanwhile buffered. Does not
+    /// wait for those jobs.
+    pub fn barrier(&mut self) {
+        let token = self.send_barrier();
+        self.wait_for_event(dmls::StartupEvent::Barrier(token));
+        self.buffer_received();
+    }
+
+    /// Sends a barrier with a token no earlier one had.
+    fn send_barrier(&mut self) -> u64 {
+        self.last_barrier += 1;
+        let token = self.last_barrier;
+        self.notify("dmls/test/barrier", json!({ "token": token }));
+        token
+    }
+
+    /// Buffers every message already received.
+    fn buffer_received(&mut self) {
+        let receiver = &self.client.as_ref().expect("client connection closed").receiver;
+        for message in receiver.try_iter() {
+            match message {
+                Message::Notification(notification) => self.notifications.push(notification),
+                Message::Request(request) => self.server_requests.push(request),
+                Message::Response(response) => self.responses.push(response),
+            }
+        }
+    }
+
     /// Lets one held schema-slot job through.
     pub fn release_slot_job(&self) {
         if let Some(gate) = &self.slot_gate {
@@ -450,7 +591,8 @@ impl<'workspace> LspFixture<'workspace> {
     }
 
     /// The kinds of the trigger-registry preparations that finish, in the
-    /// order the server handled them, until no job is queued or running.
+    /// order the server handled them, until it has handled every message sent
+    /// so far and no job is queued or running.
     ///
     /// The server reports a job's decremented count before its
     /// [`dmls::StartupEvent::RegistryPrepared`], so each decrement owes one
@@ -458,38 +600,31 @@ impl<'workspace> LspFixture<'workspace> {
     pub fn registry_jobs_until_idle(&mut self) -> Vec<dmls::RegistryJobKind> {
         let mut jobs = Vec::new();
         let mut owed = 0usize;
-        let mut waiting = false;
         loop {
-            let event = if waiting {
+            // Publishing the diagnostics a job released can queue another,
+            // so a round that saw one finish is followed by a second.
+            let token = self.send_barrier();
+            let finished = jobs.len();
+            let mut acknowledged = false;
+            while !(acknowledged && self.registry_jobs == 0 && owed == 0) {
                 match self.startup_events.recv_timeout(MESSAGE_BOUND) {
-                    Ok(event) => event,
+                    Ok(dmls::StartupEvent::RegistryJobsOutstanding(outstanding)) => {
+                        owed += self.registry_jobs.saturating_sub(outstanding);
+                        self.registry_jobs = outstanding;
+                    }
+                    Ok(dmls::StartupEvent::RegistryPrepared { job, .. }) => {
+                        owed = owed.saturating_sub(1);
+                        jobs.push(job);
+                    }
+                    Ok(event) => acknowledged |= event == dmls::StartupEvent::Barrier(token),
                     Err(error) => panic!(
                         "{} registry jobs still outstanding after {MESSAGE_BOUND:?}: {error}",
                         self.registry_jobs
                     ),
                 }
-            } else {
-                match self.startup_events.try_recv() {
-                    Ok(event) => event,
-                    Err(_) if self.registry_jobs == 0 && owed == 0 => return jobs,
-                    Err(_) => {
-                        waiting = true;
-                        continue;
-                    }
-                }
-            };
-            match event {
-                dmls::StartupEvent::RegistryJobsOutstanding(outstanding) => {
-                    owed += self.registry_jobs.saturating_sub(outstanding);
-                    self.registry_jobs = outstanding;
-                }
-                dmls::StartupEvent::RegistryPrepared { job, .. } => {
-                    owed = owed.saturating_sub(1);
-                    jobs.push(job);
-                }
-                _ => {}
             }
-            if waiting && self.registry_jobs == 0 && owed == 0 {
+            if jobs.len() == finished {
+                self.buffer_received();
                 return jobs;
             }
         }
@@ -553,8 +688,9 @@ impl<'workspace> LspFixture<'workspace> {
         loop {
             match self.next_event() {
                 Ok(event) => {
+                    let found = last(&event);
                     events.push(event);
-                    if last(&event) {
+                    if found {
                         return events;
                     }
                 }
@@ -572,18 +708,21 @@ impl<'workspace> LspFixture<'workspace> {
         Ok(event)
     }
 
-    /// Waits until the server has no trigger-registry job queued or
-    /// running, so every diagnostic and answer those jobs held has been
-    /// sent (not necessarily received: [`LspFixture::flush_server`] also
-    /// buffers it).
-    /// The server reports each count change before it answers the request
-    /// whose handling caused it, so after a response this sees every job
-    /// queued until then.
+    /// Waits until the server has handled every message sent so far and has
+    /// no trigger-registry job queued or running, with every diagnostic and
+    /// answer those jobs held buffered.
     pub fn wait_for_registry_jobs(&mut self) {
-        self.drain_registry_job_counts();
-        while self.registry_jobs > 0 {
-            if let Err(error) = self.next_event() {
-                panic!("{} registry jobs still outstanding after {MESSAGE_BOUND:?}: {error}", self.registry_jobs);
+        loop {
+            // Publishing what a job released can queue another, whose count
+            // the server reports before it acknowledges the barrier.
+            self.barrier();
+            if self.registry_jobs == 0 {
+                return;
+            }
+            while self.registry_jobs > 0 {
+                if let Err(error) = self.next_event() {
+                    panic!("{} registry jobs still outstanding after {MESSAGE_BOUND:?}: {error}", self.registry_jobs);
+                }
             }
         }
     }
@@ -693,6 +832,9 @@ impl<'workspace> LspFixture<'workspace> {
             registry_probe_gate: None,
             startup_probe_gate: None,
             slot_gate: None,
+            inbox_gate: None,
+            last_barrier: 0,
+            responses: Vec::new(),
             registry_jobs: 0,
         }
     }
@@ -740,6 +882,9 @@ impl<'workspace> LspFixture<'workspace> {
     }
 
     pub fn expect_response(&mut self, id: RequestId) -> Response {
+        if let Some(position) = self.responses.iter().position(|response| response.id == id) {
+            return self.responses.remove(position);
+        }
         loop {
             let message = self.recv("response");
             match message {
@@ -885,7 +1030,8 @@ impl<'workspace> LspFixture<'workspace> {
 
     /// Waits until the server has handled every message sent so far, and
     /// not for the trigger-registry jobs they queued (a held job would never
-    /// finish).
+    /// finish) or the diagnostics they left pending (see
+    /// [`LspFixture::barrier`]).
     pub fn round_trip(&mut self) {
         let response = self.request("workspace/symbol", json!({ "query": "" }));
         assert!(response.error.is_none(), "round-trip request failed: {:?}", response.error);
@@ -901,37 +1047,9 @@ impl<'workspace> LspFixture<'workspace> {
     /// [`LspFixture::flush_server`] with `method` as the round trip, for a
     /// test that must not pay for `workspace/symbol`'s index build.
     pub fn flush_server_with(&mut self, method: &str, params: Value) {
-        loop {
-            let response = self.request(method, params.clone());
-            assert!(
-                response.error.is_none(),
-                "server flush request failed: {:?}",
-                response.error
-            );
-            // A count that moved may have moved after this response, with
-            // what the finished job sent still unread: settle, then make
-            // another round trip to buffer it.
-            if !self.drain_registry_job_counts() && self.registry_jobs == 0 {
-                return;
-            }
-            self.wait_for_registry_jobs();
-        }
-    }
-
-    /// Takes the startup events already sent, noting registry job counts.
-    ///
-    /// ## Returns
-    ///
-    /// Whether any count arrived.
-    fn drain_registry_job_counts(&mut self) -> bool {
-        let mut moved = false;
-        while let Ok(event) = self.startup_events.try_recv() {
-            if let dmls::StartupEvent::RegistryJobsOutstanding(outstanding) = event {
-                self.registry_jobs = outstanding;
-                moved = true;
-            }
-        }
-        moved
+        let response = self.request(method, params);
+        assert!(response.error.is_none(), "server flush request failed: {:?}", response.error);
+        self.wait_for_registry_jobs();
     }
 
     /// Pumps messages until a buffered server-initiated request with `method`
@@ -1025,6 +1143,9 @@ impl<'workspace> LspFixture<'workspace> {
             return Vec::new();
         };
         let mut problems = Vec::new();
+
+        // A hold would keep dispatch from ever reaching the exit.
+        self.inbox_gate = None;
 
         // Ask the server to exit, then close the client end, so a server still
         // blocked in `recv` observes the disconnect even if the notification

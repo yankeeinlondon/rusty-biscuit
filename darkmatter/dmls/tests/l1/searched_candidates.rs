@@ -242,7 +242,7 @@ fn a_candidate_created_during_an_in_flight_preparation_is_prepared_again_and_rec
 
     write(&nearer(&root), MALFORMED_FIELDS);
     watched(&fixture, &nearer(&root), CREATED);
-    fixture.round_trip();
+    fixture.barrier();
     assert!(fixture.take_buffered_diagnostics(&trigger).is_none(), "nothing prepared the change yet");
 
     fixture.open_startup_probe_gate();

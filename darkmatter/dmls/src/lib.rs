@@ -20,6 +20,7 @@ pub mod corpus;
 pub mod diagnostics;
 mod index_build;
 pub mod graph;
+mod inbox;
 pub mod index_store;
 pub mod log_capture;
 pub mod overlay;
