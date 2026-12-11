@@ -150,6 +150,8 @@ into its `EffectiveSchema`/`ValidationReport` (`YamlContract`, `YamlValidation`,
   (Darkmatter: `current` only); whole-YAML loading
   reaches the same refusal through the `namespace-schema` kind check
   (`prepare_namespace_document`, see above).
+  `prepare_embedded_namespace_document` is the same preparation for
+  compiled-in text, and lowers the whole `types` table as well.
   `resolve.rs::resolve_namespace_payload` resolves `$schema` beside the
   private `types` through the trigger-payload path (`InlineOwner::Trigger`),
   so the file owns its inline types and no other file reaches them. Naming a

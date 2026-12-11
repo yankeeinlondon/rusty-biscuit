@@ -147,6 +147,15 @@ impl SchemaShape {
         self.key_declarations.as_ref()?.advise_unknown_keys.as_deref()
     }
 
+    /// Where resolution copied the literal member `name` from, when it
+    /// assembled this shape from a composition (`$extends`, `...name`) and
+    /// another object declares the member: that declaration's source and
+    /// path. `None` for a member written in this object, and for every
+    /// member of a shape read back from a stored record.
+    pub fn composed_member_site(&self, name: &str) -> Option<&super::SchemaReferenceSite> {
+        self.composed_sites.literal(name)
+    }
+
     /// The placement of rename candidates on this object.
     pub fn key_advice_scope(&self) -> Option<&crate::validation::KeyAdviceScope> {
         self.key_declarations.as_ref()?.advice_scope.as_ref()

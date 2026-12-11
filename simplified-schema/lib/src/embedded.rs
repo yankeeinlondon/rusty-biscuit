@@ -31,7 +31,7 @@ pub struct EmbeddedDocument<'a> {
 ///
 /// Darkmatter supplies `darkmatter:` over its compiled-in catalog, so
 /// `stack@darkmatter:lifecycle` names `stack` in
-/// `darkmatter/schemas/partials/lifecycle.yaml`, and an import written inside
+/// `darkmatter/registration/partials/lifecycle.yaml`, and an import written inside
 /// a shipped document resolves among [`Self::documents`].
 #[derive(Debug, Clone, Copy)]
 pub struct ShippedSources {
@@ -65,7 +65,7 @@ impl ShippedSources {
     pub const NONE: Self = Self { namespace: "", partials: "", documents: &[], aliases: &[], prepared: None };
 
     /// The reserved `namespace` prefix (`darkmatter:`), the virtual
-    /// directory its stems name partials in (`darkmatter/schemas/partials`),
+    /// directory its stems name partials in (`darkmatter/registration/partials`),
     /// and the shipped `documents`.
     #[must_use]
     pub const fn new(

@@ -19,6 +19,7 @@ mod declaration_narrowing;
 mod deferred_positions;
 mod dependency_direction_guard;
 mod dynamic_slots;
+mod embedded_namespaces;
 mod envelope_admission;
 mod envelope_null_carriers;
 mod exact_ranges;

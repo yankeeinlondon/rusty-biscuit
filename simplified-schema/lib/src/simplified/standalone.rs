@@ -1012,15 +1012,30 @@ pub fn parse_namespace_schema_document(
     source: &str,
     path: impl AsRef<Path>,
 ) -> Result<Option<NamespaceSchemaDocument>, SchemaError> {
+    parse_namespace_schema_document_with_mode(source, path, crate::shipped::PreparationMode::Runtime)
+}
+
+/// [`parse_namespace_schema_document`] admitted against the envelope
+/// definitions `mode` prepares with: the process's loaded definitions, or a
+/// generation's freshly prepared ones.
+///
+/// ## Errors
+///
+/// As [`parse_namespace_schema_document`].
+pub fn parse_namespace_schema_document_with_mode(
+    source: &str,
+    path: impl AsRef<Path>,
+    mode: crate::shipped::PreparationMode<'_>,
+) -> Result<Option<NamespaceSchemaDocument>, SchemaError> {
     let path = path.as_ref();
     if claimed_envelope(source) != Some(StandaloneSchemaEnvelope::NamespaceSchema) {
         // Text that is not YAML is reported as the standalone parser does.
-        return parse_standalone_schema_document(source, path).map(|_| None);
+        return parse_standalone_schema_document_with_mode(source, path, mode).map(|_| None);
     }
     let Some(recognized) = recognize_standalone(source).ok().flatten() else {
         return Ok(None);
     };
-    let Some(document) = parse_standalone_schema_document(source, path)? else {
+    let Some(document) = parse_standalone_schema_document_with_mode(source, path, mode)? else {
         return Ok(None);
     };
     let StandaloneSchemaDocument { declaration, source_map, local_types, local_type_source_map, description, .. } =

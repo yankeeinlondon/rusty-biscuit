@@ -760,8 +760,8 @@ fn a_file_backed_identity_is_never_shipped() {
     assert!(serde_json::to_value(SchemaSourceId::File("/home/user/types.yaml".into())).is_err());
     assert!(serde_json::from_value::<SchemaSourceId>(json!({"File": "/x"})).is_err());
     assert_eq!(
-        serde_json::from_value::<DefNamespace>(json!({"Shipped": "darkmatter/schemas/partials/fm.yaml"})).unwrap(),
-        DefNamespace::Shipped("darkmatter/schemas/partials/fm.yaml".into())
+        serde_json::from_value::<DefNamespace>(json!({"Shipped": "darkmatter/registration/partials/fm.yaml"})).unwrap(),
+        DefNamespace::Shipped("darkmatter/registration/partials/fm.yaml".into())
     );
 }
 

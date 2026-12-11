@@ -256,7 +256,9 @@ fn namespace_checks(body: &str, path: &Path, context: &FileResolutionContext, so
         Err(error) => error,
     };
     let mut finding = match &error {
-        NamespaceDocumentError::Invalid(cause) | NamespaceDocumentError::Unresolved(cause) => definition_failure(body, cause),
+        NamespaceDocumentError::Invalid(cause)
+        | NamespaceDocumentError::Unresolved(cause)
+        | NamespaceDocumentError::UnresolvedTypes(cause) => definition_failure(body, cause),
         NamespaceDocumentError::NotOneObject => Finding { segments: Vec::new(), span: None, message: String::new(), site: None },
     };
     if finding.segments.is_empty() && finding.span.is_none() {

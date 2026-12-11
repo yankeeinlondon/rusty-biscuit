@@ -642,6 +642,12 @@ with no members. A host that loads the namespace from a checked bundle runs
 this inside the bundle's scope, so its imports follow
 [path-based imports](#path-based-imports-inside-a-bundle).
 
+A host that compiles a namespace into its binary calls
+`resolve::prepare_embedded_namespace_document` instead. It takes the text and
+the documents its imports may name, and reads nothing from the disk. It also
+resolves every declaration in `types`, so one that `$schema` never uses cannot
+hide a mistake: that is `NamespaceDocumentError::UnresolvedTypes`.
+
 A namespace file is never a schema in its own right:
 
 - naming it as a `$schema` target or a root-union file arm, or importing

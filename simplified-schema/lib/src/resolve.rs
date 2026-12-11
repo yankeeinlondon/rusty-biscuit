@@ -30,7 +30,7 @@
 //! the network, or the request's context, and record no dependency edges.
 //!
 //! A reference in the reserved form `Name@darkmatter:<stem>` names a type of
-//! the shipped partial `darkmatter/schemas/partials/<stem>.yaml` from any
+//! the shipped partial `darkmatter/registration/partials/<stem>.yaml` from any
 //! schema, on disk or embedded, and resolves only against the shipped table.
 
 use std::{
@@ -433,7 +433,8 @@ pub struct PreparedNamespaceDocument {
     pub resolved: ResolvedSchema,
 }
 
-/// Why [`prepare_namespace_document`] refused a namespace file.
+/// Why [`prepare_namespace_document`] or
+/// [`prepare_embedded_namespace_document`] refused a namespace file.
 #[derive(Debug)]
 pub enum NamespaceDocumentError {
     /// The envelope, a label, or the payload or `types` grammar is invalid
@@ -441,6 +442,11 @@ pub enum NamespaceDocumentError {
     Invalid(SchemaError),
     /// `$schema` does not resolve.
     Unresolved(SchemaError),
+    /// A private `types` declaration does not resolve, whether or not
+    /// `$schema` uses it. Only [`prepare_embedded_namespace_document`]
+    /// checks the whole table; a file's host checks it with
+    /// [`check_declared_types`].
+    UnresolvedTypes(SchemaError),
     /// `$schema` resolved to something other than one object.
     NotOneObject,
 }
@@ -450,6 +456,7 @@ impl std::fmt::Display for NamespaceDocumentError {
         match self {
             Self::Invalid(error) => write!(formatter, "the namespace schema is invalid: {error}"),
             Self::Unresolved(error) => write!(formatter, "the namespace's `$schema` does not resolve: {error}"),
+            Self::UnresolvedTypes(error) => write!(formatter, "the namespace's `types` do not resolve: {error}"),
             Self::NotOneObject => formatter.write_str("the namespace's `$schema` must be one object"),
         }
     }
@@ -480,6 +487,54 @@ pub fn prepare_namespace_document(
         return Err(NamespaceDocumentError::NotOneObject);
     };
     Ok(Some(PreparedNamespaceDocument { document, shape, resolved }))
+}
+
+/// [`prepare_namespace_document`] for a namespace compiled into a binary:
+/// the file at virtual path `path` (text `text`) admitted and resolved in
+/// `mode`, with its imports found among `documents` and expanded with
+/// `sharing`. Nothing is read from the disk. `path` need not be one of
+/// `documents`, so a host can keep its namespaces from being imported.
+///
+/// Every `types` declaration is resolved and lowered too, including one
+/// `$schema` never uses.
+///
+/// ## Errors
+///
+/// [`NamespaceDocumentError`]; text that does not claim
+/// `kind: namespace-schema` is [`NamespaceDocumentError::Invalid`].
+pub fn prepare_embedded_namespace_document(
+    text: &str,
+    path: &str,
+    documents: &[EmbeddedDocument<'_>],
+    sharing: Sharing,
+    shipped: ShippedSources,
+    mode: PreparationMode<'_>,
+) -> Result<PreparedNamespaceDocument, NamespaceDocumentError> {
+    let document = crate::simplified::parse_namespace_schema_document_with_mode(text, path, mode)
+        .map_err(NamespaceDocumentError::Invalid)?
+        .ok_or_else(|| {
+            NamespaceDocumentError::Invalid(SchemaError::SchemaDocument {
+                path: PathBuf::from(path),
+                message: "not a namespace schema (`kind: namespace-schema`)".into(),
+                source: None,
+                span: None,
+                parser_message: None,
+            })
+        })?;
+    let local_types = document.local_types.as_ref();
+    let payload = SchemaRoot::Single(document.schema.clone());
+    let (resolved, _) = lower_embedded_schema(payload, local_types, path, documents, "", sharing, shipped, mode)
+        .map_err(NamespaceDocumentError::Unresolved)?;
+    if let Some(types) = local_types {
+        let root = SchemaSourcePath::root().property("types");
+        let declared = SchemaRoot::Single(types.clone());
+        lower_embedded_at(declared, local_types, &root, path, documents, "", sharing, shipped, mode)
+            .map_err(NamespaceDocumentError::UnresolvedTypes)?;
+    }
+    let Some(SchemaRoot::Single(shape)) = resolved.simplified.clone() else {
+        return Err(NamespaceDocumentError::NotOneObject);
+    };
+    Ok(PreparedNamespaceDocument { document, shape, resolved })
 }
 
 /// A trigger's `types` table as the named types its payload resolves with.
@@ -2318,7 +2373,25 @@ fn lower_embedded_schema(
     shipped: ShippedSources,
     mode: PreparationMode<'_>,
 ) -> Result<(ResolvedSchema, Vec<PathBuf>), SchemaError> {
-    let lower = |schema| lower_embedded_schema_once(schema, local_types, path, documents, bundle, sharing, shipped, mode);
+    let root = if local_types.is_some() { SchemaSourcePath::root().property("$schema") } else { SchemaSourcePath::root() };
+    lower_embedded_at(schema, local_types, &root, path, documents, bundle, sharing, shipped, mode)
+}
+
+/// [`lower_embedded_schema`] for a declaration authored at `root` in the
+/// document at `path`.
+#[allow(clippy::too_many_arguments)]
+fn lower_embedded_at(
+    schema: SchemaRoot,
+    local_types: Option<&SchemaShape>,
+    root: &SchemaSourcePath,
+    path: &str,
+    documents: &[EmbeddedDocument<'_>],
+    bundle: &str,
+    sharing: Sharing,
+    shipped: ShippedSources,
+    mode: PreparationMode<'_>,
+) -> Result<(ResolvedSchema, Vec<PathBuf>), SchemaError> {
+    let lower = |schema| lower_embedded_schema_once(schema, local_types, root, path, documents, bundle, sharing, shipped, mode);
     // Without an import nothing is stored, so there is nothing to replay
     // and the schema is not copied for one.
     if !schema_has_imports(&schema) {
@@ -2327,11 +2400,12 @@ fn lower_embedded_schema(
     presentation::in_authored_order(|| lower(schema.clone()), is_preparation_failure)
 }
 
-/// [`lower_embedded_schema`] without the authored-order replay.
+/// [`lower_embedded_at`] without the authored-order replay.
 #[allow(clippy::too_many_arguments)]
 fn lower_embedded_schema_once(
     schema: SchemaRoot,
     local_types: Option<&SchemaShape>,
+    root: &SchemaSourcePath,
     path: &str,
     documents: &[EmbeddedDocument<'_>],
     bundle: &str,
@@ -2345,7 +2419,7 @@ fn lower_embedded_schema_once(
         local_types,
         Path::new(""),
         DefNamespace::Embedded(path.to_string()),
-        &if local_types.is_some() { SchemaSourcePath::root().property("$schema") } else { SchemaSourcePath::root() },
+        root,
         NamespaceSource::Embedded { documents, bundle, mode },
         sharing,
         // Embedded imports resolve lexically in the table and probe no disk.
