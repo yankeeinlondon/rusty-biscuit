@@ -343,7 +343,8 @@ impl PreparedCatalog {
                 let cause_code: Classification = cause["code"].as_str().expect("normalized cause code").parse().expect("normalized cause classification");
                 let cause_template = self.select(cause_code).expect("admitted cause template");
                 if let Err(mut error) = cause_template.render_value(cause) {
-                    error.path = format!("example.cause.{}", error.path);
+                    // The failing text is the cause's own template, which this source holds no field of.
+                    error.path = "example.cause".into();
                     problems.push(template_problem(template.prefix(), error));
                 }
             }

@@ -341,7 +341,7 @@ impl PreparedTemplate {
         let mut example = Value::Object(schema::required_map(&frontmatter, "example")?.clone());
         let cause_severity = if let Some(severity) = cause_severity { Some(severity) }
             else { schema::cause_severity(&example)? };
-        schema::normalize_example(&mut example, severity, cause_severity)?;
+        schema::normalize_example(&mut example, "example", severity, cause_severity)?;
         let code: Classification = example["code"].as_str().expect("normalized code").parse()
             .map_err(|e| TemplateError::schema("example.code", e))?;
         if !prefix.parse::<ClassificationPrefix>().expect("checked prefix").matches(code) {
@@ -607,5 +607,5 @@ pub(crate) fn example_cause_code(source: &str) -> Result<Option<Classification>,
     let example = schema::required_map(&frontmatter, "example")?;
     let Some(cause) = example.get("cause") else { return Ok(None); };
     let cause = cause.as_object().ok_or_else(|| TemplateError::schema("example.cause", "required mapping"))?;
-    schema::required_text(cause, "code")?.parse().map(Some).map_err(|error| TemplateError::schema("example.cause.code", error))
+    schema::required_text_at(cause, "example.cause", "code")?.parse().map(Some).map_err(|error| TemplateError::schema("example.cause.code", error))
 }

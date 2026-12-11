@@ -413,8 +413,174 @@ fn passive_authoring_uses_the_cause_templates_detail_contract() {
         panic!("invalid cause detail must fail passive authoring");
     };
     assert_eq!(error.classification.as_str(), "schema/malformed");
-    assert!(error.path.starts_with("example.cause.detail"), "{error}");
-    assert!(error.offset > 0, "the authored cause detail must be located");
+    assert_eq!((error.path.as_str(), error.offset), ("example.cause.detail.invariant", key_at(&invalid, &["\nexample:", "cause:", "invariant:"])));
+}
+
+/// The offset of the last of `keys`, each found after the one before it.
+fn key_at(text: &str, keys: &[&str]) -> usize {
+    let mut at = 0;
+    for key in keys {
+        at += text[at..].find(key).unwrap_or_else(|| panic!("`{key}` of {keys:?} in {text}"));
+        at += key.len();
+    }
+    at - keys.last().unwrap().trim_start().len()
+}
+
+const UNDEFINED: &str = "interpolate/undefined-untyped";
+const EXAMPLE_CODE: &str = "    code: interpolate/undefined-untyped\n";
+const CAUSE_CODE: &str = "        code: condition/undefined-untyped\n";
+const CAUSE_AT: &str = "        at: '2026-11-30T09:36:00Z'\n";
+
+/// The shipped undefined-variable template.
+fn undefined() -> &'static str {
+    include_str!("../../../user-events/interpolate/undefined-untyped/event.md")
+}
+
+/// [`undefined`] with a valid cause as its example's last field.
+fn undefined_with_cause() -> String {
+    let cause = format!("    cause:\n{CAUSE_CODE}        origin: author\n        disposition: correctable\n{CAUSE_AT}        location:\n            file: cause.md\n        detail:\n            name: enabled\n---\n");
+    replaced(undefined(), "---\n\n::block", &format!("{cause}\n::block"))
+}
+
+fn replaced(text: &str, from: &str, to: &str) -> String {
+    assert_eq!(text.matches(from).count(), 1, "`{from}` must occur once in {text}");
+    text.replacen(from, to, 1)
+}
+
+/// Both readers that judge an example refuse `text` at `path`, placed at
+/// `keys`; the detail-only reader, which judges none, accepts it.
+fn assert_example_refused(name: &str, text: &str, path: &str, keys: &[&str]) {
+    let expected = ("schema/malformed", path, key_at(text, keys));
+    for (reader, result) in [("full", PreparedTemplate::parse(UNDEFINED, text)), ("declaration", PreparedTemplate::parse_declaration(UNDEFINED, text))] {
+        let error = result.map(|_| ()).expect_err(&format!("{name}: {reader} refuses"));
+        assert_eq!((error.classification.as_str(), error.path.as_str(), error.offset), expected, "{name}: {reader}: {error}");
+    }
+    DetailDeclaration::parse(UNDEFINED, text).unwrap_or_else(|error| panic!("{name}: the detail reader accepts: {error}"));
+}
+
+fn assert_prepares(text: &str) {
+    PreparedTemplate::parse(UNDEFINED, text).unwrap();
+    PreparedTemplate::parse_declaration(UNDEFINED, text).unwrap();
+    DetailDeclaration::parse(UNDEFINED, text).unwrap();
+}
+
+const BAD_CODES: [(&str, &str); 6] = [("absent", ""), ("null", "code: null"), ("number", "code: 123"), ("list", "code: [internal/bug]"),
+    ("empty", "code: ''"), ("unregistered", "code: no/such-code")];
+
+#[test]
+fn an_invalid_example_code_is_located_in_its_own_mapping() {
+    let inherited = undefined_with_cause();
+    let own_severity = replaced(&inherited, CAUSE_CODE, &format!("{CAUSE_CODE}        severity: warn\n"));
+    for control in [undefined(), &inherited, &own_severity] { assert_prepares(control); }
+    for (name, code) in BAD_CODES {
+        let line = |indent: &str| if code.is_empty() { String::new() } else { format!("{indent}{code}\n") };
+        let keys: &[&str] = if code.is_empty() { &["\nexample:"] } else { &["\nexample:", "code:"] };
+        for base in [undefined(), &inherited] {
+            assert_example_refused(&format!("example code {name}"), &replaced(base, EXAMPLE_CODE, &line("    ")), "example.code", keys);
+        }
+        let keys: &[&str] = if code.is_empty() { &["\nexample:", "\n    cause:"] } else { &["\nexample:", "\n    cause:", "code:"] };
+        for base in [&inherited, &own_severity] {
+            assert_example_refused(&format!("cause code {name}"), &replaced(base, CAUSE_CODE, &line("        ")), "example.cause.code", keys);
+        }
+    }
+}
+
+#[test]
+fn an_invalid_example_fact_is_located_in_its_own_mapping() {
+    let inherited = undefined_with_cause();
+    for (key, value) in [("type", "agent"), ("subtype", "other"), ("kind", "other"), ("app", "other"), ("retry_at", "soon"), ("retry_at", "3")] {
+        let name = format!("{key}: {value}");
+        assert_example_refused(&name, &replaced(undefined(), EXAMPLE_CODE, &format!("{EXAMPLE_CODE}    {name}\n")),
+            &format!("example.{key}"), &["\nexample:", &format!("\n    {key}:")]);
+        assert_example_refused(&name, &replaced(&inherited, CAUSE_CODE, &format!("{CAUSE_CODE}        {name}\n")),
+            &format!("example.cause.{key}"), &["\nexample:", "\n    cause:", &format!("\n        {key}:")]);
+    }
+    for at in ["at: soon", "at: 3"] {
+        assert_example_refused(at, &replaced(&inherited, CAUSE_AT, &format!("        {at}\n")), "example.cause.at", &["\nexample:", "\n    cause:", "\n        at:"]);
+        assert_example_refused(at, &replaced(undefined(), "    at: '2026-11-30T09:34:00Z'\n", &format!("    {at}\n")), "example.at", &["\nexample:", "\n    at:"]);
+    }
+    assert_example_refused("at absent", &replaced(&inherited, CAUSE_AT, ""), "example.cause.at", &["\nexample:", "\n    cause:"]);
+    assert_example_refused("at absent", &replaced(undefined(), "    at: '2026-11-30T09:34:00Z'\n", ""), "example.at", &["\nexample:"]);
+    for cause in ["cause:", "cause: 3", "cause: []", "cause: text"] {
+        let text = replaced(undefined(), EXAMPLE_CODE, &format!("{EXAMPLE_CODE}    {cause}\n"));
+        assert_example_refused(cause, &text, "example.cause", &["\nexample:", "\n    cause:"]);
+    }
+}
+
+#[test]
+fn an_undeclared_or_missing_example_key_is_located() {
+    let base = undefined_with_cause();
+    for (name, from, to, path, keys) in [
+        ("location", "        file: doc.md\n", "        file: doc.md\n        extra: 1\n", "example.location.extra", &["\nexample:", "\n    location:", "extra:"][..]),
+        ("location in location", "        file: doc.md\n", "        file: doc.md\n        location: 1\n", "example.location.location", &["\nexample:", "\n    location:", "\n        location:"]),
+        ("detail", "        name: nmae\n", "        name: nmae\n        extra: 1\n", "example.detail.extra", &["\nexample:", "\n    detail:", "extra:"]),
+        ("dotted detail", "        name: nmae\n", "        name: nmae\n        a.b: 1\n", "example.detail.a.b", &["\nexample:", "\n    detail:", "a.b:"]),
+        ("example", EXAMPLE_CODE, "    code: interpolate/undefined-untyped\n    extra: 1\n", "example.extra", &["\nexample:", "extra:"]),
+        ("cause", CAUSE_CODE, "        code: condition/undefined-untyped\n        extra: 1\n", "example.cause.extra", &["\nexample:", "\n    cause:", "extra:"]),
+        ("cause location", "            file: cause.md\n", "            file: cause.md\n            extra: 1\n", "example.cause.location.extra", &["\nexample:", "\n    cause:", "extra:"]),
+        ("cause detail", "            name: enabled\n", "            name: enabled\n            extra: 1\n", "example.cause.detail.extra", &["\nexample:", "\n    cause:", "extra:"]),
+        ("missing location file", "        file: doc.md\n", "", "example.location", &["\nexample:", "\n    location:"]),
+        ("missing detail name", "        name: nmae\n", "", "example.detail", &["\nexample:", "\n    detail:"]),
+        ("missing cause detail name", "            name: enabled\n", "            site: condition\n", "example.cause.detail", &["\nexample:", "\n    cause:", "\n        detail:"]),
+    ] {
+        assert_example_refused(name, &replaced(&base, from, to), path, keys);
+    }
+}
+
+#[test]
+fn an_invalid_example_list_element_is_located() {
+    let with = |rows: &str| replaced(undefined(), EXAMPLE_CODE, &format!("{EXAMPLE_CODE}{rows}"));
+    let related = "    related:\n        - file: a.md\n          note: first\n        - file: b.md\n          note: second\n";
+    assert_prepares(&with(related));
+    assert_example_refused("typed member", &with(&related.replace("b.md", "3")), "example.related.1.file", &["file: 3"]);
+    assert_example_refused("undeclared member", &with(&related.replace("note: second", "note: second\n          extra: 1")), "example.related.1.extra", &["\n          extra:"]);
+    assert_example_refused("missing member", &with(&related.replace("          note: second\n", "")), "example.related.1", &["file: b.md"]);
+    assert_example_refused("flow element", &with("    related: [{file: a.md, note: first}, {file: 3, note: second}]\n"), "example.related.1.file", &["file: 3"]);
+    assert_example_refused("null member", &with(&related.replace("note: second", "note: second\n          section: null")), "example.related.1.section", &["section: null"]);
+    let trail = "    trail:\n        - frame: included\n          file: a.md\n";
+    assert_prepares(&with(trail));
+    assert_example_refused("scalar element", &with("    trail:\n        - 3\n"), "example.trail.0", &["trail:\n        - ", "3\n"]);
+}
+
+#[test]
+fn a_dotted_or_body_key_is_located_at_the_key() {
+    for key in ["body", "a.b", "body.x"] {
+        assert_example_refused(key, &replaced(undefined(), "\nexample:", &format!("\n{key}: 1\nexample:")), key, &[&format!("\n{key}:")]);
+    }
+    // With no such key, `body` is the Markdown body.
+    let text = format!("{}\n{{{{ unknown }}}}\n", undefined());
+    let error = PreparedTemplate::parse(UNDEFINED, &text).unwrap_err();
+    assert_eq!((error.path.as_str(), error.offset), ("body", text.find("{{ unknown").unwrap()));
+
+    let usage = |entry: &str| replaced(undefined(), "    certain: lifecycle\n", &format!("    certain: lifecycle\n    {entry}\n"));
+    let text = usage("a.b: lifecycle");
+    let error = PreparedTemplate::parse(UNDEFINED, &text).unwrap_err();
+    assert_eq!((reason_of(&error), error.path.as_str(), error.offset), ("unknown_usage_path", "detail-usage.a.b", text.find("a.b:").unwrap()));
+    PreparedTemplate::parse_declaration(UNDEFINED, &text).unwrap();
+    let text = usage("a.b: handler");
+    for result in [PreparedTemplate::parse(UNDEFINED, &text), PreparedTemplate::parse_declaration(UNDEFINED, &text)] {
+        let error = result.unwrap_err();
+        assert_eq!((reason_of(&error), error.path.as_str(), error.offset), ("unknown_consumer", "detail-usage.a.b", text.find("a.b:").unwrap()));
+    }
+
+    let declared = |entry: &str| replaced(undefined(), "        member: string ->", &format!("        {entry}\n        member: string ->"));
+    let text = declared("a.b: string(default('x'))");
+    for result in [PreparedTemplate::parse(UNDEFINED, &text).map(|_| ()), PreparedTemplate::parse_declaration(UNDEFINED, &text).map(|_| ()), DetailDeclaration::parse(UNDEFINED, &text).map(|_| ())] {
+        let error = result.unwrap_err();
+        assert_eq!((error.path.as_str(), error.offset), ("$schema.detail.a.b", text.find("a.b:").unwrap()));
+    }
+    let text = declared("a.b: string");
+    let error = PreparedTemplate::parse(UNDEFINED, &text).unwrap_err();
+    assert_eq!((reason_of(&error), error.path.as_str(), error.offset), ("unread_detail", "$schema.detail.a.b", text.find("a.b:").unwrap()));
+}
+
+#[test]
+fn a_validation_path_is_decoded() {
+    for key in ["a/b", "a~b", "a~1b", "a/b.c"] {
+        let text = replaced(undefined(), "        member: string ->", &format!("        {key}: number\n        member: string ->"));
+        let text = replaced(&text, "        name: nmae\n", &format!("        name: nmae\n        {key}: text\n"));
+        assert_example_refused(key, &text, &format!("example.detail.{key}"), &["\nexample:", &format!("{key}:")]);
+    }
 }
 
 // A strict template: its code is active, has producers, and is outside the

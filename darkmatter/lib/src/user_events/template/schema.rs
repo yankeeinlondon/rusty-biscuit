@@ -35,6 +35,10 @@ pub(super) fn required_text<'a>(map: &'a Map<String, Value>, key: &str) -> Resul
     map.get(key).and_then(Value::as_str).filter(|text| !text.trim().is_empty())
         .ok_or_else(|| TemplateError::schema(key, "required nonempty text"))
 }
+/// [`required_text`] of the mapping at `at`.
+pub(super) fn required_text_at<'a>(map: &'a Map<String, Value>, at: &str, key: &str) -> Result<&'a str, TemplateError> {
+    required_text(map, key).map_err(|error| TemplateError { path: format!("{at}.{key}"), ..error })
+}
 pub(super) fn required_map<'a>(map: &'a Map<String, Value>, key: &str) -> Result<&'a Map<String, Value>, TemplateError> {
     map.get(key).and_then(Value::as_object).ok_or_else(|| TemplateError::schema(key, "required mapping"))
 }
@@ -138,34 +142,35 @@ pub(super) fn facts_schema(detail: &Value) -> Result<(SimplifiedSchema, SchemaSh
     Ok((schema, shape))
 }
 
-pub(super) fn normalize_example(value: &mut Value, severity: EventSeverity, cause_severity: Option<EventSeverity>) -> Result<(), TemplateError> {
-    let map = value.as_object_mut().ok_or_else(|| TemplateError::schema("example", "required mapping"))?;
-    let code: Classification = required_text(map, "code")?.parse().map_err(|e| TemplateError::schema("example.code", e))?;
+/// Fill in the facts an example leaves out; `at` is its path in the template.
+pub(super) fn normalize_example(value: &mut Value, at: &str, severity: EventSeverity, cause_severity: Option<EventSeverity>) -> Result<(), TemplateError> {
+    let map = value.as_object_mut().ok_or_else(|| TemplateError::schema(at, "required mapping"))?;
+    let code: Classification = required_text_at(map, at, "code")?.parse().map_err(|e| TemplateError::schema(&format!("{at}.code"), e))?;
     for (key, derived) in [("type", code.type_segment()), ("subtype", code.subtype())] {
-        if let Some(existing) = map.get(key) && existing != derived { return Err(TemplateError::schema(&format!("example.{key}"), "field does not match code")); }
+        if let Some(existing) = map.get(key) && existing != derived { return Err(TemplateError::schema(&format!("{at}.{key}"), "field does not match code")); }
         map.insert(key.into(), json!(derived));
     }
     if let Some(kind) = code.kind() {
-        if map.get("kind").is_some_and(|value| value != kind) { return Err(TemplateError::schema("example.kind", "field does not match code")); }
+        if map.get("kind").is_some_and(|value| value != kind) { return Err(TemplateError::schema(&format!("{at}.kind"), "field does not match code")); }
         map.insert("kind".into(), json!(kind));
-    } else if map.contains_key("kind") { return Err(TemplateError::schema("example.kind", "code has no kind")); }
+    } else if map.contains_key("kind") { return Err(TemplateError::schema(&format!("{at}.kind"), "code has no kind")); }
     map.entry("severity").or_insert(json!(severity));
     match map.get("app") {
         None => { map.insert("app".into(), json!("md")); }
         Some(Value::String(app)) if matches!(app.as_str(), "md" | "claudine" | "dmls") => {}
-        Some(_) => return Err(TemplateError::schema("example.app", "expected md, claudine, or dmls")),
+        Some(_) => return Err(TemplateError::schema(&format!("{at}.app"), "expected md, claudine, or dmls")),
     }
     for key in ["trail", "related"] { map.entry(key).or_insert(json!([])); }
     for key in ["at", "retry_at"] {
         if let Some(time) = map.get(key) {
-            let parsed = time.as_str().ok_or_else(|| TemplateError::schema(&format!("example.{key}"), "expected RFC 3339 timestamp"))?
-                .parse::<chrono::DateTime<chrono::FixedOffset>>().map_err(|error| TemplateError::schema(&format!("example.{key}"), error))?;
+            let parsed = time.as_str().ok_or_else(|| TemplateError::schema(&format!("{at}.{key}"), "expected RFC 3339 timestamp"))?
+                .parse::<chrono::DateTime<chrono::FixedOffset>>().map_err(|error| TemplateError::schema(&format!("{at}.{key}"), error))?;
             map.insert(key.into(), json!(crate::user_events::record::utc_text(parsed.with_timezone(&chrono::Utc))));
-        } else if key == "at" { return Err(TemplateError::schema("example.at", "timestamp is required")); }
+        } else if key == "at" { return Err(TemplateError::schema(&format!("{at}.at"), "timestamp is required")); }
     }
     if let Some(cause) = map.get_mut("cause") {
-        if cause.get("cause").is_some() { return Err(TemplateError::schema("example.cause.cause", "nested causes are forbidden")); }
-        normalize_example(cause, cause_severity.unwrap_or(severity), None)?;
+        if cause.get("cause").is_some() { return Err(TemplateError::schema(&format!("{at}.cause.cause"), "nested causes are forbidden")); }
+        normalize_example(cause, &format!("{at}.cause"), cause_severity.unwrap_or(severity), None)?;
     }
     Ok(())
 }
@@ -209,9 +214,10 @@ pub(super) fn validate_optional_nulls(facts: &Value, detail: &SimplifiedSchema) 
 
 pub(super) fn validation_error(error: simplified_schema::ValidationFailure, prefix: &str) -> TemplateError {
     if let Some(problem) = error.problems().first() {
-        let mut suffix = problem.path.trim_start_matches('/').replace('/', ".");
-        if let Some(property) = &problem.offending_property && suffix.is_empty() { suffix = property.clone(); }
-        let path = [prefix, &suffix].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".");
+        // An undeclared key's pointer names the mapping holding it.
+        let path = [prefix].into_iter().chain(problem.instance_path.segments().iter().map(String::as_str))
+            .chain(problem.offending_property.as_deref())
+            .filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".");
         TemplateError::schema(&path, &problem.message)
     } else { TemplateError::schema(prefix, format!("{error:?}")) }
 }
@@ -223,19 +229,39 @@ pub(in crate::user_events) fn locate(error: TemplateError, source: &str) -> Temp
 pub(super) fn locate_all(mut errors: Vec<TemplateError>, source: &str) -> Vec<TemplateError> {
     if errors.is_empty() { return errors; }
     let Ok(Some(extracted)) = biscuit_file::frontmatter::extract_frontmatter_block(source) else { return errors; };
-    let locations = biscuit_file::yaml::YamlLocations::new(extracted.yaml);
+    let positions = simplified_schema::positions::build_position_map(extracted.yaml);
     for error in &mut errors {
         // The YAML loader already placed a refusal that names no field.
         if error.path.is_empty() && error.offset > 0 { continue; }
-        if error.path == "body" { error.offset += extracted.body_span.start; continue; }
-        let mut path = error.path.split('.').map(|key| biscuit_file::yaml::YamlPathSegment::Key(key.into())).collect::<Vec<_>>();
-        error.offset = extracted.yaml_span.start;
-        while !path.is_empty() {
-            if let Some(offset) = locations.key_offset(&path) { error.offset = extracted.yaml_span.start + offset; break; }
-            path.pop();
+        // `body` is the Markdown body unless the frontmatter writes that key,
+        // which is refused before any body is read.
+        if error.path == "body" && positions.exact_offset(&[], Some("body")).is_none() {
+            error.offset += extracted.body_span.start;
+            continue;
         }
+        let parts = error.path.split('.').collect::<Vec<_>>();
+        let field = deepest_field(&positions, &mut Vec::new(), &parts);
+        error.offset = extracted.yaml_span.start + field.map_or(0, |(_, offset)| offset);
     }
     errors
+}
+
+/// The offset of the deepest authored key or list element on the dotted path
+/// `parts` below `parent`, and how many parts reach it. A key may itself hold
+/// dots, so each run of parts is also tried as one key.
+fn deepest_field(positions: &simplified_schema::positions::PositionMap, parent: &mut Vec<String>, parts: &[&str]) -> Option<(usize, usize)> {
+    let mut deepest: Option<(usize, usize)> = None;
+    for len in 1..=parts.len() {
+        let key = parts[..len].join(".");
+        let key_offset = positions.exact_offset(parent, Some(&key));
+        parent.push(key);
+        if let Some(offset) = key_offset.or_else(|| positions.exact_offset(parent, None)) {
+            let found = deepest_field(positions, parent, &parts[len..]).map_or((len, offset), |(below, offset)| (len + below, offset));
+            if deepest.is_none_or(|(reached, _)| found.0 > reached) { deepest = Some(found); }
+        }
+        parent.pop();
+    }
+    deepest
 }
 
 fn explicit_null(definition: &simplified_schema::PropertyDef) -> bool {
@@ -273,7 +299,7 @@ pub(super) fn cause_severity(example: &Value) -> Result<Option<EventSeverity>, T
     let Some(cause) = example.get("cause") else { return Ok(None); };
     if cause.get("severity").is_some() { return Ok(None); }
     let cause = cause.as_object().ok_or_else(|| TemplateError::schema("example.cause", "required mapping"))?;
-    let code: Classification = required_text(cause, "code")?.parse().map_err(|error| TemplateError::schema("example.cause.code", error))?;
+    let code: Classification = required_text_at(cause, "example.cause", "code")?.parse().map_err(|error| TemplateError::schema("example.cause.code", error))?;
     let selected = crate::user_events::embedded_templates::EMBEDDED_TEMPLATES.iter()
         .filter(|(prefix, _)| prefix.parse::<crate::user_events::ClassificationPrefix>().is_ok_and(|prefix| prefix.matches(code)))
         .max_by_key(|(prefix, _)| prefix.len());

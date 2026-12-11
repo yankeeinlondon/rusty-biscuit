@@ -652,6 +652,39 @@ fn cause_example_without_its_own_template_is_a_located_refusal() {
 }
 
 #[test]
+fn an_invalid_cause_example_code_names_its_own_field() {
+    let source = include_str!("../../../user-events/internal/bug/event.md");
+    let condition = include_str!("../../../user-events/condition/undefined-untyped/event.md");
+    let parse = |code: &str| {
+        let cause = format!("example:\n    cause:\n{code}        origin: author\n        disposition: correctable\n        at: '2026-11-30T09:34:00Z'\n        detail: {{name: enabled}}\n");
+        let parent = source.replace("example:\n", &cause);
+        PreparedCatalog::parse([("internal/bug", parent.as_str()), ("condition/undefined-untyped", condition)]).map(|_| ())
+    };
+    parse("        code: condition/undefined-untyped\n").unwrap();
+    for code in ["", "code: null", "code: 123", "code: [internal/bug]", "code: ''", "code: no/such-code"] {
+        let error = parse(&if code.is_empty() { String::new() } else { format!("        {code}\n") }).unwrap_err();
+        assert_eq!(error.problems.len(), 1, "{code}: {error}");
+        assert_eq!(error.problems[0].path, "user-events/internal/bug/event.md:example.cause.code", "{code}: {error}");
+    }
+}
+
+/// The cause's title and body are another template's text, so the failure
+/// names the cause example, never an `example.cause.title` nobody wrote.
+#[test]
+fn a_cause_examples_failing_message_names_the_cause() {
+    let source = include_str!("../../../user-events/internal/bug/event.md");
+    let parent = source.replace("example:\n", "example:\n    cause:\n        code: condition/undefined-untyped\n        origin: author\n        disposition: correctable\n        at: '2026-11-30T09:34:00Z'\n        detail: {name: enabled}\n");
+    let condition = include_str!("../../../user-events/condition/undefined-untyped/event.md");
+    let title = condition.lines().find(|line| line.starts_with("title:")).unwrap();
+    for (own, condition) in [("body", format!("{condition}\n{{{{ 1 / 0 }}}}\n")), ("title", condition.replacen(title, "title: 'Broken {{ 1 / 0 }}'", 1))] {
+        let catalog = PreparedCatalog::parse([("internal/bug", parent.as_str()), ("condition/undefined-untyped", condition.as_str())]).unwrap();
+        let error = catalog.verify(&[]).unwrap_err();
+        let paths = error.problems.iter().map(|problem| problem.path.as_str()).collect::<Vec<_>>();
+        assert_eq!(paths, [format!("user-events/condition/undefined-untyped/event.md:{own}"), "user-events/internal/bug/event.md:example.cause".into()], "{error}");
+    }
+}
+
+#[test]
 fn explicit_preparation_checks_the_supplied_cause_detail() {
     let cause = darkmatter::user_events::UserEvent::new(
         facts("condition/undefined-untyped", json!({"name":123})),
