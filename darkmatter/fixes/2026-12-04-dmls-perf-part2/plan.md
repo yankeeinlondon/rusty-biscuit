@@ -2,10 +2,39 @@
 kind: plan
 total-phases: 8
 created: 2026-12-04
-status: "planned"
-phase: 1
-agent: "claude/sonnet"
-yolo: "true"
+status: planned
+phase: 2
+agent: claude/sonnet
+yolo: 'true'
+source_files_during_phase_1:
+    - darkmatter/dmls/src/config/mod.rs
+    - darkmatter/dmls/src/diagnostics/publisher.rs
+    - darkmatter/dmls/src/diagnostics/scheduler.rs
+    - darkmatter/dmls/src/overlay/mod.rs
+    - darkmatter/dmls/src/providers/mod.rs
+    - darkmatter/dmls/src/request_timing.rs
+    - darkmatter/dmls/src/router.rs
+    - darkmatter/dmls/src/router/logging_tests.rs
+    - darkmatter/dmls/src/work_counters.rs
+    - darkmatter/dmls/tests/fixtures/formatting/dmls.toml
+    - darkmatter/dmls/tests/fixtures/formatting/settings.json
+    - darkmatter/dmls/tests/l1/editor_work_counts.rs
+    - darkmatter/dmls/tests/l1/lsp_session.rs
+    - darkmatter/dmls/tests/l1/main.rs
+    - darkmatter/dmls/tests/l1/retired_debounce_setting.rs
+    - darkmatter/dmls/tests/l1/workspace_formatting_settings.rs
+docs_updated_during_phase_1:
+    - darkmatter/dmls/README.md
+    - darkmatter/dmls/docs/diagnostics.md
+    - darkmatter/dmls/docs/features.md
+    - darkmatter/docs/lsp/configuration.md
+    - darkmatter/docs/lsp/indexing.md
+    - darkmatter/docs/use-skills/use-dmls/configuration.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+    - .claude/skills/darkmatter/dmls.md
+packages:
+    - darkmatter-lsp
 ---
 
 # DMLS performance, part 2: implementation plan
@@ -94,9 +123,8 @@ this order: `2026-12-05-event-templates-own-their-messages`, then
       Phase 5.
     - Phase 3 "Migrate fixtures" collects the failing tests again, since that
       fix added DMLS tests after the spec counted ten.
-- **Pending: after `2026-12-04-dmls-hot-paths`.** The last phase of that
-  fix's plan refreshes this one against the finished tree and adds a dated
-  entry here. Do not start Phase 1 before that entry exists.
+- **After `2026-12-04-dmls-hot-paths`.** Done; see "Refreshed on 2026-12-10
+  after dmls-hot-paths" below. Phase 1 can start.
 
 ### Refreshed on 2026-12-08 after event-templates closed
 
@@ -124,6 +152,28 @@ reader of it. Commit `d8db9f810` (shared default plans for inline schemas)
 touches only `darkmatter/lib/src/markdown/schemas/` and no cache, key, or
 counter this plan uses.
 
+### Refreshed on 2026-12-10 after dmls-hot-paths
+
+`2026-12-04-dmls-hot-paths` is implemented, so the pending entry of the two
+refreshes above is closed. Every file, symbol, and test this plan cites was
+checked in that tree. The router, inbox-related, slot, registry-queue,
+context, watch, host, configuration, fixture, and Sniff code has not changed
+since 2026-12-08. What the refresh changed:
+
+| Finding | Effect on this plan |
+| --- | --- |
+| `KnownCodes` holds one process-wide, immutable table per built-in host. A host whose registration declares sequence-state errors, and every external host, still gets a table built each time its `HostView` is selected | New R28a: no table enters the stamp, every cached view may hold one, and R38 projects a retained view instead of selecting it again |
+| That fix added `registered_error_codes::cold_sessions`. Today the whole host presentation runs before its first diagnostics, so its zero counts cover it. Once R35 defers the job, the test could shut down first, R36 would clear the lane, and the counts would prove nothing | New R18a; R39 now extends `flush_server`; Phase 3 "Migrate fixtures" and Phase 7 "Presentation tests" name the tests |
+| `LspFixture::flush_server_with` drains the observer channel and discards what it reads, and `StartupEvent` is `Copy` (both true before this plan was written) | R18a says which events a drain may discard; R17's "Test messages" task says the `String` method ends `Copy` |
+| The library gained `Work::{UserEventDetailPreparation, UserEventFullPreparation, UserEventFactsPreparation, HtmlReferenceParse}`; `dmls::work_counters::WorkCounts` gained nothing, and `each_helper_counts_its_own_work` still lists its 17 fields | No collision. New R7a separates the two counter sets and places `host_presentations` |
+| `with_def_at_path` lends a definition to one caller, `frontmatter_authoring`, which keeps only owned facts | None: no step here reads or caches a leaf definition |
+| Detail schemas are not shared between templates (that fix's census found 6 repeats in 158), and the HTML scan is one pulldown-cmark pass | None, beyond R3 saying so. Neither changes what this plan counts or caches |
+| `has_workspace_marker` lists `yarn.lock`, which R31 excludes (true before this plan was written) | The Phase 6 "Sniff inputs" test excepts it. R30 and R31 are unchanged |
+| `just publish-skills` rebuilds `target/debug/md` without the test features, which breaks CLI tests running beside it | Phase 8 runs "Final validation" after "Publish skills" |
+| That fix added text to `.claude/skills/darkmatter/dmls.md` and `darkmatter/docs/lsp/indexing.md` | The Phase 8 documentation tasks name it |
+
+No finding conflicts with an author ruling.
+
 ## Phase 1: Foundations
 
 ### Necessary Rules
@@ -139,13 +189,15 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
 - **R2. Commands.** Iterate with `just test-slice '<filterset>'` from
   `darkmatter/`; finish each phase with `just test` and `just lint` there. Sniff
   work uses `just test` and `just lint` from `sniff/`. Never `cargo test`.
-- **R3. Part 1 comes first.** `2026-12-04-dmls-hot-paths` is implemented
-  before this plan and has already changed DMLS overlay files
-  (`overlay/error_codes.rs`, `overlay/schema.rs`), `tests/l1/registered_error_codes.rs`,
-  and the Darkmatter library's work counters. Build on that code; do not
-  restore what it replaced. This plan adds only its own counters and none for
-  the embedded user-event catalog, which the spec assigns to part 1. The
-  refresh record above lists what that fix changed in this plan.
+- **R3. Part 1 comes first.** `2026-12-04-dmls-hot-paths` is implemented. In
+  DMLS it changed `overlay/error_codes.rs`, `overlay/schema.rs`,
+  `tests/l1/registered_error_codes.rs`, and `tests/l1/user_event_occurrences.rs`;
+  in the Darkmatter library, the work counters, the embedded detail cache, and
+  the HTML reference scan. It did not build schema sharing between templates.
+  Build on that code; do not restore what it replaced. This plan adds only its
+  own counters and none for the embedded user-event catalog, which the spec
+  assigns to part 1 and `registered_error_codes::cold_sessions` already
+  counts. The refresh record above lists what that fix changed in this plan.
 - **R4. All platforms.** Compare watcher, buffer, and recorded paths through
   `SourceBuffers::key` (already used by `SlotSnapshots::invalidate_paths` and
   `YamlContracts::invalidate_paths`) and the router's existing path identity
@@ -177,6 +229,13 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   `diagnostics/publisher.rs`, the one `publishDiagnostics` sender).
   `since`, `plus`, `work_counts`, and the `each_helper_counts_its_own_work` test
   list every new field.
+- **R7a. Two counter sets.** `dmls::work_counters::WorkCounts` (`work_counts()`)
+  counts DMLS work; `darkmatter::work_counters::Work` (`snapshot()`) counts
+  library work, including the `UserEvent*` kinds and `HtmlReferenceParse`. Add
+  this plan's counters to the first only. `host_presentations` (R39) is a free
+  function in the same file, like `host_loads`, and not a `WorkCounts` field,
+  so R7's four fields are the only additions to `since`, `plus`,
+  `work_counts`, and `each_helper_counts_its_own_work`.
 - **R8. `index_ms`.** Add `Stage::IndexBuild` to `request_timing.rs` (`Stage::ALL`
   grows to five) logged as `index_ms`. It times `index_buffer` plus
   `note_schema_buffer` in the message path that runs them. From Phase 3, indexing
@@ -261,6 +320,31 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   Parse-count tests use `barrier()`, never `workspace/symbol`.
   `tests/common/mod.rs` also holds `assert_claimed`, which checks a published
   event against its producer's contract; leave it as it is.
+- **R18a. Waits must leave the cold-open proof intact.**
+  `registered_error_codes::cold_sessions` proves that opening, editing,
+  completing, closing, and reopening a document with no published event
+  prepares no user-event template: `UserEventFullPreparation` and
+  `UserEventFactsPreparation` are zero for the whole process, and after the
+  first completion `UserEventDetailPreparation` adds nothing.
+    - Both tests keep those assertions and keep taking their first `snapshot()`
+      before any fixture exists. Their `published` helper calls
+      `flush_server`, so it reaches R18's barrier with no change. It must stay
+      a barrier wait: between a close and the reopened version's publish, the
+      newest buffered diagnostics are the close's.
+    - From Phase 7, `a_typed_failure_handler_prepares_no_event_template` also
+      waits for the presentation job before `shutdown`, then asserts
+      `host_presentations() > 0` beside the zero counts. Without that control
+      a cleared or unstarted job passes unseen.
+      `a_clean_markdown_document_prepares_no_event_template` registers no
+      host, so it queues no presentation and asserts
+      `host_presentations() == 0`.
+    - `user_event_occurrences::authored_typo_keeps_legacy_range_and_prepares_passive_shipped_message`
+      asserts exactly one full preparation. Coalescing and reuse must leave it
+      at one.
+    - `flush_server_with`'s drain of the observer channel keeps only job
+      counts and discards every other event. A drain may discard a stale
+      `Barrier`, but a test must not wait for a `PresentationPrepared` after a
+      flush that may have consumed it: wait on the outstanding count (R39).
 
 #### Affected documents
 
@@ -351,6 +435,18 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   reused when the epoch and the stamp **excluding** the presentation revision
   match and the graph snapshot is the same `Arc` (`Arc::ptr_eq`). Capture the
   stamp before building. Clear the entry on close.
+- **R28a. Error-code tables need no stamp.** An overlay reaches a
+  `KnownCodes` table through `HostView` and `LifecycleHost`. The `md` and
+  `claudine` tables are process-wide `Arc`s that are never rebuilt. A host
+  whose registration declares sequence-state `errors`, and every external
+  host that publishes codes, gets its own immutable table each time `HostView::of` runs; its
+  inputs are the registration's manifest and members, whose change already
+  advances `hosts_generation()` (`VerifiedSnapshot::revision` hashes the
+  sequence states too). So `installed_stamp` reads nothing about tables. Both
+  R28's entry and R38's views may hold either kind for as long as they live.
+  R38 applies `HostView::with_presentation` to a clone of the retained
+  ordinary view; it never calls `select`, `for_yaml_kind`, or `of` again,
+  which would repeat host selection and rebuild the second kind of table.
 - **R29. What is not memoized.** Publication still applies cross-file sequence
   findings, `listing_gates`, `registration_file_diagnostics`, and the version to
   a copy of the provider findings. `hover` and `code_action` read provider
@@ -466,11 +562,16 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
   `PresentationJobsOutstanding(usize)`; counter `host_presentations`.
   `LspFixture::wait_for_registry_jobs` also waits for zero presentation jobs
   unless the fixture holds the presentation gate, so existing projected-hover
-  tests keep their meaning.
+  tests keep their meaning. `next_event` and `drain_registry_job_counts` note
+  both counts, and `flush_server_with` loops until both are zero: today its
+  exit test reads the registry count alone and would return with a
+  presentation queued. `after_message` sends the count before R17's `Barrier`,
+  so a fixture that has seen the barrier has seen the job. R18a says which
+  tests depend on this.
 
 ### Wave 1
 
-- [ ] Remove debounce
+- [x] Remove debounce
     - Apply R5 and R6.
     - Update `darkmatter/dmls/README.md`, `dmls/docs/diagnostics.md` (both
       debounce passages), `dmls/docs/features.md`,
@@ -480,10 +581,10 @@ Every rule below is settled. Locate code by symbol name; line numbers move.
       `docs/use-skills/use-dmls/configuration.md` and
       `.claude/skills/darkmatter/dmls.md` with `git grep -n debounce`.
     - Add the tests in the Input Robustness Matrix below.
-- [ ] Work counters
+- [x] Work counters
     - Apply R7. Pre-requisite: none. Risk: `refresh_batches` has a temporary
       meaning until Phase 3; Phase 3 moves its record site into the flush.
-- [ ] Index stage
+- [x] Index stage
     - Apply the Phase 1 half of R8 (message path).
     - Extend `router/logging_tests.rs`: a `didChange` line carries `index_ms`; a
       request line does not.
@@ -563,6 +664,9 @@ Transport behavior changes here; publication timing does not.
       `LspFixture::start_with_inbox_gate` constructor with `release_inbox_hold`
       and `wait_for_admitted(method)`. Until Phase 3 the barrier only runs
       `after_message` and acknowledges.
+    - `StartupEvent` derives `Copy`, which `InboxAdmitted`'s `String` method
+      ends. Drop the derive and adjust the fixture's `startup_events_until`,
+      which relies on it.
 
 ### Wave 3
 
@@ -606,8 +710,9 @@ Transport behavior changes here; publication timing does not.
       `workspace_file_list` among others). That count predates the DMLS tests
       added by event-templates (in `user_event_templates`,
       `document_user_events`, `user_event_occurrences`, and
-      `schema_key_diagnostics`) and the ones `2026-12-04-dmls-hot-paths` adds
-      to the existing `registered_error_codes`.
+      `schema_key_diagnostics`), the two in
+      `registered_error_codes::cold_sessions` (R18a), and the ones
+      `claudine_schema_discovery` and `lifecycle_host_profile` have gained.
       `located_diagnostic_guard` is a source scan and sends no messages, so
       it needs no migration. Collect the actual list with one
       `just test --no-fail-fast` run after Wave 1 and treat ten as a minimum.
@@ -767,7 +872,8 @@ Independent of one another.
       constant.
     - Test that every name in `PACKAGE_MANIFEST_FILE_NAMES`, `NESTED_MARKERS`, the
       workspace-marker list, and the Bazel, Pants, and Buck2 lists is in
-      `DISCOVERY_INPUT_FILE_NAMES`; test skip-directory and outside-root cases and
+      `DISCOVERY_INPUT_FILE_NAMES`, except the marker list's `yarn.lock`,
+      which R31 excludes (name that one exception in the test); test skip-directory and outside-root cases and
       that `discovery_inputs` agrees with `is_discovery_input`.
     - Update `sniff/docs/` and the `sniff` skill with the new API.
 
@@ -838,6 +944,8 @@ Independent of one another.
       newer projection shows.
     - A request needing a registry preempts a queued presentation job.
     - Reload with an unchanged effect prepares no second presentation.
+    - Extend `registered_error_codes::cold_sessions` as R18a says: the
+      presentation job has run, and no user-event template was prepared.
 
 ### Validation checkpoint
 
@@ -856,11 +964,19 @@ Independent of one another.
       cancellation, which documents refresh, analysis reuse and its unwatched-edit
       trade-off, discovery inputs, host presentation arriving after diagnostics),
       `darkmatter/dmls/docs/diagnostics.md`, and other `dmls/docs/` pages that
-      describe refresh-all or context drops. Write for a newcomer, use a Mermaid
+      describe refresh-all or context drops. In `docs/lsp/indexing.md`, leave
+      the section "How a document's references are found" as it is; it
+      describes parsing, which this plan does not change. Write for a newcomer, use a Mermaid
       diagram for the message-to-publish flow, and name no fix or feature.
 - [ ] Skill updates
     - Update `.claude/skills/darkmatter/dmls.md` (inbox, commit point, pending
-      refresh, affected rule, memo keys, presentation lane, test barrier),
+      refresh, affected rule, memo keys, presentation lane, test barrier).
+      Correct the text already there that these phases make wrong: the
+      `flush_server` and `round_trip` description under "L1 sessions", the
+      "presentation view" passage (`InstalledHosts::presentation` is no longer
+      built with the load), and the `registered_error_codes::cold_sessions`
+      sentence (add R18a's presentation wait). Keep the passages on the shared
+      `KnownCodes` tables and `with_def_at_path`, which stay true. Update
       `.claude/skills/darkmatter/testing.md` for the fixture methods, and
       `docs/use-skills/use-dmls/` (configuration and behavior).
     - Add to the `os` skill any OS-specific fact learned while implementing.
@@ -871,6 +987,9 @@ Independent of one another.
     - Depends on Skill updates. Run `just publish-skills` from `darkmatter/` and check the
       published text.
 - [ ] Final validation
+    - Depends on Publish skills, and never overlaps it: publishing rebuilds
+      `target/debug/md` without the test features, and CLI tests running at
+      that moment fail.
     - Run `just test`, `just test-l2`, and `just lint` from `darkmatter/`, and
       `just test` and `just lint` from `sniff/`. L2 runs must not take window
       focus.
