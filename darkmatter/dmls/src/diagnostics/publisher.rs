@@ -31,6 +31,7 @@ impl DiagnosticsPublisher {
         };
         if let Ok(value) = serde_json::to_value(params) {
             let notification = Notification::new(PublishDiagnostics::METHOD.to_string(), value);
+            crate::work_counters::record_publish();
             let _ = self.sender.send(Message::Notification(notification));
         }
     }

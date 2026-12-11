@@ -298,6 +298,35 @@ fn notifications_log_their_own_completion_without_response_timing() {
 }
 
 #[test]
+fn an_edit_logs_its_indexing_time_and_a_request_does_not() {
+    let session = Session::start(Duration::from_secs(1));
+    session.open_doc();
+    session.notify(
+        "textDocument/didChange",
+        json!({
+            "textDocument": { "uri": session.doc_uri(), "version": 2 },
+            "contentChanges": [{ "text": "# Heading\n\nEdited.\n" }]
+        }),
+    );
+    session.request(7, "textDocument/hover", session.hover_params());
+    let logs = session.finish();
+
+    let changes: Vec<_> = logs
+        .matching("method=\"textDocument/didChange\"")
+        .into_iter()
+        .filter(|line| line.contains("slow notification"))
+        .collect();
+    let [change] = &changes[..] else { panic!("{:#?}", logs.lines()) };
+    // The index and the schema buffer are timed once each, and the clock
+    // moves one second between the two reads of each.
+    assert!(change.contains("index_ms=2000 "), "{change}");
+
+    let lines = request_completions(&logs, 7);
+    assert_eq!(lines.len(), 1, "{:#?}", logs.lines());
+    assert!(!lines[0].contains("index_ms"), "{}", lines[0]);
+}
+
+#[test]
 fn no_source_text_or_frontmatter_value_is_logged() {
     let session = Session::start(Duration::from_secs(1));
     session.open_doc();

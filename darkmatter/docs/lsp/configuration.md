@@ -130,7 +130,7 @@ file:
 {
   "dmls": {
     "wiki": { "enable": false },
-    "diagnostics": { "debounce_ms": 300 },
+    "schema": { "slow_validation_ms": 300 },
     "formatting": { "markdown": { "fixed-width": 80 } }
   }
 }
@@ -178,7 +178,7 @@ appended), `include` keeps the file's value, and both code-action categories
 are disabled (the tables merged).
 
 If the merged result is not a valid configuration, for example
-`"debounce_ms": "fast"`, DMLS ignores the editor settings for every section
+`"slow_validation_ms": "fast"`, DMLS ignores the editor settings for every section
 but `formatting`, keeps the file layer, and shows an error. Bad editor
 settings cannot wedge the server. A `null` value replaces the value below it
 like any other: on an optional key (`workspace.root`, `wiki.wiki_root`) it
@@ -235,7 +235,6 @@ these; see [Who wins](../topics/markdown-formatting.md#who-wins-precedence).
 | `formatting.fixed_width` (legacy) | unset | translated |
 | `symbols.frontmatter` | `false` | yes |
 | `semantic_tokens.enable` | `true` | yes |
-| `diagnostics.debounce_ms` | `200` | **parsed only** |
 
 "Parsed only" means DMLS accepts and type-checks the key, so a file that sets
 it stays valid, but nothing in the server reads it yet. Setting it changes
@@ -606,16 +605,6 @@ enable = false
 `false`, every semantic-token request returns an empty stream, which clears
 the editor's existing tokens. Wiki-link tokens are also controlled by
 `wiki.enable`.
-
-## `[diagnostics]`
-
-```toml
-[diagnostics]
-debounce_ms = 200
-```
-
-`debounce_ms` (default `200`) is **parsed only**. DMLS publishes diagnostics
-as soon as each change is applied; no debounce delays them.
 
 ## `DMLS_CACHE_DIR`: the index store directory
 

@@ -55,7 +55,7 @@ fn initialize_open_change_shutdown() {
     let workspace = LspWorkspace::new();
     std::fs::write(
         workspace.path().join(".dmls.toml"),
-        "[diagnostics]\ndebounce_ms = 150\n",
+        "[schema]\nslow_validation_ms = 150\n",
     )
     .unwrap();
 

@@ -359,6 +359,6 @@ For the full, source-cited capability matrix behind these gates, see
   `workspace/didChangeConfiguration` settings and reloadable without a
   restart. Keys cover wiki behavior, baseline schema extensions, strict
   schema/style modes, strict function-call diagnostics
-  (`[expressions] strict`), code-action categories,
-  formatting, semantic tokens (`[semantic_tokens] enable`), and diagnostics
-  debounce. See [DMLS Configuration](../../docs/lsp/configuration.md).
+  (`[expressions] strict`), code-action categories, formatting, and semantic
+  tokens (`[semantic_tokens] enable`). See
+  [DMLS Configuration](../../docs/lsp/configuration.md).

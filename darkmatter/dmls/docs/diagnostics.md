@@ -156,16 +156,14 @@ open / change / save / config-reload
         │
         ▼
   provider chain  ──►  DiagnosticsScheduler  ──►  DiagnosticsPublisher
- (per-capability)      (debounce, version-      (version-stamped
-                        stamped)                 publishDiagnostics)
+ (per-capability)      (version-stamped)        (version-stamped
+                                                 publishDiagnostics)
 ```
 
 - Every provider in the registry contributes diagnostics for the document; the
   results are merged.
 - The scheduler publishes as soon as each change is applied and stamps each
-  batch with the document version so stale results are ignored. (A debounce
-  setting is accepted but not yet applied; see
-  [Configuration](#configuration).)
+  batch with the document version so stale results are ignored.
 - The publisher emits `publishDiagnostics` — including an **empty** array when a
   document becomes clean, so the editor clears old markers.
 - A configuration reload (new editor settings, or an edited `.dmls.toml`)
@@ -918,8 +916,6 @@ key; these change diagnostics:
 - **`expressions.strict`** — when `true`, call arguments that may be `null`
   (category 2) or whose type is unknown (category 4) also warn (see
   [Call diagnostics](#call-diagnostics)). Described below.
-- **`diagnostics.debounce_ms`** — accepted and type-checked, but not applied
-  yet: diagnostics are published as soon as each change is applied.
 
 ### `expressions.strict`
 

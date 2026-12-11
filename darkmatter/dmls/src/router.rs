@@ -388,7 +388,7 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         dispatch,
     });
 
-    let diagnostics = DiagnosticsScheduler::new(connection.sender.clone(), config.effective());
+    let diagnostics = DiagnosticsScheduler::new(connection.sender.clone());
     let state = ServerState {
         documents: DocumentStore::new(encoding),
         config,
@@ -811,9 +811,11 @@ impl ServerState {
         let Some(path) = uri_to_file_path(uri) else {
             return;
         };
-        let mut index = self.index.lock().expect("index lock poisoned");
-        index.open_buffer(&path, text);
-        self.snapshot.store(index.snapshot());
+        self.timings.time(Stage::IndexBuild, || {
+            let mut index = self.index.lock().expect("index lock poisoned");
+            index.open_buffer(&path, text);
+            self.snapshot.store(index.snapshot());
+        });
     }
 
     /// Records an open buffer's unsaved text (`None` once it closes), whatever
@@ -823,9 +825,11 @@ impl ServerState {
     /// refreshed.
     fn note_schema_buffer(&self, uri: &Uri, text: Option<&str>) {
         if let Some(path) = uri_to_file_path(uri) {
-            self.overlay.set_schema_buffer(&path, text);
-            // A slot reads an open buffer in place of its file.
-            self.overlay.slots().invalidate_paths(&[path]);
+            self.timings.time(Stage::IndexBuild, || {
+                self.overlay.set_schema_buffer(&path, text);
+                // A slot reads an open buffer in place of its file.
+                self.overlay.slots().invalidate_paths(&[path]);
+            });
         }
     }
 
@@ -836,11 +840,11 @@ impl ServerState {
         let Some(path) = uri_to_file_path(uri) else {
             return;
         };
-        {
+        self.timings.time(Stage::IndexBuild, || {
             let mut index = self.index.lock().expect("index lock poisoned");
             index.close_buffer(&path);
             self.snapshot.store(index.snapshot());
-        }
+        });
         self.facts_changed([path]);
     }
 
@@ -1165,6 +1169,12 @@ impl ServerState {
     /// A refresh whose overlay looked up the document's effective schema
     /// logs one slow-validation event ([`crate::validation_timing`]).
     fn refresh_diagnostics(&self, uri: &Uri) {
+        crate::work_counters::record_refresh_batch();
+        self.refresh_in_batch(uri);
+    }
+
+    /// [`Self::refresh_diagnostics`] as part of a batch already counted.
+    fn refresh_in_batch(&self, uri: &Uri) {
         let mut pending = std::collections::VecDeque::from([uri.clone()]);
         while let Some(uri) = pending.pop_front() {
             pending.extend(self.refresh_one_document(&uri).into_iter().filter(|target| self.documents.is_open(target)));
@@ -1270,11 +1280,12 @@ impl ServerState {
     /// Refreshes diagnostics for every open document — a change to one file can
     /// flip another's link validity, so the whole open set is re-published.
     fn refresh_all_diagnostics(&self) {
+        crate::work_counters::record_refresh_batch();
         self.sequence_sources.borrow_mut().retain(|uri, _| self.documents.is_open(uri));
         for uri in self.documents.open_uris() {
-            self.refresh_diagnostics(&uri);
+            self.refresh_in_batch(&uri);
         }
-        self.publish_trigger_transitions();
+        self.publish_transitions(&|uri| self.refresh_in_batch(uri));
     }
 
     /// Publishes the skipped-trigger warnings registry preparations changed
@@ -1282,13 +1293,19 @@ impl ServerState {
     /// [`OverlayState::take_trigger_diagnostic_transitions`]), then the host
     /// registration warnings ([`Self::publish_registration_files`]).
     fn publish_trigger_transitions(&self) {
+        self.publish_transitions(&|uri| self.refresh_diagnostics(uri));
+    }
+
+    /// [`Self::publish_trigger_transitions`], refreshing each open document
+    /// it reaches through `refresh`.
+    fn publish_transitions(&self, refresh: &dyn Fn(&Uri)) {
         // A changed registration reaches documents that did not wait for it
         // (those without frontmatter) and every other open document of its
         // configuration.
         let generation = self.overlay.hosts_generation();
         if self.hosts_generation.replace(generation) != generation {
             for uri in self.documents.open_uris() {
-                self.refresh_diagnostics(&uri);
+                refresh(&uri);
             }
         }
         let mut trigger_transitions = HashMap::new();
@@ -1304,7 +1321,7 @@ impl ServerState {
             // has settled because a later document can publish or clear the
             // trigger's warning after the envelope's first refresh.
             if self.documents.is_open(&uri) {
-                self.refresh_diagnostics(&uri);
+                refresh(&uri);
                 continue;
             }
             let diagnostics = finding
@@ -1315,7 +1332,7 @@ impl ServerState {
                 .collect();
             self.diagnostics.publish(uri, None, diagnostics);
         }
-        self.publish_registration_files();
+        self.publish_registration_files(refresh);
     }
 
     /// Publishes each configuration-level host registration warning (a
@@ -1324,7 +1341,7 @@ impl ServerState {
     /// file whose warnings changed since the last call is published again,
     /// an open one through its full refresh, so its own diagnostics stay
     /// beside them; a file that no longer has any is cleared.
-    fn publish_registration_files(&self) {
+    fn publish_registration_files(&self, refresh: &dyn Fn(&Uri)) {
         let mut current: HashMap<PathBuf, Vec<lsp_types::Diagnostic>> = HashMap::new();
         for found in self.overlay.host_registration_diagnostics() {
             current
@@ -1350,7 +1367,7 @@ impl ServerState {
                 .into_iter()
                 .find(|uri| uri_to_file_path(uri).is_some_and(|path| crate::overlay::registry::normalized(&path) == file));
             match open {
-                Some(uri) => self.refresh_diagnostics(&uri),
+                Some(uri) => refresh(&uri),
                 None => {
                     let Some(uri) = crate::workspace::file_path_to_uri(&file) else {
                         continue;
@@ -3451,9 +3468,9 @@ mod tests {
         assert!(semantic_tokens_refresh_needed(&base, &wiki_off));
 
         // A non-token change is not token-affecting.
-        let mut debounce = base.clone();
-        debounce.diagnostics.debounce_ms = 999;
-        assert!(!semantic_tokens_refresh_needed(&base, &debounce));
+        let mut slow_validation = base.clone();
+        slow_validation.schema.slow_validation_ms = 999;
+        assert!(!semantic_tokens_refresh_needed(&base, &slow_validation));
 
         assert!(!semantic_tokens_refresh_needed(&base, &base));
     }

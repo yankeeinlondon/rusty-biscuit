@@ -121,8 +121,7 @@ the editor's `workspace/didChangeConfiguration` settings and reloadable without
 restart. Keys cover wiki behavior, baseline schema extensions, strict
 schema/style modes, strict function-call diagnostics (`[expressions]`), shell policy
 discovery, code-action categories, formatting, semantic tokens
-(`[semantic_tokens] enable`), diagnostics debounce, and workspace discovery
-(`[workspace]`). See [DMLS Configuration](../docs/lsp/configuration.md) for
+(`[semantic_tokens] enable`), and workspace discovery (`[workspace]`). See [DMLS Configuration](../docs/lsp/configuration.md) for
 every key and its default.
 
 ## Editor setup

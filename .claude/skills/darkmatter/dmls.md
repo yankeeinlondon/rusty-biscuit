@@ -503,7 +503,9 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   does the same for DMLS file reads, content hashes, Markdown document
   parses, schema-root enumerations, trigger-registry scans, and live-graph
   path work (`wiki_universes`, `wiki_path_facts`, `wiki_portability_keys`,
-  `document_tables`; a content edit adds 0 to each); route every
+  `document_tables`; a content edit adds 0 to each), and for the editor work
+  a message causes (`overlay_builds`, `provider_diagnostic_runs`,
+  `refresh_batches`, `publishes`); route every
   new DMLS read/hash through its `read`/`read_to_string`/`hash_bytes`
   helpers. Timing that decides behavior reads a `clock::Clock`
   (`ManualClock` in tests). `log_capture::CapturedLogs` captures formatted

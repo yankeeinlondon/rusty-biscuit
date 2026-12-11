@@ -3,8 +3,8 @@
 # is set to a non-default value so each one is observable. Keep the
 # formatting table last and one rule per line: the matrix rewrites them.
 
-[diagnostics]
-debounce_ms = 150
+[schema]
+slow_validation_ms = 150
 
 [formatting.markdown]
 frontmatter = false

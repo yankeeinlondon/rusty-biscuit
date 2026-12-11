@@ -587,6 +587,7 @@ impl ProviderRegistry {
     /// selected host view ([`DocumentContext::host_view`]) and shared by
     /// every provider that [reads it](Provider::reads_lifecycle_host).
     pub fn diagnostics(&self, ctx: &DocumentContext) -> Vec<Diagnostic> {
+        crate::work_counters::record_provider_diagnostic_run();
         self.diagnostics_discovering(ctx, pass_lifecycle_host)
     }
 

@@ -632,6 +632,7 @@ impl OverlayState {
         resolution: &DocumentResolution,
         timings: &RequestTimings,
     ) -> Option<DocumentOverlay> {
+        crate::work_counters::record_overlay_build();
         // A whole YAML document: a leading `---` is its document marker,
         // never a frontmatter fence.
         if is_yaml_path(path) {

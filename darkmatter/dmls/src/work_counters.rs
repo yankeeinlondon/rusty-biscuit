@@ -1,6 +1,8 @@
 //! Process-wide counts of the file reads, content hashes, Markdown document
 //! parses, schema-root enumerations, trigger-registry scans, and live-graph
-//! path work DMLS performs.
+//! path work DMLS performs, and of the editor work each message causes:
+//! overlay builds, provider diagnostics runs, diagnostics refresh batches,
+//! and publishes.
 //!
 //! A work counter, like [`crate::context::context_build_count`]: a test takes
 //! [`work_counts`] before and after the code under test and asserts the delta
@@ -72,6 +74,10 @@ static SCALAR_CLASSIFICATIONS: AtomicUsize = AtomicUsize::new(0);
 static TYPING_WALKS: AtomicUsize = AtomicUsize::new(0);
 static STACK_WALKS: AtomicUsize = AtomicUsize::new(0);
 static SCHEMA_TARGET_INSPECTIONS: AtomicUsize = AtomicUsize::new(0);
+static OVERLAY_BUILDS: AtomicUsize = AtomicUsize::new(0);
+static PROVIDER_DIAGNOSTIC_RUNS: AtomicUsize = AtomicUsize::new(0);
+static REFRESH_BATCHES: AtomicUsize = AtomicUsize::new(0);
+static PUBLISHES: AtomicUsize = AtomicUsize::new(0);
 static RECORDING_DEFINITION_LOOKUPS: AtomicBool = AtomicBool::new(false);
 static DEFINITION_LOOKUPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
@@ -115,6 +121,17 @@ pub struct WorkCounts {
     pub wiki_portability_keys: usize,
     /// Graph document tables constructed.
     pub document_tables: usize,
+    /// Document overlays built, including for a document that has neither
+    /// frontmatter nor a schema kind and so gets none.
+    pub overlay_builds: usize,
+    /// Runs of every provider's diagnostics over one document, whether to
+    /// publish them, hover over one, or offer code actions for one.
+    pub provider_diagnostic_runs: usize,
+    /// Diagnostics refreshes run, each over one or more documents. The
+    /// refreshes a batch's own findings cause are part of it.
+    pub refresh_batches: usize,
+    /// `publishDiagnostics` notifications sent.
+    pub publishes: usize,
 }
 
 impl WorkCounts {
@@ -138,6 +155,10 @@ impl WorkCounts {
             wiki_path_facts: self.wiki_path_facts - earlier.wiki_path_facts,
             wiki_portability_keys: self.wiki_portability_keys - earlier.wiki_portability_keys,
             document_tables: self.document_tables - earlier.document_tables,
+            overlay_builds: self.overlay_builds - earlier.overlay_builds,
+            provider_diagnostic_runs: self.provider_diagnostic_runs - earlier.provider_diagnostic_runs,
+            refresh_batches: self.refresh_batches - earlier.refresh_batches,
+            publishes: self.publishes - earlier.publishes,
         }
     }
 
@@ -161,6 +182,10 @@ impl WorkCounts {
             wiki_path_facts: self.wiki_path_facts + other.wiki_path_facts,
             wiki_portability_keys: self.wiki_portability_keys + other.wiki_portability_keys,
             document_tables: self.document_tables + other.document_tables,
+            overlay_builds: self.overlay_builds + other.overlay_builds,
+            provider_diagnostic_runs: self.provider_diagnostic_runs + other.provider_diagnostic_runs,
+            refresh_batches: self.refresh_batches + other.refresh_batches,
+            publishes: self.publishes + other.publishes,
         }
     }
 }
@@ -185,6 +210,10 @@ pub fn work_counts() -> WorkCounts {
         wiki_path_facts: WIKI_PATH_FACTS.load(Ordering::SeqCst),
         wiki_portability_keys: WIKI_PORTABILITY_KEYS.load(Ordering::SeqCst),
         document_tables: DOCUMENT_TABLES.load(Ordering::SeqCst),
+        overlay_builds: OVERLAY_BUILDS.load(Ordering::SeqCst),
+        provider_diagnostic_runs: PROVIDER_DIAGNOSTIC_RUNS.load(Ordering::SeqCst),
+        refresh_batches: REFRESH_BATCHES.load(Ordering::SeqCst),
+        publishes: PUBLISHES.load(Ordering::SeqCst),
     }
 }
 
@@ -269,6 +298,26 @@ pub(crate) fn record_wiki_portability_key() {
 /// Counts one graph document table constructed.
 pub(crate) fn record_document_table() {
     DOCUMENT_TABLES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Counts one document overlay build.
+pub(crate) fn record_overlay_build() {
+    OVERLAY_BUILDS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Counts one run of every provider's diagnostics over a document.
+pub(crate) fn record_provider_diagnostic_run() {
+    PROVIDER_DIAGNOSTIC_RUNS.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Counts one diagnostics refresh batch.
+pub(crate) fn record_refresh_batch() {
+    REFRESH_BATCHES.fetch_add(1, Ordering::SeqCst);
+}
+
+/// Counts one `publishDiagnostics` notification sent.
+pub(crate) fn record_publish() {
+    PUBLISHES.fetch_add(1, Ordering::SeqCst);
 }
 
 /// A trigger-registry scan in progress, counted as in flight until dropped.
@@ -386,6 +435,17 @@ mod tests {
         record_wiki_portability_key();
         record_document_table();
         record_yaml_preparation();
+        // A different count each, so one counter cannot stand in for another.
+        record_overlay_build();
+        for _ in 0..2 {
+            record_provider_diagnostic_run();
+        }
+        for _ in 0..3 {
+            record_refresh_batch();
+        }
+        for _ in 0..4 {
+            record_publish();
+        }
         let middle = work_counts();
         let one = WorkCounts {
             reads: 2,
@@ -405,6 +465,10 @@ mod tests {
             wiki_path_facts: 2,
             wiki_portability_keys: 1,
             document_tables: 1,
+            overlay_builds: 1,
+            provider_diagnostic_runs: 2,
+            refresh_batches: 3,
+            publishes: 4,
         };
         assert_eq!(middle.since(before), one);
         assert_eq!(one.plus(one).since(one), one);

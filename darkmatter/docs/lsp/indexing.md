@@ -1522,8 +1522,8 @@ code is [`request_timing.rs`](../../dmls/src/request_timing.rs) and
   until its response is sent, including any wait for the index build, the
   file list, or its document's trigger registry.
 - A **notification** has no response; it is measured until its handler
-  returns. Work it hands off (debounced diagnostics publishing, the startup
-  walk) is not included.
+  returns. Work it hands off (the startup walk, a trigger-registry
+  preparation) is not included.
 - At or above **500 ms** (a constant, `SLOW_THRESHOLD`), the event is a
   `warn`: `slow request` or `slow notification`. Below it, the event is a
   `debug`: `request complete` or `notification complete`. To see every
@@ -1543,7 +1543,7 @@ code is [`request_timing.rs`](../../dmls/src/request_timing.rs) and
 | `outcome` | `ok`, `error` (an error response, including `RequestFailed`), `panic`, or `cancelled` (`RequestCanceled` or `ServerCancelled`) |
 | `cancelled` | `true`, present only when `outcome` is `cancelled` |
 | `elapsed_ms` | the measured total described above |
-| `overlay_build_ms`, `schema_assembly_ms`, `trigger_registry_ms`, `provider_chain_ms` | time in each stage; omitted for a stage that did not run |
+| `overlay_build_ms`, `schema_assembly_ms`, `trigger_registry_ms`, `provider_chain_ms`, `index_ms` | time in each stage; omitted for a stage that did not run |
 | `waited_for_file_list` | the request waited for the startup file list (today, only an index build started before the list was ready) |
 | `waited_for_index` | the request waited for an index build (the index store revalidating) |
 | `waited_for_trigger_registry` | the request waited for the registry worker to prepare its document's trigger registry |
@@ -1556,7 +1556,8 @@ elapsed_ms                       dequeue to response sent, including waits
 ├── overlay_build_ms             building the document's frontmatter overlay
 │   └── schema_assembly_ms       assembling its effective schema
 │       └── trigger_registry_ms  looking up its trigger registry (never preparing it)
-└── provider_chain_ms            running the feature's providers
+├── provider_chain_ms            running the feature's providers
+└── index_ms                     applying an opened, edited, or closed document to the index
 ```
 
 When the document is itself a schema-trigger file being authored,

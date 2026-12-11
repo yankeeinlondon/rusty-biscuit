@@ -1,6 +1,6 @@
 {
   "dmls": {
-    "diagnostics": { "debounce_ms": 300 },
+    "schema": { "slow_validation_ms": 300 },
     "formatting": {
       "markdown": {
         "frontmatter": false,

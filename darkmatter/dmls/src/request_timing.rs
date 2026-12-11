@@ -9,10 +9,10 @@
 //!
 //! A request is measured from dequeue to sending its response; a notification
 //! has no response and is measured through its handler's completion. Work the
-//! handler hands to another thread (debounced diagnostics publishing, the
-//! startup file-list walk, a trigger-registry preparation it queued) is not
-//! part of a notification's figure; a request that waits for such work
-//! includes the wait, and records it as a [`Wait`].
+//! handler hands to another thread (the startup file-list walk, a
+//! trigger-registry preparation it queued) is not part of a notification's
+//! figure; a request that waits for such work includes the wait, and records
+//! it as a [`Wait`].
 //!
 //! `trigger_registry_wait_ms` is the time a request spent parked on trigger
 //! registry jobs: queueing and preparation together, summed over every
@@ -28,7 +28,9 @@
 //! - `overlay_build_ms` contains `schema_assembly_ms`, which contains
 //!   `trigger_registry_ms`. A schema-trigger file being authored times its
 //!   registry lookup directly under the overlay build.
-//! - `provider_chain_ms` is a sibling of the overlay build.
+//! - `provider_chain_ms` and `index_ms` are siblings of the overlay build.
+//!   `index_ms` is the time spent applying an opened, edited, or closed
+//!   buffer to the workspace index and to the registries and schema caches that read it.
 //!
 //! A stage that runs more than once in a message (a notification that
 //! refreshes every open document) reports the sum of its runs. A stage that
@@ -53,14 +55,16 @@ pub enum Stage {
     SchemaAssembly,
     TriggerRegistry,
     ProviderChain,
+    IndexBuild,
 }
 
 impl Stage {
-    const ALL: [Stage; 4] = [
+    const ALL: [Stage; 5] = [
         Stage::OverlayBuild,
         Stage::SchemaAssembly,
         Stage::TriggerRegistry,
         Stage::ProviderChain,
+        Stage::IndexBuild,
     ];
 
     fn index(self) -> usize {
@@ -109,7 +113,7 @@ impl Outcome {
 pub struct RequestTimings {
     clock: Arc<dyn Clock>,
     started: Instant,
-    stages: Mutex<[Option<Duration>; 4]>,
+    stages: Mutex<[Option<Duration>; Stage::ALL.len()]>,
     waited_for_file_list: AtomicBool,
     waited_for_index: AtomicBool,
     waited_for_trigger_registry: AtomicBool,
@@ -132,7 +136,7 @@ impl RequestTimings {
         Self {
             clock,
             started,
-            stages: Mutex::new([None; 4]),
+            stages: Mutex::new([None; Stage::ALL.len()]),
             waited_for_file_list: AtomicBool::new(false),
             waited_for_index: AtomicBool::new(false),
             waited_for_trigger_registry: AtomicBool::new(false),
@@ -268,6 +272,7 @@ macro_rules! completion_event {
             schema_assembly_ms = $timings.stage(Stage::SchemaAssembly).map(millis),
             trigger_registry_ms = $timings.stage(Stage::TriggerRegistry).map(millis),
             provider_chain_ms = $timings.stage(Stage::ProviderChain).map(millis),
+            index_ms = $timings.stage(Stage::IndexBuild).map(millis),
             waited_for_file_list = $timings.waited(Wait::FileList),
             waited_for_index = $timings.waited(Wait::Index),
             waited_for_trigger_registry = $timings.waited(Wait::TriggerRegistry),
@@ -387,7 +392,7 @@ mod tests {
         }
         // No stage ran, so none is reported, and an answered request is not
         // marked cancelled.
-        for stage in ["overlay_build_ms", "schema_assembly_ms", "trigger_registry_ms", "provider_chain_ms"] {
+        for stage in ["overlay_build_ms", "schema_assembly_ms", "trigger_registry_ms", "provider_chain_ms", "index_ms"] {
             assert!(!line.contains(stage), "{stage} did not run: {line}");
         }
         assert!(!line.contains("cancelled"), "{line}");
