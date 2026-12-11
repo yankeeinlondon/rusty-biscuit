@@ -480,4 +480,9 @@ mod user_event_runtime_producers;
 
 mod user_event_migration;
 
+mod error_contract_guards;
+mod error_contract_handlers;
+mod error_contract_index;
+mod error_record_contracts;
+
 mod schema_aggregate_events;

@@ -10,7 +10,7 @@ $schema:
         reason: enum(default_values_reserved_key, reserved_template_key, task_option_invalid, task_target_invalid, reserved_state_key, unknown_task_field, source_offset_without_path, source_missing_reference, source_operator_form, source_unclosed_operator, source_extra_operator, source_trailing_text, unknown_operator, operator_arity, offset_unsupported, declaration_misplaced, reference_invalid, nested_sequence, markdown_row_action, markdown_row_option, list_not_runnable, unsupported_construct, with_reserved_key, task_unsupported, interactive_rejected, remote_reference; required) -> what is not allowed, as a token a lifecycle handler can match
         property: string -> the authored path of the refused construct
         key: string -> the refused key
-        step: number -> the one-based position of the step
+        step: number(integer) -> the one-based position of the step
         option: string -> the task option as written
         executable: string -> the executable key the task declares
         inline: boolean -> the executable is an inline `sequence:` list
@@ -19,8 +19,8 @@ $schema:
         reference: string -> the reference or sequence source as written
         operator: string -> the sequence source operator
         value: string -> the text after the operator
-        expected_count: number -> how many arguments the operator takes
-        argument_count: number -> how many arguments were given
+        expected_count: number(integer) -> how many arguments the operator takes
+        argument_count: number(integer) -> how many arguments were given
         target: string -> the file the reference names
         format: string -> the line-delimited format of the file
         rule: enum(loop_on_inline_group, loop_on_group_reference, loop_on_sequence_reference, loop_on_prompt, loop_on_task_reference, loop_on_leaf_task, loop_on_body_step, when_on_body_step, option_on_body_step, option_on_task_reference, option_not_read, option_on_sequence_call, declaration_root_not_list, declaration_on_sequence_reference, declaration_on_group, declaration_on_task_reference, declaration_on_leaf_task, declaration_on_body_step, declaration_on_group_object, declaration_from_setter, target_not_string, target_type, shell_type, shell_entry_type, kind_mismatch, kind_type, kind_missing, catalog_groups_type, task_without_executable, task_many_executables, root_type, document_without_folder, direct_group, direct_task, container_recovery, proxy_target_unapproved, no_prompt_runner) -> the sequence rule that refuses it, sent with the reasons that cover several rules
@@ -29,7 +29,7 @@ $schema:
         actual_type: string -> the type the value has
         document: string -> the Markdown sequence, or the document that holds the reference
         source: string -> the file that contributes the row, or the list document
-        row: number -> the one-based position of the Markdown sequence row
+        row: number(integer) -> the one-based position of the Markdown sequence row
         name: string -> the row's name
         task: string -> the task's name
         certain: boolean -> whether the refusal is proven rather than inferred

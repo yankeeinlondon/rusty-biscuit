@@ -175,52 +175,33 @@ pub(super) fn normalize_example(value: &mut Value, at: &str, severity: EventSeve
     Ok(())
 }
 
-pub(super) fn validate_optional_nulls(facts: &Value, detail: &SimplifiedSchema) -> Result<(), TemplateError> {
-    fn fixed(value: &Value, path: &str) -> Result<(), TemplateError> {
-        match value {
-            Value::Object(fields) => for (key, value) in fields {
-                if key == "detail" { continue; }
-                let path = if path.is_empty() { key.clone() } else { format!("{path}.{key}") };
-                if value.is_null() { return Err(TemplateError::schema(&path, "explicit null is not an omitted fact")); }
-                fixed(value, &path)?;
-            },
-            Value::Array(items) => for (index, value) in items.iter().enumerate() { fixed(value, &format!("{path}.{index}"))?; },
-            _ => {}
-        }
-        Ok(())
+/// Refuse the explicit nulls of `facts` outside its `detail`, then anything
+/// in `detail` its `declaration` does not admit.
+pub(super) fn validate_contract(facts: &Value, declaration: &SimplifiedSchema) -> Result<(), TemplateError> {
+    use crate::user_events::contracts::{detail_problems, envelope_nulls};
+    let mut problems = envelope_nulls(facts);
+    problems.extend(detail_problems(&facts["detail"], declaration));
+    match problems.first() {
+        Some(problem) => Err(problem_error(problem, "")),
+        None => Ok(()),
     }
-    fixed(facts, "")?;
-    fn walk<'a>(value: &'a Value, schema: &SimplifiedSchema, steps: &mut Vec<simplified_schema::completion::PathStep<'a>>, path: &str) -> Result<(), TemplateError> {
-        if value.is_null() && schema.query_steps(steps).is_some_and(|view| !explicit_null(view.def())) {
-            return Err(TemplateError::schema(&format!("detail{path}"), "null is not admitted by this declaration"));
-        }
-        match value {
-            Value::Object(map) => for (key, child) in map {
-                steps.push(simplified_schema::completion::PathStep::Key(key));
-                walk(child, schema, steps, &format!("{path}.{key}"))?;
-                steps.pop();
-            },
-            Value::Array(items) => for (index, child) in items.iter().enumerate() {
-                steps.push(simplified_schema::completion::PathStep::Index(index));
-                walk(child, schema, steps, &format!("{path}.{index}"))?;
-                steps.pop();
-            },
-            _ => {}
-        }
-        Ok(())
-    }
-    walk(&facts["detail"], detail, &mut Vec::new(), "")
 }
 
 pub(super) fn validation_error(error: simplified_schema::ValidationFailure, prefix: &str) -> TemplateError {
-    if let Some(problem) = error.problems().first() {
-        // An undeclared key's pointer names the mapping holding it.
-        let path = [prefix].into_iter().chain(problem.instance_path.segments().iter().map(String::as_str))
-            .chain(problem.offending_property.as_deref())
-            .filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".");
-        TemplateError::schema(&path, &problem.message)
-    } else { TemplateError::schema(prefix, format!("{error:?}")) }
+    match error.problems().first() {
+        Some(problem) => problem_error(problem, prefix),
+        None => TemplateError::schema(prefix, format!("{error:?}")),
+    }
 }
+
+fn problem_error(problem: &simplified_schema::ValidationProblem, prefix: &str) -> TemplateError {
+    // An undeclared key's pointer names the mapping holding it.
+    let path = [prefix].into_iter().chain(problem.instance_path.segments().iter().map(String::as_str))
+        .chain(problem.offending_property.as_deref())
+        .filter(|part| !part.is_empty()).collect::<Vec<_>>().join(".");
+    TemplateError::schema(&path, &problem.message)
+}
+
 pub(in crate::user_events) fn locate(error: TemplateError, source: &str) -> TemplateError {
     locate_all(vec![error], source).pop().expect("one located error")
 }
@@ -264,23 +245,12 @@ fn deepest_field(positions: &simplified_schema::positions::PositionMap, parent: 
     deepest
 }
 
-fn explicit_null(definition: &simplified_schema::PropertyDef) -> bool {
-    use simplified_schema::{PropertyDef, TypeExpr, SimplifiedType};
-    let admits = |atom: &simplified_schema::PropertyAtom| matches!(atom.ty, TypeExpr::Primitive(SimplifiedType::Null | SimplifiedType::Unknown));
-    match definition { PropertyDef::Single(atom) => admits(atom), PropertyDef::Union(atoms) => atoms.iter().any(admits) }
-}
-
 pub(super) fn validate_identity(facts: &Value) -> Result<(), TemplateError> {
     let map = facts.as_object().ok_or_else(|| TemplateError::schema("", "event facts must be a mapping"))?;
     let code: Classification = required_text(map, "code")?.parse().map_err(|error| TemplateError::schema("code", error))?;
-    for (key, expected) in [("type", Some(code.type_segment())), ("subtype", Some(code.subtype())), ("kind", code.kind())] {
-        if map.get(key).and_then(Value::as_str) != expected || (expected.is_none() && map.contains_key(key)) {
-            return Err(TemplateError::schema(key, "field does not match code"));
-        }
-    }
-    if map.contains_key("origin") != map.contains_key("disposition")
-        || (matches!(facts["severity"].as_str(), Some("warn" | "error")) && !map.contains_key("origin")) {
-        return Err(TemplateError::schema("origin", "origin and disposition are required together for actionable events"));
+    if let Some(problem) = crate::user_events::contracts::identity_problems(code, facts).first() {
+        let path = problem.instance_path.segments().first().or(problem.property.as_ref());
+        return Err(TemplateError::schema(path.map_or("", String::as_str), &problem.message));
     }
     for key in ["at", "retry_at"] {
         if let Some(value) = map.get(key)
@@ -313,8 +283,7 @@ pub(super) fn validate_embedded_cause_detail(example: &Value) -> Result<(), Temp
         .map_err(|error| TemplateError { path: "example.cause.detail".into(), ..error })?
         .ok_or_else(|| TemplateError::schema("example.cause.code", "cause has no embedded detail declaration"))?
         .schema();
-    schema.validate_strict(&cause["detail"]).map_err(|error| validation_error(error, "example.cause.detail"))?;
-    validate_optional_nulls(cause, schema).map_err(|mut error| { error.path = format!("example.cause.{}", error.path); error })
+    validate_contract(cause, schema).map_err(|mut error| { error.path = format!("example.cause.{}", error.path); error })
 }
 
 pub(super) fn normalized_field(schema: &SimplifiedSchema, key: &str) -> Result<Value, TemplateError> {

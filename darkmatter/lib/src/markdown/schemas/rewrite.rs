@@ -92,7 +92,7 @@ pub fn rewrite_eager_file_values(
     composition_pending: &HashSet<String>,
     request_context: &biscuit_file::FileResolutionContext,
 ) -> NormalizationOutcome {
-    let mut cache = super::SHARED_VALIDATOR_CACHE.clone();
+    let mut cache = super::document_validator_cache();
     if let Some(fallback) = fallback {
         cache = cache.with_file_ref_fallback_dir(fallback);
     }
@@ -112,7 +112,7 @@ pub(super) fn rewrite_for_effective(
     base_dir: &Path,
     composition_pending: &HashSet<String>,
 ) -> NormalizationOutcome {
-    let mut cache = super::SHARED_VALIDATOR_CACHE.clone().with_caller_origins(effective.caller_origins.clone());
+    let mut cache = super::document_validator_cache().with_caller_origins(effective.caller_origins.clone());
     if let Some(fallback) = effective.file_ref_fallback_dir.as_deref() {
         cache = cache.with_file_ref_fallback_dir(fallback);
     }

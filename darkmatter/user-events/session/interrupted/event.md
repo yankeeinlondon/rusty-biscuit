@@ -10,7 +10,7 @@ $schema:
         operation: string -> what was running when the interruption arrived, such as `edit`
         path: string -> the file that was open in the editor
         signal: string -> the signal that interrupted the session, such as `SIGINT`
-        exit_code: number -> the exit code of the provider whose session was interrupted
+        exit_code: number(integer) -> the exit code of the provider whose session was interrupted
         provider: string -> the provider whose session was interrupted
         provider_message: string -> the provider's own account of the interruption, quoted
         line_shown: boolean -> the provider's own message was already shown in its output

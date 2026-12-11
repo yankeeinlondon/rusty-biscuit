@@ -16,7 +16,7 @@ const UNGUARDED: &[Unguarded] = &[
         path: "providers/dsl.rs",
         item: "with_site_scope",
         count: 2,
-        reason: "ordinary document sites narrow by enclosing guards and collection regions; event-template sites use only their prepared facts declaration, with no document or host bindings and no active directives",
+        reason: "ordinary document sites narrow by enclosing guards and collection regions; event-template sites use only their prepared facts declaration, with no document or host bindings, narrowed by enclosing guards",
     },
     Unguarded {
         path: "providers/dsl.rs",

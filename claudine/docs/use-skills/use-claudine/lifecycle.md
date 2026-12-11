@@ -310,7 +310,7 @@ have a name that says whose they are, such as `err.detail.provider_message`,
 failure:
   - when: "err.code == 'agent/missing' && err.detail.reason == 'model_required'"
     warn: "{{ err.detail.provider }} needs a model."
-  - when: "err.type == 'agent' && err.detail.provider_message"
+  - when: "err.code == 'agent/exited' && err.detail.provider_message"
     warn: "The provider said: {{ err.detail.provider_message }}"
 ```
 

@@ -4,7 +4,7 @@ failure:
       then:
           - retry: 3
       else:
-          - when: "err.type == 'cap'"
+          - when: "err.type == 'agent'"
             then:
                 - when: "ctx.has_codex"
                   then:

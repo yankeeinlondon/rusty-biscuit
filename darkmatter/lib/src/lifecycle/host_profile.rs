@@ -205,18 +205,15 @@ pub fn builtin_error_codes(host: &str) -> &'static BTreeMap<String, Vec<String>>
 }
 
 fn build_error_codes(host: &str) -> BTreeMap<String, Vec<String>> {
-    let mut codes: BTreeMap<String, Vec<String>> = crate::user_events::catalog::ACTIVE_CLASSIFICATIONS.iter().filter(|code| {
-        host == "claudine" || !matches!(code.split('/').next(),
-            Some("agent" | "changes" | "integration" | "loop" | "output" | "sequence" | "session"))
-    }).map(|code| {
+    let mut codes: BTreeMap<String, Vec<String>> = crate::user_events::catalog::host_classifications(host).map(|code| {
         let classification = code.parse().expect("active classification is registered");
         let detail = crate::user_events::catalog::embedded_detail(classification)
             .expect("active classification has a valid template")
             .expect("active classification has a template");
-        ((*code).to_string(), detail.field_names().to_vec())
+        (code.to_string(), detail.field_names().to_vec())
     }).collect();
     if host == "claudine" {
-        codes.insert("composition.cancelled".to_string(), ["group", "leg", "cause"].map(str::to_string).to_vec());
+        codes.insert(crate::user_events::contracts::CANCELLATION_CODE.to_string(), ["group", "leg", "cause"].map(str::to_string).to_vec());
     }
     codes
 }

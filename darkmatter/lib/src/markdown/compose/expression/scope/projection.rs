@@ -53,6 +53,9 @@ pub struct DeclaredTypes<'s> {
     list_facts: Option<&'s crate::markdown::lists::ListFacts>,
     /// Classification-dependent declarations for passive lifecycle analysis.
     pub(super) event_types: Option<&'s crate::user_events::inspection::EventTypeCatalog>,
+    /// The owner is an event template: `err` is its own record, and only
+    /// `err.cause` reads `event_types`.
+    pub(super) event_template: bool,
 }
 
 /// The schema a [`DeclaredTypes`] projects on first read.
@@ -117,6 +120,11 @@ impl Subject {
         let mut path = prefix.to_vec();
         path.push(Member::Field(name.to_string()));
         Self { binding: self.binding.clone(), path }
+    }
+
+    /// This subject's binding at the first steps of its path, `path`.
+    pub(super) fn global_path(&self, path: &[Member]) -> Self {
+        Self { binding: self.binding.clone(), path: path.to_vec() }
     }
 
     /// A document property path, as a `set` destination names it: `a.b`
@@ -248,6 +256,7 @@ impl<'s> DeclaredTypes<'s> {
             observed_calls: None,
             list_facts: None,
             event_types: None,
+            event_template: false,
         }
     }
 
@@ -278,6 +287,14 @@ impl<'s> DeclaredTypes<'s> {
     /// Enable classification-dependent typing for lifecycle event members.
     pub fn with_event_types(mut self, catalog: &'s crate::user_events::inspection::EventTypeCatalog) -> Self {
         self.event_types = Some(catalog);
+        self
+    }
+
+    /// Types `err.cause` in an event template, whose schema declares `err` as
+    /// its own record, by the code a guard proves the cause to have.
+    pub fn with_template_causes(mut self, catalog: &'s crate::user_events::inspection::EventTypeCatalog) -> Self {
+        self.event_types = Some(catalog);
+        self.event_template = true;
         self
     }
 

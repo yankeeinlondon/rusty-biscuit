@@ -9,7 +9,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(timeout; required) -> the limit the command exceeded, as a token a lifecycle handler can match
         command: string -> the command as authored, never with filled values
-        timeout_ms: number -> the time limit, in milliseconds
+        timeout_ms: number(integer) -> the time limit, in milliseconds
         recovery: enum(empty_string) -> what the run used in place of the output when the timeout was tolerated
         property: string -> the frontmatter key or lifecycle action that holds the command
         via: string -> where the command was written, such as `frontmatter`

@@ -19,7 +19,7 @@ $schema:
         provider_command: string -> the provider command the switch belongs to
         setter: string -> the declared parameter that followed the switch instead of a value
         minimum: number -> the fewest values the switch takes
-        count: number -> how many values were forwarded
+        count: number(integer) -> how many values were forwarded
         interactive_source: enum(no_interactive_flag, interactive_flag, frontmatter, default) -> what made the session interactive
         interactive_origin:
             - "{ file: string(required), key: string(required), line: number(integer; min(1); required), column: number(integer; min(1); required) }"

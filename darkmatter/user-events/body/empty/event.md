@@ -5,7 +5,7 @@ $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(authored_empty, whitespace, excluded_blocks, empty_rendered; required) -> why the body is empty, as a token a lifecycle handler can match
-        blocks: "{ line: number(required), authored_column: number, condition: string(required) }[]"
+        blocks: "{ line: number(integer; required), authored_column: number(integer), condition: string(required) }[]"
         input: enum(frontmatter, caller, overlay, lifecycle_overlay, task_with) -> what supplied the inline prompt that composed to nothing
         overrides: string[] -> the top-level keys the caller supplied
         certain: boolean -> false when a passive check predicts the body would be empty

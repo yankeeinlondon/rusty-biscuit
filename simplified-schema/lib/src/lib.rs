@@ -125,7 +125,7 @@ pub use schema::{SchemaSource, repository_scope_catalog};
 pub use simplified::alias_search_work;
 pub use simplified::{
     GrammarConstruct, GrammarFault, GrammarRule,
-    Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DARKMATTER_ISOLATED_KEYWORD, DRAFT_2020_12, DecodedScalar,
+    Alternative, AlphanumericOption, AlphanumericOptions, AsciiCharSet, CompositionOperand, Constraint, DARKMATTER_ISOLATED_KEYWORD, DRAFT_2020_12, DecodedScalar, RecordContract,
     Extends, InlineSpread, KeyDeclarations, ObjectComposition,
     DynamicElement, DynamicKind, DynamicList, Slot, TemplateConstraintKind,
     DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, DefinitionTableError, LocatedDefinitionFailure, LocatedRelated,
@@ -152,7 +152,7 @@ pub use simplified::{
 pub use span::{SourceSpan, Spanned, line_col_of_offset, line_of_offset};
 pub use timings::{CompileCache, ValidationStage, ValidationTimings};
 pub use validate::{
-    CACHE_SIZE_ENV, DEFAULT_CACHE_SIZE, LayerRole, LayeredIdentity, PositionMap, SchemaDigest, SchemaIdentity, ValidatorCache,
+    CACHE_SIZE_ENV, DEFAULT_CACHE_SIZE, LayerRole, LayeredIdentity, PositionMap, RecordCheck, SchemaDigest, SchemaIdentity, ValidatorCache,
 };
 pub use validation::{
     CallerFileReferenceProvenance, FileReferenceDiagnostic, JsonPointer, SCHEMA_CONSTRAINT_CODE,

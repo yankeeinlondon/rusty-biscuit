@@ -68,7 +68,7 @@ failure:
   - when: "err.code == 'agent/missing' && err.detail.reason == 'model_required'"
     then:
       - warn: "{{ err.detail.provider }} needs a model; set one of {{ err.detail.env_vars }}"
-  - when: "err.type == 'agent' && err.detail.provider_message"
+  - when: "err.code == 'agent/exited' && err.detail.provider_message"
     then:
       - warn: "the provider said: {{ err.detail.provider_message }}"
 ```

@@ -932,11 +932,12 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   metadata envelope publishes code and detail names, including Claudine's
   retained `composition.cancelled` context (`group`, `leg`, `cause`). Routine
   context codes narrow exactly and never acquire derived classification fields.
-  `KnownCodes::builtin`
-  resolves field types and requiredness from each embedded template's detail
-  declaration (`user_events::catalog::embedded_detail`, read per code and
-  cached, so no process prepares the whole catalog for it),
-  including inherited templates, arrays, and unions.
+  `overlay/error_codes.rs::KnownCodes` holds the host's
+  `user_events::inspection::EventTypeCatalog` (the index preflight uses too)
+  and derives no field types of its own: completion, hover, and diagnostics
+  for `err`, `err.cause`, and everything below them are
+  `KnownCodes::members`/`values` over `record_members`. A code's contract is
+  read when a proof first selects it.
   `builtin_error_codes` lends a process-lifetime map per built-in host, and
   `KnownCodes` keeps one `Arc` per host: `builtin_with_states` reuses it
   unless the document's sequence states declare `errors`, which get their own
@@ -945,21 +946,24 @@ DMLS projects Darkmatter's typed surfaces into LSP:
   (`registered_error_codes::cold_sessions` counts it; take the work snapshot
   before building the fixture, and wait for the presentation before the
   final one). External hosts keep their
-  published metadata; a host publishing none retains the open legacy list
-  fallback. Never infer shared classification semantics for a foreign code.
-  `overlay/error_codes.rs` keeps error and immediate cause as separate
-  `Subject`s. `Selection` stores the member and literal separately so an
-  external code containing a colon stays exact. Equality on `code` selects
+  published codes with detail names only (`TypedEventField::is_typed` is
+  false: listed, hover says the type is unknown, never diagnosed); a host
+  publishing none retains the open list fallback. Never infer shared classification semantics for a foreign code.
+  A `Proof` concerns one record: the error, its immediate cause, or a
+  cancellation's `detail.cause` (a `Subject` is that record's path). Equality on `code` selects
   precisely that code; equality on `type`, `subtype`, and `kind` intersects
   reachable active codes. Only true conjunctions, ternary then branches, and
-  enclosing `when` guards establish proofs. `narrowed_detail` offers the
-  compatible fields common to every reachable template; each subject narrows
+  enclosing `when` guards establish proofs. A partial guard offers the
+  compatible fields common to every reachable template; each record narrows
   independently. Bracket keys and parenthesized chains select like dotted
-  members. `error_code_completions` offers active codes or derived member
-  values; `detail_field_completions` uses those proofs. With no proof, built-in
+  members. `event_value_completions` offers the values of any compared member
+  that lists them; `detail_field_completions` uses the proofs. With no proof, built-in
   `err.detail` remains open without class-specific suggestions. Invalid code
-  literals and guarded detail members publish `expression/unknown`, with
-  `detail.what` distinguishing `error-code` from `member`.
+  literals, values a member cannot have, and guarded detail members publish
+  `expression/unknown`, whose `detail.reason` is `unknown_error_code`,
+  `unknown_event_value`, or `undeclared_event_member`.
+  An event template types `err.cause` by a guard from Claudine's index
+  (`dsl.rs::with_site_scope`, `DeclaredTypes::with_template_causes`).
   Internal checker identities continue selecting typed quick fixes. The LSP
   publisher replaces their public code with the retained occurrence's active
   classification and keeps `data.user_event` as the finished record. The

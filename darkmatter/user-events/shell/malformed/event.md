@@ -15,12 +15,12 @@ $schema:
         stream: enum(stderr) -> the stream redirected, when it is not standard output
         operator: string -> the chain operator or redirection as written
         option: string -> the option the rule is about, as written
-        count: number -> how many arguments the option takes
+        count: number(integer) -> how many arguments the option takes
         value: string -> the value the rule refuses, as written
         change: enum(quoting, action_count, executable, operator, commands) -> what an inserted value changed about the command
-        count_before: number -> how many chained commands the authored text has
-        count_after: number -> how many chained commands the text has once values are inserted
-        action: number -> the 0-based chained command the change is in
+        count_before: number(integer) -> how many chained commands the authored text has
+        count_after: number(integer) -> how many chained commands the text has once values are inserted
+        action: number(integer) -> the 0-based chained command the change is in
         before: string -> the program the authored text runs
         after: string -> the program the text runs once values are inserted
         branch: enum(then-branch, else-branch) -> the ternary branch the rule is about

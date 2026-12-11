@@ -320,3 +320,37 @@ fn a_text_only_parameter_refuses_either_pid_at_a_sequence_site() {
         assert!(rejected(refused), "{refused}");
     }
 }
+
+/// A call a guard's error record can never satisfy fails preparation, so
+/// nothing of the document runs.
+#[test]
+fn a_call_the_guarded_error_can_never_satisfy_fails_preparation() {
+    let prepare = |guard: &str, read: &str| {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("doc.md");
+        let text = format!("---\nfailure:\n  - when: \"{guard}\"\n    then:\n      - warn: \"{{{{ {read} }}}}\"\n---\nbody\n");
+        std::fs::write(&path, &text).unwrap();
+        let source = crate::composition::ResolvedCompositionSource {
+            original_ref: path.display().to_string(),
+            resolved_path: path,
+            markdown: text.as_str().into(),
+            original_text: text,
+        };
+        let context = crate::test_support::context_at(dir.path());
+        crate::composition::prepare_direct(&source, crate::composition::PrepareOptions::new(context)).map(drop)
+    };
+    for (record, member, misuse) in [
+        ("err.code == 'data/malformed'", "err.detail.data_location.column", "keys"),
+        ("err.code == 'lifecycle/failed' && err.cause.code == 'data/malformed'", "err.cause.detail.data_location.column", "keys"),
+        ("err.code == 'composition.cancelled'", "err.detail.group", "keys"),
+        ("err.code == 'composition.cancelled' && err.detail.cause.code == 'shell/failed'", "err.detail.cause.detail.exit_code", "keys"),
+    ] {
+        let guard = format!("{record} && {member} != null");
+        let error = prepare(&guard, &format!("{misuse}({member})")).expect_err(record);
+        let CompositionError::LifecycleCallRejected { property, .. } = &error else { panic!("{error:?}") };
+        assert_eq!(property, "failure[0].then[0].warn.text");
+        prepare(&guard, member).unwrap_or_else(|error| panic!("{record}: {error:?}"));
+        // Without the guard the member's type is not known.
+        prepare("err.message != ''", &format!("{misuse}({member})")).unwrap_or_else(|error| panic!("{member}: {error:?}"));
+    }
+}

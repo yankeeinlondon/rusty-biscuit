@@ -13,7 +13,7 @@ $schema:
         provider: string -> the provider that ran
         model: string -> the model that ran
         session_id: string -> the provider session
-        exit_code: number -> the provider's exit code
+        exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
         line_shown: boolean -> the provider's own message was already shown in its output
         executable: string -> the provider's executable that is not on `PATH`

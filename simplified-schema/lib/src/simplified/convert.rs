@@ -1477,7 +1477,7 @@ enum ObjectScope {
 
 /// Rejects `$constraints` keys that have no meaning on the block's object.
 /// The block parser accepts every key the grammar knows; only `min-keys`,
-/// `max-keys`, `uncounted-keys`, `not-empty`, and `closed` lower here. `closed` is a no-op
+/// `max-keys`, `uncounted-keys`, `not-empty`, `closed`, and `error-record` lower here. `closed` is a no-op
 /// on an inline object, which is closed already.
 fn reject_block_constraints(
     name: &str,
@@ -1492,6 +1492,7 @@ fn reject_block_constraints(
                 | Constraint::UncountedKeys(_)
                 | Constraint::NotEmpty
                 | Constraint::Closed
+                | Constraint::ErrorRecord(_)
         ) {
             let place = match scope {
                 ObjectScope::Inline => "an inline object",
@@ -1616,6 +1617,12 @@ fn object_body_from_shape(
     }
     if !required.is_empty() {
         obj.insert("required".into(), Value::Array(required));
+    }
+    if let Some(contract) = shape.constraints.iter().find_map(|constraint| match constraint {
+        Constraint::ErrorRecord(contract) => Some(*contract),
+        _ => None,
+    }) {
+        obj.insert(crate::format::DARKMATTER_ERROR_RECORD_KEYWORD.into(), contract.as_keyword().into());
     }
     if !shape.removed().is_empty() {
         obj.insert(

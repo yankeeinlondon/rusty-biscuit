@@ -387,10 +387,8 @@ impl PreparedTemplate {
             return Err(TemplateError::schema("code", "facts do not select this template"));
         }
         self.facts_schema.validate_strict(facts).map_err(|e| schema::validation_error(e, ""))?;
-        let detail = facts.get("detail").ok_or_else(|| TemplateError::schema("detail", "detail is required"))?;
-        self.detail_schema().validate_strict(detail).map_err(|e| schema::validation_error(e, "detail"))?;
-        schema::validate_optional_nulls(facts, self.detail_schema())?;
-        Ok(())
+        if facts.get("detail").is_none() { return Err(TemplateError::schema("detail", "detail is required")); }
+        schema::validate_contract(facts, self.detail_schema())
     }
 
     pub fn check_inherits(&self, parent: &PreparedTemplate) -> Result<(), TemplateError> {

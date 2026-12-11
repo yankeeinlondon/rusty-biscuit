@@ -21,6 +21,7 @@ mod dependency_direction_guard;
 mod dynamic_slots;
 mod embedded_namespaces;
 mod envelope_admission;
+mod error_records;
 mod envelope_null_carriers;
 mod exact_ranges;
 mod isolated_constraint;

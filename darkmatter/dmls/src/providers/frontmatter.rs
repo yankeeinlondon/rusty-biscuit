@@ -32,6 +32,7 @@ use simplified_schema::{
 };
 use serde_json::Value;
 use darkmatter::markdown::span::SourceSpan;
+use darkmatter::user_events::inspection::TypedEventField;
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionTextEdit, Diagnostic, DocumentLink,
     Documentation, DocumentSymbol, FoldingRange, Hover, HoverContents, Location, MarkupContent,
@@ -1579,7 +1580,7 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
         return None;
     }
     if let Some(site) = cursor_expression::select(ctx, offset) {
-        if let Some(items) = error_code_completions(ctx, &site, offset) {
+        if let Some(items) = event_value_completions(ctx, &site, offset) {
             return Some(items);
         }
         if let Some(items) = event_member_completions(ctx, &site) {
@@ -1607,52 +1608,42 @@ fn expression_completion(ctx: &DocumentContext, offset: usize) -> Option<Vec<Com
     Some(expression_candidates(ctx, (token_start, offset, token), event.as_ref(), (&ctx.text[body_start..offset], offset - body_start)))
 }
 
-/// The error codes the stack knows ([`crate::overlay::error_codes`]), when
-/// the cursor is inside a string compared with `err.code` in a stack: each
-/// code starting with what is typed, replacing it. `None` anywhere else.
-fn error_code_completions(
+/// The values the member of `err` can have ([`crate::overlay::error_codes`])
+/// when the cursor is inside a string compared with it in a stack: each value
+/// starting with what is typed, replacing it. `None` anywhere else, and for a
+/// member whose values are not listed.
+fn event_value_completions(
     ctx: &DocumentContext,
     site: &cursor_expression::CursorExpression,
     offset: usize,
 ) -> Option<Vec<CompletionItem>> {
+    use crate::overlay::error_codes;
     let codes = site.event.as_ref()?.error_codes();
     let (start, typed) = site.code_literal.as_ref()?;
     let partial = site.text.get(*start..site.at)?;
     let typed = typed.clone().filter(|typed| typed.end == offset && ctx.text.get(typed.clone()) == Some(partial))?;
-    if let Some(field) = crate::overlay::error_codes::literal_field(&site.text, *start)
-        && field != "code"
-    {
-        if !codes.uses_classifications() { return None; }
-        let index = match field.as_str() { "type" => 0, "subtype" => 1, "kind" => 2, _ => return None };
-        let values: std::collections::BTreeSet<&str> = codes.iter()
-            .filter(|(code, _)| code.parse::<darkmatter::user_events::Classification>().is_ok())
-            .filter_map(|(code, _)| code.split('/').nth(index)).collect();
-        return Some(values.into_iter().filter(|value| value.starts_with(partial)).filter_map(|value| {
-            item(ctx, typed.start, offset, value, value, CompletionItemKind::ENUM_MEMBER, Some(format!("event {field}")))
-        }).collect());
-    }
-    Some(
-        codes
-            .iter()
-            .filter(|(code, _)| code.starts_with(partial))
-            .filter_map(|(code, detail)| {
-                let fields = match detail {
-                    [] => "no detail".to_string(),
-                    fields => {
-                        let fields: Vec<String> = fields
-                            .iter()
-                            .map(|field| match field.kind.as_deref() {
-                                Some(kind) => format!("{} ({kind})", field.name),
-                                None => field.name.clone(),
-                            })
-                            .collect();
-                        format!("detail: {}", fields.join(", "))
-                    }
-                };
-                item(ctx, typed.start, offset, code, code, CompletionItemKind::ENUM_MEMBER, Some(format!("error code · {fields}")))
-            })
-            .collect(),
-    )
+    let outer = error_codes::guard_codes(overlay_ast(ctx)?, site.index);
+    let (member, values) = error_codes::values_at(codes, &site.text, *start, site.at, &outer)?;
+    let values: Vec<String> = match values {
+        Some(values) => values,
+        None if member == "code" => codes.codes().map(str::to_string).collect(),
+        None => return None,
+    };
+    Some(values.into_iter().filter(|value| value.starts_with(partial)).filter_map(|value| {
+        let detail = if member == "code" {
+            let fields: Vec<String> = codes.detail(&value).iter().map(|field| match error_codes::type_label(&TypedEventField { optional: false, ..field.clone() }) {
+                Some(kind) => format!("{} ({kind})", field.name),
+                None => field.name.clone(),
+            }).collect();
+            match fields.as_slice() {
+                [] => "error code · no detail".to_string(),
+                fields => format!("error code · detail: {}", fields.join(", ")),
+            }
+        } else {
+            format!("event {member}")
+        };
+        item(ctx, typed.start, offset, &value, &value, CompletionItemKind::ENUM_MEMBER, Some(detail))
+    }).collect())
 }
 
 /// Complete the active member using the same event declaration and occurrence
@@ -1694,20 +1685,11 @@ fn event_member_completions(
             label: member.label(&parent, &field.name),
             insert_text: format!("{}{closing}", field.name),
             kind: expressions::ExprCompletionKind::ContextVariable,
-            detail: Some(event_member_type(&field).map_or_else(|| of.clone(), |kind| format!("{kind} · {of}"))),
+            detail: Some(error_codes::type_label(&field).map_or_else(|| of.clone(), |kind| format!("{kind} · {of}"))),
             documentation: None,
         };
         expr_completion_item(ctx, authored.start, authored.end, candidate)
     }).collect())
-}
-
-fn event_member_type(field: &crate::overlay::error_codes::DetailField) -> Option<String> {
-    let kind = field.kind.as_ref()?;
-    if !field.optional {
-        return Some(kind.clone());
-    }
-    let null = simplified_schema::SimplifiedType::Null.as_keyword();
-    Some(if kind.split(" | ").any(|arm| arm == null) { kind.clone() } else { format!("{kind} | {null}") })
 }
 
 /// Completion of a `when` guard in `event`'s lifecycle stack that no current
@@ -1963,9 +1945,11 @@ fn event_member_hover(ctx: &DocumentContext, site: &cursor_expression::CursorExp
         let name = step.key()?;
         let fields = event.error_codes().members(&read.steps[..index], &read.proofs).fields;
         let field = fields.iter().find(|field| field.name == name)?;
-        let kind = event_member_type(field)?;
         let spelling = error_codes::spelling(&site.text, &read.steps[..=index]);
-        Some(format!("**`{spelling}`** — {kind}"))
+        Some(match error_codes::type_label(field) {
+            Some(kind) => format!("**`{spelling}`** — {kind}"),
+            None => format!("**`{spelling}`** — published by name only, so its type is unknown and is not checked"),
+        })
     })
 }
 
@@ -5572,7 +5556,7 @@ mod tests {
     fn constraints_block_keys_come_from_the_catalog_by_placement() {
         // A declaration root offers the object constraints not yet written.
         let root = "---\n$schema:\n  title: string\n  $constraints:\n    min-keys: 1\n    \n---\n\nbody\n";
-        assert_eq!(top_level_labels_after(root, "min-keys: 1\n    "), ["max-keys", "uncounted-keys", "closed", "not-empty"]);
+        assert_eq!(top_level_labels_after(root, "min-keys: 1\n    "), ["max-keys", "uncounted-keys", "closed", "not-empty", "error-record"]);
         with_ctx(root, |ctx| {
             let offset = root.find("min-keys: 1\n    ").unwrap() + "min-keys: 1\n    ".len();
             let items = completion(ctx, offset);

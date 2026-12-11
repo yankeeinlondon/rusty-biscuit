@@ -1057,6 +1057,7 @@
         "reason",
         "name",
         "suggestion",
+        "member",
         "root",
         "host_registered",
         "property",

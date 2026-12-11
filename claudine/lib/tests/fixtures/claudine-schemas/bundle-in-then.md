@@ -1,6 +1,6 @@
 ---
 failure:
-    - when: "err.type == 'cap'"
+    - when: "err.type == 'agent'"
       then:
           warn: "usage cap hit"
           proxy: "@prompts/feature-codex.md"

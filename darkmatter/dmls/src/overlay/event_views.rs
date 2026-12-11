@@ -74,7 +74,8 @@ impl LifecycleHost {
         &self.registry
     }
 
-    pub fn template_types(&self) -> Option<&darkmatter::user_events::inspection::EventTypeCatalog> {
+    /// The contracts of the error records the host can report.
+    pub fn template_types(&self) -> &darkmatter::user_events::inspection::EventTypeCatalog {
         self.error_codes.template_types()
     }
 

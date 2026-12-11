@@ -12,9 +12,9 @@ $schema:
         provider: string -> the provider that ran
         model: string -> the model that ran
         session_id: string -> the provider session
-        exit_code: number -> the provider's exit code
+        exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
-        count: number -> how many stream errors arrived in a row
+        count: number(integer) -> how many stream errors arrived in a row
         failure: enum(missing_field, invalid_field_type, unknown_event, response_not_supported, unclassified) -> why hook data of reason `adapter` could not be translated
         field: string -> the hook field that is missing or has the wrong type
         expected_type: string -> the type the hook field must have

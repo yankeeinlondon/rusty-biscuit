@@ -18,7 +18,7 @@ $schema:
         list:
             $constraints: {closed: true}
             key: string -> the list key whose template holds the call
-            row: number -> the list row being rendered
+            row: number(integer) -> the list row being rendered
             id: string -> that row's identifier
         property: string -> the authored path that holds the expression, such as a frontmatter key
         directive: string -> the directive that names the target, such as `toc-linking`

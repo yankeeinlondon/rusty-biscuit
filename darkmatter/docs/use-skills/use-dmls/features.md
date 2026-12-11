@@ -105,7 +105,9 @@ DMLS checks everything in this layer without running any of it.
   reports. Exact `err.code` checks expose that event's detail fields; a
   `type` proof exposes fields common to reachable events, with `subtype`
   and `kind` narrowing further. Prove `err.cause.code` independently before
-  reading cause-specific detail. Unknown or out-of-surface codes are flagged.
+  reading cause-specific detail. Unknown or out-of-surface codes are flagged,
+  as is any value compared with a member that cannot have it
+  (`err.severity == 'fatal'`).
   External registered hosts retain their declared code-metadata fallback.
   Event hovers honor the client's first supported Markdown/plain preference
   and default to plain text when no format was advertised.

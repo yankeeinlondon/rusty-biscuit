@@ -953,7 +953,7 @@ const DMLS_EXPRESSION_FACTS: &[&str] = &["reason", "syntax", "expected", "found"
     "actual_type", "description", "signatures", "arguments[].signature", "arguments[].parameter", "arguments[].position",
     "arguments[].expected_type", "arguments[].actual_type", "arguments[].problem", "argument_count", "minimum", "maximum", "exact",
     "limit", "used", "requested", "limit_kind", "group", "os_error", "scope", "expression", "via", "directive", "reference", "certain",
-    "property", "host_registered"];
+    "property", "host_registered", "member"];
 
 /// Leaf paths every indexed producer of exactly `code` may supply.
 pub fn supported_paths(code: &str) -> impl Iterator<Item = &'static str> + '_ {

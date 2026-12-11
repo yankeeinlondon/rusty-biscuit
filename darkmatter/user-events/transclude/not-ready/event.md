@@ -20,7 +20,7 @@ $schema:
         list:
             $constraints: {closed: true}
             key: string -> the list key whose template holds the call
-            row: number -> the list row being rendered
+            row: number(integer) -> the list row being rendered
             id: string -> that row's identifier
         directive: string -> the directive that names the target, such as `file-links`
         failure: string -> the resolver's class of failure, `missing-context`

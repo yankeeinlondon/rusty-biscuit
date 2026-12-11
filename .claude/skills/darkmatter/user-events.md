@@ -8,7 +8,7 @@ The public record, authoring examples, and lifecycle usage are in the
 
 - `user_events::{Classification, ClassificationPrefix}` use the declarative
   registry in `classification_table.rs`. `Classification::as_schema()`
-  generates `darkmatter/schemas/partials/classification.yaml`. The companion
+  generates `darkmatter/registration/partials/classification.yaml`. The companion
   `user-event.yaml` defines `EventFacts`, `UserEvent`, and `UserEventCause`
   shapes for schema consumers. An occurrence keeps its UTC observation time
   and at most one immediate classified cause.
@@ -30,12 +30,27 @@ The public record, authoring examples, and lifecycle usage are in the
   is what prevents reentrant initialization. Caller and editor-buffer text
   (`PreparedTemplate::parse`, `parse_declaration`, `PreparedCatalog::parse`)
   gets private entries. Cached refusals are unlocated; `locate` runs per
-  reader. The work counters are `Work::UserEvent{Full,Detail,Facts}Preparation`.
+  reader. The work counters are `Work::UserEvent{Full,Detail,Facts}Preparation`,
+  plus `Work::EventContractPreparation` where `embedded_detail` fills a cell.
   The verifier checks the entire inventory, examples, and inheritance.
   `template/schema.rs::compile` builds each template's `detail` schema with
   `SimplifiedSchema::with_private_validator_cache()`: ~150 process-lifetime
   template validators must never occupy or evict document validators in the
   64-entry `SHARED_VALIDATOR_CACHE`.
+- `user_events::contracts` judges a public error record by the contract its own
+  `code` selects. `user-event.yaml` marks records `error-record: classified`
+  or `public`, and `document_validator_cache()` (`markdown/schemas/mod.rs`)
+  installs `record_check()` on every `DarkmatterSchemas` and `rewrite.rs`
+  validation. The check reports only what the structural schema cannot, and
+  `PreparedTemplate::validate_facts` uses the same functions.
+  `verify_detail_contracts` fails artifact generation for an active code
+  without a template.
+- `user_events::inspection::EventTypeCatalog` is the contract index:
+  `builtin(host)` (`md`, `claudine`) or `external(published)`.
+  `record_members(path, facts)` types any path below `err`, asking `facts`
+  once per record (`err`, `cause`, and a cancellation's `detail.cause`).
+  Several selected codes expose only the members they all prove. Template
+  admission must not call it, which would re-enter template preparation.
 - Run `just user-event-catalog --check` from `darkmatter/` to verify the
   catalog. The `--write` mode also regenerates the embedded inventory, the
   classification partial, and the gallery golden. After changing the

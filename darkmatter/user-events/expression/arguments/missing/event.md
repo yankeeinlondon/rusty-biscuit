@@ -8,7 +8,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(arity, invalid_arguments; required) -> which check refused the call, as a token a lifecycle handler can match
         name: string -> the function called
-        argument_count: number -> how many arguments the call supplied
+        argument_count: number(integer) -> how many arguments the call supplied
         minimum: number -> the fewest arguments any signature takes
         maximum: number -> the most arguments any signature takes; absent when a signature takes any number
         signatures: string[] -> each signature the function declares, as written
@@ -24,7 +24,7 @@ $schema:
         list:
             $constraints: {closed: true}
             key: string -> the list key whose template holds the expression
-            row: number -> the list row being rendered
+            row: number(integer) -> the list row being rendered
             id: string -> that row's identifier
 example:
     code: expression/arguments/missing

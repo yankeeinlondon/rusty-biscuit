@@ -7,7 +7,7 @@ $schema:
     detail:
         $constraints: {closed: true}
         reason: enum(multiple_h1, duplicate_slug; required) -> the failure, as a token a lifecycle handler can match
-        count: number -> how many H1 headings the document has
+        count: number(integer) -> how many H1 headings the document has
         name: string -> the heading's title
         slug: string -> the anchor slug the headings share
         certain: boolean -> whether the failure is proven rather than inferred

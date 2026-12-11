@@ -506,3 +506,61 @@ fn small_leg_writes_stay_private_over_a_large_inline_definition() {
     assert!(own.starts_with("leg-"), "a leg's write reached the file: {own:?}");
     assert_eq!(fs::read_to_string(&source).unwrap(), authored, "the authored definition is untouched");
 }
+
+/// A cancelled leg's handlers read the failure that stopped it, at every
+/// level below the group, as one public record.
+#[test]
+fn a_sibling_failure_reaches_every_cancelled_descendant_as_a_public_record() {
+    struct GatedShell {
+        waiting: Mutex<bool>,
+        changed: std::sync::Condvar,
+    }
+    impl TaskShellRunner for GatedShell {
+        fn run(&self, command: &str, _timeout: Duration, _interrupt: Option<&AtomicBool>,
+            _live: Option<&Arc<TaskLiveOutput>>) -> Result<ShellCommandOutput, TaskShellError>
+        {
+            if command == "wait" {
+                *self.waiting.lock().unwrap() = true;
+                self.changed.notify_all();
+                let deadline = std::time::Instant::now() + Duration::from_secs(10);
+                while !crate::composition::lifecycle::cancellation::requested() {
+                    assert!(std::time::Instant::now() < deadline, "the leg was never cancelled");
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+            } else {
+                let waiting = self.waiting.lock().unwrap();
+                let (_waiting, wait) = self.changed.wait_timeout_while(waiting, Duration::from_secs(10), |waiting| !*waiting).unwrap();
+                assert!(!wait.timed_out(), "the other leg never started");
+            }
+            Ok(ShellCommandOutput { stdout: String::new(), exit_code: i32::from(command == "fail"),
+                timed_out: false, interrupted: command == "wait", runaway: None })
+        }
+    }
+    for (leg, code) in [
+        (json!({"name":"bad", "shell":"fail"}), "shell/failed"),
+        (json!({"name":"bad", "sequence":[{"name":"work", "shell":"pass"}], "success":[{"error":"no release notes"}]}), "lifecycle/failed"),
+    ] {
+        let dir = TempDir::new().unwrap();
+        let source = one_step_source(dir.path(), json!({"name":"root", "group":{"name":"atomic", "tasks":[
+            {"name":"opted", "sequence":[{"name":"nested", "group":{"name":"inner", "tasks":[
+                {"name":"deep", "sequence":[{"name":"work", "shell":"wait"}], "cancelled":[{"info":"{{ err }}"}]}
+            ], "cancelled":[{"info":"{{ err }}"}]}}], "cancelled":[{"info":"{{ err }}"}]},
+            leg
+        ]}}));
+        let fixture = Fixture::build(dir, &source).unwrap();
+        let recorder = Recorder::default();
+        let fake = FakeTaskShell::default();
+        let shell = GatedShell { waiting: Mutex::new(false), changed: std::sync::Condvar::new() };
+        let runtime = Arc::new(RuntimeState::new());
+        let mut wiring = Wiring::new(&recorder, &fake);
+        wiring.shell = &shell;
+        wiring.runtime = Some(&runtime);
+        let outcome = fixture.execute(&wiring);
+        assert_eq!(outcome.status, TaskStatus::Failed, "{}", failure_message(&outcome));
+        let records: Vec<String> = recorder.events().iter().filter_map(|event| event.strip_prefix("info:").map(str::to_string)).collect();
+        assert_eq!(records.len(), 3, "one per cancelled primitive: {records:?}");
+        for record in records {
+            crate::test_support::assert_cancellation_record(&serde_json::from_str(&record).unwrap(), "atomic", "bad", code);
+        }
+    }
+}

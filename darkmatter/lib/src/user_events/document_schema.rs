@@ -684,6 +684,7 @@ pub fn keyword_facts(fault: &simplified_schema::KeywordFault) -> Value {
     match fault {
         K::IntegerMagnitude => json!({"rule": "integer_magnitude"}),
         K::IsoFormat { time_only } => json!({"rule": if *time_only { "time_format" } else { "datetime_format" }}),
+        K::ErrorRecord { .. } => json!({"rule": "error_record"}),
         K::UrlScheme { allowed } => json!({"rule": "url_scheme", "allowed": allowed}),
         K::MatchArm { groups } => {
             let allowed: Vec<String> = groups.iter().map(|group| format!("match({})", group.join(", "))).collect();

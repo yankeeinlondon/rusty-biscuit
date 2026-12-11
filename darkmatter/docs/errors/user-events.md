@@ -200,7 +200,7 @@ handler never needs the message to choose a repair:
 | `style/invalid-value`, `invalid_length`, `invalid_color`, `invalid_rule` | `rule`: `unsupported_unit`, `negative`, `malformed_percent`, `percent_range`, `zero_width`, …; `hex_length`, `non_hex_digit`, `opacity_range`, `unrecognized`, …; `rules_not_mapping`, `unknown_rule`, `rule_value` | `property`, `value`, and `allowed[]` where the field accepts a fixed set |
 | `frontmatter/malformed` and `config/malformed`, `yaml_syntax` (also `source_yaml_syntax`, `target_yaml_syntax`) | `parser_message` when the YAML parser refused the text; otherwise `rule`: `number_inexact`, `number_not_finite`, `number_underflow`, `non_string_key`, and in an editor `nesting_depth`, `anchor_count`, `alias_expansion`, `circular_alias`, `undefined_alias`, `unresolved_scalar`, `unexpected_end`, `unreadable` | `number` (as written) for the number rules; `alias` for the alias rules |
 | `parameters/*` schema problems | `via`: who supplied the value (`frontmatter`, `setter`, `with`, `directive_set`, `lifecycle_set`, `lifecycle_action`, `parent`, `state`, `default`, `data`, `caller`, `schema-default`) | `property`; `setter_argument` (the `key=value` as written) for a command-line setter; `supplier_action` and `supplier_key` for a lifecycle action's `with`, `supplier_key` for a task's `with`, `supplier_event` for a lifecycle `set`; `validator_message` holds the validator's words only, never the supplier |
-| `parameters/invalid-value`, `config/invalid-value`, `config/malformed-path`, `integration/malformed`, `list/invalid-value`, each `output/invalid-value` problem, and `schema/malformed` (`invalid_default`; each item of `refusals` when a default is refused more than once), a SimplifiedSchema keyword's refusal | `keyword.rule`: `integer_magnitude`, `url_scheme`, `match_arm`, `datetime_format`, `time_format`, `declaration_form`, `declaration_not_required`, `declaration_not_container`, `declaration_not_mapping`, `declaration_missing_property`, `declaration_unparsed`; or `keyword.grammar` (the schema grammar's rule) when a value that must be a declaration does not parse | under `keyword`: `allowed[]` (URL schemes, or `match(...)` groups), `expected[]` (the admitted forms), `found`, `name` and `arm` (the declared property and root-union alternative judged), `actual_type`; for `grammar`, that rule's operands |
+| `parameters/invalid-value`, `config/invalid-value`, `config/malformed-path`, `integration/malformed`, `list/invalid-value`, each `output/invalid-value` problem, and `schema/malformed` (`invalid_default`; each item of `refusals` when a default is refused more than once), a SimplifiedSchema keyword's refusal | `keyword.rule`: `integer_magnitude`, `url_scheme`, `match_arm`, `datetime_format`, `time_format`, `declaration_form`, `declaration_not_required`, `declaration_not_container`, `declaration_not_mapping`, `declaration_missing_property`, `declaration_unparsed`, `error_record`; or `keyword.grammar` (the schema grammar's rule) when a value that must be a declaration does not parse | under `keyword`: `allowed[]` (URL schemes, or `match(...)` groups), `expected[]` (the admitted forms), `found`, `name` and `arm` (the declared property and root-union alternative judged), `actual_type`; for `grammar`, that rule's operands |
 | `schema/malformed`, `trigger_match` | `rule`: `unknown_keys`, `missing_key`, `wrong_shape`, `null_value`, `empty`, `non_string_key`, `invalid_name`, `count_out_of_range`, `path_pattern`, `type_expression`, `union_not_allowed`, `duplicate_name` | `field`, and per rule `keys[]` and `allowed[]`, `missing_key`, `expected_type` and `actual_type`, `value`, `count` and `children`, `failure` and `glob_error`, the `grammar` rule and its operands for `type_expression`, `others[]` |
 | `data/invalid-type`, `contract_mismatch` | `violation`: `wrong_type`, `malformed_text`, `number_not_admitted`, `constraint`, `missing_required`, `unexpected_element`, `unexpected_property`, `ambiguous_union`, `conflicting_declarations`, `no_option_accepts`, `assertion_failed`, `resource_limit` | `constraint` (the rule as the contract wrote it) for `constraint`; `expected_type`, `actual_type`, `data_location` |
 
@@ -765,6 +765,22 @@ A failed lifecycle `edit` or `shell` action reports `lifecycle/failed` and
 keeps one of these records as `err.cause`, so the same facts are read as
 `err.cause.detail.reason`, `err.cause.detail.exit_code`, and so on.
 
+A guard also gives those facts their types. A document whose handler misuses
+one is refused before any of its actions runs, and the editor shows the same
+error:
+
+```yaml
+failed:
+    - when: "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null"
+      then:
+        - warn: "The command exited with {{ err.cause.detail.exit_code }}."  # a whole number
+        - warn: "{{ keys(err.cause.detail.exit_code) }}"                     # refused: `keys` takes an object
+```
+
+Guard each record you read. `err.code` says nothing about `err.cause`, and
+without a guard a detail fact has no known type, so nothing about it is
+refused.
+
 ### Match provider and session failures
 
 These codes describe what an agent provider did during a run that Claudine
@@ -853,7 +869,7 @@ failure:
     - when: "err.code == 'session/runaway/repeating'"
       warn: "Stopped after {{ err.detail.repeats }} repeats of a cycle of length {{ err.detail.cycle_len }}"
     # Show what the provider said, unless its output already did.
-    - when: "err.type == 'agent' && err.detail.provider_message && !err.detail.line_shown"
+    - when: "err.code == 'agent/exited' && err.detail.provider_message && !err.detail.line_shown"
       warn: "{{ err.detail.provider }} reported: {{ err.detail.provider_message }}"
 ```
 

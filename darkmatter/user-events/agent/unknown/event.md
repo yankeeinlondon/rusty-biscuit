@@ -8,7 +8,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(model_catalog_drift, agent_hint_invalid, single_invalid; required) -> what was not recognized, as a token a lifecycle handler can match
         provider: string -> the provider whose model list was read
-        count: number -> how many models differ from the list Claudine knows
+        count: number(integer) -> how many models differ from the list Claudine knows
         value: string -> the name that is not a known provider
         property: string -> the setting that holds the name
         task: string -> the sequence task that names the provider

@@ -418,6 +418,8 @@ const CORE_TYPE_USERS: &[(&str, &[&str])] = &[
     ("darkmatter/registration/partials/md-lifecycle.yaml", &["unknown"]),
     // A list's rows are open here; the list checker judges each one.
     ("darkmatter/registration/list.yaml", &["unknown"]),
+    // A public error record admits any member before its code decides.
+    ("darkmatter/registration/partials/user-event.yaml", &["unknown"]),
     // `cancelled-stop`'s short forms; the rest is referenced from Darkmatter.
     ("claudine/registration/action.yaml", &["null", "unknown"]),
     // Loose bodies and loop-action values.

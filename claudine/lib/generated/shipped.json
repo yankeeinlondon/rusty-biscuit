@@ -2,7 +2,7 @@
 "header": {
   "wire_version": 2,
   "owner": "claudine",
-  "preparation_revision": 10,
+  "preparation_revision": 11,
   "sources": [
     {
       "identity": "claudine/registration/action.yaml",
@@ -100,13 +100,13 @@
   "dependencies": [
     {
       "owner": "darkmatter",
-      "preparation_revision": 8,
-      "digest": "a59e4f031cf219dc"
+      "preparation_revision": 9,
+      "digest": "724ef02710ec4aee"
     },
     {
       "owner": "simplified-schema",
-      "preparation_revision": 6,
-      "digest": "ea0a9861854e8bbd"
+      "preparation_revision": 7,
+      "digest": "300f1e1fd52bdf68"
     }
   ],
   "configuration": []

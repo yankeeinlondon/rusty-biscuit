@@ -10,10 +10,10 @@ $schema:
         reason: enum(timeout) -> the limit the request exceeded, as a token a lifecycle handler can match
         url: string -> the URL that was requested
         host: string -> the host that was contacted, when no URL is known
-        timeout_ms: number -> the time limit, in milliseconds
+        timeout_ms: number(integer) -> the time limit, in milliseconds
         operation: string -> the request's purpose, such as `post`, `fetch`, or `check`
         construct: string -> the construct that wrote the URL
-        attempts: number -> how many times the request was tried
+        attempts: number(integer) -> how many times the request was tried
         provider: string -> the provider that reported the timeout
         provider_message: string -> the provider's own account of the timeout, quoted
         certain: boolean -> whether the failure is proven rather than inferred

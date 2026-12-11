@@ -79,12 +79,12 @@ $schema:
         validation_problems: >-
             { code: string(required), reason: enum(missing_required, type_mismatch, constraint_violation, kind_check, unknown_key, near_miss_key, removed_key, invalid_file_reference, default_preparation_failed; required),
             property: string(required), via: string, origin: enum(author, caller, provider, environment, internal),
-            schema_path: string, location: { file: string(required), line: number, column: number, section: string },
-            arm_index: number, description: string, validator_message: string, replacement: string,
-            keyword: { rule: enum(integer_magnitude, url_scheme, match_arm, datetime_format, time_format, declaration_unparsed, declaration_form, declaration_not_required, declaration_not_container, declaration_not_mapping, declaration_missing_property), allowed: string[], expected: string[], found: string, name: string, arm: number, actual_type: string, grammar: string, construct: string, inner: string, type_name: string, option: string, other: string, count: number, limit: number, position: string },
+            schema_path: string, location: { file: string(required), line: number(integer), column: number(integer), section: string },
+            arm_index: number(integer), description: string, validator_message: string, replacement: string,
+            keyword: { rule: enum(integer_magnitude, url_scheme, match_arm, datetime_format, time_format, declaration_unparsed, declaration_form, declaration_not_required, declaration_not_container, declaration_not_mapping, declaration_missing_property, error_record), allowed: string[], expected: string[], found: string, name: string, arm: number(integer), actual_type: string, grammar: string, construct: string, inner: string, type_name: string, option: string, other: string, count: number(integer), limit: number, position: string },
             offending_properties: string[], suggestions: string[], reference: string, failure: string,
-            minimum_items: number, minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
-            union_rules: { arm: number(required), kind: enum(type, minimum, pattern; required),
+            minimum_items: number(integer), minimum: number, pattern: string, missing_key: string, union_type_mismatch: boolean,
+            union_rules: { arm: number(integer; required), kind: enum(type, minimum, pattern; required),
             expected_type: string, minimum: number, pattern: string }[],
             schema_default: { path: string(required), schema_location: string(required), schema_file: string } }[]
             -> every problem the schema check found, in order, when it found more than one

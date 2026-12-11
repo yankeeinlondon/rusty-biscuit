@@ -1,14 +1,15 @@
 ---
-title: '{{ err.detail.reason == "unknown_function" ? "Unknown Function: " + err.detail.name : err.detail.reason == "unknown_error_code" ? "Unknown Error Code: " + err.detail.name : "Unknown Name" + (err.detail.name ? ": " + err.detail.name : "") }}'
+title: '{{ err.detail.reason == "unknown_function" ? "Unknown Function: " + err.detail.name : err.detail.reason == "unknown_error_code" ? "Unknown Error Code: " + err.detail.name : err.detail.reason == "unknown_event_value" ? "Unknown Value: " + err.detail.name : "Unknown Name" + (err.detail.name ? ": " + err.detail.name : "") }}'
 severity: error
 detail-usage:
     certain: lifecycle
 $schema:
     detail:
         $constraints: {closed: true}
-        reason: enum(unknown_function, reserved_root_path_unknown, unknown_context_variable, unknown_error_code, undeclared_event_member, unknown_root, undeclared_member; required) -> what could not be resolved, as a token a lifecycle handler can match
+        reason: enum(unknown_function, reserved_root_path_unknown, unknown_context_variable, unknown_error_code, undeclared_event_member, unknown_event_value, unknown_root, undeclared_member; required) -> what could not be resolved, as a token a lifecycle handler can match
         name: string -> the function, variable, path, or error code as written
         suggestion: string -> the nearest known name, when one is close
+        member: string -> the event member compared with a value it never has
         root: string -> the reserved root the path was read under
         host_registered: boolean -> whether the compared codes are the selected host's registered codes rather than Darkmatter's list codes
         property: string -> the authored path that holds the expression
@@ -23,7 +24,7 @@ $schema:
         list:
             $constraints: {closed: true}
             key: string -> the list key whose template holds the expression
-            row: number -> the list row being rendered
+            row: number(integer) -> the list row being rendered
             id: string -> that row's identifier
 example:
     code: expression/unknown
@@ -70,6 +71,10 @@ Completion inside the expression lists every function the document's selected ho
 
 ::block when="err.detail.reason == 'undeclared_event_member'"
 `{{ err.detail.name }}` is not declared by the event schema of the codes this handler can receive, so it reads `null`. Narrow the handler with a `when` that compares `err.code`, or read a declared field.
+::end-block
+
+::block when="err.detail.reason == 'unknown_event_value'"
+`{{ err.detail.member }}` never has the value `{{ err.detail.name }}` here, so the comparison never holds.{{ err.detail.suggestion ? " Did you mean `" + err.detail.suggestion + "`?" : "" }}
 ::end-block
 
 ::block when="err.detail.reason == 'unknown_root'"

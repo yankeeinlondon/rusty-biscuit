@@ -101,7 +101,13 @@ and DMLS both read it.
   host from its lifecycle artifact, else md) over
   `walk_stack_scoped`, which shares `branch_scopes`/`scope_after_action` with
   `walk_scoped`. `reject_incompatible_calls` is its first category 5 (md: CLI
-  before the run; Claudine: `prepare.rs` after the launch schema); on success
+  before the run; Claudine: `prepare.rs` after the launch schema). `err` is
+  typed by `EventTypeCatalog::builtin(registry.host())`: `TypeScope`'s
+  `event_member_shape` asks it with recorded facts only, so just a true `==`
+  on `code`/`type`/`subtype`/`kind` selects a record
+  (`ScopedType::equal_text`), a member proven present proves its record, and a
+  site without such a guard prepares no contract
+  (`Work::EventContractPreparation`). On success
   it returns the surfaces' located warnings (pass the loaded text,
   `Markdown::loaded_text()`), which md and Claudine report first among the
   composition's warnings; error

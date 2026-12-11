@@ -71,7 +71,7 @@ fn a_list_code_guard_narrows_detail_to_its_typed_fields() {
     let items = completion(&mut fixture, &document, "{{ err.detail.");
     fixture.shutdown();
     assert!(ranges(&diagnostics, UNDECLARED).is_empty(), "{diagnostics:#?}");
-    assert_eq!(detail_of(&items, "err.detail.row"), Some("number | null · detail of `list/invalid-value`"));
+    assert_eq!(detail_of(&items, "err.detail.row"), Some("number(integer) | null · detail of `list/invalid-value`"));
     assert_eq!(detail_of(&items, "err.detail.undeclared_field"), None);
 }
 

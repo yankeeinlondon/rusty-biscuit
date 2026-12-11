@@ -14,7 +14,7 @@ $schema:
         value: string -> the fence line as written
         key: string -> the repeated key, or the key a refused text edit could not place
         property: string -> the object holding the repeated key
-        indent: number -> how many spaces the top-level keys are indented, when that is what blocked the edit
+        indent: number(integer) -> how many spaces the top-level keys are indented, when that is what blocked the edit
         cause: enum(unmanaged_value_changed, unsupported_value_form, repeated_key) -> what a refused text edit could not place, alongside `key`
         os_error: string -> the operating system's own words, quoted
         certain: boolean -> whether the failure is proven rather than inferred

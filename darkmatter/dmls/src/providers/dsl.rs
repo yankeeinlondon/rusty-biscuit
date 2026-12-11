@@ -30,6 +30,7 @@ use darkmatter::markdown::compose::{
 use darkmatter::markdown::extract_frontmatter_block;
 use darkmatter::markdown::language_grammar::LanguageGrammar;
 use darkmatter::markdown::span::SourceSpan;
+use darkmatter::user_events::inspection::EventTypeCatalog;
 use darkmatter::user_events::interpolation::{UndefinedValue, ValueSite};
 use lsp_types::{
     CompletionItem, CompletionItemKind, CompletionTextEdit, Diagnostic, DiagnosticRelatedInformation,
@@ -514,7 +515,13 @@ pub(crate) fn with_site_scope<R>(
     {
         let root = prepared.expression_root();
         let declared = DeclaredTypes::new(Some(&root));
-        return analyze(&TypeScope::unguarded(&declared));
+        // Claudine reports every active code, so its index types any cause.
+        let declared = EventTypeCatalog::builtin("claudine").map_or(declared, |catalog| declared.with_template_causes(catalog));
+        let unguarded = TypeScope::unguarded(&declared);
+        return analyze(&match offset {
+            Some(offset) => collections::scopes(ctx.text).scope_at(unguarded, offset),
+            None => unguarded,
+        });
     }
     let empty_frontmatter = serde_json::Value::Object(serde_json::Map::new());
     let bundle = ctx.overlay.and_then(|overlay| overlay.bundle());

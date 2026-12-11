@@ -1,4 +1,6 @@
-# The active failure is the finished event used by reports and display.
+# The active failure is the finished event used by reports and display. One
+# object also covers a host's cancellation record, whose severity spells
+# `warning` and which has no app, title, or classification segments.
 kind: schema
 types:
     err:
@@ -6,9 +8,11 @@ types:
             - code(generated; required)@./classification.yaml
             - literal(composition.cancelled; generated; required)
         type: type(generated)@./classification.yaml
-        subtype: string(generated)
-        kind: string(generated)
-        severity: enum(error, warn, info, debug; generated; required)
+        subtype: subtype(generated)@./classification.yaml
+        kind: kind(generated)@./classification.yaml
+        severity:
+            - enum(error, warn, info, debug; generated; required)
+            - literal(warning; generated; required)
         app: enum(md, claudine, dmls; generated)
         title: string(generated)
         message: string(generated; required)

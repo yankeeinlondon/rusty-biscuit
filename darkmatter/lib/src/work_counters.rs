@@ -159,6 +159,9 @@ pub enum Work {
     /// A template's `$schema.detail` declaration checked and compiled; a
     /// cached embedded declaration served again counts nothing.
     UserEventDetailPreparation,
+    /// A template's declaration prepared for a reader that needs the detail
+    /// contract of a code and not the template: the first one to ask.
+    EventContractPreparation,
     /// A template's facts schema and shape built from its detail declaration.
     UserEventFactsPreparation,
     /// A Markdown document parsed to find the HTML nodes reference
@@ -217,6 +220,7 @@ impl Work {
         Work::RawDeclarationProjection,
         Work::UserEventFullPreparation,
         Work::UserEventDetailPreparation,
+        Work::EventContractPreparation,
         Work::UserEventFactsPreparation,
         Work::HtmlReferenceParse,
     ];

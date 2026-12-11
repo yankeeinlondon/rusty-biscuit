@@ -63,7 +63,7 @@ pub const OWNER: &str = "darkmatter";
 /// what the shipped sources prepare to (catalog resolution, baseline
 /// lowering, kind-definition or function-catalog loading, a record's shape),
 /// then run `just shipped-schemas`.
-pub const PREPARATION_REVISION: u32 = 8;
+pub const PREPARATION_REVISION: u32 = 9;
 
 /// The artifact's repository-relative path.
 pub const ARTIFACT_PATH: &str = "darkmatter/lib/generated/shipped.json";
@@ -567,6 +567,7 @@ fn accept_function_catalog(_: &Acceptance<'_>, catalog: FunctionCatalog) -> Resu
 ///
 /// A message naming the first source that does not prepare or check.
 pub fn prepare_payload(fresh: &FreshLower) -> Result<DarkmatterPayload, String> {
+    crate::user_events::contracts::verify_detail_contracts(crate::user_events::catalog::ACTIVE_CLASSIFICATIONS)?;
     let mode = PreparationMode::Uncached(fresh);
     let tables = SHIPPED
         .iter()

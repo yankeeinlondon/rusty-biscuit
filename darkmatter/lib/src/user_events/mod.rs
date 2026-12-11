@@ -17,6 +17,8 @@ pub use record::{
 /// Embedded message catalog and shared finished occurrences.
 pub mod catalog;
 mod embedded_templates;
+/// The per-code contract of a public error record.
+pub mod contracts;
 /// The shared passive type view for lifecycle event expressions.
 pub mod inspection;
 /// Passive preparation and restricted message evaluation.

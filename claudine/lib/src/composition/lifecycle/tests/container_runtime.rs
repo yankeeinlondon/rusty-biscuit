@@ -232,3 +232,66 @@ fn container_break_before_its_children_fires_only_finalize_once() {
         });
     }
 }
+
+mod cancellation_records {
+    use super::*;
+    use crate::composition::lifecycle::cancellation::{CancellationCause, CancellationToken};
+    use crate::test_support::assert_cancellation_record;
+
+    fn sibling(group: &str, leg: &str, error: LifecycleErrorInfo) -> CancellationCause {
+        CancellationCause::SiblingFailure { group: group.into(), leg: leg.into(), error }
+    }
+
+    fn lifecycle_failure() -> LifecycleErrorInfo {
+        LifecycleErrorInfo::from_explicit_error(None, Some("no release notes"), "unused")
+    }
+
+    /// The record a cancelled container exposes, whatever failure began it.
+    #[test]
+    fn a_cancelled_container_holds_a_public_record() {
+        for (error, code) in [
+            (LifecycleErrorInfo::from_action_failure("shell", "lint failed"), "lifecycle/failed"),
+            (lifecycle_failure(), "lifecycle/failed"),
+            (sibling("inner", "first", lifecycle_failure()).error(), "composition.cancelled"),
+        ] {
+            exercise(json!({}), |runner, stack, _| {
+                runner.execute_event(LifecycleSignal::Initialize, stack);
+                assert!(runner.cancel(sibling("checks", "lint", error)));
+                let record = runner.primary_error().unwrap().to_value();
+                assert_cancellation_record(&record, "checks", "lint", code);
+                if code == "composition.cancelled" {
+                    assert_cancellation_record(&record["detail"]["cause"], "inner", "first", "lifecycle/failed");
+                }
+            });
+        }
+    }
+
+    /// The run guard hands `cancelled` and `finalize` the same record.
+    #[test]
+    fn a_cancelled_runs_cleanup_reads_the_public_record() {
+        exercise(json!({"cancelled": [{"stderr": "{{ err }}"}], "finalize": [{"stderr": "{{ err }}"}]}), |runner, stack, emitter| {
+            runner.execute_event(LifecycleSignal::Initialize, stack);
+            runner.execute_event(LifecycleSignal::Start, stack);
+            let token = CancellationToken::default();
+            token.cancel(sibling("checks", "lint", LifecycleErrorInfo::from_action_failure("shell", "lint failed")));
+            let _scope = token.enter();
+            assert!(runner.guard_mut().cancel_if_requested(stack));
+            let emitted: Vec<(LifecycleSignal, String)> = emitter.actions().into_iter().filter_map(|action| match action {
+                EmittedAction::Stderr { signal, text } => Some((signal, text)),
+                _ => None,
+            }).collect();
+            assert_eq!(emitted.iter().map(|(signal, _)| *signal).collect::<Vec<_>>(), [LifecycleSignal::Cancelled, LifecycleSignal::Finalize]);
+            for (_, text) in emitted {
+                assert_cancellation_record(&serde_json::from_str(&text).unwrap(), "checks", "lint", "lifecycle/failed");
+            }
+        });
+    }
+
+    /// An interrupt is an event of its own, not a cancellation record.
+    #[test]
+    fn an_interrupt_is_not_a_cancellation_record() {
+        let record = CancellationCause::Interrupt.error().to_value();
+        assert_eq!(record["code"], "session/interrupted");
+        assert_eq!(record["type"], "session");
+    }
+}

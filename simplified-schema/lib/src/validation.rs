@@ -208,6 +208,13 @@ pub enum KeywordFault {
     /// A `type-definition` or `schema` value that is not the declaration
     /// its options require.
     Declaration(DeclarationFault),
+    /// An error record its `contract` refuses. A report lists the record's
+    /// own problems instead, so this reaches a host only when more records
+    /// failed at once than a report keeps apart.
+    ErrorRecord {
+        #[allow(missing_docs)]
+        contract: crate::RecordContract,
+    },
 }
 
 /// Why a value is not the declaration a `type-definition` or `schema`

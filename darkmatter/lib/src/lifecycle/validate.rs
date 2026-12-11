@@ -140,7 +140,8 @@ pub struct LifecycleSurfaceCalls {
 ///
 /// Every surface [`walk_stack`] yields is checked, `when` predicates and
 /// operands alike, in both branches of every conditional, from its authored
-/// text. Its expressions are typed by the declared layer
+/// text. `err` is typed by the record contracts of the registry's host, when
+/// it is built in. Its expressions are typed by the declared layer
 /// [`lifecycle_declared_types`](super::shell_template::lifecycle_declared_types)
 /// builds from `schema` and `registry`, with each event's globals as the
 /// event declares them (an unavailable global has no type), narrowed by
@@ -162,11 +163,13 @@ pub fn lifecycle_call_checks(
     registry: &super::registry::EventRegistry,
     schema: Option<&crate::markdown::schemas::EffectiveSchema>,
 ) -> Vec<LifecycleSurfaceCalls> {
-    lifecycle_call_checks_with_event_types(frontmatter, lifecycle, registry, schema, None)
+    let event_types = crate::user_events::inspection::EventTypeCatalog::builtin(registry.host());
+    lifecycle_call_checks_with_event_types(frontmatter, lifecycle, registry, schema, event_types)
 }
 
-/// The passive lifecycle call check with the editor's prepared event catalog.
-/// The runtime precheck uses [`lifecycle_call_checks`] for the declarations it owns.
+/// [`lifecycle_call_checks`], typing `err` by `event_types` instead of a
+/// built-in host's contracts. An editor supplies the contracts of an external
+/// host, or of a document that declares error codes.
 pub fn lifecycle_call_checks_with_event_types(
     frontmatter: &serde_json::Value,
     lifecycle: &LifecycleConfig,

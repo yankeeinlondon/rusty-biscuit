@@ -11,9 +11,9 @@ $schema:
         host: string -> the host that was contacted, when no URL is known
         operation: string -> the request's purpose, such as `post`, `fetch`, or `check`
         construct: string -> the construct that wrote the URL
-        status_code: number -> the HTTP status, when a response arrived
-        attempts: number -> how many times the request was tried
-        exit_code: number -> the exit code of the provider whose request failed
+        status_code: number(integer) -> the HTTP status, when a response arrived
+        attempts: number(integer) -> how many times the request was tried
+        exit_code: number(integer) -> the exit code of the provider whose request failed
         provider: string -> the provider that reported the failure
         provider_message: string -> the provider's own account of the failure, quoted
         line_shown: boolean -> the provider's own message was already shown in its output

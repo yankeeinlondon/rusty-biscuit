@@ -15,12 +15,12 @@ $schema:
         provider: string -> the provider that ran
         model: string -> the model that ran
         session_id: string -> the provider session
-        exit_code: number -> the provider's exit code
+        exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
-        status_code: number -> the HTTP status the provider answered with
+        status_code: number(integer) -> the HTTP status the provider answered with
         reset_at: string -> when the provider says requests are accepted again
-        retry_after_ms: number -> how long the provider asks the caller to wait, in milliseconds
-        iteration: number -> the 1-based loop pass the throttle stopped
+        retry_after_ms: number(integer) -> how long the provider asks the caller to wait, in milliseconds
+        iteration: number(integer) -> the 1-based loop pass the throttle stopped
         certain: boolean -> whether the verdict is proven rather than inferred
 example:
     code: agent/rate-limited

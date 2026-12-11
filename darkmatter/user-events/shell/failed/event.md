@@ -8,7 +8,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(execution_failed, command_not_found, spawn_failed, wait_failed, isolation_failed, resolution_failed, approval_closed; required) -> how the command failed, as a token a lifecycle handler can match
         command: string -> the command as authored, never with filled values
-        exit_code: number -> the status the command exited with
+        exit_code: number(integer) -> the status the command exited with
         stderr: string -> what the command wrote to stderr, quoted
         os_error: string -> the operating system's own message for a command that could not start or be waited for, quoted
         property: string -> the frontmatter key or lifecycle action that holds the command

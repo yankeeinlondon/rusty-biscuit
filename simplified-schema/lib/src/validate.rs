@@ -101,6 +101,12 @@ pub const DEFAULT_CACHE_SIZE: usize = 64;
 pub static SHARED_VALIDATOR_CACHE: std::sync::LazyLock<ValidatorCache> =
     std::sync::LazyLock::new(ValidatorCache::new);
 
+/// A host's judge of error records: the problems of one value declared
+/// `$constraints: { error-record: <contract> }`, with paths relative to it.
+/// A value whose shape the schema already refuses may be passed too.
+pub type RecordCheck =
+    Arc<dyn Fn(crate::RecordContract, &Value) -> Vec<ValidationProblem> + Send + Sync>;
+
 /// Cache of compiled validators keyed by the schema's typed identity
 /// ([`SchemaIdentity`]: canonical or layered) and its file-judging anchors.
 ///
@@ -139,6 +145,8 @@ pub struct ValidatorCache {
     file_ref_fallback_dir: Option<PathBuf>,
     /// Where each caller-supplied top-level property was authored.
     caller_origins: CallerOrigins,
+    /// Judges the error records of the schemas this clone validates with.
+    record_check: Option<RecordCheck>,
 }
 
 impl Default for ValidatorCache {
@@ -169,6 +177,9 @@ struct CacheInner {
 struct CacheKey {
     identity: SchemaIdentity,
     anchors: u64,
+    /// The address of the [`RecordCheck`] the validator asserts, or 0. The
+    /// validator owns the check, so a live slot's address names one check.
+    check: usize,
 }
 
 struct CacheEntry {
@@ -177,6 +188,9 @@ struct CacheEntry {
     /// match it exactly: a validator compiled without a repository root would
     /// otherwise drop the repository tier for every later request.
     judged_in: JudgedIn,
+    /// Whether the schema declares error records, which this validator
+    /// (stored without a check) does not assert.
+    unchecked_records: bool,
     last_used: u64,
 }
 
@@ -356,6 +370,7 @@ impl ValidatorCache {
             })),
             file_ref_fallback_dir: None,
             caller_origins: CallerOrigins::default(),
+            record_check: None,
         }
     }
 
@@ -376,6 +391,16 @@ impl ValidatorCache {
     #[must_use]
     pub fn with_caller_origins(mut self, origins: CallerOrigins) -> Self {
         self.caller_origins = origins;
+        self
+    }
+
+    /// Judges error records with `check` in every validator handed out by
+    /// [`Self::validator_for`] and its variants. The structural validators
+    /// conversion uses ([`Self::structural_validator_for`]) never do: to
+    /// them a record is an ordinary object.
+    #[must_use]
+    pub fn with_record_check(mut self, check: RecordCheck) -> Self {
+        self.record_check = Some(check);
         self
     }
 
@@ -492,29 +517,60 @@ impl ValidatorCache {
     ) -> Result<(Arc<Validator>, bool), SchemaError> {
         // A schema with no file value to judge validates identically in every
         // context, so one structural validator serves every document.
-        if !digest.judges_files {
-            return self.structural_lookup_or_compile(schema, digest.identity);
-        }
-        let judged_in = JudgedIn::Context(Box::new(context.clone()), self.caller_origins.clone());
-        let key = CacheKey {
-            identity: digest.identity,
-            anchors: anchor_hash(base_dir, self.file_ref_fallback_dir.as_deref(), &judged_in),
+        let (judged_in, values) = if digest.judges_files {
+            (
+                JudgedIn::Context(Box::new(context.clone()), self.caller_origins.clone()),
+                FileValues::Resolved {
+                    base_dir: base_dir.map(PathBuf::from),
+                    fallback: self.file_ref_fallback_dir.clone(),
+                    context: Box::new(context.clone()),
+                    callers: self.caller_origins.clone(),
+                },
+            )
+        } else {
+            (JudgedIn::Syntax, FileValues::Syntax)
         };
-        // Fast path: hit.
-        if let Some(hit) = self.lookup(&key, &judged_in) {
+        let anchors = match judged_in {
+            JudgedIn::Syntax => anchor_hash(None, None, &judged_in),
+            JudgedIn::Context(..) => anchor_hash(base_dir, self.file_ref_fallback_dir.as_deref(), &judged_in),
+        };
+        self.find_or_compile(schema, digest.identity, anchors, judged_in, &values, self.record_check.as_ref())
+    }
+
+    /// The validator asserting `check` on the schema's error records, and
+    /// whether it was compiled by this call. A schema declaring no record
+    /// compiles the same either way, so it shares the validator stored
+    /// without a check.
+    fn find_or_compile(
+        &self,
+        schema: &Value,
+        identity: SchemaIdentity,
+        anchors: u64,
+        judged_in: JudgedIn,
+        values: &FileValues,
+        check: Option<&RecordCheck>,
+    ) -> Result<(Arc<Validator>, bool), SchemaError> {
+        super::timings::looked_up_validator();
+        let plain = CacheKey { identity, anchors, check: 0 };
+        let checked = check.map(|check| CacheKey { check: Arc::as_ptr(check).cast::<()>().addr(), ..plain });
+        if let Some(key) = &checked
+            && let Some((hit, _)) = self.lookup(key, &judged_in)
+        {
             return Ok((hit, false));
         }
-        // Miss: build outside the lock to keep contention low.
-        let validator = Arc::new(build_validator_with(
-            schema,
-            &FileValues::Resolved {
-                base_dir: base_dir.map(PathBuf::from),
-                fallback: self.file_ref_fallback_dir.clone(),
-                context: Box::new(context.clone()),
-                callers: self.caller_origins.clone(),
-            },
-        )?);
-        self.insert(key, validator.clone(), judged_in);
+        if let Some((hit, unchecked_records)) = self.lookup(&plain, &judged_in)
+            && !(check.is_some() && unchecked_records)
+        {
+            return Ok((hit, false));
+        }
+        // Build outside the lock to keep contention low.
+        let records = declares_records(schema);
+        let (key, check) = match checked {
+            Some(key) if records => (key, check),
+            _ => (plain, None),
+        };
+        let validator = Arc::new(build_validator_with(schema, values, check)?);
+        self.insert(key, validator.clone(), judged_in, records && check.is_none());
         Ok((validator, true))
     }
 
@@ -560,24 +616,20 @@ impl ValidatorCache {
         schema: &Value,
         identity: SchemaIdentity,
     ) -> Result<(Arc<Validator>, bool), SchemaError> {
-        let key = CacheKey { identity, anchors: anchor_hash(None, None, &JudgedIn::Syntax) };
-        if let Some(hit) = self.lookup(&key, &JudgedIn::Syntax) {
-            return Ok((hit, false));
-        }
-        let validator = Arc::new(build_structural_validator(schema)?);
-        self.insert(key, validator.clone(), JudgedIn::Syntax);
-        Ok((validator, true))
+        let anchors = anchor_hash(None, None, &JudgedIn::Syntax);
+        self.find_or_compile(schema, identity, anchors, JudgedIn::Syntax, &FileValues::Syntax, None)
     }
 
     /// The structural validator for the schema `identity` names, when this
     /// cache already holds one; builds nothing.
     pub(crate) fn cached_structural(&self, identity: SchemaIdentity) -> Option<Arc<Validator>> {
-        let key = CacheKey { identity, anchors: anchor_hash(None, None, &JudgedIn::Syntax) };
-        self.lookup(&key, &JudgedIn::Syntax)
+        super::timings::looked_up_validator();
+        let key = CacheKey { identity, anchors: anchor_hash(None, None, &JudgedIn::Syntax), check: 0 };
+        self.lookup(&key, &JudgedIn::Syntax).map(|(validator, _)| validator)
     }
 
-    fn lookup(&self, key: &CacheKey, judged_in: &JudgedIn) -> Option<Arc<Validator>> {
-        super::timings::looked_up_validator();
+    /// The cached validator, and whether it leaves error records unjudged.
+    fn lookup(&self, key: &CacheKey, judged_in: &JudgedIn) -> Option<(Arc<Validator>, bool)> {
         let mut guard = self.inner.lock().expect("validator cache lock poisoned");
         guard.tick = guard.tick.wrapping_add(1);
         let tick = guard.tick;
@@ -587,10 +639,10 @@ impl ValidatorCache {
             .iter_mut()
             .find(|entry| &entry.judged_in == judged_in)?;
         entry.last_used = tick;
-        Some(entry.validator.clone())
+        Some((entry.validator.clone(), entry.unchecked_records))
     }
 
-    fn insert(&self, key: CacheKey, validator: Arc<Validator>, judged_in: JudgedIn) {
+    fn insert(&self, key: CacheKey, validator: Arc<Validator>, judged_in: JudgedIn, unchecked_records: bool) {
         let mut guard = self.inner.lock().expect("validator cache lock poisoned");
         guard.tick = guard.tick.wrapping_add(1);
         let tick = guard.tick;
@@ -600,6 +652,7 @@ impl ValidatorCache {
         slot.push(CacheEntry {
             validator,
             judged_in,
+            unchecked_records,
             last_used: tick,
         });
         while guard.entries.values().map(Vec::len).sum::<usize>() > cap {
@@ -685,7 +738,7 @@ fn schema_uses_lookaround(schema: &Value) -> bool {
 /// validator judges it: it must exist, and `match()` judges its full path.
 /// Nothing reads the process's directory, home, or environment.
 pub(crate) fn build_structural_validator(schema: &Value) -> Result<Validator, SchemaError> {
-    build_validator_with(schema, &FileValues::Syntax)
+    build_validator_with(schema, &FileValues::Syntax, None)
 }
 
 /// Builds a `Validator` configured with darkmatter's custom formats and
@@ -731,6 +784,7 @@ pub fn build_validator_with_callers(
             context: Box::new(file_resolution_context.clone()),
             callers,
         },
+        None,
     )
 }
 
@@ -751,7 +805,20 @@ pub(crate) enum FileValues {
     },
 }
 
-fn build_validator_with(schema: &Value, file_values: &FileValues) -> Result<Validator, SchemaError> {
+/// Whether any part of `schema` carries the error-record keyword.
+fn declares_records(schema: &Value) -> bool {
+    match schema {
+        Value::Object(map) => map.contains_key(format::DARKMATTER_ERROR_RECORD_KEYWORD) || map.values().any(declares_records),
+        Value::Array(items) => items.iter().any(declares_records),
+        _ => false,
+    }
+}
+
+fn build_validator_with(
+    schema: &Value,
+    file_values: &FileValues,
+    record_check: Option<&RecordCheck>,
+) -> Result<Validator, SchemaError> {
     let _compile = super::timings::compiling();
     crate::note_work!(ValidatorCompile);
     // Feature C literal-precedence emits negative-lookahead `patternProperties`
@@ -788,6 +855,13 @@ fn build_validator_with(schema: &Value, file_values: &FileValues) -> Result<Vali
             super::file_match::DARKMATTER_MATCH_KEYWORD,
             super::file_match::match_keyword_factory(file_values.clone()),
         );
+    let opts = match record_check {
+        Some(check) => opts.with_keyword(
+            format::DARKMATTER_ERROR_RECORD_KEYWORD,
+            format::error_record_keyword_factory(Arc::clone(check)),
+        ),
+        None => opts,
+    };
     opts.build(schema)
         .map_err(|err| SchemaError::BuildValidator {
             message: err.to_string(),
@@ -878,6 +952,46 @@ pub fn collect_root_union_problems_with_anchors(
         .unwrap_or_default()
 }
 
+/// A problem a [`RecordCheck`] reported.
+fn is_record_problem(problem: &ValidationProblem) -> bool {
+    problem.schema_path.as_ref().is_some_and(|path| {
+        path.segments().last().map(String::as_str) == Some(format::DARKMATTER_ERROR_RECORD_KEYWORD)
+    })
+}
+
+fn is_record_error(err: &jsonschema::ValidationError<'_>) -> bool {
+    err.schema_path().as_str().ends_with(format::DARKMATTER_ERROR_RECORD_KEYWORD)
+}
+
+/// The problems of a refused error record, moved under the record's path;
+/// `None` for any other error.
+fn record_problems(
+    err: &jsonschema::ValidationError<'_>,
+    arm_index: Option<usize>,
+) -> Option<Vec<ValidationProblem>> {
+    let ValidationErrorKind::Custom { message, .. } = err.kind() else {
+        return None;
+    };
+    if !is_record_error(err) {
+        return None;
+    }
+    let parent = err.instance_path().as_str();
+    let schema_path = JsonPointer::parse(err.schema_path().as_str());
+    let problems = format::raised_record(message)?;
+    Some(
+        problems
+            .into_iter()
+            .map(|mut problem| {
+                problem.path = format!("{parent}{}", problem.path);
+                problem.instance_path = JsonPointer::parse(&problem.path);
+                problem.schema_path = Some(schema_path.clone());
+                problem.arm_index = arm_index;
+                problem
+            })
+            .collect(),
+    )
+}
+
 fn is_match_rule_out(problem: &ValidationProblem) -> bool {
     problem.schema_path.as_ref().is_some_and(|path| {
         path.segments().last().map(String::as_str)
@@ -918,6 +1032,10 @@ fn build_problems(
             .collect();
         let mut branches = Vec::new();
         union_branch_errors(context, parent, &mut branches);
+        // A record's own refusal sits at the union's path, with problems below it.
+        let records: Vec<_> = branches.iter().copied()
+            .filter(|nested| nested.instance_path().as_str() == parent && is_record_error(nested))
+            .collect();
         let mut deeper: Vec<ValidationProblem> = unknown.clone();
         deeper.extend(
             branches
@@ -926,6 +1044,7 @@ fn build_problems(
                     let path = nested.instance_path().as_str();
                     path.len() > parent.len() && path.starts_with(parent)
                 })
+                .chain(records)
                 .flat_map(|nested| build_problems(nested, arm_index, anchors)),
         );
         if deeper.len() > unknown.len() {
@@ -985,11 +1104,12 @@ fn build_problems(
             return unknown;
         }
     }
-    let problem = build_problem(err, arm_index, anchors);
-    match anchors {
-        FileRefAnchors::Resolved { excused: Some(excused), .. } if excused(&problem) => Vec::new(),
-        _ => vec![problem],
+    let mut problems =
+        record_problems(err, arm_index).unwrap_or_else(|| vec![build_problem(err, arm_index, anchors)]);
+    if let FileRefAnchors::Resolved { excused: Some(excused), .. } = anchors {
+        problems.retain(|problem| !excused(problem));
     }
+    problems
 }
 
 /// The errors of every arm of a failed `anyOf`, with an arm that is itself a
@@ -1971,14 +2091,16 @@ pub fn narrow_discriminated_union_problems(
         }
         // The selected arm keeps its `#/$defs/…` references in the root's scope.
         let synthetic = super::scope::with_root_definitions(&synthetic, schema);
-        let Ok(validator) = build_validator_with(&synthetic, &anchors.file_values()) else {
+        let Ok(validator) = build_validator_with(&synthetic, &anchors.file_values(), None) else {
             continue;
         };
         let narrowed: Vec<ValidationProblem> = validator
             .iter_errors(instance)
             .flat_map(|err| build_problems(&err, None, anchors))
             .collect();
-        problems.retain(|problem| !path_is_under(&problem.path, &prefix));
+        // An error record judges the whole value at and below it, so its
+        // problems do not depend on which arm was reported.
+        problems.retain(|problem| !path_is_under(&problem.path, &prefix) || is_record_problem(problem));
         problems.extend(narrowed);
     }
     problems

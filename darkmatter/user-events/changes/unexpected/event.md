@@ -13,7 +13,7 @@ $schema:
         provider: string -> the provider that ran
         model: string -> the model that ran
         session_id: string -> the provider session
-        exit_code: number -> the provider's exit code
+        exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
 example:
     code: changes/unexpected

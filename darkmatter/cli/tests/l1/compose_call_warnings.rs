@@ -172,3 +172,31 @@ fn a_callback_file_failure_keeps_key_context_location_and_no_document() {
         {"frame": "iteration", "collection": "filter", "label": 0}
     ]), "{report}");
 }
+
+/// A handler that misuses a member of the error it guards for is refused
+/// before any of the document's actions runs.
+#[test]
+fn a_call_the_guarded_error_can_never_satisfy_is_refused_before_anything_runs() {
+    let fixture = CliProcessFixture::named("compose_error_record_calls");
+    for (index, (code, read)) in [
+        ("err.code == 'data/malformed'", "err.detail.data_location.column"),
+        ("err.code == 'lifecycle/failed' && err.cause.code == 'data/malformed'", "err.cause.detail.data_location.column"),
+    ].into_iter().enumerate() {
+        let written = |expression: &str| format!(
+            "---\ninitialize:\n  - stderr: initialize ran\nfailed:\n  - when: \"{code} && {read} != null\"\n    then:\n      - warn: \"{{{{ {expression} }}}}\"\n---\nBody\n"
+        );
+        let refused = fixture.write_file(format!("cwd/refused-{index}.md"), &written(&format!("keys({read})")));
+        let output = fixture.command().arg("compose").arg(&refused).output().unwrap();
+        let stderr = common::unwrapped(&String::from_utf8_lossy(&output.stderr));
+        assert_ne!(output.status.code(), Some(0), "{stderr}");
+        assert!(output.stdout.is_empty(), "no document: {}", String::from_utf8_lossy(&output.stdout));
+        assert!(stderr.contains("Wrong Argument Type: keys") && stderr.contains("number(integer)"), "{stderr}");
+        assert!(!stderr.contains("initialize ran"), "{stderr}");
+
+        let accepted = fixture.write_file(format!("cwd/accepted-{index}.md"), &written(&format!("{read} + 1")));
+        let output = fixture.command().arg("compose").arg(&accepted).output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "{stderr}");
+        assert!(stderr.contains("initialize ran"), "{stderr}");
+    }
+}

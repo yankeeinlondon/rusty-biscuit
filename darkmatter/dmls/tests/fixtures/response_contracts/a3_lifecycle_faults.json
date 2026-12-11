@@ -358,6 +358,49 @@
     {
       "range": {
         "start": {
+          "line": 41,
+          "character": 25
+        },
+        "end": {
+          "line": 41,
+          "character": 32
+        }
+      },
+      "severity": 2,
+      "code": "dm.expression.unknown_error_code",
+      "source": "darkmatter.frontmatter",
+      "message": "`timeout` is not a value `err.kind` can have, so the comparison never holds",
+      "data": {
+        "user_event": {
+          "code": "expression/unknown",
+          "type": "expression",
+          "subtype": "unknown",
+          "severity": "warn",
+          "app": "dmls",
+          "at": "<observation-time>",
+          "origin": "author",
+          "disposition": "correctable",
+          "location": {
+            "file": "<root>/repo/claudine/lib/tasks/implement-plan.md",
+            "line": 42,
+            "column": 26
+          },
+          "trail": [],
+          "related": [],
+          "detail": {
+            "reason": "unknown_event_value",
+            "name": "timeout",
+            "member": "err.kind",
+            "certain": false
+          },
+          "title": "Unknown Value: timeout",
+          "message": "`err.kind` never has the value `timeout` here, so the comparison never holds."
+        }
+      }
+    },
+    {
+      "range": {
+        "start": {
           "line": 133,
           "character": 150
         },

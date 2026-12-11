@@ -31,7 +31,7 @@ $schema:
         list:
             $constraints: {closed: true}
             key: string -> the list key whose template holds the expression
-            row: number -> the list row being rendered
+            row: number(integer) -> the list row being rendered
             id: string -> that row's identifier
 example:
     code: expression/malformed

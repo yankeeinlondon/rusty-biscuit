@@ -67,7 +67,7 @@ pub use standalone::{
 };
 pub use types::{
     CallExample, CompositionOperand, Constraint, DynamicElement, DynamicKind, DynamicList, ExampleOutcome, Extends, FunctionParameter,
-    FunctionParameters, FunctionType, InlineSpread, KeyDeclarations, LOCAL_REFERENCE, ObjectComposition, NarrowsClause, NarrowsKind, OperandForm, PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, Requiredness, SchemaArm, SchemaShape,
+    FunctionParameters, FunctionType, InlineSpread, KeyDeclarations, LOCAL_REFERENCE, ObjectComposition, NarrowsClause, NarrowsKind, OperandForm, PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, RecordContract, Requiredness, SchemaArm, SchemaShape,
     SchemaRoot, SimplifiedType, Slot, SuggestionCandidate, TupleElement, TupleType, TypeExpr, TemplateConstraintKind, operands_verb,
 };
 #[cfg(feature = "work-counters")]
@@ -893,6 +893,16 @@ fn parse_dollar_constraint(context: &str, key: &str, v: &YamlValue) -> Result<Co
             constraints_flag(context, key, v)?;
             Constraint::Closed
         }
+        "error-record" => Constraint::ErrorRecord(v.as_str().and_then(types::RecordContract::parse).ok_or_else(|| {
+            let expected = types::RecordContract::ALL.map(types::RecordContract::as_keyword);
+            SchemaError::Grammar {
+                fault: R::InvalidArgument.option(key).at(C::ConstraintsBlock).expects(&expected),
+                property: context.to_string(),
+                message: format!("`$constraints.{key}` must be {}", expected.map(|name| format!("`{name}`")).join(" or ")),
+                span: 0..0,
+                related: Vec::new(),
+            }
+        })?),
         other => {
             return Err(SchemaError::Grammar {
             fault: R::UnknownOption.option(other).at(C::ConstraintsBlock),

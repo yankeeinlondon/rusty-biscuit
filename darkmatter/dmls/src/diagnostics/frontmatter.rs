@@ -1427,9 +1427,9 @@ fn stack_expression_diagnostics<'a>(
 type StackWalk<'a> = std::cell::OnceCell<Vec<crate::overlay::event_views::StackExpression<'a>>>;
 
 /// Checks of a handler's error matching against the codes its stack knows
-/// ([`crate::overlay::error_codes`]): a string compared with `err.code` (or
-/// `err.cause.code`) that is no known code, where the set checks it (any code
-/// for a host publishing its codes, only a `dm.list` code otherwise), is
+/// ([`crate::overlay::error_codes`]): a string compared with a member of `err`
+/// that lists its values and not that one (for a code, any the host does not
+/// publish, or only an unknown `dm.list` code when it publishes none), is
 /// `dm.expression.unknown_error_code`. An event member outside its shared
 /// or guarded detail declaration is `dm.expression.undeclared_member`. Both are warnings ranged on the
 /// string's text or the field (a bracket key with its quotes). Every stack
@@ -1449,25 +1449,40 @@ fn error_code_diagnostics<'a>(
     for expression in stacks {
         let codes = expression.event.error_codes();
         let Ok(parsed) = expression.parse() else { continue };
-        for (code, span) in error_codes::compared_codes(&parsed) {
-            if codes.detail(&code).is_some() || !codes.checks(&code) {
-                continue;
-            }
-            let known: Vec<String> = codes.iter().map(|(known, _)| known.to_string()).collect();
-            let what = if codes.is_closed() { "an error code this host registers" } else { "a Darkmatter list error code" };
-            let near = darkmatter::catalog::suggest_strings(&known, &code, 1).first().cloned();
-            let message = match &near {
-                Some(near) => format!("`{code}` is not {what}; did you mean `{near}`?"),
-                None => format!("`{code}` is not {what}, so the comparison never holds"),
+        let outer = error_codes::guard_codes(ast, expression.index);
+        for compared in error_codes::compared_values(&parsed, &outer) {
+            let value = compared.value;
+            let spelling = error_codes::spelling(&expression.text, &compared.steps);
+            let is_code = compared.member() == "code" && error_codes::is_classification(&compared.steps);
+            let known = match compared.known_values(codes) {
+                Some(known) => known,
+                // A host with an open set of codes checks list codes alone.
+                None if is_code && codes.checks(value) => codes.codes().map(str::to_string).collect(),
+                None => continue,
             };
-            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(span)) {
+            if known.iter().any(|known| known == value) { continue; }
+            let unknown_code = is_code && !codes.contains(value);
+            let what = match (unknown_code, codes.is_closed()) {
+                (true, true) => "an error code this host registers".to_string(),
+                (true, false) => "a Darkmatter list error code".to_string(),
+                (false, _) => format!("a value `{spelling}` can have"),
+            };
+            let near = darkmatter::catalog::suggest_strings(&known, value, 1).first().cloned();
+            let message = match &near {
+                Some(near) => format!("`{value}` is not {what}; did you mean `{near}`?"),
+                None => format!("`{value}` is not {what}, so the comparison never holds"),
+            };
+            if let Some(range) = ctx.source_map.byte_range_to_lsp(expression.range(compared.span.clone())) {
                 let found = diagnostic(range, DiagnosticSeverity::WARNING, source::FRONTMATTER, code::EXPRESSION_UNKNOWN_ERROR_CODE, message);
-                let mut detail = serde_json::json!({"reason": "unknown_error_code", "name": code, "host_registered": codes.is_closed()});
+                let mut detail = if unknown_code {
+                    serde_json::json!({"reason": "unknown_error_code", "name": value, "host_registered": codes.is_closed()})
+                } else {
+                    serde_json::json!({"reason": "unknown_event_value", "name": value, "member": spelling})
+                };
                 if let Some(near) = near { detail["suggestion"] = near.into(); }
                 out.push(document_events::attach(ctx, found, "expression/unknown", detail));
             }
         }
-        let outer = error_codes::guard_codes(ast, expression.index);
         for read in error_codes::event_reads(&parsed, &outer) {
             for (index, field) in read.steps.iter().enumerate().skip(1) {
                 let Some(name) = field.key() else { continue };
@@ -1529,7 +1544,7 @@ impl GuardedStackCalls {
                 &lifecycle,
                 host.registry(),
                 Some(&bundle.effective),
-                host.template_types(),
+                Some(host.template_types()),
             );
             for surface in found {
                 surfaces.insert(surface.location.clone(), surface);
@@ -1681,9 +1696,7 @@ impl<'d> FrontmatterCalls<'d> {
         proofs: &[crate::overlay::error_codes::Proof],
     ) -> Vec<crate::diagnostics::call_check::CallDiagnostic> {
         use darkmatter::markdown::compose::expression::{Polarity, TypeScope};
-        let Some(types) = event.error_codes().template_types() else {
-            return crate::diagnostics::call_check::stack_call_diagnostics(expr, text, &self.site, self.strict);
-        };
+        let types = event.error_codes().template_types();
         let declared = self.site.declared().with_event_types(types).with_binding_view(event.globals());
         let site = proofs.iter().fold(TypeScope::unguarded(&declared), |scope, proof| {
             scope.assume(&proof.guard(), Polarity::True)

@@ -49,6 +49,9 @@ pub struct ScopedType {
     evidence: Vec<PresenceEvidence>,
     refinements: Vec<GuardOrigin>,
     written: bool,
+    /// The string a true `==` guard compared the subject with. A type left
+    /// with one value by inequality or an `else` branch records none.
+    equal_text: Option<String>,
 }
 
 #[allow(missing_docs)]
@@ -148,7 +151,19 @@ impl ScopedType {
             evidence,
             refinements: Vec::new(),
             written,
+            equal_text: None,
         }
+    }
+
+    pub(super) fn equal_text(&self) -> Option<&str> {
+        self.equal_text.as_deref()
+    }
+
+    pub(super) fn equal_to_text(mut self, text: Option<&str>) -> Self {
+        if let Some(text) = text {
+            self.equal_text = Some(text.to_string());
+        }
+        self
     }
 
     /// This type narrowed to `shape` by the guard at `origin`, or `None`
@@ -204,6 +219,7 @@ impl ScopedType {
             evidence,
             refinements,
             written: self.written || other.written,
+            equal_text: if self.equal_text == other.equal_text { self.equal_text.clone() } else { None },
         }
     }
 }
@@ -384,7 +400,7 @@ impl Shape {
         })
     }
 
-    fn with_null(self) -> Self {
+    pub(super) fn with_null(self) -> Self {
         match self {
             Self::Unknown { .. } => Self::Unknown { non_null: false },
             Self::Arms { arms, .. } => Self::Arms { arms, nullable: true },

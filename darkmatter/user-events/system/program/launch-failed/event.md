@@ -13,7 +13,7 @@ $schema:
         command: string -> the command line that was attempted, or the configured value
         editor: string -> the editor that was chosen
         requested: enum(any, terminal, gui) -> the kind of editor the action asked for
-        exit_code: number -> the status the program exited with
+        exit_code: number(integer) -> the status the program exited with
         path: string -> the file the program was opened on
         io_kind: string -> the operating system's error kind, as a snake_case token such as `not_found`
         os_error: string -> the operating system's own message, quoted

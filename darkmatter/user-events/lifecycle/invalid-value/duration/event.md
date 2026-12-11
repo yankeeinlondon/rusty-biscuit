@@ -32,17 +32,17 @@ $schema:
         target: string -> the document a `with` overlay was evaluated for
         action: string -> the recovery action a cancellation refused
         owner: enum(group, sequence) -> the container that owns the loop
-        iteration: number -> the 1-based loop pass that ran the action
-        action_index: number -> the 1-based position of the loop action
-        total_actions: number -> how many loop actions the pass held
+        iteration: number(integer) -> the 1-based loop pass that ran the action
+        action_index: number(integer) -> the 1-based position of the loop action
+        total_actions: number(integer) -> how many loop actions the pass held
         rule: enum(loop_type, missing_authored_source, loop_condition_conflict, loop_condition_missing, loop_condition_empty, loop_condition_type, loop_action_aliases, loop_actions_type, loop_action_type, loop_action_empty, loop_action_syntax, loop_action_unknown_op, loop_action_arity, loop_action_missing_field, loop_action_field_type, loop_action_field_empty, loop_max_type, loop_max_zero, loop_max_too_large, loop_max_unresolved, loop_max_resolved_null, loop_max_resolved_empty, loop_max_resolved_invalid, loop_rate_limit_type, loop_rate_limit_value, loop_unknown_key, loop_merge_value_type, loop_merge_target_type, loop_reserved_property) -> which lifecycle or loop grammar rule the value breaks
         actual_type: string -> the type that was written
         value_rule: enum(shell_value_outside_set, not_a_number, not_a_whole_number, not_a_string, template_in_configuration) -> for `lifecycle_expression`, the rule the evaluated value breaks
         value: string -> the value the rule refuses, as written or as it evaluated
         found: string -> the template syntax found in the value
         subject: string -> the loop key, action operation, action field, or property the rule is about
-        count: number -> how many arguments the loop action was given
-        expected_count: number -> how many arguments the loop action takes
+        count: number(integer) -> how many arguments the loop action was given
+        expected_count: number(integer) -> how many arguments the loop action takes
         suggestion: string -> the nearest accepted loop key
         allowed: string[] -> the loop keys accepted here
         certain: boolean -> whether the problem is proven rather than inferred

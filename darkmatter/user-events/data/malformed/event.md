@@ -22,18 +22,18 @@ $schema:
         file: string(required) -> the data file, local path or URL, as the read set names it
         format: enum(yaml, json, json5, jsonl, toml, csv, tsv, markdown, pdf, text; required) -> the format the file was read as
         parser_error: string -> the format parser's own words, quoted
-        names: number -> the columns a `header` list names
-        fields: number -> the fields of the file's first record
-        line: number -> the one-based line of the file's first record
-        columns: "{ column: number(required), name: string(required), collides_with: number, key: string }[]"
+        names: number(integer) -> the columns a `header` list names
+        fields: number(integer) -> the fields of the file's first record
+        line: number(integer) -> the one-based line of the file's first record
+        columns: "{ column: number(integer; required), name: string(required), collides_with: number(integer), key: string }[]"
         certain: boolean -> whether the failure is proven rather than inferred
         data_location:
             $constraints: {closed: true}
             file: string(required)
             pointer: string
-            line: number
-            column: number
-            byte_offset: number
+            line: number(integer)
+            column: number(integer)
+            byte_offset: number(integer)
 example:
     code: data/malformed
     origin: author

@@ -1315,6 +1315,33 @@ impl SimplifiedType {
     }
 }
 
+/// Which records a [`Constraint::ErrorRecord`] object admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum RecordContract {
+    /// A record of one registered classification.
+    Classified,
+    /// Any error record a host publishes, selected by the record's `code`.
+    Public,
+}
+
+impl RecordContract {
+    /// Every contract, in the order messages list them.
+    pub const ALL: [Self; 2] = [Self::Classified, Self::Public];
+
+    /// The contract's spelling in `$constraints` and in lowered JSON Schema.
+    pub const fn as_keyword(self) -> &'static str {
+        match self {
+            Self::Classified => "classified",
+            Self::Public => "public",
+        }
+    }
+
+    /// The contract spelled `keyword`.
+    pub fn parse(keyword: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|contract| contract.as_keyword() == keyword)
+    }
+}
+
 /// One constraint applied to a [`PropertyAtom`].
 ///
 /// Every constraint variant maps to either a JSON Schema keyword or an
@@ -1467,6 +1494,14 @@ pub enum Constraint {
     /// [`SchemaShape::constraints`]. Roots are open without it; nested
     /// objects are always closed, so there it changes nothing.
     Closed,
+
+    /// `$constraints: { error-record: classified }`: the object is an error
+    /// record, judged against the contract of its own code by the check a
+    /// host installs ([`crate::ValidatorCache::with_record_check`]).
+    /// Object-level and block-form only. Lowers to
+    /// `x-darkmatter-error-record`, an annotation to a validator with no
+    /// check.
+    ErrorRecord(RecordContract),
 
     // ── declaration options (`schema` / `type-definition`) ─────────────────
     // Each judges the authored declaration a value carries, never a data
@@ -1687,6 +1722,7 @@ impl Constraint {
             Constraint::MaxKeys(_) => "max-keys",
             Constraint::UncountedKeys(_) => "uncounted-keys",
             Constraint::Closed => "closed",
+            Constraint::ErrorRecord(_) => "error-record",
             Constraint::Mapping => "mapping",
             Constraint::Property { .. } => "property",
             Constraint::Forms(_) => "forms",

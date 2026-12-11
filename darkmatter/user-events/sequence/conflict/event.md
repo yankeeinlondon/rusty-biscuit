@@ -9,7 +9,7 @@ $schema:
         $constraints: {closed: true}
         reason: enum(exclusive_executable, write_back_collision, reference_cycle, prep_cycle, proxy_cycle, group_catalog_duplicate; required) -> the conflict, as a token a lifecycle handler can match
         property: string -> the authored path of the conflicting construct
-        step: number -> the one-based position of the step
+        step: number(integer) -> the one-based position of the step
         executables: string[] -> the executable keys the step declares
         group: string -> the parallel group, or the group the catalog defines twice
         target: string -> the file both tasks write back to, or the document a hand-off would re-enter

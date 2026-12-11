@@ -274,6 +274,15 @@ that message) and `validate.rs::validation_evidence` reads it back with
 `ValidationError::custom`. `SchemaError::InvalidDefault::fault` carries it
 for a default with exactly one refusal. Tests: `tests/l1/keyword_faults.rs`.
 
+`$constraints: {error-record: classified | public}` (block form only,
+`Constraint::ErrorRecord`) lowers to `x-darkmatter-error-record`. The host
+supplies the judge as a `validate::RecordCheck` through
+`ValidatorCache::with_record_check`; each failure expands to the check's own
+problems under the record's path (`validate.rs::record_problems`). Structural
+validators (conversion, completion) never assert it, so a schema without
+records shares one cached validator with and without a check. Tests:
+`tests/l1/error_records.rs`.
+
 `ValidationFailure` is `#[non_exhaustive]`: `InvalidData { problems }`,
 `UnavailableCheck { problems }` (a check this build or an in-memory schema
 cannot run, such as a file check without a file context), and

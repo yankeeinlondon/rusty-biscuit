@@ -9,14 +9,14 @@ $schema:
         $constraints: {closed: true}
         reason: enum(empty, step_name_missing, offset_missing, operator_missing_field, operator_empty_name, sequence_undefined, step_not_executable, markdown_sequence_without_action, group_catalog_missing, no_executable; required) -> what is missing, as a token a lifecycle handler can match
         property: string -> the authored path where the value is missing
-        step: number -> the one-based position of the step
+        step: number(integer) -> the one-based position of the step
         task: string -> the step's name
         offset: string -> the `->` offset path as written
         failed_at: string -> the part of the offset path that is not present
         actual_type: string -> the type of the value the missing part was looked up on
         operator: string -> the sequence source operator
         field: string -> the item field the operator reads
-        item: number -> the one-based position of the item
+        item: number(integer) -> the one-based position of the item
         expression: string -> the `template(...)` expression as written
         document: string -> the document whose body or prompt source is missing
         yaml_source: boolean -> the document is a YAML file, which has no body

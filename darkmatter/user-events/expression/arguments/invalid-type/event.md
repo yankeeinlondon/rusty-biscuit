@@ -9,7 +9,7 @@ $schema:
         reason: enum(type, no_overload, nullable_match, uncertain, unknown, incompatible, invalid_arguments; required) -> which check refused the call, as a token a lifecycle handler can match
         name: string -> the function called
         signatures: string[] -> each signature the function declares, as written
-        arguments: "{ signature: string, parameter: string, position: number(required), expected_type: string, actual_type: string, problem: enum(source_excluded, null_not_admitted, conversion) }[] -> each argument that does not fit, in order"
+        arguments: "{ signature: string, parameter: string, position: number(integer; required), expected_type: string, actual_type: string, problem: enum(source_excluded, null_not_admitted, conversion) }[] -> each argument that does not fit, in order"
         property: string -> the authored path that holds the call
         expression: string -> the expression as authored
         via: enum(body, frontmatter, condition) -> whether the expression sits in the document body, a frontmatter value, or a `when=` condition
@@ -22,7 +22,7 @@ $schema:
         list:
             $constraints: {closed: true}
             key: string -> the list key whose template holds the expression
-            row: number -> the list row being rendered
+            row: number(integer) -> the list row being rendered
             id: string -> that row's identifier
 example:
     code: expression/arguments/invalid-type

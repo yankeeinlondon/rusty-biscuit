@@ -12,7 +12,7 @@ $schema:
         operation: string -> the request's purpose, such as `post`, `fetch`, or `check`
         construct: string -> the construct that wrote the URL
         via: string -> where the URL came from
-        attempts: number -> how many times the connection was tried
+        attempts: number(integer) -> how many times the connection was tried
         provider: string -> the provider that reported the failure
         provider_message: string -> the provider's own account of the failure, quoted
         certain: boolean -> whether the failure is proven rather than inferred

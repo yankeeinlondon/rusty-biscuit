@@ -335,3 +335,27 @@ fn template_refusals_publish_their_typed_reason_at_the_token() {
     let text = RESUME.replace("    reason: lifecycle\n", "    reason: lifecycle\n    nope: report\n");
     assert_refusal(&text, &refusal(&text), "schema/unknown", "unknown_usage_path", "nope", "detail-usage:", "nope");
 }
+
+/// A template's own `err` is the record it declares; its cause is whatever
+/// record a guard proves, as in a handler.
+#[test]
+fn a_guarded_cause_is_typed_by_the_causes_own_code() {
+    let template = include_str!("../../../user-events/lifecycle/failed/event.md");
+    let guarded = "\n::block when=\"err.cause.code == 'shell/failed' && err.cause.detail.exit_code != null\"\n{{ err.cause.detail.exit_code }}\n::end-block\n\n::block when=\"err.cause.detail.stderr != null\"\n{{ err.cause.detail.stderr }}\n::end-block\n";
+    let text = format!("{template}{guarded}");
+    let workspace = LspWorkspace::new();
+    let (mut fixture, uri) = open_template(&workspace, "user-events/lifecycle/failed/event.md", &text);
+    let _ = diagnostics(&mut fixture, &uri);
+    let mut hover = |needle: &str| {
+        let response = fixture.request("textDocument/hover", json!({
+            "textDocument": {"uri": uri}, "position": position(&text, text.rfind(needle).unwrap() + needle.len() - 1)
+        }));
+        assert!(response.error.is_none(), "{response:#?}");
+        response.result.unwrap_or(Value::Null)["contents"]["value"].as_str().unwrap_or_default().to_string()
+    };
+    let typed = hover("err.cause.detail.exit_code");
+    assert!(typed.contains("number(integer)"), "{typed}");
+    let unguarded = hover("err.cause.detail.stderr");
+    assert!(!unguarded.contains("string"), "no guard proves the code: {unguarded}");
+    fixture.shutdown();
+}

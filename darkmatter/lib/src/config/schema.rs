@@ -166,7 +166,7 @@ pub fn resolve_host_config_type(
 /// The empty context a compiled-in schema is expanded and compiled in: its
 /// imports resolve only among Darkmatter's shipped documents, so it names no
 /// file.
-fn shipped_only_context() -> biscuit_file::FileResolutionContext {
+pub(crate) fn shipped_only_context() -> biscuit_file::FileResolutionContext {
     biscuit_file::FileResolutionContext::from_snapshot(std::path::PathBuf::new(), None, Default::default())
 }
 

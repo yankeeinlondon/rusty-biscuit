@@ -14,7 +14,7 @@ $schema:
         rule: enum(cancelled_null, action_type, action_verb_count, set_flag, stack_type, loop_when, loop_gate_mixed, loop_gate_empty, item_type, conditional_depth, branch_empty, branch_type, when_type, long_form_among_several, item_empty, branch_without_when, flag_beside_branches, sibling_beside_then, else_without_then, when_without_action, dictionary_branch_key, flag_without_action, duplicate_flag, flag_type, invalid_value, set_shell_in_task, missing_parameter, unknown_parameter, no_overload, loop_type, missing_authored_source, bootstrap_shell) -> which lifecycle grammar rule the value breaks
         subject: string -> the key, verb, branch, or operand path the rule is about
         parameters: string[] -> the parameter names the rule lists
-        count: number -> how many verbs or nesting levels were written
+        count: number(integer) -> how many verbs or nesting levels were written
         maximum: number -> the most the rule admits
         accepted: string -> the forms the action accepts, as the grammar displays them
         value: string -> the frontmatter command the rule refuses

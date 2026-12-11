@@ -45,8 +45,8 @@ pub(super) struct CursorExpression {
     pub(super) event_member: Option<(MemberCursor, SourceSpan)>,
     /// The frontmatter entry whose scalar holds the expression.
     pub(super) index: usize,
-    /// When the cursor is inside a string compared with `err.code`
-    /// ([`code_literal_start`](crate::overlay::error_codes::code_literal_start)):
+    /// When the cursor is inside a string compared with a member of `err`
+    /// ([`compared_literal_start`](crate::overlay::error_codes::compared_literal_start)):
     /// where its content starts in [`text`](Self::text), and the authored
     /// range of the content typed before the cursor, when a map locates it.
     pub(super) code_literal: Option<(usize, Option<SourceSpan>)>,
@@ -62,7 +62,7 @@ impl CursorExpression {
     ) -> Self {
         let token = darkmatter::markdown::compose::expression::identifier_prefix_start(&text[..at]);
         let typed = locate(token..at);
-        let code_literal = error_codes::code_literal_start(&text, at).map(|start| (start, locate(start..at)));
+        let code_literal = error_codes::compared_literal_start(&text, at).map(|start| (start, locate(start..at)));
         let event_member = event.as_ref().and_then(|_| MemberCursor::at(&text, at)).and_then(|member| {
             let span = locate(member.content.clone())?;
             Some((member, span))

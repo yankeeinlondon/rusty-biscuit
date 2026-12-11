@@ -192,7 +192,7 @@ fn shipped_fact_and_finished_schemas_accept_public_records_and_reject_wrong_shap
         invalid[key] = wrong;
         assert!(!schema_problems(&schemas, "user_event", invalid).is_empty(), "wrong {key}");
     }
-    let routine = EventFacts::new("internal/bug".parse().unwrap(), json!({}), EventSeverity::Info, at()).unwrap();
+    let routine = EventFacts::new("internal/bug".parse().unwrap(), json!({"invariant": "unreachable_arm"}), EventSeverity::Info, at()).unwrap();
     assert_eq!(schema_problems(&schemas, "event_facts", serde_json::to_value(&routine).unwrap()), Vec::<String>::new());
     let routine = UserEvent::new(routine, None, "Notice", "").unwrap();
     assert_eq!(schema_problems(&schemas, "user_event", serde_json::to_value(routine).unwrap()), Vec::<String>::new());
@@ -202,4 +202,59 @@ fn shipped_fact_and_finished_schemas_accept_public_records_and_reject_wrong_shap
     let mut internal = finished;
     internal["excerpt"] = json!("must remain internal");
     assert!(!schema_problems(&schemas, "user_event", internal).is_empty());
+}
+
+#[test]
+fn declared_facets_list_every_value_a_record_serializes() {
+    use darkmatter::user_events::EventApp;
+    let text = |value: Value| value.as_str().unwrap().to_string();
+    // Each match fails to compile when a variant is added, so its list, and
+    // the shipped declarations, gain the value with it.
+    let severities = [EventSeverity::Error, EventSeverity::Warn, EventSeverity::Info, EventSeverity::Debug];
+    let routine: Vec<String> = severities.into_iter().filter(|severity| match severity {
+        EventSeverity::Error | EventSeverity::Warn => false,
+        EventSeverity::Info | EventSeverity::Debug => true,
+    }).map(|severity| text(json!(severity))).collect();
+    let severities: Vec<String> = severities.into_iter().map(|severity| text(json!(severity))).collect();
+    let origins: Vec<String> = [EventOrigin::Author, EventOrigin::Caller, EventOrigin::Provider, EventOrigin::Environment, EventOrigin::Internal]
+        .into_iter().inspect(|origin| match origin {
+            EventOrigin::Author | EventOrigin::Caller | EventOrigin::Provider | EventOrigin::Environment | EventOrigin::Internal => {}
+        }).map(|origin| text(json!(origin))).collect();
+    let dispositions: Vec<String> = [
+        EventDisposition::Transient, EventDisposition::Throttled, EventDisposition::Correctable,
+        EventDisposition::NeedsInput, EventDisposition::Unrecoverable,
+    ].into_iter().inspect(|disposition| match disposition {
+        EventDisposition::Transient | EventDisposition::Throttled | EventDisposition::Correctable
+        | EventDisposition::NeedsInput | EventDisposition::Unrecoverable => {}
+    }).map(|disposition| text(json!(disposition))).collect();
+    let apps: Vec<String> = [EventApp::Md, EventApp::Claudine, EventApp::Dmls].into_iter().inspect(|app| match app {
+        EventApp::Md | EventApp::Claudine | EventApp::Dmls => {}
+    }).map(|app| text(json!(app))).collect();
+
+    let events: Value = serde_yaml_ng::from_str(include_str!("../../../registration/partials/user-event.yaml")).unwrap();
+    let error: Value = serde_yaml_ng::from_str(include_str!("../../../registration/partials/error.yaml")).unwrap();
+    let declared = |document: &Value, pointer: &str| -> Vec<String> {
+        let declaration = document.pointer(pointer).unwrap_or_else(|| panic!("{pointer}"));
+        let declaration = declaration.get(0).unwrap_or(declaration).as_str().unwrap();
+        let members = declaration.strip_prefix("enum(").unwrap().split([';', ')']).next().unwrap();
+        members.split(',').map(|member| member.trim().to_string()).collect()
+    };
+    for (document, pointer, expected) in [
+        (&events, "/types/event_common/app", &apps),
+        (&events, "/types/event_action/severity", &severities),
+        (&events, "/types/event_action/origin", &origins),
+        (&events, "/types/event_action/disposition", &dispositions),
+        (&events, "/types/event_routine/severity", &routine),
+        (&events, "/types/finished_record/severity", &severities),
+        (&events, "/types/finished_record/origin", &origins),
+        (&events, "/types/finished_record/disposition", &dispositions),
+        (&events, "/types/cancellation_error/origin", &origins),
+        (&events, "/types/cancellation_error/disposition", &dispositions),
+        (&error, "/types/err/severity", &severities),
+        (&error, "/types/err/app", &apps),
+        (&error, "/types/err/origin", &origins),
+        (&error, "/types/err/disposition", &dispositions),
+    ] {
+        assert_eq!(&declared(document, pointer), expected, "{pointer}");
+    }
 }

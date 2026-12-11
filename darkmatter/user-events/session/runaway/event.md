@@ -14,18 +14,18 @@ $schema:
         provider: string -> the provider that ran
         model: string -> the model that ran
         session_id: string -> the provider session
-        exit_code: number -> the provider's exit code
+        exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
         pattern: string -> the exit pattern the output matched
         scope: string -> the part of the output the pattern was matched against
-        cycle_len: number -> the length of the repeating cycle, in lines
-        repeats: number -> how many times the cycle repeated
-        lines: number -> how many lines of output were produced
-        bytes: number -> how many bytes of output were produced
+        cycle_len: number(integer) -> the length of the repeating cycle, in lines
+        repeats: number(integer) -> how many times the cycle repeated
+        lines: number(integer) -> how many lines of output were produced
+        bytes: number(integer) -> how many bytes of output were produced
         task: string -> the sequence task whose command was stopped
         command: string -> the command that produced the output
         trip: enum(lines, bytes) -> which capture limit the command passed
-        observed: number -> how much output the command had produced
+        observed: number(integer) -> how much output the command had produced
         limit: number -> the capture limit it passed
         certain: boolean -> whether the verdict is proven rather than inferred
 example:

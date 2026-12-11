@@ -300,6 +300,12 @@ use simplified_schema::prepared::{CompiledValidators, wrapped_root_arms};
 use simplified_schema::{LayerRole, LayeredIdentity, SchemaDigest};
 use simplified_schema::validate::SHARED_VALIDATOR_CACHE;
 
+/// The process-wide validator cache, judging error records against their
+/// codes' contracts.
+fn document_validator_cache() -> ValidatorCache {
+    SHARED_VALIDATOR_CACHE.clone().with_record_check(crate::user_events::contracts::record_check())
+}
+
 /// Benchmarking seam: empties the process-wide schema caches so the next
 /// validation does its schema work cold.
 ///
@@ -622,7 +628,7 @@ impl DarkmatterSchemas {
     pub fn new(context: biscuit_file::FileResolutionContext) -> Self {
         Self {
             baseline: None,
-            cache: SHARED_VALIDATOR_CACHE.clone(),
+            cache: document_validator_cache(),
             triggers: None,
             schema_roots: None,
             embedded_bundles: Vec::new(),
@@ -2823,7 +2829,7 @@ impl EffectiveSchema {
             None => None,
         };
         let (json_schema, digest) = phase_json_schema(&self.json_schema, self.digest, projected_document, phase)?;
-        let mut cache = SHARED_VALIDATOR_CACHE.clone().with_caller_origins(self.caller_origins.clone());
+        let mut cache = document_validator_cache().with_caller_origins(self.caller_origins.clone());
         if let Some(fallback) = self.file_ref_fallback_dir.as_deref() {
             cache = cache.with_file_ref_fallback_dir(fallback);
         }

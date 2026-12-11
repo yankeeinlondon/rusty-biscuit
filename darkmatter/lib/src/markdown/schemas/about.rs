@@ -558,6 +558,12 @@ pub const BLOCK_CONSTRAINT_DESCRIPTORS: &[BlockConstraintDescriptor] = &[
         on_root: false,
         description: "Marks the property holding this object `isolated`, as `isolated` after it would.",
     },
+    BlockConstraintDescriptor {
+        keyword: "error-record",
+        form: "error-record: classified | public",
+        on_root: true,
+        description: "The object is an error record, held to the contract its `code` selects: `classified` for a classified event, `public` for any record a host publishes as `err`.",
+    },
 ];
 
 /// Returns the `$constraints:` key descriptors in display order.
@@ -1360,6 +1366,7 @@ mod tests {
             ("isolated", "true"),
             ("integer", "true"),
             ("closed", "true"),
+            ("error-record", "classified"),
         ];
         let mut mismatches = Vec::new();
         for (key, value) in parsed {

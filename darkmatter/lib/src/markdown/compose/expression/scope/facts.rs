@@ -198,11 +198,13 @@ fn comparison<'d>(
         ComparisonOp::NotEqual => false,
         _ => return scope.clone(),
     };
+    // Only a true `==` proves which event record a handler has.
+    let states = equal && polarity == Polarity::True;
     // Whether the guard, as it holds on this side, says the operands are equal.
     let equal = equal == (polarity == Polarity::True);
     match (scope.subject(left), scope.subject(right)) {
-        (Some(subject), None) => against_operand(scope, &subject, literal_operand(right), equal, origin),
-        (None, Some(subject)) => against_operand(scope, &subject, literal_operand(left), equal, origin),
+        (Some(subject), None) => against_operand(scope, &subject, literal_operand(right), (equal, states), origin),
+        (None, Some(subject)) => against_operand(scope, &subject, literal_operand(left), (equal, states), origin),
         (Some(left), Some(right)) => {
             let values = |subject| scope.type_of(subject).shape().with_references_opened(scope.definitions()).finite_values();
             let left_values = values(&left);
@@ -218,11 +220,14 @@ fn against_operand<'d>(
     scope: &TypeScope<'d>,
     subject: &super::Subject,
     operand: Option<Operand>,
-    equal: bool,
+    (equal, states): (bool, bool),
     origin: &GuardOrigin,
 ) -> TypeScope<'d> {
     match (operand, equal) {
-        (Some(Operand::Literal(value)), true) => scope.refine(subject, origin, |shape| shape.equal_to(&value)),
+        (Some(Operand::Literal(value)), true) => {
+            let stated = value.as_str().filter(|_| states);
+            scope.refine_as(subject, origin, |shape| shape.equal_to(&value), stated)
+        }
         (Some(Operand::Literal(value)), false) => scope.refine(subject, origin, |shape| shape.differs_from(&value)),
         // Equal to a container is present and of its family; its elements
         // may be computed, so the value itself is not pinned.

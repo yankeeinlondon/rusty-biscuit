@@ -18,7 +18,7 @@ $schema:
         option: enum(options, format, delimiter, header; required) -> the option refused, or `options` for the whole options object
         name: string -> the function whose call was checked before it ran
         value: string -> the authored format name, option key, or column name
-        item: number -> the one-based item of a `header` list
+        item: number(integer) -> the one-based item of a `header` list
         expected_type: string -> the type the option accepts
         actual_type: string -> the type the call supplied
         format: enum(yaml, json, json5, jsonl, toml, csv, tsv, markdown, pdf, text) -> the format the call reads

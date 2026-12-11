@@ -396,6 +396,16 @@ impl PreparedCatalog {
 /// The literal sources, in bytewise classification order.
 pub fn embedded_sources() -> &'static [(&'static str, &'static str)] { EMBEDDED_TEMPLATES }
 
+/// The active codes a built-in `host` can report: every one for `claudine`,
+/// and for `md` those that need no agent or sequence runner.
+pub(crate) fn host_classifications(host: &str) -> impl Iterator<Item = &'static str> {
+    let every = host == "claudine";
+    ACTIVE_CLASSIFICATIONS.iter().copied().filter(move |code| {
+        every || !matches!(code.split('/').next(),
+            Some("agent" | "changes" | "integration" | "loop" | "output" | "sequence" | "session"))
+    })
+}
+
 static EMBEDDED_CATALOG: OnceLock<Result<PreparedCatalog, CatalogError>> = OnceLock::new();
 
 /// Prepare all declarations once for authoring, metadata publication and verification.
@@ -423,9 +433,13 @@ static EMBEDDED: LazyLock<Vec<EmbeddedEntry>> =
     LazyLock::new(|| EMBEDDED_TEMPLATES.iter().map(|_| EmbeddedEntry::default()).collect());
 
 impl EmbeddedEntry {
-    fn detail(&self, index: usize) -> Result<&Arc<DetailDeclaration>, TemplateError> {
+    fn detail(&self, index: usize, contract: bool) -> Result<&Arc<DetailDeclaration>, TemplateError> {
         let (prefix, source) = EMBEDDED_TEMPLATES[index];
-        self.detail.get_or_init(|| DetailDeclaration::parse_unlocated(prefix, source).map(Arc::new))
+        self.detail
+            .get_or_init(|| {
+                if contract { crate::note_work!(EventContractPreparation); }
+                DetailDeclaration::parse_unlocated(prefix, source).map(Arc::new)
+            })
             .as_ref()
             .map_err(|error| locate(error.clone(), source))
     }
@@ -435,7 +449,7 @@ impl EmbeddedEntry {
             let source = EMBEDDED_TEMPLATES[index].1;
             let cause_severity = example_cause_code(source)?.and_then(|code| embedded_index(code.as_str()))
                 .map(|cause| declared_severity(EMBEDDED_TEMPLATES[cause].1)).transpose()?;
-            PreparedTemplate::parse_embedded(source, self.detail(index)?, cause_severity)
+            PreparedTemplate::parse_embedded(source, self.detail(index, false)?, cause_severity)
         }).as_ref().map_err(Clone::clone)
     }
 }
@@ -452,7 +466,7 @@ impl EmbeddedEntry {
 /// The located refusal of a selected template whose declaration is invalid.
 pub fn embedded_detail(classification: Classification) -> Result<Option<&'static DetailDeclaration>, TemplateError> {
     embedded_index(classification.as_str())
-        .map(|index| EMBEDDED[index].detail(index).map(Arc::as_ref))
+        .map(|index| EMBEDDED[index].detail(index, true).map(Arc::as_ref))
         .transpose()
 }
 

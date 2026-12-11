@@ -12,12 +12,12 @@ $schema:
         provider: string -> the provider that ran
         model: string -> the model that ran
         session_id: string -> the provider session
-        exit_code: number -> the provider's exit code
+        exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
         taint: enum(error_result, error_frame) -> how the provider contradicted itself when it gave no message for the error
         limit: number -> the turn limit the session reached
         prompt: string -> the question the provider asked a person, quoted
-        incomplete_count: number -> how many subagents had not finished
+        incomplete_count: number(integer) -> how many subagents had not finished
 example:
     code: session/incomplete
     origin: provider

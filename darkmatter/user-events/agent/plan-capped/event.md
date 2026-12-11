@@ -15,12 +15,12 @@ $schema:
         provider: string -> the provider that ran
         model: string -> the model that ran
         session_id: string -> the provider session
-        exit_code: number -> the provider's exit code
+        exit_code: number(integer) -> the provider's exit code
         provider_message: string -> the provider's own message, quoted
         scope: string -> what the limit covers, either `all` or the one model it applies to
         reset_at: string -> when the provider says the allowance resets
-        limit_ms: number -> the length of the usage window, in milliseconds
-        retry_after_ms: number -> how long the provider asks the caller to wait, in milliseconds
+        limit_ms: number(integer) -> the length of the usage window, in milliseconds
+        retry_after_ms: number(integer) -> how long the provider asks the caller to wait, in milliseconds
 example:
     code: agent/plan-capped
     origin: provider

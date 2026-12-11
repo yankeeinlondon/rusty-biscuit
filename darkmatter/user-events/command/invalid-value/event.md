@@ -13,10 +13,10 @@ $schema:
         property: string -> the property path or parameter the argument names
         properties: string[] -> the property paths the argument names
         actual_type: string -> what the value at the path holds
-        count: number -> how many items the array holds, how many bytes the argument holds, or how many values were forwarded
+        count: number(integer) -> how many items the array holds, how many bytes the argument holds, or how many values were forwarded
         minimum: number -> the fewest values the provider's switch takes
         maximum: number -> the most bytes the argument may hold
-        position: number -> the argument's position after the file
+        position: number(integer) -> the argument's position after the file
         reference: string -> the argument as written
         key: string -> the frontmatter key that decides how the document runs
         kind: enum(inline_sequence) -> how the document is configured

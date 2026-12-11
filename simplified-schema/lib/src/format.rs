@@ -62,9 +62,10 @@ use jsonschema::{Keyword, ValidationError, ValidationOptions, paths::Location};
 use serde_json::{Map, Value};
 use url::Url;
 
-use crate::validation::{DeclarationFault, DeclarationSubject, KeywordFault};
+use crate::validation::{DeclarationFault, DeclarationSubject, KeywordFault, ValidationProblem};
 use crate::coercion::{ContentFormat, content_error};
 use crate::file_context::resolve_document_file_ref;
+use crate::simplified::types::RecordContract;
 use crate::simplified::{
     Constraint, DynamicElement, DynamicKind, DynamicList, PropertyAtom, PropertyDef, SchemaArm, SchemaDeclaration, SchemaRoot, SchemaShape, SimplifiedType,
     TypeExpr, declaration_options_payload, parse_type_definition_value, serialize_property_atom,
@@ -113,6 +114,11 @@ pub const DARKMATTER_SCHEMA_KEYWORD: &str = "x-darkmatter-schema";
 /// `number(integer)`, whose whole numbers must also lie below 2^64 in
 /// magnitude; raw JSON Schema `integer` has no such ceiling.
 pub const DARKMATTER_INTEGER_KEYWORD: &str = "x-darkmatter-integer";
+
+/// Keyword naming the [`RecordContract`] an error record satisfies, the
+/// lowered form of `$constraints: { error-record: … }`. Only a validator
+/// compiled with a [`crate::validate::RecordCheck`] asserts it.
+pub const DARKMATTER_ERROR_RECORD_KEYWORD: &str = "x-darkmatter-error-record";
 
 /// Format name registered for the `yaml` content-format string type (Feature
 /// D). The value must parse as valid YAML with no duplicate key; because JSON
@@ -652,6 +658,10 @@ thread_local! {
     /// thread. `jsonschema` carries a custom keyword's message and nothing
     /// else, so the reason travels beside it, keyed by that message.
     static RAISED: std::cell::RefCell<Vec<(String, KeywordFault)>> = const { std::cell::RefCell::new(Vec::new()) };
+
+    /// The problems behind each refused error record, beside its fault in
+    /// [`RAISED`] and keyed by the same message.
+    static RECORD_PROBLEMS: std::cell::RefCell<Vec<(String, Vec<ValidationProblem>)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// How many raised reasons a thread keeps; an older one is dropped.
@@ -670,6 +680,57 @@ pub(crate) fn raise<'i>(message: String, fault: KeywordFault) -> ValidationError
 /// The reason [`raise`] recorded for a keyword error's `message`.
 pub(crate) fn raised(message: &str) -> Option<KeywordFault> {
     RAISED.with_borrow(|raised| raised.iter().rev().find(|(known, _)| known == message).map(|(_, fault)| fault.clone()))
+}
+
+/// The refusal of an error record. The message spells out every problem, so
+/// two records share one message only when their problems are the same.
+fn raise_record<'i>(contract: RecordContract, problems: Vec<ValidationProblem>) -> ValidationError<'i> {
+    let words: Vec<String> = problems
+        .iter()
+        .map(|problem| if problem.path.is_empty() { problem.message.clone() } else { format!("{}: {}", problem.path, problem.message) })
+        .collect();
+    let message = words.join("; ");
+    RECORD_PROBLEMS.with_borrow_mut(|raised| {
+        raised.retain(|(known, _)| known != &message);
+        if raised.len() == RAISED_LIMIT { raised.remove(0); }
+        raised.push((message.clone(), problems));
+    });
+    raise(message, KeywordFault::ErrorRecord { contract })
+}
+
+/// The problems [`raise_record`] recorded for a keyword error's `message`,
+/// with paths relative to the record.
+pub(crate) fn raised_record(message: &str) -> Option<Vec<ValidationProblem>> {
+    RECORD_PROBLEMS.with_borrow(|raised| raised.iter().rev().find(|(known, _)| known == message).map(|(_, problems)| problems.clone()))
+}
+
+type KeywordResult<'a> = Result<Box<dyn for<'i> Keyword<'i>>, ValidationError<'a>>;
+
+/// Factory for the `x-darkmatter-error-record` keyword, judged by `check`.
+pub(crate) fn error_record_keyword_factory(
+    check: crate::validate::RecordCheck,
+) -> impl for<'a> Fn(&'a Map<String, Value>, &'a Value, Location) -> KeywordResult<'a> + Send + Sync + 'static {
+    move |_, schema, _| {
+        let contract = schema.as_str().and_then(RecordContract::parse)
+            .ok_or_else(|| ValidationError::schema(format!("{DARKMATTER_ERROR_RECORD_KEYWORD} must name a record contract")))?;
+        Ok(Box::new(ErrorRecordKeyword { contract, check: check.clone() }))
+    }
+}
+
+struct ErrorRecordKeyword {
+    contract: RecordContract,
+    check: crate::validate::RecordCheck,
+}
+
+impl<'i> Keyword<'i> for ErrorRecordKeyword {
+    fn validate(&self, instance: &'i Value) -> Result<(), ValidationError<'i>> {
+        let problems = (self.check)(self.contract, instance);
+        if problems.is_empty() { Ok(()) } else { Err(raise_record(self.contract, problems)) }
+    }
+
+    fn is_valid(&self, instance: &'i Value) -> bool {
+        (self.check)(self.contract, instance).is_empty()
+    }
 }
 
 /// The `type-definition(...)` declaration options a keyword payload carries.

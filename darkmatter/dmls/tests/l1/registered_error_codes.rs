@@ -633,7 +633,7 @@ mod nested_event_fields {
         let start = position(&guarded, start);
         assert_eq!(found[0]["range"]["start"], start, "{found:#?}");
         assert_eq!(found[0]["range"]["end"], end, "{found:#?}");
-        assert_eq!(found[0]["data"]["user_event"]["detail"]["arguments"][0]["actual_type"], "number", "{found:#?}");
+        assert_eq!(found[0]["data"]["user_event"]["detail"]["arguments"][0]["actual_type"], "number(integer)", "{found:#?}");
         session.lsp.shutdown();
     }
 
@@ -884,5 +884,191 @@ mod cold_sessions {
         }
         assert!(opened.since(&start).get(Work::UserEventDetailPreparation) > 0, "the fields were read from declarations");
         assert_eq!(snapshot().since(&opened).get(Work::UserEventDetailPreparation), 0, "a later edit or open reads them again");
+    }
+}
+
+/// Completion, hover, and diagnostics read one index: an integer is an
+/// integer, a listed value is offered and checked, and a name published
+/// without a type is never judged.
+mod record_types {
+    use super::*;
+
+    const EXIT_CODE: &str = "err.cause.detail.exit_code";
+    const CAUSED: &str = "err.code == 'lifecycle/failed' && err.cause.code == 'shell/failed'";
+    const UNKNOWN_VALUE: &str = "unknown_event_value";
+
+    fn hover(session: &mut Session<'_>, name: &str, text: &str, read: &str) -> (String, Vec<Value>) {
+        let (document, diagnostics) = session.open(name, text);
+        let at = text.rfind(read).unwrap() + read.len() - 1;
+        let hover = request(&mut session.lsp, "textDocument/hover", &document, at);
+        (hover["contents"]["value"].as_str().unwrap_or_default().to_string(), diagnostics)
+    }
+
+    fn calls(diagnostics: &[Value]) -> Vec<&Value> {
+        diagnostics.iter().filter(|row| row["data"]["user_event"]["code"] == "expression/arguments/invalid-type").collect()
+    }
+
+    #[test]
+    fn a_guarded_cause_number_is_an_integer_in_hover_completion_and_calls() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let text = handler(CAUSED, EXIT_CODE);
+        let (shown, clean) = hover(&mut session, "hover.md", &text, EXIT_CODE);
+        assert!(shown.contains("number(integer) | null"), "{shown}");
+        assert!(calls(&clean).is_empty() && ranges(&clean, UNDECLARED).is_empty(), "{clean:#?}");
+        let labels = session.labels("complete.md", &text, "{{ err.cause.detail.");
+        assert!(labels.iter().any(|label| label == EXIT_CODE), "{labels:?}");
+
+        let present = format!("{CAUSED} && {EXIT_CODE} != null");
+        let wrong = handler(&present, &format!("keys({EXIT_CODE})"));
+        let (_, flagged) = session.open("object-only.md", &wrong);
+        let found = calls(&flagged);
+        assert_eq!(found.len(), 1, "{flagged:#?}");
+        assert_eq!(found[0]["data"]["user_event"]["detail"]["arguments"][0]["actual_type"], "number(integer)");
+        let (_, right) = session.open("number.md", &handler(&present, &format!("{EXIT_CODE} + 1")));
+        assert!(calls(&right).is_empty(), "{right:#?}");
+
+        // An error may have no cause, and the outer code alone types none.
+        let (unguarded, diagnostics) = hover(&mut session, "uncaused.md", &handler("err.code == 'lifecycle/failed'", EXIT_CODE), EXIT_CODE);
+        session.lsp.shutdown();
+        assert!(!unguarded.contains("number"), "{unguarded}");
+        assert!(ranges(&diagnostics, UNDECLARED).is_empty(), "{diagnostics:#?}");
+    }
+
+    /// The two handlers preflight rejects, at the same argument.
+    #[test]
+    fn the_calls_preflight_rejects_are_flagged() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        for (index, (prefix, read)) in [
+            ("err.code == 'data/malformed'", "err.detail.data_location.column"),
+            ("err.code == 'lifecycle/failed' && err.cause.code == 'data/malformed'", "err.cause.detail.data_location.column"),
+        ].into_iter().enumerate() {
+            let text = handler(&format!("{prefix} && {read} != null"), &format!("keys({read})"));
+            let (_, diagnostics) = session.open(&format!("rejected-{index}.md"), &text);
+            let found = calls(&diagnostics);
+            assert_eq!(found.len(), 1, "{diagnostics:#?}");
+            assert_eq!(found[0]["severity"], 1, "{found:#?}");
+            let start = text.find("keys(").unwrap() + "keys(".len();
+            assert_eq!(found[0]["range"], json!({"start": position(&text, start), "end": position(&text, start + read.len())}));
+            let control = handler(&format!("{prefix} && {read} != null"), &format!("{read} + 1"));
+            let (_, clean) = session.open(&format!("accepted-{index}.md"), &control);
+            assert!(calls(&clean).is_empty(), "{clean:#?}");
+        }
+        session.lsp.shutdown();
+    }
+
+    #[test]
+    fn listed_values_complete_and_a_value_outside_the_list_is_flagged() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        for (index, (guard, member, good, bad)) in [
+            ("err.message != ''", "err.severity", "error", "fatal"),
+            ("err.message != ''", "err.type", "shell", "shel"),
+            ("err.message != ''", "err.subtype", "not-approved", "not-aproved"),
+            ("err.cause != null", "err.cause.disposition", "correctable", "correctible"),
+            ("err.code == 'shell/failed'", "err.detail.reason", "spawn_failed", "spawn_faild"),
+        ].into_iter().enumerate() {
+            let written = |value: &str| handler(guard, &format!("{member} == '{value}' ? 'x' : 'y'"));
+            let (_, clean) = session.open(&format!("value-{index}.md"), &written(good));
+            assert!(ranges(&clean, UNKNOWN_VALUE).is_empty() && ranges(&clean, UNKNOWN_CODE).is_empty(), "{member}: {clean:#?}");
+            let text = written(bad);
+            let (_, flagged) = session.open(&format!("bad-value-{index}.md"), &text);
+            assert_eq!(ranges(&flagged, UNKNOWN_VALUE), [range_of(&text, bad)], "{member}: {flagged:#?}");
+            let row = flagged.iter().find(|row| row["data"]["user_event"]["detail"]["reason"] == UNKNOWN_VALUE).unwrap();
+            assert_eq!(row["data"]["user_event"]["detail"]["member"], member, "{row:#?}");
+            crate::common::assert_claimed("dmls.expression_events", row);
+            let labels = session.labels(&format!("complete-value-{index}.md"), &written(""), &format!("{member} == '"));
+            assert!(labels.iter().any(|label| label == good), "{member}: {labels:?}");
+        }
+        // Nothing lists the values of a free-form member.
+        let (_, open) = session.open("free.md", &handler("err.code == 'shell/failed'", "err.detail.command == 'anything'"));
+        session.lsp.shutdown();
+        assert!(ranges(&open, UNKNOWN_VALUE).is_empty(), "{open:#?}");
+    }
+
+    #[test]
+    fn a_cancellation_types_the_failure_that_began_it() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let cancelled = "err.code == 'composition.cancelled'";
+        let began = format!("{cancelled} && err.detail.cause.code == 'shell/failed'");
+        let inner = "err.detail.cause.detail.exit_code";
+        let (group, _) = hover(&mut session, "group.md", &handler(cancelled, "err.detail.group"), "err.detail.group");
+        assert!(group.contains("string"), "{group}");
+        let (shown, clean) = hover(&mut session, "inner.md", &handler(&began, inner), inner);
+        assert!(shown.contains("number(integer)"), "{shown}");
+        assert!(ranges(&clean, UNDECLARED).is_empty(), "{clean:#?}");
+        let wrong = handler(&format!("{began} && {inner} != null"), &format!("keys({inner})"));
+        let (_, flagged) = session.open("inner-call.md", &wrong);
+        assert_eq!(calls(&flagged).len(), 1, "{flagged:#?}");
+        // A cancellation has no `type`, so a `type` guard is never one.
+        let typed = session.labels("typed.md", &handler("err.type == 'shell'", "err.detail.group"), "{{ err.detail.");
+        assert!(!typed.iter().any(|label| label == "err.detail.leg"), "{typed:?}");
+        let (unproven, _) = hover(&mut session, "unproven.md", &handler("err.detail.cause.code == 'shell/failed'", inner), inner);
+        session.lsp.shutdown();
+        assert!(!unproven.contains("number"), "{unproven}");
+    }
+
+    #[test]
+    fn a_host_reports_only_its_own_codes() {
+        let workspace = LspWorkspace::new();
+        let mut session = Session::start(&workspace);
+        let text = handler("err.code == 'agent/exited'", "err.message");
+        let (_, claudine) = session.open("agent.md", &text);
+        session.lsp.shutdown();
+        assert!(ranges(&claudine, UNKNOWN_CODE).is_empty(), "{claudine:#?}");
+
+        let plain = LspWorkspace::new();
+        crate::registered_host_views::repository(plain.path(), &[]);
+        let mut lsp = LspFixture::start(&plain);
+        lsp.initialize(initialize_params(plain.path()));
+        let text = text.replace("failure:", "failed:").replace("append_line: [events.log, \"{{ err.message }}\"]", "info: \"{{ err.message }}\"");
+        let uri = uri_of(&plain.path().join("agent.md"));
+        open(&lsp, &uri, &text);
+        let md = lsp.wait_for_diagnostics(&uri);
+        lsp.shutdown();
+        assert_eq!(ranges(&md, UNKNOWN_CODE), [range_of(&text, "agent/exited")], "{md:#?}");
+    }
+
+    /// A host that is neither built-in publishes its codes with the names of
+    /// their detail fields alone.
+    #[test]
+    fn a_member_an_external_host_only_names_is_listed_and_never_judged() {
+        use crate::claudine_host::{self, ARTIFACT, artifact_for, namespace, namespaces};
+
+        let mut root: Value = serde_json::from_str(ARTIFACT).unwrap();
+        root["host"] = json!("acme");
+        root["errors"] = json!([{"code": "quota.spent", "detail": ["limit"]}]);
+        let mut bundle = claudine_host::bundle()
+            .with_member("schemas/globals.lifecycle.json", &artifact_for(&root.to_string(), &namespaces(&namespace("seq"))));
+        bundle.host = "acme".to_string();
+        let workspace = LspWorkspace::new();
+        claudine_host::install(workspace.path(), &bundle);
+        let mut lsp = LspFixture::start(&workspace);
+        lsp.initialize(initialize_params(workspace.path()));
+        let mut show = |name: &str, guard: &str, read: &str| {
+            let text = claudine_host::marked(&handler(guard, read));
+            let uri = uri_of(&workspace.path().join(name));
+            open(&lsp, &uri, &text);
+            let diagnostics = lsp.wait_for_diagnostics(&uri);
+            let document = Document { uri, text: text.clone() };
+            let at = text.rfind("limit").map_or(0, |at| at + 1);
+            let hover = request(&mut lsp, "textDocument/hover", &document, at)["contents"]["value"].as_str().unwrap_or_default().to_string();
+            let result = request(&mut lsp, "textDocument/completion", &document, at - 1);
+            let labels: Vec<String> = result.get("items").unwrap_or(&result).as_array().cloned().unwrap_or_default().iter()
+                .filter_map(|item| item["label"].as_str().map(str::to_string)).collect();
+            (text, diagnostics, hover, labels)
+        };
+        let guard = "err.code == 'quota.spent' && err.detail.limit != null";
+        let (_, named, hover, labels) = show("named.md", guard, "err.detail.limit");
+        assert!(labels.iter().any(|label| label == "err.detail.limit"), "{labels:?}");
+        assert!(hover.contains("published by name only"), "{hover}");
+        assert!(ranges(&named, UNKNOWN_CODE).is_empty() && ranges(&named, UNDECLARED).is_empty(), "{named:#?}");
+        let (_, call, _, _) = show("call.md", guard, "keys(err.detail.limit) + err.detail.limit.any.limit");
+        assert!(calls(&call).is_empty() && ranges(&call, UNDECLARED).is_empty(), "{call:#?}");
+        let (text, unknown, _, _) = show("unknown.md", "err.code == 'quota.spen'", "err.detail.limit");
+        lsp.shutdown();
+        assert_eq!(ranges(&unknown, UNKNOWN_CODE), [range_of(&text, "quota.spen")], "{unknown:#?}");
     }
 }

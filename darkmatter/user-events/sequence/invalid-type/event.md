@@ -13,10 +13,10 @@ $schema:
         target: string -> the file the reference resolved to
         class: string -> the class of the target document
         actual_type: string -> the type the value has
-        step: number -> the one-based position of the step
+        step: number(integer) -> the one-based position of the step
         offset: string -> the `->` offset path as written
         operator: string -> the sequence source operator
-        item: number -> the one-based position of the item
+        item: number(integer) -> the one-based position of the item
         group: string -> the group's name
         catalog: string -> the group catalog that holds the entry
         task: string -> the task's name

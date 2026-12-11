@@ -16,16 +16,16 @@ $schema:
         property: string -> the JSON Pointer of the failing value in the list
         file: string -> the list document
         key: string -> the key involved
-        row: number -> the one-based row
+        row: number(integer) -> the one-based row
         id: string -> the row's id
         certain: boolean -> whether the failure is proven rather than inferred
         data_location:
             $constraints: {closed: true}
             file: string(required)
             pointer: string
-            line: number
-            column: number
-            byte_offset: number
+            line: number(integer)
+            column: number(integer)
+            byte_offset: number(integer)
 example:
     code: list/empty
     origin: author

@@ -241,7 +241,10 @@ When an external host supplies no inventory, DMLS keeps an open fallback
 for codes that may belong to that host.
 
 Inside a string compared with `err.code` or `err.cause.code` using `==`
-or `!=`, on either side, completion offers the active codes. The selected
+or `!=`, on either side, completion offers the active codes. The same holds
+for every member that lists its values, such as `err.severity`, `err.type`, or
+a guarded `err.detail.reason`: its values complete, and any other string is an
+`expression/unknown` warning. The selected
 classification also determines which detail fields complete within the
 guarded branch.
 
@@ -249,7 +252,7 @@ guarded branch.
   failed:                      # the md host
     - when: "err.code == 'list/invalid-type'"
       then:
-        - info: "row {{ err.detail.row }}"     # completed: number
+        - info: "row {{ err.detail.row }}"     # completed: number(integer) | null
         - info: "{{ err.detail.roww }}"        # warning: undeclared detail field
   ```
 
@@ -289,8 +292,23 @@ guarded branch.
   A partial classification guard offers fields shared by every reachable
   template. The shared fields, such as `err.location.line` and
   `err.cause.related[0].note`, are available without a classification guard.
-  A cause contains one event level. An external host's published field names
-  describe the top level of its detail.
+  A cause contains one event level.
+- **External hosts.** A host other than `md` and Claudine publishes the names
+  of its detail fields without types. Those names complete, and hover says the
+  type is unknown, so a call that reads one is never reported.
+- **A canceled group leg.** Claudine's `composition.cancelled` holds the
+  failure that began the cancellation in `err.detail.cause`. That value is an
+  error of its own, so a guard on its code types its detail:
+
+  ```yaml
+  cancelled:
+    - when: "err.code == 'composition.cancelled' && err.detail.cause.code == 'shell/failed'"
+      then:
+        - warn: "{{ err.detail.group }} stopped: exit {{ err.detail.cause.detail.exit_code }}"
+  ```
+
+- **The run agrees.** A call the editor reports as an error in a handler is
+  refused before the document's first action, because both read the same types.
 - **Spelling.** A member is identified by what it selects, as the
   evaluator reads it, so a literal bracket key and a parenthesized base
   count as the dotted name: `err['code'] == '…'` and `(err).code == '…'`

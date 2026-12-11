@@ -14,7 +14,7 @@ $schema:
         edit_failure: enum(occupied, not_regular_file, url_refused, no_local_target, structured_output, parallel_group_member, stdin_reserved, stdin_not_terminal, stdout_not_terminal, stderr_not_terminal, not_foreground, no_display_session, surface_busy) -> why `edit` refused before opening an editor, when no classified cause says so
         editor: string -> the editor the refusal concerns
         event: string -> the lifecycle event whose stack raised the authored `error`, as the host names it
-        iteration: number -> the 1-based loop pass the gate followed
+        iteration: number(integer) -> the 1-based loop pass the gate followed
         authored_message: string -> the text the document's own `error` action gave, quoted
         action_failure: enum(not_side_effect, command_not_approved, command_unresolved, interrupted, cancelled_before_edit, cancelled_during_edit, no_local_target, recursive_unmatched, blank_path, path_type, missing_argument, unknown_effect, no_recovery, output_write, output_open, file_reference, reserved_key, declaration_key, child_failed, cleanup_failed, operating_system) -> why the action failed, when no classified cause says so
         command: string -> the command the action would have run, as authored
@@ -27,7 +27,7 @@ $schema:
         name: string -> the side effect the action named, or the property `set` may not write
         declaration: string -> the host declaration a `set` property would replace
         os_error: string -> the operating system's or the viewer's words, quoted
-        exit_code: number -> the non-zero status a `prep` target ended with, when it raised no error
+        exit_code: number(integer) -> the non-zero status a `prep` target ended with, when it raised no error
         stage: enum(bootstrap_read, stabilized_reread) -> for a `proxy` target that could not be prepared, the read that produced no lifecycle events
         certain: boolean -> whether the failure is proven rather than inferred
 example:
