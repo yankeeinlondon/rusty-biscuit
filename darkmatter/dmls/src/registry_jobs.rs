@@ -27,8 +27,8 @@
 //! worker runs one job at a time, so no two of its preparations overlap.
 //!
 //! A presentation, what hover and completion text show of a registered host
-//! ([`PresentationJob`]), runs only when no other job is queued, and nothing
-//! waits for one. Its lane holds one job per configuration, the newest.
+//! ([`PresentationJob`]), runs only when startup is done and no other job is
+//! queued, and nothing waits for one. Its lane holds one job per configuration, the newest.
 //!
 //! The workspace lane is one slot:
 //!

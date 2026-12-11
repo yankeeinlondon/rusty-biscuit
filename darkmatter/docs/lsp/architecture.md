@@ -130,8 +130,8 @@ checked again:
 - **A schema trigger, a document kind's definition, or a host registration
   changes**, because any document may now be typed differently.
 - **The configuration, an ignore file, or a repository's context changes.**
-  Today any reported change to a file inside a repository counts as a change
-  to its context (see [Invalidation](#invalidation)).
+  Only a file that can move the repository's packages, such as `Cargo.toml`,
+  or Git's own files change a context (see [Invalidation](#invalidation)).
 - **The server first lists the workspace's files**, or lists them again.
 - **You approve a slot's read or ask for a refresh.**
 
@@ -228,9 +228,9 @@ sequenceDiagram
     S->>E: object
 ```
 
-The worker prepares a presentation only when it has nothing else to do, and
-again only when the host's registration changes. If preparing one fails,
-hover keeps the names.
+The worker prepares a presentation only once startup is done and it has
+nothing else to do, and again only when the host's registration changes. If
+preparing one fails, hover keeps the names.
 
 ## Graphs and the wiki universe
 
@@ -540,8 +540,8 @@ again, re-reads the closed documents already parsed, and re-hashes every file
 that can change a repository's packages, under the workspace folders and
 under each repository a context was built for, and compares the result with
 the previous scan. The rescan does not read `.git/config`, so a repaired
-`.git/config` is noticed there only through another change below the
-failing key, a configuration change, or a restart.
+`.git/config` is noticed there only through a configuration change or a
+restart.
 
 ### Build failures
 
@@ -666,11 +666,15 @@ registration id `dmls-schema-slot-watchers`
 ([`watch.rs`](../../dmls/src/workspace/watch.rs)). A path whose folder does
 not exist yet is watched from its nearest existing ancestor, so its
 creation is seen. The registration is replaced whenever the set of recorded
-paths changes.
+paths changes. A folder that a recursive `%` reference searched is watched
+for schema files at any depth instead (see
+[Watching schema folders](./indexing.md#watching-schema-folders)).
 
 **The `stat` fallback.** A client in server-rescan mode, one without
 `relativePatternSupport`, and one that rejects the registration get no slot
 watches. Instead, every save re-`stat`s each recorded path and compares
 size, modification time, whether it is a folder, and whether it exists.
 Contents are not compared, so a rewrite that keeps a file's size and
-timestamp is noticed only when something else refreshes the resolution.
+timestamp is noticed only when something else refreshes the resolution. A
+resolution that searched folders for a recursive `%` reference is always
+refreshed, because no `stat` shows what the search would now find.

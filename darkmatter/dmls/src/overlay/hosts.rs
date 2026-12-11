@@ -173,6 +173,9 @@ struct HostDependencies {
     /// Manifest and member folders, where a new entry can change the load
     /// (a missing member created, a manifest moved in).
     folders: BTreeSet<PathBuf>,
+    /// [`super::keyed_roots`] of the folders a recursive (`%`) `register`
+    /// entry searched.
+    search_roots: Vec<PathBuf>,
     /// Each absent watched folder's nearest existing ancestor.
     absent_bases: BTreeMap<PathBuf, PathBuf>,
     /// The repository's `HEAD` and the branch ref it names, with the BLAKE3
@@ -219,17 +222,18 @@ impl HostDependencies {
     }
 
     /// Whether a change at `path` can change the load: a recorded file or
-    /// ref, a new entry in a manifest or member folder, or a directory at or
+    /// ref, a new entry in a manifest or member folder, a directory at or
     /// above a recorded file or searched folder (a missing folder created, a
-    /// moved one). Judged by path alone, so the dispatch thread reads
-    /// nothing; the reload hashes, and an unchanged result keeps its
-    /// version.
+    /// moved one), or what could move a recursive search. Judged by path
+    /// alone, so the dispatch thread reads no file; the reload hashes, and
+    /// an unchanged result keeps its version.
     fn touches(&self, path: &Path) -> bool {
         self.files.contains_key(path)
             || self.heads.contains_key(path)
             || path.parent().is_some_and(|folder| self.folders.contains(folder))
             || self.files.keys().any(|file| file.starts_with(path))
             || self.folders.iter().any(|folder| folder.starts_with(path))
+            || super::found_by_search(path, &self.search_roots, self.files.keys().map(PathBuf::as_path))
     }
 
     fn watched_folders(&self) -> impl Iterator<Item = WatchedFolder> + '_ {
@@ -409,6 +413,10 @@ impl HostPreparation {
         }
         let (hosts, load_error) = match loaded {
             Ok(snapshot) => {
+                let entries = snapshot.registrations().entries.iter();
+                deps.search_roots = super::keyed_roots(
+                    entries.flat_map(|entry| entry_search_roots(&entry.reference, &entry.declared_in, &self.context)).collect(),
+                );
                 // Only an absent user file at a known home is reported as
                 // missing; a repository without a configuration is normal.
                 let missing = snapshot.user_config_missing();
@@ -472,6 +480,18 @@ impl HostPreparation {
             deps,
             notices,
         }
+    }
+}
+
+/// Every folder the recursive `reference`, declared in `declared_in`,
+/// searches; none for any other reference.
+fn entry_search_roots(reference: &str, declared_in: &Path, context: &FileResolutionContext) -> Vec<PathBuf> {
+    match FileReference::new(reference) {
+        Ok(parsed) if parsed.class().recursive => {
+            let context = context.for_trusted_external_source(declared_in).allow_external_relative();
+            parsed.resolve_detailed(&context).search_roots().collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -838,6 +858,11 @@ impl HostRegistrations {
         self.scopes.values().flat_map(|scope| scope.deps.watched_folders()).collect()
     }
 
+    /// Every folder a configuration's load searched recursively.
+    pub fn search_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.scopes.values().flat_map(|scope| &scope.deps.search_roots)
+    }
+
     /// Advances with every install whose result differs from the one it
     /// replaced (each new [`InstalledHosts::version`]).
     pub fn generation(&self) -> u64 {
@@ -1166,6 +1191,28 @@ mod tests {
         std::fs::write(&manifest, "kind: darkmatter-host\n").unwrap();
         registrations.invalidate_paths(&[manifest], Instant::now());
         assert!(!registrations.is_fresh(&fixture.context()), "the manifest appeared");
+    }
+
+    /// A `register` entry that searches is loaded again when a nearer
+    /// manifest appears, whether it or only its folder is reported.
+    #[test]
+    fn a_searched_manifest_is_watched_below_the_searched_folder() {
+        let fixture = Fixture::new();
+        let found = fixture.root.join("home/shared/deep");
+        std::fs::create_dir_all(&found).unwrap();
+        std::fs::write(found.join("darkmatter-host.yaml"), "kind: darkmatter-host\n").unwrap();
+        std::fs::write(fixture.config(), "register:\n  - \"%darkmatter-host.yaml\"\n").unwrap();
+        let shared = fixture.root.join("home/shared");
+        std::fs::create_dir_all(fixture.root.join("home/elsewhere")).unwrap();
+        for report in [shared.join("darkmatter-host.yaml"), shared] {
+            let mut registrations = HostRegistrations::default();
+            registrations.prepare(&fixture.context(), Instant::now());
+            assert_eq!(registrations.search_roots().cloned().collect::<Vec<_>>(), [fixture.root.join("home")]);
+            registrations.invalidate_paths(std::slice::from_ref(&fixture.root.join("work/darkmatter-host.yaml")), Instant::now());
+            assert!(registrations.is_fresh(&fixture.context()), "not below the searched folder");
+            registrations.invalidate_paths(std::slice::from_ref(&report), Instant::now());
+            assert!(!registrations.is_fresh(&fixture.context()), "{}", report.display());
+        }
     }
 
     /// The presentation job of what is installed. Asked for directly: these

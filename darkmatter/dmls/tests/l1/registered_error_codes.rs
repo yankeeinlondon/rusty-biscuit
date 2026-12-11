@@ -22,8 +22,20 @@ struct Session<'w> {
 
 impl<'w> Session<'w> {
     fn start(workspace: &'w LspWorkspace) -> Self {
+        Self::over(workspace, LspFixture::start_unpresented)
+    }
+
+    /// A session whose host's presentation is prepared too.
+    fn presented(workspace: &'w LspWorkspace) -> Self {
+        Self::over(workspace, LspFixture::start_with_snapshot)
+    }
+
+    fn over(
+        workspace: &'w LspWorkspace,
+        start: fn(&'w LspWorkspace, darkmatter::markdown::compose::RequestSnapshot) -> LspFixture<'w>,
+    ) -> Self {
         let fixture = Fixture::new(workspace.path());
-        let mut lsp = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+        let mut lsp = start(workspace, fixture.snapshot());
         lsp.initialize(initialize_params(&fixture.repo()));
         Self { fixture, lsp }
     }
@@ -856,7 +868,7 @@ mod cold_sessions {
     fn a_typed_failure_handler_prepares_no_event_template() {
         let start = snapshot();
         let workspace = LspWorkspace::new();
-        let Session { fixture, mut lsp } = Session::start(&workspace);
+        let Session { fixture, mut lsp } = Session::presented(&workspace);
         let first = handler("err.code == 'agent/exited'", "err.detail.reason");
         let second = handler("err.code == 'agent/exited'", "err.detail.reason + err.detail.provider").replace("Body", "Edited body");
         let uri = uri_of(&fixture.document("cold.md", &first));

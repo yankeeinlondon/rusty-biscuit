@@ -44,7 +44,7 @@ pub fn resolve_document_file_ref(
     request_context: &biscuit_file::FileResolutionContext,
 ) -> Result<Option<PathBuf>, FileReferenceError> {
     #[cfg(feature = "file")]
-    return file_ref.resolve_in_context(&document_file_context(cwd, request_context));
+    return resolve_observed(file_ref, &document_file_context(cwd, request_context));
     // Without the `file` feature nothing is probed: the check is unavailable,
     // never silently passed.
     #[cfg(not(feature = "file"))]
@@ -52,6 +52,23 @@ pub fn resolve_document_file_ref(
         let _ = (cwd, request_context);
         Err(FileReferenceError::ResolutionUnavailable { reference: file_ref.raw().to_string() })
     }
+}
+
+/// Resolves `file_ref` in `context`, recording the folders a recursive (`%`)
+/// reference searches into every running
+/// [`observed::collect`](crate::resolve::observed::collect).
+///
+/// ## Errors
+///
+/// Any resolution failure but a clean miss, which is `Ok(None)`.
+#[cfg(feature = "file")]
+pub fn resolve_observed(
+    file_ref: &FileReference,
+    context: &biscuit_file::FileResolutionContext,
+) -> Result<Option<PathBuf>, FileReferenceError> {
+    let detailed = file_ref.resolve_detailed(context);
+    crate::resolve::observed::record_search_roots(detailed.search_roots());
+    detailed.into_convenience()
 }
 
 /// The context a document in `cwd` resolves through.

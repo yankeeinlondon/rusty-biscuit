@@ -83,7 +83,7 @@ fn emptied(text: &str, event: &str, branch: &str) -> (String, usize) {
 fn published(documents: &[(&str, &str)]) -> Vec<Vec<Value>> {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     let found = documents
         .iter()

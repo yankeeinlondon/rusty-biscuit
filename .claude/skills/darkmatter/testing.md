@@ -217,6 +217,27 @@ carries no hyperlinks, so the location's OSC 8 link is checked on WezTerm, which
 orders link parameters itself. Byte contracts (plain, data, exit codes) stay in
 Level 1 (`lib/tests/l1/reference_report.rs`, `cli/tests/l1/reference_report.rs`).
 
+## DMLS sessions
+
+`dmls/tests/common/mod.rs`'s `LspFixture` runs the server in process. Wait on
+what the assertion needs; a response proves only that its request ran:
+
+| To assert | Wait with |
+| --- | --- |
+| an edit's diagnostics, or that nothing was published | `barrier()`: handled, published, worker jobs submitted |
+| anything a schema registry decides, hover of a host's types | `wait_for_registry_jobs()`: a barrier, plus those jobs and the host presentations |
+| the above, when `workspace/symbol`'s index build does not matter | `flush_server()`; never in a test that counts parses |
+| a worker event | `wait_for_event(..)` **before** any barrier, which discards earlier events |
+| several messages seen at once | `start_with_inbox_gate`, then `hold_inbox()`, send, `wait_for_admitted(method)` per message, `release_inbox_hold()` |
+
+`take_buffered_diagnostics(uri)` returns the newest buffered publication first
+and `discard_diagnostics()` drops them all. To count work, settle, snapshot
+`dmls::work_counters::work_counts()`, act, then wait without sending a
+document request, which could itself analyze
+(`tests/l1/work_amount.rs`). Write each document to disk before opening it:
+a buffer with no file refreshes every open document. Details: "L1 sessions"
+in [dmls.md](dmls.md).
+
 ## DMLS full-graph oracle
 
 `dmls/tests/common/oracle.rs` builds one `WorkspaceGraph` over every Markdown

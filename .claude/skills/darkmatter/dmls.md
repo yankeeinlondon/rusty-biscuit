@@ -158,7 +158,8 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   slot (`Idle`/`Queued`/`Running`/`RequestedAgain`, changed under one lock by both
   threads): documents always go first, then startup phases, then the
   workspace pass, then host presentations (below; one per `HostsKey`, newest
-  wins, never counted in `outstanding`, nothing waits); schedules merge into one queued pass or one follow-up, and
+  wins, never counted in `outstanding`, nothing waits; none is queued until
+  startup is done, or it could hold up startup's second phase); schedules merge into one queued pass or one follow-up, and
   a running pass (`RegistryWorker::run_pass`, for both kinds) runs waiting
   document jobs before each probe. `outstanding` counts each queued document
   job, the queued/running pass and its follow-up, and startup (one). No two
@@ -419,13 +420,20 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   broad context drop hides a missing dependency. A recursive (`%`) reference
   probes no file by name; its folders are recorded as `search_roots`
   (`simplified_schema::resolve::observed`), and `overlay::found_by_search`
-  decides whether a reported file below one may now be selected.
+  decides whether a reported file or folder may now change the selection.
+  Every cache consults it (schema, standalone, contract, registry, host, slot
+  reads, including work in flight); path-less invalidations drop schemas with
+  roots (`invalidate_searched_schemas`). Work that finds a `%` file outside an
+  `observed::collect` frame is invisible to it. A registry install re-versions
+  every document it serves, which hides a missing drop: test with a document
+  outside the workspace folder (`generation_reads::outside_session`).
 - Schema-location
   watches (`schema_watch_registration` over `watch::WatchedFolder`s from
   `OverlayState::trigger_watch_folders` and `host_watch_folders`: `<parent>` + `<folder>/*` for a
   present folder; nearest existing ancestor + `<rel>` and `<rel>/*` for one
   absent at preparation, its `absent_base` recorded then so syncing reads
-  nothing and a folder appearing changes the set) are re-synced after every
+  nothing and a folder appearing changes the set; plus `**/*.yaml|yml|json`
+  below each outermost `OverlayState::watched_search_roots`) are re-synced after every
   message when the client has `relativePatternSupport`; without it, or on a
   rejected registration, `schema_watch_fallback` makes every save mark the
   registries stale. A rejected workspace registration switches to
@@ -626,7 +634,7 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   xxHash, classification) are shared across documents and fed to the
   library through `triggers::scan_with_source`, so a registry always equals
   `triggers::scan`. Invalidation enters only through
-  `OverlayState::invalidate_trigger_inputs` (watched events, any YAML
+  `OverlayState::invalidate_trigger_inputs` (watched events, any YAML or JSON
   `didSave`, including an open buffer) and
   `invalidate_all_trigger_registries` (rescan, config reload, manifest
   change). A test that edits a schema file on disk must send one of those,
@@ -634,7 +642,7 @@ User-facing contract: `dmls/docs/file-references.md`. Code: `dmls/src/context.rs
   normalized `TriggerRegistry::searched_locations()`; an event at a
   candidate, or at a folder above one (`candidate.starts_with(event)`),
   affects the scope. A failed preparation carries the replaced scope's
-  `searched` and `folders` (`Preparation::carried`) so the broken file's
+  `searched`, `folders`, and `search_roots` (`Preparation::carried`) so the broken file's
   folder stays watched. A directory event for `schemas/shared` is already
   covered by the folder rule (its parent holds the payload), so a test of the
   folder-above-a-candidate rule needs a nested absent folder
@@ -1592,6 +1600,10 @@ Darkmatter library, so editor tests are not the only proof of grammar behavior.
   diagnostic, untitled buffers). `LspFixture::start_with_snapshot` supplies
   a test's own `HOME`/environment/`@` roots; the default fixture snapshot uses
   a `HOME` inside the workspace.
+- `tests/l1/work_amount.rs` is the performance contract: what one edit, five
+  requests, a staged burst, and an unrelated watched change each cost, as
+  `work_counters` deltas. A change that makes one fail has brought back
+  repeated work; never raise a count to pass.
 - `just check-zed` compiles `zed-dmls` for Zed's `wasm32-wasip2` target and
   requires that target to have been provisioned explicitly.
 - `just zed-verify` adds Zed's pinned official packager and artifact contract;

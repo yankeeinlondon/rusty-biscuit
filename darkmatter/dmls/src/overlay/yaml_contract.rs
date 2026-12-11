@@ -451,6 +451,11 @@ impl YamlContracts {
     pub(super) fn watch_folders(&self) -> impl Iterator<Item = WatchedFolder> + '_ {
         self.entries.values().flat_map(|entry| entry.folders.iter().cloned())
     }
+
+    /// Every folder an installed preparation searched recursively.
+    pub(super) fn search_roots(&self) -> impl Iterator<Item = &PathBuf> {
+        self.entries.values().flat_map(|entry| &entry.search_roots)
+    }
 }
 
 impl OverlayCache {
@@ -876,5 +881,32 @@ mod tests {
         assert_ne!(none, first);
         assert_eq!(first, again);
         assert_ne!(first, second);
+    }
+
+    /// A file or folder reported while a contract is prepared that could
+    /// move what its search selected leaves the result stale.
+    #[test]
+    fn a_report_that_moves_a_search_during_a_preparation_leaves_its_result_stale() {
+        for report in ["lib/types.yaml", "lib", "unrelated.yaml"] {
+            let dir = tempfile::tempdir().unwrap();
+            let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+            std::fs::create_dir_all(root.join("work/lib/deep")).unwrap();
+            let library = "kind: schema\ntypes:\n  box: string\n";
+            std::fs::write(root.join("work/lib/deep/types.yaml"), library).unwrap();
+            let path = root.join("work/data.yaml");
+            let context = FileResolutionContext::from_snapshot(root.join("work"), None, Default::default()).for_source(&path);
+            let sources = SourceBuffers::default();
+            let mut contracts = YamlContracts::default();
+            let text = "$schema:\n  solo: \"box@%types.yaml\"\nsolo: x\n";
+            let job = contracts.begin(&path, text.into(), 1, &context, None, None, &[], &sources).expect("a job");
+            let prepared = job.run();
+            assert!(prepared.contract.is_ok(), "{:?}", prepared.contract.as_ref().err());
+
+            std::fs::write(root.join("work/lib/types.yaml"), library).unwrap();
+            let outside = report.starts_with("unrelated");
+            let reported = if outside { root.join(report) } else { root.join("work").join(report) };
+            contracts.invalidate_paths(&[reported], &sources);
+            assert_eq!(contracts.install(prepared), outside, "{report}");
+        }
     }
 }

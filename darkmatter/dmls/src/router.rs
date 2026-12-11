@@ -210,6 +210,9 @@ pub struct StartupHooks {
     /// set, the inbox reports each message it reads ahead as
     /// [`StartupEvent::InboxAdmitted`].
     pub inbox_gate: Option<Receiver<()>>,
+    /// When set, no host presentation is prepared, as if preparing each had
+    /// failed, so a test of nothing one could change does not pay for it.
+    pub skip_presentations: bool,
 }
 
 /// A background step that completed.
@@ -479,6 +482,7 @@ pub fn run_server(connection: Connection, options: RunOptions) -> Result<(), Ser
         options.startup.observer,
         options.startup.index_round_gate,
         options.startup.inbox_gate,
+        options.startup.skip_presentations,
     );
     router.register_workspace_watchers(false);
     router.run()
@@ -534,6 +538,8 @@ struct WatchLedger {
     schema: HashSet<RequestId>,
     /// The folders the last schema-location registration watches.
     schema_folders: std::collections::BTreeSet<crate::workspace::watch::WatchedFolder>,
+    /// The folders it watches at any depth, for recursive references.
+    search_roots: std::collections::BTreeSet<PathBuf>,
     /// Whether a schema-location registration was ever sent.
     schema_registered: bool,
     /// Outstanding schema-slot registration request ids.
@@ -1838,13 +1844,14 @@ impl ServerState {
     /// Whether any of `changes`, not yet applied to the index, makes a file
     /// exist or stop existing. A report that only repeats what the index
     /// knows, or a deletion something has since replaced, is a change of
-    /// contents.
+    /// contents; one that a folder changed says nothing about what is in it,
+    /// so it counts.
     fn changes_existence(&self, changes: &[CoalescedChange]) -> bool {
         let index = self.index.lock().expect("index lock poisoned");
         changes.iter().any(|change| match change.kind {
             FileChangeType::CREATED => !index.holds_on_disk(&change.path),
             FileChangeType::DELETED => !change.path.exists(),
-            _ => false,
+            _ => change.path.is_dir(),
         })
     }
 
@@ -2163,6 +2170,8 @@ pub struct Router {
     index_round_gate: Option<Receiver<()>>,
     /// The [`StartupHooks::inbox_gate`].
     inbox_gate: Option<Receiver<()>>,
+    /// The [`StartupHooks::skip_presentations`].
+    skip_presentations: bool,
     watches: WatchLedger,
     index_build: IndexBuildState,
     /// The id the next index build gets.
@@ -2189,6 +2198,7 @@ impl Router {
             observer: None,
             index_round_gate: None,
             inbox_gate: None,
+            skip_presentations: false,
             watches: WatchLedger::default(),
             index_build: IndexBuildState::NotStarted,
             next_build: 0,
@@ -2203,12 +2213,14 @@ impl Router {
         observer: Option<Sender<StartupEvent>>,
         index_round_gate: Option<Receiver<()>>,
         inbox_gate: Option<Receiver<()>>,
+        skip_presentations: bool,
     ) -> Self {
         self.internal = internal;
         self.internal_tx = Some(internal_tx);
         self.observer = observer;
         self.index_round_gate = index_round_gate;
         self.inbox_gate = inbox_gate;
+        self.skip_presentations = skip_presentations;
         self
     }
 
@@ -2477,8 +2489,8 @@ impl Router {
     /// Keeps the schema-location watches equal to the folders the
     /// prepared trigger registries and the installed host registrations
     /// read (configuration files present or absent, manifests, members, and
-    /// their imports and artifacts, whatever their extension) plus the
-    /// folders holding parsed Markdown dependencies (which may lie outside
+    /// their imports and artifacts, whatever their extension), the folders
+    /// recursive references searched, and the folders holding parsed Markdown dependencies (which may lie outside
     /// every workspace folder, beyond the workspace globs), re-registering
     /// when that set changes. A client without `relativePatternSupport` gets
     /// none and is served by the save-driven fallback.
@@ -2499,11 +2511,12 @@ impl Router {
                 .into_iter()
                 .map(crate::workspace::watch::WatchedFolder::present),
         );
-        if folders == self.watches.schema_folders {
+        let search_roots = self.state.overlay.watched_search_roots();
+        if folders == self.watches.schema_folders && search_roots == self.watches.search_roots {
             return;
         }
         let Some(registration) =
-            schema_watch_registration(&folders)
+            schema_watch_registration(&folders, &search_roots)
         else {
             return;
         };
@@ -2512,6 +2525,7 @@ impl Router {
         self.watches.schema.insert(RequestId::from(id.clone()));
         self.watches.schema_registered = true;
         self.watches.schema_folders = folders;
+        self.watches.search_roots = search_roots;
         send_watch_registration(&self.connection.sender, registration, &id, replace);
     }
 
@@ -2529,8 +2543,13 @@ impl Router {
     }
 
     /// Queues the presentation of every host registration installed without
-    /// one, behind everything else the registry worker has to do.
+    /// one, behind everything else the registry worker has to do. None is
+    /// queued until startup is done: between its phases the worker is idle,
+    /// and a presentation it took then would hold the second one up.
     fn queue_presentations(&self) {
+        if self.skip_presentations || self.state.registries.borrow().starting() {
+            return;
+        }
         for job in self.state.overlay.take_presentation_jobs() {
             self.state.registries.borrow_mut().queue_presentation(job);
         }
@@ -3675,10 +3694,10 @@ impl Router {
                 if self.state.watch_mode == WatchMode::ServerRescan || self.state.schema_watch_fallback {
                     owners.paths.extend(self.state.overlay.slots().recheck_stats());
                 }
-                // Trigger registries read schema files from disk, so saving one
-                // (open or not) is an input change; unsaved edits are not.
+                // Schemas are read from disk, so saving one (open or not) is an
+                // input change; unsaved edits are not.
                 if let Some(path) = uri_to_file_path(&params.text_document.uri)
-                    && crate::overlay::is_yaml_path(&path)
+                    && crate::overlay::is_schema_source_path(&path)
                 {
                     owners.extend(self.state.overlay.invalidate_trigger_inputs(&[path]));
                     self.state.prepare_workspace_registries();
@@ -3827,11 +3846,10 @@ impl Router {
         let all = dropped || exists || changes.iter().any(|change| unlisted(&change.path));
         let changed: Vec<PathBuf> = changes.iter().map(|change| change.path.clone()).collect();
         let mut owners = InputOwners::default();
+        owners.extend(self.state.overlay.invalidate_trigger_inputs(&changed));
         // A manifest can add, remove, or move a schema root of any document.
         if dropped || changes.iter().any(|change| is_git_metadata(&change.path)) {
             self.state.overlay.invalidate_all_trigger_registries();
-        } else {
-            owners.extend(self.state.overlay.invalidate_trigger_inputs(&changed));
         }
         for change in &changes {
             self.state.note_repository_change(&change.path);

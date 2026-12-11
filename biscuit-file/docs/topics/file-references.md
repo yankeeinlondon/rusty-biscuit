@@ -1022,7 +1022,9 @@ retains:
   same spelling, and nothing for any other reference. Such a search tries no
   path by name, so a cache watches these folders instead: for `%types.yaml`
   from `repo/`, a `types.yaml` created anywhere below `repo/` may become the
-  match;
+  match. Leading `../` hops are applied (`%../types.yaml` from `repo/lib/`
+  yields `repo/`), and a search that failed still yields the folders it may
+  search, so the cache notices what would let it succeed;
 - `error()` — the underlying `FileReferenceError` (present for failures other
   than `NoMatch`; absent on success);
 - `matched_path()` — the winning path.

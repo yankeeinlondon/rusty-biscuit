@@ -786,7 +786,7 @@ impl DataRuntime {
         let prepared = self.inner.memo.contract(key.clone(), || {
             ran = true;
             let prepare = || super::contract::prepare_contract(written, document);
-            let (((((prepared, refusal), texts), observed), slot_observations), consumed) =
+            let (((((prepared, refusal), texts), observed), slot_observations), mut consumed) =
                 crate::markdown::schemas::slots::dependencies::collect(|| {
                     capture_observations(|| {
                         simplified_schema::resolve::observed::collect(|| {
@@ -801,6 +801,7 @@ impl DataRuntime {
             // observes the same inputs.
             self.contract_observations_guard().insert(key.clone(), Arc::new(contract_observations(&observed, &texts)));
             if in_slot {
+                consumed.volatile |= !observed.search_roots.is_empty();
                 let inputs = ContractSlotInputs { observations: slot_observations, dependencies: consumed };
                 self.contract_slot_inputs_guard().insert(key.clone(), Arc::new(inputs));
             }

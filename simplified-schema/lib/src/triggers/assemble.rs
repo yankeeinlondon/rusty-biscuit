@@ -555,12 +555,13 @@ pub fn finish_file_payload_as(
 /// (absent, file, directory, other). A file created in front of a bare-name
 /// or implicit-path target, even in a folder that did not exist, is therefore
 /// noticed, as is a candidate swapped between directory and file under the
-/// same name. A recursive `%` reference's search roots are not candidates, so
-/// a file added below them is not noticed. When any observation fails for a
-/// reason other than absence, the entry is not reused and a fresh result is
-/// not kept, so resolution reports its own typed error. Only successes are
-/// kept, at most 32 of them; a reuse refreshes an entry's recency and the
-/// least recently used entry is evicted.
+/// same name. A payload whose resolution made a recursive (`%`) search is never
+/// kept: checking that the search would still select the same file takes the
+/// search itself. When any observation fails for a reason other than absence,
+/// the entry is not reused and a fresh result is not kept, so resolution
+/// reports its own typed error. Only successes are kept, at most 32 of them; a
+/// reuse refreshes an entry's recency and the least recently used entry is
+/// evicted.
 mod file_payload_memo {
     use std::io::ErrorKind;
     use std::path::{Path, PathBuf};
@@ -573,6 +574,7 @@ mod file_payload_memo {
     use super::{ResolvedPayload, resolve_file_payload, tally};
     use crate::embedded::ShippedSources;
     use crate::errors::SchemaError;
+    use crate::resolve::observed;
 
     /// Room for one DMLS workspace pass over this repository (18 distinct
     /// inputs before keys stopped naming the requester) with headroom.
@@ -676,8 +678,11 @@ mod file_payload_memo {
         }
 
         tally::record_miss();
-        let resolved = resolve_file_payload(source, payload, types, text, schema_roots, original, sources, super::PayloadForm::Object)?;
-        let fingerprint = inputs_fingerprint(schema_roots, &resolved);
+        let (resolved, observed) = observed::collect(|| {
+            resolve_file_payload(source, payload, types, text, schema_roots, original, sources, super::PayloadForm::Object)
+        });
+        let resolved = resolved?;
+        let fingerprint = if observed.search_roots.is_empty() { inputs_fingerprint(schema_roots, &resolved) } else { None };
         let mut entries = ENTRIES.lock().expect("trigger payload memo poisoned");
         entries.retain(|entry| entry.key != key);
         let Some(fingerprint) = fingerprint else {

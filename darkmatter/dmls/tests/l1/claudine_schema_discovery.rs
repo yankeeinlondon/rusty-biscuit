@@ -346,7 +346,7 @@ fn schema_diagnostics(diagnostics: &[Value]) -> Vec<(String, String)> {
 /// Opens each `(path, text)` in one session and returns each document's
 /// schema diagnostics, in order.
 fn session_diagnostics(workspace: &LspWorkspace, fixture: &Fixture, documents: &[(&Path, &str)]) -> Vec<Vec<(String, String)>> {
-    let mut session = LspFixture::start_with_snapshot(workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     let found = documents
         .iter()
@@ -666,7 +666,10 @@ pub(crate) fn editor_answers(cases: &[(&str, &str, &str, Ask)]) -> Vec<Vec<Strin
 pub(crate) fn editor_answers_at(cases: &[(&str, &str, usize, Ask)]) -> Vec<Vec<String>> {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    // A host's presentation changes hover text, and no completion label.
+    let hovers = cases.iter().any(|(.., ask)| matches!(ask, Ask::Hover));
+    let start = if hovers { LspFixture::start_with_snapshot } else { LspFixture::start_unpresented };
+    let mut session = start(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     let answers = cases
         .iter()
@@ -847,7 +850,7 @@ fn a_trigger_declared_property_is_not_an_undeclared_expression_root() {
     let fixture = Fixture::new(workspace.path());
     let text = "---\nprompt: hi\n---\n\n{{ max_turns }} and {{ nowhere_declared }}\n";
     let path = fixture.document("roots.md", text);
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     let uri = uri_of(&path);
     open(&session, &uri, text);
@@ -982,7 +985,7 @@ fn markdown_states_reports_authored_null_action_and_missing_action() {
     let fixture = Fixture::with_sequence_states(workspace.path());
     let text = "---\nsequence:\n  - name: draft\n    shell: null\n---\n";
     let uri = uri_of(&fixture.document("states.md", text));
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, text);
     let diagnostics = session.wait_for_diagnostics(&uri);
@@ -1091,7 +1094,7 @@ fn markdown_states_diagnostics_follow_yaml_dispatch_and_keep_selected_data_raw()
     let markdown = "---\nsequence: './rows.yaml -> list'\n---\nReview.\n";
     let yaml_owner = uri_of(&fixture.document("owner.yaml", yaml));
     let markdown_owner = uri_of(&fixture.document("owner.md", markdown));
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     session.notify("textDocument/didOpen", json!({
         "textDocument": { "uri": yaml_owner, "version": 1, "languageId": "yaml", "text": yaml }
@@ -1119,7 +1122,7 @@ fn markdown_states_completes_declared_template_and_observed_state_fields() {
     let uri = uri_of(&fixture.document("states.md", markdown));
     let yaml = "kind: sequence\nsequence:\n  - name: draft\n    shell: echo draft\n";
     let yaml_uri = uri_of(&fixture.document("tasks.yaml", yaml));
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, markdown);
     let items = editor_items(&mut session, &uri, markdown, "name: final\n    ");
@@ -1141,7 +1144,7 @@ fn markdown_states_types_lifecycle_detail_and_leaves_computed_rows_unavailable()
     let fixture = Fixture::with_sequence_states(workspace.path());
     let content = "---\nsequence: '{{ runtime_rows }}'\nfailure:\n  - when: \"err.code == 'sequence/not-allowed'\"\n    then:\n      - warn: '{{ err.detail.row }} {{ err.detail.not_a_field }}'\n---\nReview.\n";
     let uri = uri_of(&fixture.document("computed.md", content));
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, content);
     let diagnostics = session.wait_for_diagnostics(&uri);
@@ -1167,7 +1170,7 @@ fn markdown_states_projects_a_literal_map_action_at_the_operator() {
     let content = format!("---\n{source_line}\n---\nReview.\n");
     let owner = fixture.document("projection.md", &content);
     let uri = uri_of(&owner);
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, &content);
     while !session.wait_for_slot_prepared() {}
@@ -1256,7 +1259,7 @@ fn selected_states_missing_action(source: &str) {
     fixture.document("rows.yaml", "kind: list\nlist: [{name: draft, heading: Review}]\n");
     let content = format!("---\nsequence: '{source}'\n---\n");
     let uri = uri_of(&fixture.document("owner.md", &content));
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, &content);
     if source == "./rows.yaml" {
@@ -1365,7 +1368,7 @@ fn unavailable_selected_states(source: &str) {
     fixture.document("rows.yaml", "kind: list\nlist: [{name: draft, heading: Review, shell: null}]\n");
     let content = format!("---\nsequence: '{source}'\n---\nReview {{{{ seq.name }}}}.\n");
     let uri = uri_of(&fixture.document("owner.md", &content));
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(initialize_params(&fixture.repo()));
     open(&session, &uri, &content);
     session.flush_server();

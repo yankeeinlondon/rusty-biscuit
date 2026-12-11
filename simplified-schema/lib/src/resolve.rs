@@ -1548,7 +1548,21 @@ pub mod observed {
         FRAMES.with_borrow_mut(|frames| {
             for frame in frames.iter_mut() {
                 frame.searched.extend(probed.iter().cloned());
-                frame.search_roots.extend(search_roots.iter().cloned());
+            }
+        });
+        record_search_roots(search_roots.iter().cloned());
+    }
+
+    /// Records folders a recursive reference searched.
+    pub(crate) fn record_search_roots(roots: impl Iterator<Item = PathBuf>) {
+        FRAMES.with_borrow_mut(|frames| {
+            if frames.is_empty() {
+                return;
+            }
+            for root in roots {
+                for frame in frames.iter_mut() {
+                    frame.search_roots.insert(root.clone());
+                }
             }
         });
     }

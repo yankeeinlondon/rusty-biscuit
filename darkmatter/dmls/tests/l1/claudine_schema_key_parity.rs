@@ -19,7 +19,7 @@ const EXPECTED: &str = include_str!("../../../../claudine/lib/tests/fixtures/sch
 fn published(text: &str, encoding: &str) -> Vec<Value> {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(json!({
         "processId": null,
         "capabilities": { "general": { "positionEncodings": [encoding] }, "textDocument": {} },
@@ -96,7 +96,7 @@ fn assert_referenced_role_parity(
 ) {
     let workspace = LspWorkspace::new();
     let fixture = Fixture::new(workspace.path());
-    let mut session = LspFixture::start_with_snapshot(&workspace, fixture.snapshot());
+    let mut session = LspFixture::start_unpresented(&workspace, fixture.snapshot());
     session.initialize(crate::claudine_schema_discovery::initialize_params(&fixture.repo()));
     let markdown = format!("---\n{yaml}---\nDocumentation.\n");
     for (file, text, extra_line) in [("role.md", markdown.as_str(), 1), ("role.yaml", yaml, 0)] {

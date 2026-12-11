@@ -60,6 +60,9 @@ pub const YAML_GLOB: &str = "**/*.[yY][aA][mM][lL]";
 /// The watched-file glob of `.yml` files, in any ASCII letter case.
 pub const YML_GLOB: &str = "**/*.[yY][mM][lL]";
 
+/// The watched-file glob of `.json` files, in any ASCII letter case.
+pub const JSON_GLOB: &str = "**/*.[jJ][sS][oO][nN]";
+
 /// Builds the dynamic watcher registration for the workspace: the configured
 /// include globs, every YAML file, the file-list inputs, and the files a
 /// repository's context is built from. An empty `include` drops only the Markdown globs.
@@ -155,15 +158,24 @@ impl WatchedFolder {
 /// seen whether the client reports the folder or only the file created in
 /// it. Requires the client's `relativePatternSupport`.
 ///
+/// Each of `search_roots`, the folders recursive (`%`) references searched,
+/// is watched for schema files at any depth. One below another is covered by
+/// it, and a filesystem root (`%/abs/x.yaml` at the top) is never watched.
+///
 /// ## Returns
 ///
 /// `None` when there is no folder to watch.
 pub fn schema_watch_registration<'a>(
     folders: impl IntoIterator<Item = &'a WatchedFolder>,
+    search_roots: &BTreeSet<PathBuf>,
 ) -> Option<Registration> {
+    let searchable: Vec<&Path> = search_roots.iter().map(PathBuf::as_path).filter(|root| root.parent().is_some()).collect();
+    let outermost =
+        searchable.iter().filter(|root| !searchable.iter().any(|other| other != *root && root.starts_with(other)));
     let watchers: Vec<FileSystemWatcher> = folders
         .into_iter()
         .filter_map(folder_patterns)
+        .chain(outermost.filter_map(|root| search_patterns(root)))
         .flat_map(|(base_uri, patterns)| {
             patterns.into_iter().map(move |pattern| FileSystemWatcher {
                 glob_pattern: GlobPattern::Relative(RelativePattern {
@@ -250,6 +262,28 @@ fn folder_patterns(watched: &WatchedFolder) -> Option<(lsp_types::Uri, Vec<Strin
     let name = watched.folder.file_name()?.to_str()?;
     let base_uri = crate::workspace::file_path_to_uri(parent)?;
     Some((base_uri, vec![format!("{}/*", escape_glob(name))]))
+}
+
+/// The base URI and patterns watching every schema file below `root`, from
+/// its nearest existing ancestor while it is absent. The patterns name it
+/// there, so they still apply once it exists.
+fn search_patterns(root: &Path) -> Option<(lsp_types::Uri, Vec<String>)> {
+    let base = root.ancestors().find(|ancestor| ancestor.is_dir()).filter(|base| base.parent().is_some())?;
+    let segments: Option<Vec<String>> = root
+        .strip_prefix(base)
+        .ok()?
+        .components()
+        .map(|component| component.as_os_str().to_str().map(escape_glob))
+        .collect();
+    let segments = segments?;
+    let mut patterns: Vec<String> = [YAML_GLOB, YML_GLOB, JSON_GLOB]
+        .iter()
+        .map(|glob| segments.iter().map(String::as_str).chain([*glob]).collect::<Vec<_>>().join("/"))
+        .collect();
+    if !segments.is_empty() {
+        patterns.push(segments.join("/"));
+    }
+    Some((crate::workspace::file_path_to_uri(base)?, patterns))
 }
 
 /// Escapes LSP glob metacharacters in a literal path segment.
@@ -434,6 +468,44 @@ mod tests {
         }
     }
 
+    /// A searched folder is watched for schema files at any depth, once,
+    /// from an existing folder, and never from a filesystem root.
+    #[test]
+    fn searched_folders_are_watched_at_any_depth() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(temp.path()).unwrap();
+        let filesystem_root = root.ancestors().last().unwrap().to_path_buf();
+        let library = root.join("library");
+        std::fs::create_dir(&library).unwrap();
+        let patterns = |roots: &[PathBuf]| {
+            let registration = schema_watch_registration(std::iter::empty(), &roots.iter().cloned().collect())?;
+            Some(relative_patterns(&serde_json::from_value(registration.register_options.unwrap()).unwrap()))
+        };
+        let below = |base: &Path, prefix: &str| -> Vec<(String, String)> {
+            let base = crate::workspace::file_path_to_uri(base).unwrap().as_str().to_string();
+            [YAML_GLOB, YML_GLOB, JSON_GLOB].iter().map(|glob| (base.clone(), format!("{prefix}{glob}"))).collect()
+        };
+
+        assert_eq!(patterns(&[library.join("nested"), library.clone()]), Some(below(&library, "")));
+        assert_eq!(patterns(&[filesystem_root.clone(), library.clone()]), Some(below(&library, "")), "no nested root");
+        assert_eq!(patterns(&[filesystem_root]), None);
+
+        let mut absent = below(&library, "new[[]x[]]/deep/");
+        absent.push((absent[0].0.clone(), "new[[]x[]]/deep".to_string()));
+        assert_eq!(patterns(&[library.join("new[x]/deep")]), Some(absent));
+    }
+
+    /// The JSON glob and the YAML ones match exactly the schema files a save
+    /// counts as ([`crate::overlay::is_schema_source_path`]).
+    #[test]
+    fn the_json_watch_glob_matches_every_letter_case() {
+        let glob = globset::Glob::new(JSON_GLOB).unwrap().compile_matcher();
+        for path in ["a/b.json", "b.JSON", "b.jSoN", "b.json5", "a.json.md"] {
+            let path = std::path::Path::new(path);
+            assert_eq!(glob.is_match(path), crate::overlay::is_schema_source_path(path), "{}", path.display());
+        }
+    }
+
     #[test]
     fn test_registration_covers_include_globs() {
         let config = WorkspaceConfig::default();
@@ -483,7 +555,7 @@ mod tests {
         let schemas = temp.path().join("schemas");
         let payloads = temp.path().join("odd[name]");
         let folders = [WatchedFolder::present(schemas), WatchedFolder::present(payloads)];
-        let registration = schema_watch_registration(&folders).unwrap();
+        let registration = schema_watch_registration(&folders, &BTreeSet::new()).unwrap();
         assert_eq!(registration.id, SCHEMA_WATCH_REGISTRATION_ID);
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
@@ -492,7 +564,7 @@ mod tests {
             relative_patterns(&options),
             vec![(base.clone(), "schemas/*".to_string()), (base, "odd[[]name[]]/*".to_string())]
         );
-        assert!(schema_watch_registration(std::iter::empty()).is_none());
+        assert!(schema_watch_registration(std::iter::empty(), &BTreeSet::new()).is_none());
     }
 
     #[test]
@@ -507,7 +579,7 @@ mod tests {
             folder: schemas.join("shared").join("de*p"),
             absent_base: Some(schemas.clone()),
         }];
-        let registration = schema_watch_registration(&folders).unwrap();
+        let registration = schema_watch_registration(&folders, &BTreeSet::new()).unwrap();
         let options: DidChangeWatchedFilesRegistrationOptions =
             serde_json::from_value(registration.register_options.unwrap()).unwrap();
         let base = crate::workspace::file_path_to_uri(&schemas).unwrap().as_str().to_string();
@@ -519,7 +591,7 @@ mod tests {
         // Once present, the folder is watched from its parent like any other.
         let present = [WatchedFolder::present(schemas.join("shared"))];
         let options: DidChangeWatchedFilesRegistrationOptions = serde_json::from_value(
-            schema_watch_registration(&present).unwrap().register_options.unwrap(),
+            schema_watch_registration(&present, &BTreeSet::new()).unwrap().register_options.unwrap(),
         )
         .unwrap();
         assert_eq!(relative_patterns(&options), vec![(base, "shared/*".to_string())]);
@@ -545,7 +617,7 @@ mod tests {
 
         let folders = registrations.watch_folders();
         let options: DidChangeWatchedFilesRegistrationOptions =
-            serde_json::from_value(schema_watch_registration(&folders).unwrap().register_options.unwrap()).unwrap();
+            serde_json::from_value(schema_watch_registration(&folders, &BTreeSet::new()).unwrap().register_options.unwrap()).unwrap();
         let base = crate::workspace::file_path_to_uri(&root).unwrap().as_str().to_string();
         let patterns = relative_patterns(&options);
         for folder in ["home/*", "repo/*"] {
@@ -569,7 +641,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let folders = [WatchedFolder::present(temp.path().join("schemas"))];
         let options: DidChangeWatchedFilesRegistrationOptions =
-            serde_json::from_value(schema_watch_registration(&folders).unwrap().register_options.unwrap()).unwrap();
+            serde_json::from_value(schema_watch_registration(&folders, &BTreeSet::new()).unwrap().register_options.unwrap()).unwrap();
         let (_, pattern) = relative_patterns(&options).remove(0);
         let glob = globset::Glob::new(&pattern).unwrap().compile_matcher();
         for name in ["schemas/globals.lifecycle.json", "schemas/functions.facts.json", "schemas/globals.yaml"] {

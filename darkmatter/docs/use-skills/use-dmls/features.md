@@ -193,6 +193,19 @@ DMLS checks everything in this layer without running any of it.
   unclosed `::block`, it declines and shows a warning saying where. There is
   no range or on-type formatting.
 
+## When diagnostics update
+
+- **While you type,** diagnostics appear when you pause, or after at most
+  half a second if you don't. Hover and completion never wait for them and
+  always see your latest edit.
+- **In other open documents,** they update when your change affects them: you
+  renamed a heading one links to, or edited a file one includes or a schema
+  one uses.
+- **After a change outside the editor,** they update when the editor reports
+  it. An editor without file watching (Neovim on Linux) needs your next save.
+- **With a registered host such as Claudine,** hover on one of its types can
+  show the type's name for a moment after startup, then what the type holds.
+
 ## Semantic tokens
 
 DMLS classifies Darkmatter syntax so your theme can mute it:

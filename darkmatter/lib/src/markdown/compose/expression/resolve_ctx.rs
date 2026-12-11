@@ -693,7 +693,7 @@ fn resolve_document_file_ref_first_candidate(
     ) -> Result<Vec<biscuit_file::ResolutionCandidate>, FileReferenceError>,
 ) -> Result<PathBuf, FileReferenceError> {
     let ctx = document_file_context(cwd, request_context);
-    if let Some(path) = file_ref.resolve_in_context(&ctx)? {
+    if let Some(path) = simplified_schema::file_context::resolve_observed(file_ref, &ctx)? {
         return Ok(path);
     }
     // Clean miss: the path shape is the first candidate the shared plan would

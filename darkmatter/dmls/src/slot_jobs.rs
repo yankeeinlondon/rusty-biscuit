@@ -65,6 +65,7 @@ use std::time::Instant;
 use lsp_types::Uri;
 use simplified_schema::SchemaError;
 use simplified_schema::resolve::buffers::SourceBuffers;
+use simplified_schema::resolve::observed;
 
 use crate::DmlsConfig;
 
@@ -192,6 +193,9 @@ pub(crate) struct WatchedRead {
     /// In [`SourceBuffers::key`] form.
     pub path: PathBuf,
     pub stat: Option<FileStat>,
+    /// `path` is a folder a recursive (`%`) reference searched: any change
+    /// below it can change what the search selects, and no `stat` shows that.
+    pub searched: bool,
 }
 
 /// The `stat` facts the rescan fallback compares.
@@ -212,8 +216,23 @@ impl FileStat {
 impl WatchedRead {
     fn now(path: PathBuf) -> Self {
         let stat = FileStat::of(&path);
-        Self { path, stat }
+        Self { path, stat, searched: false }
     }
+
+    fn searched(path: PathBuf) -> Self {
+        Self { path, stat: None, searched: true }
+    }
+
+    fn differs(&self) -> bool {
+        !self.searched && FileStat::of(&self.path) != self.stat
+    }
+}
+
+/// Whether a change at `path` can change what `reads` resolved to.
+fn touched(reads: &[WatchedRead], path: &Path) -> bool {
+    let paths = |searched| reads.iter().filter(move |read| read.searched == searched).map(|read| read.path.as_path());
+    let roots: Vec<PathBuf> = paths(true).map(Path::to_path_buf).collect();
+    paths(false).any(|read| read == path) || crate::overlay::found_by_search(path, &roots, paths(false))
 }
 
 /// What a request serves for one document.
@@ -317,7 +336,7 @@ impl Inner {
     fn changed_since(&self, generation: u64, reads: &[WatchedRead]) -> bool {
         self.changes.iter().filter(|(made, _)| *made > generation).any(|(_, paths)| match paths {
             None => true,
-            Some(paths) => reads.iter().any(|read| paths.contains(&read.path)),
+            Some(paths) => paths.iter().any(|path| touched(reads, path)),
         })
     }
 }
@@ -534,7 +553,7 @@ impl SlotSnapshots {
             let (dispatched_wall, dispatched_mono) = result.dispatched;
             dispatched_mono + expiry.duration_since(dispatched_wall).unwrap_or_default()
         });
-        let changed = result.reads.iter().any(|read| FileStat::of(&read.path) != read.stat);
+        let changed = result.reads.iter().any(WatchedRead::differs);
         entry.installed = Some(Installed {
             uri: result.uri,
             session: result.session,
@@ -582,7 +601,8 @@ impl SlotSnapshots {
         due
     }
 
-    /// Marks stale every entry that read one of `paths`.
+    /// Marks stale every entry that read one of `paths`, or whose recursive
+    /// searches one of them can affect.
     ///
     /// ## Returns
     ///
@@ -597,7 +617,7 @@ impl SlotSnapshots {
         inner.note_change(Some(keys.clone()));
         for (document, entry) in &mut inner.entries {
             let reads = entry.installed.as_ref().map(|installed| installed.reads.as_slice()).unwrap_or_default();
-            if reads.iter().any(|read| keys.contains(&read.path)) {
+            if keys.iter().any(|key| touched(reads, key)) {
                 entry.stale = true;
                 entry.generation += 1;
                 marked.push(document.clone());
@@ -618,7 +638,8 @@ impl SlotSnapshots {
     }
 
     /// The rescan fallback: re-`stat`s every path an installed resolution
-    /// read and marks stale each entry with a difference. File contents are
+    /// read and marks stale each entry with a difference, and each that
+    /// searched a folder recursively. File contents are
     /// not compared, so a rewrite that keeps a file's size and timestamp goes
     /// unnoticed until something else refreshes it.
     ///
@@ -631,7 +652,7 @@ impl SlotSnapshots {
             let changed = entry
                 .installed
                 .as_ref()
-                .is_some_and(|installed| installed.reads.iter().any(|read| FileStat::of(&read.path) != read.stat));
+                .is_some_and(|installed| installed.reads.iter().any(|read| read.searched || read.differs()));
             if changed {
                 entry.stale = true;
                 entry.generation += 1;
@@ -643,11 +664,20 @@ impl SlotSnapshots {
 
     /// Every path the installed resolutions read, for the slot watches.
     pub fn watched_paths(&self) -> BTreeSet<PathBuf> {
+        self.installed_paths(false)
+    }
+
+    /// Every folder the installed resolutions searched recursively.
+    pub(crate) fn search_roots(&self) -> BTreeSet<PathBuf> {
+        self.installed_paths(true)
+    }
+
+    fn installed_paths(&self, searched: bool) -> BTreeSet<PathBuf> {
         self.inner()
             .entries
             .values()
             .filter_map(|entry| entry.installed.as_ref())
-            .flat_map(|installed| installed.reads.iter().map(|read| read.path.clone()))
+            .flat_map(|installed| installed.reads.iter().filter(|read| read.searched == searched).map(|read| read.path.clone()))
             .collect()
     }
 
@@ -742,7 +772,7 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
         _ => crate::overlay::schema::SlotUse::None,
     };
     let resolves = matches!(slot_use, crate::overlay::schema::SlotUse::Resolve(_));
-    let assembled = simplified_schema::resolve::buffers::with(&job.buffers, || {
+    let (assembled, selected) = observed::collect(|| simplified_schema::resolve::buffers::with(&job.buffers, || {
         crate::overlay::resolve_slot_templates(
             &job.path,
             &job.text,
@@ -753,25 +783,25 @@ pub(crate) fn run_job(job: SlotJob) -> SlotResult {
             &job.context,
             slot_use,
         )
-    });
+    }));
     let (bundle, error) = match assembled {
         Ok(bundle) => (bundle, None),
         Err(error) => (None, Some(error)),
     };
     let (session_out, error, slot_reads) = if resolves {
-        (Arc::clone(&session), error, slot_reads(&data, job.context.repository_root()))
+        (Arc::clone(&session), error, slot_reads(&data, job.context.repository_root(), selected))
     } else {
         let served = job.pinned.clone().filter(|_| job.templated).unwrap_or_else(|| Arc::clone(&session));
         let error = if job.templated { job.pinned_error.clone() } else { error };
         (served, error, job.pinned_reads.clone())
     };
-    let properties = if !job.cancel.load(Ordering::Acquire) {
-        observe(&job, &session, bundle.as_ref())
-    } else { None };
+    let (properties, selected) = observed::collect(|| {
+        if job.cancel.load(Ordering::Acquire) { None } else { observe(&job, &session, bundle.as_ref()) }
+    });
     let canceled = job.cancel.load(Ordering::Acquire) || properties.as_ref().is_some_and(|view| view.observations.canceled);
     let mut reads = slot_reads.clone();
     if !resolves || properties.is_some() {
-        for read in self::slot_reads(&data, job.context.repository_root()) {
+        for read in self::slot_reads(&data, job.context.repository_root(), selected) {
             if !reads.contains(&read) {
                 reads.push(read);
             }
@@ -975,11 +1005,12 @@ fn observed_call_shapes(
 }
 
 /// Every local path the resolution observed (content reads, existence
-/// answers, missing probes, listings), plus, for a document in a
-/// repository, that repository's index and `HEAD`: its `permissions` decided
-/// every read and count only as committed at `HEAD` (the commit rule), so a
-/// commit can admit a read the resolution was refused and never observed.
-fn slot_reads(data: &DataRuntime, repository: Option<&Path>) -> Vec<WatchedRead> {
+/// answers, missing probes, listings) and every folder it searched
+/// (`selected`), plus, for a document in a repository, that repository's
+/// index and `HEAD`: its `permissions` decided every read and count only as
+/// committed at `HEAD` (the commit rule), so a commit can admit a read the
+/// resolution was refused and never observed.
+fn slot_reads(data: &DataRuntime, repository: Option<&Path>, selected: observed::Observed) -> Vec<WatchedRead> {
     let mut paths: BTreeSet<PathBuf> = BTreeSet::new();
     for observation in data.observations_since(Default::default()) {
         let local = matches!(
@@ -996,7 +1027,8 @@ fn slot_reads(data: &DataRuntime, repository: Option<&Path>) -> Vec<WatchedRead>
         paths.insert(SourceBuffers::key(&git_dir.join("index")));
         paths.insert(SourceBuffers::key(&git_dir.join("HEAD")));
     }
-    paths.into_iter().map(WatchedRead::now).collect()
+    let roots = crate::overlay::keyed_roots(selected.search_roots);
+    paths.into_iter().map(WatchedRead::now).chain(roots.into_iter().map(WatchedRead::searched)).collect()
 }
 
 /// The repository at `root`'s `HEAD` and the ref it names (a branch's ref
@@ -1481,5 +1513,54 @@ mod tests {
         assert!(store.install(result));
         let view = store.view(&doc);
         assert!(view.refreshing && view.properties.is_none());
+    }
+
+    /// A nearer file that appears below a searched folder leaves the entry
+    /// stale, whether it was reported while the job ran or after.
+    #[test]
+    fn a_report_that_moves_a_search_marks_the_entry_stale() {
+        let (_temp, dir) = canonical_dir();
+        let store = SlotSnapshots::default();
+        let doc = dir.join("doc.md");
+        let nearer = dir.join("lib/types.yaml");
+        for during in [true, false] {
+            store.demand(&doc, 1, true, || inputs(&dir));
+            let mut result = run_job(store.take_demands().pop().unwrap());
+            result.reads = vec![WatchedRead::searched(dir.join("lib"))];
+            if during {
+                store.invalidate_paths(std::slice::from_ref(&nearer));
+            }
+            store.install(result);
+            assert_eq!(store.view(&doc).refreshing, during);
+        }
+        assert!(store.invalidate_paths(&[dir.join("elsewhere.yaml")]).is_empty());
+        assert_eq!(store.invalidate_paths(std::slice::from_ref(&nearer)), std::slice::from_ref(&doc));
+        assert!(store.view(&doc).refreshing);
+        assert_eq!(store.search_roots(), BTreeSet::from([dir.join("lib")]));
+        assert!(!store.watched_paths().contains(&dir.join("lib")));
+        assert_eq!(store.recheck_stats(), [doc], "no stat shows what a search would find");
+    }
+
+    /// A `load_data` contract that searches is checked again after a change
+    /// below the folder it searched.
+    #[test]
+    fn a_template_job_watches_the_folders_its_contract_searched() {
+        let (_temp, dir) = canonical_dir();
+        std::fs::create_dir_all(dir.join("lib")).unwrap();
+        std::fs::write(dir.join("lib/types.yaml"), "kind: schema\ntypes:\n  names: string[]\n").unwrap();
+        std::fs::write(dir.join("os.yaml"), "- linux\n").unwrap();
+        let text = "---\n$schema:\n  os: enum({{ load_data('./os.yaml', 'names@%types.yaml') }})\n---\n";
+        let store = SlotSnapshots::default();
+        for admitted in [dir.clone(), dir.join("os.yaml"), dir.join("lib/types.yaml")] {
+            store.add_once(Grant {
+                decision: darkmatter::markdown::schemas::slots::grants::GrantDecision::Allow,
+                target: darkmatter::markdown::schemas::slots::grants::GrantTarget::File(admitted),
+                scope: darkmatter::markdown::schemas::slots::grants::GrantScope::Once,
+            });
+        }
+        store.demand(&dir.join("doc.md"), 1, true, || JobInputs { text: text.to_string(), ..inputs(&dir) });
+        let result = run_job(store.take_demands().pop().unwrap());
+        assert!(result.error.is_none(), "{:?}", result.error);
+        assert!(result.reads.contains(&WatchedRead::searched(dir.clone())), "{:?}", result.reads);
     }
 }

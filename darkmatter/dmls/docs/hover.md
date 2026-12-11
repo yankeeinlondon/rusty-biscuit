@@ -738,11 +738,12 @@ document, and any change to what it was built from starts a new one:
 | Change | Replaces the analysis |
 | ------ | --------------------- |
 | An edit, or a new buffer version with the same text | yes |
-| A schema file the document's schema was built from changes on disk, even with no edit | yes, on the next request |
-| A schema that failed to assemble because an imported file was malformed, when that file is fixed | yes, on the next request |
+| A schema file the document's schema was built from changes on disk, even with no edit | yes, once the editor reports the change, or at the next edit or save |
+| A schema that failed to assemble because an imported file was malformed, when that file is fixed | yes, once the editor reports the change, or at the next edit or save |
 | A schema that failed because an imported file is missing, when the file is created | on the next watched-file event, rescan, or edit |
 | The `.dmls.toml` or editor configuration, the trigger files, or the document's repository context | yes |
 | Malformed YAML (the last good tree is kept) | yes: answers use the last good tree, never another buffer's text or ranges |
+| A registered host's hover wording becomes ready (see [How a host's types first appear](../../docs/lsp/architecture.md#how-a-hosts-types-first-appear)) | no: the next hover uses it with the same analysis |
 | Closing the document | dropped |
 
 A request that is still running when the analysis is replaced finishes on

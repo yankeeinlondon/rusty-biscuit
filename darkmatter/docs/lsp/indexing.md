@@ -345,8 +345,11 @@ the selected one. For example, `Fields@shared/types.yaml` in
 `schemas/payload.yaml` searches `schemas/shared/types.yaml` before
 `shared/types.yaml` at the repository root. Creating the nearer file, even
 together with its `schemas/shared/` folder, is noticed on the next lookup,
-as is a nearer folder of that name being replaced by a file. A recursive `%`
-reference's search is not tracked, so a file added below it is not noticed.
+as is a nearer folder of that name being replaced by a file.
+
+A payload that a recursive `%` reference helped resolve is never kept.
+Learning whether the search would still find the same file takes the search
+itself, so that payload is resolved each time.
 
 If a schema root, a folder, or a searched location cannot be read for any
 reason other than not existing, the payload is resolved again, so the
@@ -372,7 +375,8 @@ prepared and invalidated like the registry (see
 | `workspace/didChangeWatchedFiles` for a known file | re-read; its xxHash is compared with the recorded one, and only a changed file is reclassified and its scopes prepared again |
 | a file created or deleted in a searched root, or in a folder holding a payload, import, or example | the affected registries are prepared again (no hash to compare) |
 | a file or folder created, deleted, or replaced at a location payload resolution searched, or a folder created or deleted above one | the affected registries are prepared again, so a nearer file now wins (see the example below) |
-| `textDocument/didSave` of any `.yaml` or `.yml` file (any letter case), open in the editor or not | the same as a watched change for that path |
+| a schema file, or any folder, created, changed, or deleted below a folder a recursive `%` reference searched, or a folder above one | the affected registries are prepared again, so a nearer file now wins |
+| `textDocument/didSave` of any `.yaml`, `.yml`, or `.json` file (any letter case), open in the editor or not | the same as a watched change for that path |
 | `textDocument/didOpen`, `didChange`, or `didClose` of a YAML file a [kind registry](#yaml-document-kinds) read (a definition or an import), or of a new file inside one of its roots or at a location its imports searched | that kind registry is prepared again, reading the open buffer (or, once it closes, the file); trigger registries ignore unsaved text |
 | `textDocument/didOpen`, `didChange`, or `didClose` of a YAML or JSON file a [YAML document contract](#yaml-document-contracts) read, or at a location it probed | that contract is prepared again, reading the open buffer (or, once it closes, the file) |
 | a server rescan (see below) | every registry is marked stale; each file is re-hashed on next use and keeps its class if unchanged |
@@ -409,9 +413,21 @@ Both locations are recorded. When you later create
 `schemas/shared/` folder alone) marks the registry stale, and the next
 preparation selects the nearer file. Deleting it falls back to the root file
 the same way. An unrelated `elsewhere/shared/types.yaml` affects nothing.
-Locations under a recursive `%` reference are not recorded, so a new file
-deep below a recursive search root is noticed only by a rescan, a
-configuration change, or a restart.
+A recursive `%` reference tries no named location, so the folders it
+searched are recorded instead. Say `schemas/payload.yaml` imports
+`Fields@%types.yaml` and the search finds `schemas/lib/deep/types.yaml`.
+
+| What is reported next | Effect |
+| --- | --- |
+| `schemas/lib/types.yaml` is created | searched again: it is nearer, so it is now selected |
+| `schemas/lib/` changed, with no file named | searched again: the folder may hold a nearer file |
+| `schemas/lib/deep/` is deleted | searched again: the selected file was in it |
+| `schemas/lib/notes.txt` is created | nothing: no search for a `.yaml` file selects it |
+| `elsewhere.yaml`, outside the searched folders, is created | nothing |
+
+The same holds for a document's own `$schema`, a YAML document's contract, a
+schema template, and a host registration. A search reads the disk, so an
+unsaved editor buffer never changes what it finds.
 
 The same searched locations feed every step, from the first probe to the
 next preparation:
@@ -437,8 +453,9 @@ flowchart TD
     Prepare --> Nearer
 ```
 
-Unsaved edits to a schema file do not affect other documents. The registry
-reads disk, so a change applies after you save.
+Unsaved edits to a trigger file, or to a file its payload imports, do not
+affect other documents. The registry reads disk, so a change applies after
+you save.
 
 ### YAML document kinds
 
@@ -526,9 +543,15 @@ noticed whether the client reports the folder or only the file inside it.
 Once the folder exists, the next preparation records that, and the watch is
 registered again from the folder's parent.
 
+A folder a recursive `%` reference searched is watched for `.yaml`, `.yml`,
+and `.json` files at any depth, not for every file, so build output below it
+causes no traffic. A searched folder inside another one is covered by it,
+and the root of the file system is never watched this way.
+
 When the client lacks that support or rejects the registration, DMLS falls
 back to the save: **every save marks every registry stale**, and each is
-prepared again, re-checking its inputs, when it is next needed. In that mode an edit made outside the editor
+prepared again, re-checking its inputs, when it is next needed. Every
+recursive `%` search is made again too. In that mode an edit made outside the editor
 (say, `git pull` changing `~/schemas/prompt.trigger.yaml`) is noticed on the
 next save of any file, or on restart. DMLS never polls.
 

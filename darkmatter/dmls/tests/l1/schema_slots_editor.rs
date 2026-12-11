@@ -1068,6 +1068,42 @@ fn a_selected_triggers_recursive_import_replays_its_recorded_selection() {
     assert_pinned_selection_survives_a_closer_match(&workspace, &root, &root.join("docs/doc.md"), text, (&found.0, &found.1));
 }
 
+/// A template returning a recursive import is resolved again once a nearer
+/// match, or only its folder, is reported. The process-wide resolution
+/// cache, which the first result entered, never serves the old match.
+fn a_templates_search_is_made_again(report: &str) {
+    use crate::generation_reads::{BOX_SAVED, BOX_TYPES, NUMBER_HOVER, SAVED_HOVER};
+
+    let workspace = LspWorkspace::new();
+    let root = workspace_with_data(&workspace, &[]);
+    permit(&root, &["../*", "./**"]);
+    std::fs::create_dir_all(root.join("lib/deep")).unwrap();
+    std::fs::write(root.join("lib/deep/types.yaml"), BOX_TYPES).unwrap();
+    let doc = root.join("doc.md");
+    let text = "---\n$schema:\n  solo: \"{{ 'box@%types.yaml' }}\"\nsolo:\n  width: 1\n---\n\n# Doc\n";
+    let mut fixture = LspFixture::start_with_snapshot(&workspace, snapshot(&root));
+    fixture.initialize(params(&root));
+    let diagnostics = open_and_resolve(&mut fixture, &doc, text);
+    assert!(diagnostics.is_empty(), "{diagnostics:#?}");
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "width:"), NUMBER_HOVER);
+
+    std::fs::write(root.join("lib/types.yaml"), BOX_SAVED).unwrap();
+    watched_change(&fixture, &root.join(report), 2);
+    assert!(fixture.wait_for_slot_prepared(), "the template is resolved again");
+    fixture.flush_server();
+    assert_eq!(hover_text_at(&mut fixture, &doc, text, "width:"), SAVED_HOVER, "the nearer file");
+}
+
+#[test]
+fn a_reported_nearer_file_moves_a_templates_recursive_import() {
+    a_templates_search_is_made_again("lib/types.yaml");
+}
+
+#[test]
+fn a_reported_folder_moves_a_templates_recursive_import() {
+    a_templates_search_is_made_again("lib");
+}
+
 /// The LSP range (UTF-8 positions, which the fixture negotiates) of the
 /// `nth` `{{ … }}` in `text`.
 fn slot_range(text: &str, nth: usize) -> Value {

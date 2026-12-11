@@ -119,6 +119,7 @@ mod union_item_editor;
 mod validation_timing_log;
 mod value_hovers;
 mod wiki_universe_equivalence;
+mod work_amount;
 mod workspace_file_list;
 mod workspace_formatting_settings;
 mod workspace_schema_scopes;

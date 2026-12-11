@@ -151,19 +151,35 @@ are still published.
 
 ## Pipeline
 
-```
-open / change / save / config-reload
-        │
-        ▼
-  provider chain  ──►  DiagnosticsScheduler  ──►  DiagnosticsPublisher
- (per-capability)      (version-stamped)        (version-stamped
-                                                 publishDiagnostics)
+This section explains when diagnostics appear after you change something,
+and for which documents.
+
+```mermaid
+flowchart TD
+    C["you open, edit, or save a document,<br/>or a file changes on disk"] --> D["mark the open documents<br/>the change can affect"]
+    D --> Q{"more messages<br/>waiting?"}
+    Q -- "yes, for less than 500 ms" --> N["handle the next message"] --> Q
+    Q -- "no, or it has been 500 ms" --> P["every provider checks<br/>each marked document"]
+    P --> V["publish the findings,<br/>stamped with the version checked"]
 ```
 
-- Every provider in the registry contributes diagnostics for the document; the
-  results are merged.
-- The scheduler publishes as soon as each change is applied and stamps each
-  batch with the document version so stale results are ignored.
+For example, with `guide.md`, `install.md`, and `notes.md` open, where
+`guide.md` links to `install.md#setup`, renaming that heading publishes
+`install.md` and `guide.md`. `notes.md` is not checked again.
+
+- **A burst of edits publishes once,** for the last text. If messages never
+  stop arriving, DMLS publishes anyway once the oldest change has waited
+  500 ms. Nothing configures this wait.
+- **A hover or completion can answer before the diagnostics do.** It always
+  sees your latest edit; only the diagnostics wait.
+- **The findings are computed once and reused.** Hover and code actions use
+  the findings just published until the next edit, notification, or
+  background result. (A host's finished hover wording is the exception: it
+  changes hover text, and no finding is computed again.) A file changed
+  outside the editor, by a tool the editor does not watch for, is therefore
+  noticed at your next edit or save.
+- See [When diagnostics are published](../../docs/lsp/architecture.md#when-diagnostics-are-published)
+  for how the server decides which documents a change affects.
 - The publisher emits `publishDiagnostics` — including an **empty** array when a
   document becomes clean, so the editor clears old markers.
 - A configuration reload (new editor settings, or an edited `.dmls.toml`)
@@ -217,12 +233,11 @@ How the context-failure diagnostic behaves:
   directory and class. The failure is cached in place of the context, so it
   is neither rebuilt nor logged again on later requests.
 - **Clearing it.** The cached failure is dropped, and the diagnostic
-  re-evaluated, on a watched-file event at or below the failing directory
-  or inside the repository's `.git/` (a repaired `.git/config`, say), on any
-  configuration change, or when a save-triggered rescan finds a changed
-  document or package manifest below the failing directory. The rescan
-  does not read `.git/config`, so with an editor that has no file watcher,
-  change a DMLS setting or restart the server after repairing it.
+  re-evaluated, when the editor reports a change inside the repository's
+  `.git/` (a repaired `.git/config`, say), or on any configuration change.
+  Saving an ordinary document does not retry it. With an editor that has no
+  file watcher, change a DMLS setting or restart the server after repairing
+  `.git/config`.
 
 Every diagnostic about a reference that did not resolve (`link/missing-file`,
 `transclude/missing-file`, `parameters/invalid-value` or `parameters/malformed-path` or `parameters/missing-file` or `system/file/not-readable`, and

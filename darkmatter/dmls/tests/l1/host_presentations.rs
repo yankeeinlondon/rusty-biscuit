@@ -11,7 +11,7 @@
 use std::path::Path;
 
 use dmls::work_counters::{host_loads, host_presentations, work_counts};
-use dmls::StartupEvent;
+use dmls::{StartupEvent, StartupPhase};
 use serde_json::json;
 
 use crate::common::{LspFixture, LspWorkspace};
@@ -229,6 +229,25 @@ fn an_unchanged_reload_prepares_no_second_presentation() {
     assert_eq!(host_loads(), loads + 1, "the registrations were reloaded");
     assert_eq!(host_presentations(), 1);
     assert_eq!(documents.views(&mut fixture), presented);
+    fixture.shutdown();
+}
+
+/// Startup runs in two phases, and its first loads the host: a presentation
+/// queued then could occupy the worker ahead of the second phase.
+#[test]
+fn startup_finishes_before_a_presentation_is_queued() {
+    let _ = include_str!("../../../lib/tests/host_fixtures/mod.rs");
+    let workspace = LspWorkspace::new();
+    let root = workspace.path();
+    repository(root, &[".acme"]);
+    install(root, RUN);
+    let mut fixture = LspFixture::start(&workspace);
+    fixture.initialize_unlisted(watching_params(root));
+
+    let startup = fixture.startup_events_until(|event| *event == StartupEvent::PresentationJobsOutstanding(1));
+    let ended = |phase| startup.contains(&StartupEvent::StartupPhaseFinished(phase));
+    assert!(ended(StartupPhase::Initial) && ended(StartupPhase::Discovered), "{startup:?}");
+    fixture.wait_for_event(StartupEvent::PresentationPrepared { installed: true });
     fixture.shutdown();
 }
 

@@ -549,20 +549,28 @@ impl RecordedInputs<'_> {
 }
 
 /// Whether a recursive (`%`) schema reference that searched `roots` may now
-/// select the file at `path`. Nothing records the name it wanted, so `path`
-/// must look like a schema or share its name with a file in `read`.
-fn found_by_search<'a>(path: &Path, roots: &[PathBuf], mut read: impl Iterator<Item = &'a Path>) -> bool {
-    let schema_like = path
-        .extension()
-        .is_some_and(|extension| ["yaml", "yml", "json"].iter().any(|known| extension.eq_ignore_ascii_case(known)));
-    (schema_like || read.any(|file| file.file_name() == path.file_name()))
-        && roots.iter().any(|root| path.starts_with(root))
+/// select another file, given a change at `path`. Nothing records the name it
+/// wanted, so a file below a root must look like a schema or share its name
+/// with a file in `read`. A folder stands for everything in it, so one that is
+/// above a root, holds a file in `read`, or exists below a root counts.
+pub(crate) fn found_by_search<'a>(path: &Path, roots: &[PathBuf], mut read: impl Iterator<Item = &'a Path>) -> bool {
+    if roots.iter().any(|root| root.starts_with(path)) {
+        return true;
+    }
+    roots.iter().any(|root| path.starts_with(root))
+        && (is_schema_source_path(path)
+            || read.any(|file| file.file_name() == path.file_name() || file.starts_with(path))
+            || path.is_dir())
 }
 
 /// The searched folders `roots` in the spelling a
-/// [`buffers::SourceBuffers::key`] of a file below one has.
-fn keyed_roots(roots: BTreeSet<PathBuf>) -> Vec<PathBuf> {
-    roots.into_iter().map(|root| biscuit_file::canonicalize_simplified(&root).unwrap_or(root)).collect()
+/// [`buffers::SourceBuffers::key`] of a file below one has, or will have once
+/// a missing folder is created.
+pub(crate) fn keyed_roots(roots: BTreeSet<PathBuf>) -> Vec<PathBuf> {
+    roots
+        .into_iter()
+        .map(|root| biscuit_file::canonicalize_simplified(&root).unwrap_or_else(|_| buffers::SourceBuffers::key(&root)))
+        .collect()
 }
 
 /// `entries` with each path as a [`buffers::SourceBuffers::key`].
@@ -1421,12 +1429,15 @@ impl OverlayState {
     }
 
     /// Marks every trigger registry stale: a server rescan, a configuration
-    /// change, or a package-manifest change.
+    /// change, or a package-manifest change. Every cached document schema a
+    /// recursive search selected is dropped too: a lookup compares the files
+    /// it read, but not what the search would find now.
     pub fn invalidate_all_trigger_registries(&self) {
         let mut cache = self.inner.lock().expect("overlay lock poisoned");
         cache.triggers.invalidate_all();
         cache.hosts.invalidate_all();
         cache.contracts.invalidate_all();
+        cache.invalidate_searched_schemas();
     }
 
     /// The folders the prepared trigger registries read from or searched,
@@ -1436,6 +1447,19 @@ impl OverlayState {
         let mut folders = cache.triggers.watch_folders();
         folders.extend(cache.contracts.watch_folders());
         folders
+    }
+
+    /// Every folder a recursive (`%`) reference searched for something now in
+    /// use, for schema-location watches.
+    pub fn watched_search_roots(&self) -> BTreeSet<PathBuf> {
+        let mut roots = self.slots.search_roots();
+        let cache = self.inner.lock().expect("overlay lock poisoned");
+        roots.extend(cache.triggers.search_roots().chain(cache.hosts.search_roots()).chain(cache.contracts.search_roots()).cloned());
+        let schema = cache.schema.values().map(|cached| &cached.search_roots);
+        let standalone = cache.standalone_resolution.values().map(|cached| &cached.search_roots);
+        let observed = cache.schema_reads.values().map(|reads| &reads.search_roots);
+        roots.extend(schema.chain(standalone).chain(observed).flatten().cloned());
+        roots
     }
 
     /// Schedules a reload, after the settle window
@@ -1451,7 +1475,8 @@ impl OverlayState {
         self.inner.lock().expect("overlay lock poisoned").hosts.invalidate_paths(paths, now);
     }
 
-    /// Marks every trigger registry and YAML contract stale and schedules
+    /// Marks every trigger registry and YAML contract stale, drops every
+    /// cached document schema a recursive search selected, and schedules
     /// every host registration's reload after the settle window: a save on
     /// a client whose watches cannot report schema or registration inputs.
     pub fn invalidate_unwatched_inputs(&self) {
@@ -1460,6 +1485,7 @@ impl OverlayState {
         cache.triggers.invalidate_all();
         cache.hosts.schedule_all(now);
         cache.contracts.invalidate_all();
+        cache.invalidate_searched_schemas();
     }
 
     /// How long changed registration inputs must be quiet before they
@@ -1964,13 +1990,28 @@ impl OverlayCache {
         });
         let owners: BTreeSet<String> =
             schema.map(|(uri, _)| uri).chain(standalone.map(|(uri, _)| uri)).chain(observed.map(|(uri, _)| uri)).cloned().collect();
-        for uri in &owners {
+        self.drop_schemas(&owners);
+        owners
+    }
+
+    /// Drops every document's cached schema that a recursive search
+    /// selected.
+    fn invalidate_searched_schemas(&mut self) {
+        let schema = self.schema.iter().filter(|(_, cached)| !cached.search_roots.is_empty()).map(|(uri, _)| uri);
+        let standalone =
+            self.standalone_resolution.iter().filter(|(_, cached)| !cached.search_roots.is_empty()).map(|(uri, _)| uri);
+        let observed = self.schema_reads.iter().filter(|(_, reads)| !reads.search_roots.is_empty()).map(|(uri, _)| uri);
+        let owners = schema.chain(standalone).chain(observed).cloned().collect();
+        self.drop_schemas(&owners);
+    }
+
+    fn drop_schemas(&mut self, owners: &BTreeSet<String>) {
+        for uri in owners {
             self.schema.remove(uri);
             self.standalone_resolution.remove(uri);
             self.schema_reads.remove(uri);
             *self.input_epochs.entry(uri.clone()).or_default() += 1;
         }
-        owners
     }
 
     /// The part of a document's schema cache keys its input epoch
@@ -2098,7 +2139,7 @@ impl OverlayCache {
         // could already have changed. A template is served by replaying the
         // pinned slot values in the projection's shape.
         let projected_registry = presentation_registry.or_else(|| job_registry.clone());
-        let ((assembled, projection, observed), read, selections) = buffers::with(&sources, || {
+        let ((assembled, projection, mut observed), read, selections) = buffers::with(&sources, || {
             buffers::with_reads_retained(|| buffers::recording_with_selections(|| {
                 let (assembled, observed) = observed::collect(|| {
                     validation_timing::part(|| {
@@ -2232,7 +2273,7 @@ impl OverlayCache {
             template_shape,
             template,
         });
-        let (named_types, schema_references, reference_suggestions) = buffers::with(&read_sources, || {
+        let ((named_types, schema_references, reference_suggestions), selected) = buffers::with(&read_sources, || observed::collect(|| {
             if event_template {
                 return (Arc::new(NamedTypeCatalog::default()), Arc::new(SchemaReferenceFacts::default()), Arc::new(Vec::new()));
             }
@@ -2254,7 +2295,10 @@ impl OverlayCache {
                     }),
             );
             (named_types, schema_references, reference_suggestions)
-        });
+        }));
+        observed.read.extend(selected.read);
+        observed.searched.extend(selected.searched);
+        observed.search_roots.extend(selected.search_roots);
         let searched = observed
             .searched
             .into_iter()
@@ -2446,6 +2490,12 @@ pub fn is_yaml_path(path: &Path) -> bool {
     path.extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("yaml") || extension.eq_ignore_ascii_case("yml"))
+}
+
+/// Whether `path` is spelled as a file a `$schema` can name: YAML or JSON.
+pub fn is_schema_source_path(path: &Path) -> bool {
+    is_yaml_path(path)
+        || path.extension().and_then(|extension| extension.to_str()).is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
 }
 
 /// The document name a workspace scope's registry is prepared under (see
@@ -2811,6 +2861,24 @@ mod tests {
         assert!(overlay.named_types.externals().is_empty());
         assert!(overlay.schema_references.entries.is_empty());
         assert!(!state.slots().view(&misspelled).refreshing);
+    }
+
+    /// Files below a searched folder are reported under their canonical
+    /// spelling, so a linked or still missing folder is recorded under it.
+    #[cfg(unix)]
+    #[test]
+    fn a_searched_folder_is_recorded_as_its_files_are_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = biscuit_file::canonicalize_simplified(dir.path()).unwrap();
+        std::fs::create_dir(root.join("real")).unwrap();
+        std::os::unix::fs::symlink(root.join("real"), root.join("link")).unwrap();
+        let roots = keyed_roots(BTreeSet::from([root.join("link"), root.join("link/absent")]));
+        assert_eq!(roots, [root.join("real"), root.join("real/absent")]);
+        for file in ["link/types.yaml", "link/absent/types.yaml"] {
+            let reported = buffers::SourceBuffers::key(&root.join(file));
+            assert!(found_by_search(&reported, &roots[1..], std::iter::empty()) == file.contains("absent"));
+            assert!(found_by_search(&reported, &roots, std::iter::empty()));
+        }
     }
 
     #[test]

@@ -229,6 +229,15 @@ impl<'workspace> LspFixture<'workspace> {
         Self::spawn(workspace, Duration::ZERO, snapshot)
     }
 
+    /// [`LspFixture::start_with_snapshot`] on a server that prepares no host
+    /// presentation, which takes about as long as loading the host. For a
+    /// test of diagnostics or classified errors, which none changes; hover
+    /// and completion show a host's types by name.
+    pub fn start_unpresented(workspace: &'workspace LspWorkspace, snapshot: RequestSnapshot) -> Self {
+        let hooks = dmls::StartupHooks { skip_presentations: true, ..dmls::StartupHooks::default() };
+        Self::spawn_with_all_hooks(workspace, Duration::ZERO, snapshot, hooks)
+    }
+
     /// Like [`LspFixture::start`], but the worker waits `epilogue_delay` after
     /// `run_server` returns and before it records completion and publishes its
     /// outcome.

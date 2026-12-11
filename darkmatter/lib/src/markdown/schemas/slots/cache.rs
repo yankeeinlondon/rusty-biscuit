@@ -24,8 +24,9 @@
 //! rehashing every input on every lookup.
 //!
 //! A resolution in which a volatile function ran (git state such as
-//! `remote_vendor()`, directly or in a nested contract), or that read a URL
-//! or a listing, is served only to the session that produced it, because
+//! `remote_vendor()`, directly or in a nested contract), that read a URL
+//! or a listing, or that a recursive (`%`) search selected a file for, is
+//! served only to the session that produced it, because
 //! none of those can be re-checked cheaply. Failures are cached like successes, with
 //! their dependencies, so creating a missing file or repairing a bad one is
 //! a miss; a failure that depends on permissions (a read needing approval

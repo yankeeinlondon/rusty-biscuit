@@ -93,7 +93,10 @@ covered in the [editor-setup troubleshooting section](docs/editors/README.md#tro
   provider chain (substrate Markdown first, overlay providers appending) with a
   per-provider `catch_unwind` boundary and deterministic merge policies.
 - **Concurrency** (AD-3): one dispatch thread handles every message and owns
-  every index mutation. Startup work (the trigger registries, then the
+  every index mutation. A second thread reads messages ahead, so a burst of
+  edits publishes diagnostics once and a canceled request never starts (see
+  [LSP Architecture](../docs/lsp/architecture.md#reading-messages-ahead)).
+  Startup work (the trigger registries, then the
   workspace file list) runs on a background thread, and the index store's
   revalidation reads on a crossbeam worker pool; both report back to the
   dispatch thread.

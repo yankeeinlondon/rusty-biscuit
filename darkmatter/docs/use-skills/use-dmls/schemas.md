@@ -397,8 +397,8 @@ the exact node, as `md schema validate schemas/x.yaml` does.
 - **Saved changes** to a trigger, a payload, or an import apply as soon as
   DMLS sees them: through a watched-file event, or on the next save in
   clients without a watcher.
-- **Unsaved** edits in a trigger or `$schema` file reach Markdown documents
-  only after you save.
+- **Unsaved** edits in a trigger file reach Markdown documents only after you
+  save. Those in a file a document's own `$schema` names apply at once.
 - **Hover** on a document always shows its current effective schema.
 - **If a schema fails to load mid-edit**, completion keeps serving the last
   good schema.

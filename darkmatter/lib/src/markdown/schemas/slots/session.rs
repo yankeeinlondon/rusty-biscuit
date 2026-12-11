@@ -670,10 +670,12 @@ impl SlotSession {
             .with_request_base(context.base_dir());
         // Everything the evaluations consumed is collected as they run, so
         // a later union round and a nested contract's slots count too.
-        let ((result, consumed), observed) = {
+        let (((result, consumed), observed), selected) = {
             let _resolving = Resolving::enter(self, template_key.to_string(), context);
-            crate::markdown::compose::expression::data::runtime::capture_observations(|| {
-                dependencies::collect(|| pending.resolve_recording(&host, &SlotRunRequest { context: context.clone() }))
+            simplified_schema::resolve::observed::collect(|| {
+                crate::markdown::compose::expression::data::runtime::capture_observations(|| {
+                    dependencies::collect(|| pending.resolve_recording(&host, &SlotRunRequest { context: context.clone() }))
+                })
             })
         };
         let (result, values) = match result {
@@ -696,7 +698,8 @@ impl SlotSession {
                 inputs.push(InputCheck::capture(observation));
             }
         }
-        let only_for = (consumed.volatile || inputs.iter().any(|input| !input.rechecks())).then_some(self.id);
+        let unchecked = consumed.volatile || !selected.search_roots.is_empty() || inputs.iter().any(|input| !input.rechecks());
+        let only_for = unchecked.then_some(self.id);
         let entry = CacheEntry {
             outcome: outcome.clone(),
             values: values.clone(),

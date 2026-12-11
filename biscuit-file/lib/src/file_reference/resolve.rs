@@ -28,6 +28,9 @@ use crate::file_reference::Resolved;
 /// `Result<Option<PathBuf>, _>`.
 pub(crate) struct CoreResolution {
     pub candidates: Vec<ProbedCandidate>,
+    /// The folders a recursive search walks, known even when the search
+    /// failed; empty for any other reference.
+    pub search_roots: Vec<PathBuf>,
     pub repository_root: Option<PathBuf>,
     /// The filesystem-anchoring kind that actually drove resolution.
     ///
@@ -301,6 +304,7 @@ fn effective_public_kind(
 fn failed_core(failure: ResolutionFailure, error: FileReferenceError) -> CoreResolution {
     CoreResolution {
         candidates: Vec::new(),
+        search_roots: Vec::new(),
         repository_root: None,
         effective_kind: None,
         outcome: CoreOutcome::Failed(failure, error),
@@ -445,6 +449,7 @@ fn resolve_direct_core(
             let failure = classify_error(&e);
             return CoreResolution {
                 candidates: Vec::new(),
+                search_roots: Vec::new(),
                 repository_root,
                 effective_kind: Some(effective_kind),
                 outcome: CoreOutcome::Failed(failure, e),
@@ -458,6 +463,7 @@ fn resolve_direct_core(
         if !admit(&location) {
             return CoreResolution {
                 candidates: probed,
+                search_roots: Vec::new(),
                 repository_root,
                 effective_kind: Some(effective_kind),
                 outcome: CoreOutcome::NoMatch,
@@ -469,6 +475,7 @@ fn resolve_direct_core(
         {
             return CoreResolution {
                 candidates: probed,
+                search_roots: Vec::new(),
                 repository_root,
                 effective_kind: Some(effective_kind),
                 outcome: CoreOutcome::Failed(classify_error(&error), error),
@@ -481,6 +488,7 @@ fn resolve_direct_core(
                 probed.push(make_probed(candidate, ProbeDisposition::Matched));
                 return CoreResolution {
                     candidates: probed,
+                    search_roots: Vec::new(),
                     repository_root,
                     effective_kind: Some(effective_kind),
                     outcome: CoreOutcome::Matched(resolved),
@@ -491,6 +499,7 @@ fn resolve_direct_core(
                 probed.push(make_probed(candidate, ProbeDisposition::Matched));
                 return CoreResolution {
                     candidates: probed,
+                    search_roots: Vec::new(),
                     repository_root,
                     effective_kind: Some(effective_kind),
                     outcome: CoreOutcome::Matched(location),
@@ -514,6 +523,7 @@ fn resolve_direct_core(
                 let typed = FileReferenceError::Io { path, source: err };
                 return CoreResolution {
                     candidates: probed,
+                    search_roots: Vec::new(),
                     repository_root,
                     effective_kind: Some(effective_kind),
                     outcome: CoreOutcome::Failed(ResolutionFailure::Io, typed),
@@ -525,6 +535,7 @@ fn resolve_direct_core(
     debug!("no candidate matched");
     CoreResolution {
         candidates: probed,
+        search_roots: Vec::new(),
         repository_root,
         effective_kind: Some(effective_kind),
         outcome: CoreOutcome::NoMatch,
@@ -549,8 +560,9 @@ fn resolve_recursive_core(
     effective_kind: FileReferenceKind,
     admit: &mut dyn FnMut(&Path) -> bool,
 ) -> CoreResolution {
-    let failed = |repository_root, error: FileReferenceError| CoreResolution {
+    let failed = |repository_root, search_roots, error: FileReferenceError| CoreResolution {
         candidates: Vec::new(),
+        search_roots,
         repository_root,
         effective_kind: Some(effective_kind),
         outcome: CoreOutcome::Failed(classify_error(&error), error),
@@ -565,7 +577,7 @@ fn resolve_recursive_core(
         repository_root.as_deref(),
     ) {
         Ok(roots) => roots,
-        Err(e) => return failed(repository_root, e),
+        Err(e) => return failed(repository_root, Vec::new(), e),
     };
 
     // The walk lists every root before choosing, so every root is admitted
@@ -573,11 +585,17 @@ fn resolve_recursive_core(
     if !roots.iter().all(|root| admit(&normalize_absolute(root.path(), &ctx.cwd))) {
         return CoreResolution {
             candidates: Vec::new(),
+            search_roots: Vec::new(),
             repository_root,
             effective_kind: Some(effective_kind),
             outcome: CoreOutcome::NoMatch,
         };
     }
+
+    let absolute = anchoring == Some(EffectiveAnchoring::Absolute);
+    let prefix = crate::file_reference::glob::recursive_prefix(interpolated, absolute);
+    let mut search_roots: Vec<PathBuf> =
+        roots.iter().map(|root| normalize_absolute(&root.path().join(prefix), &ctx.cwd)).collect();
 
     // The authored candidate under each root must not land outside its
     // boundary, as for a direct reference, even when nothing is found there.
@@ -586,7 +604,8 @@ fn resolve_recursive_core(
             let authored_candidate = normalize_components(&root.path().join(interpolated));
             if let Err(error) = validate_containment(boundary, &parsed.authored, &authored_candidate)
             {
-                return failed(repository_root, error);
+                search_roots.retain(|root| validate_containment(boundary, &parsed.authored, root).is_ok());
+                return failed(repository_root, search_roots, error);
             }
         }
     }
@@ -595,20 +614,20 @@ fn resolve_recursive_core(
     let found = match crate::file_reference::glob::take_first_recursive(
         parsed,
         interpolated,
-        anchoring == Some(EffectiveAnchoring::Absolute),
+        absolute,
         magic_paths,
         vault_roots,
         ctx,
     ) {
         Ok(found) => found,
-        Err(e) => return failed(repository_root, e.into_reference_error()),
+        Err(e) => return failed(repository_root, search_roots, e.into_reference_error()),
     };
     let found = found.map(|path| normalize_absolute(&path, &ctx.cwd));
     if let Some(matched) = &found
         && let Some(boundary) = candidate_boundary(parsed, anchoring, ctx, repository_root.as_deref())
         && let Err(error) = validate_containment(boundary, &parsed.authored, matched)
     {
-        return failed(repository_root, error);
+        return failed(repository_root, search_roots, error);
     }
     debug!(?found, "recursive search complete");
 
@@ -621,6 +640,7 @@ fn resolve_recursive_core(
 
     CoreResolution {
         candidates: probed,
+        search_roots,
         repository_root,
         effective_kind: Some(effective_kind),
         outcome: match found {

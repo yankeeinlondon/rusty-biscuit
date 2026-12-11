@@ -86,8 +86,12 @@ list-item-padding = "none"
   The shipped extension sends none. Put configuration in `.dmls.toml`.
 - **A schema file saved outside the editor** is picked up through file
   watching, or on the next save when the client has no watcher (Neovim on
-  Linux). **Unsaved** edits to a trigger or `$schema` file reach Markdown
-  documents only after you save.
+  Linux). **Unsaved** edits to a trigger file reach Markdown documents only
+  after you save; those to a file a document's own `$schema` names apply at
+  once.
+- **Diagnostics lag a burst of typing.** DMLS publishes when you pause, or
+  after at most half a second. There is no setting for it. See
+  [features.md](features.md#when-diagnostics-update).
 - **A host registration change takes about 300 ms to show.** After
   `claudine setup` or an upgrade rewrites a registered host's files, DMLS
   waits until they have been quiet for about 300 ms, keeping the previous

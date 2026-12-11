@@ -375,6 +375,7 @@ pub struct DetailedResolution {
     source_path: Option<PathBuf>,
     repository_root: Option<PathBuf>,
     candidates: Vec<ProbedCandidate>,
+    search_roots: Vec<PathBuf>,
     outcome: DetailedOutcome,
     error: Option<FileReferenceError>,
 }
@@ -444,11 +445,13 @@ impl DetailedResolution {
     /// The folders a recursive reference searched, in search order, spelled
     /// as [`probed_paths`](Self::probed_paths) spells files. A file created
     /// below one may become the match. Empty for any other reference.
+    ///
+    /// Leading `../` hops and an absolute reference's own folder are applied,
+    /// so for `%../x.md` this is the parent of the [`candidates`](Self::candidates)
+    /// root. A search that failed still reports those it is allowed to search,
+    /// so that a caller can notice what would let it succeed.
     pub fn search_roots(&self) -> impl Iterator<Item = PathBuf> + '_ {
-        self.candidates
-            .iter()
-            .filter(|probed| probed.disposition == ProbeDisposition::SearchRoot)
-            .map(|probed| resolve::normalize_absolute(probed.candidate.path(), &self.cwd))
+        self.search_roots.iter().cloned()
     }
 
     /// The terminal outcome.
@@ -1031,6 +1034,7 @@ impl FileReference {
                 source_path,
                 repository_root: ctx.repository_root().map(Path::to_path_buf),
                 candidates: Vec::new(),
+                search_roots: Vec::new(),
                 outcome: DetailedOutcome::Failed(ResolutionFailure::MissingContext),
                 error: Some(error),
             };
@@ -1057,6 +1061,7 @@ impl FileReference {
             source_path,
             repository_root: core.repository_root,
             candidates: core.candidates,
+            search_roots: core.search_roots,
             outcome,
             error,
         }
