@@ -61,11 +61,12 @@ pub use source::{
 pub use source::locate_frontmatter_value;
 pub(crate) use source::{LocatedSchemaValue, parse_keyed_declaration, project_keyed_declaration_spans};
 pub use standalone::{
-    NamespaceSchemaDocument, SchemaCategory, StandaloneSchemaDocument, StandaloneSchemaEnvelope,
+    NamespaceCategory, NamespaceSchemaDocument, SchemaCategory, StandaloneSchemaDocument, StandaloneSchemaEnvelope,
     parse_namespace_schema_document, parse_namespace_schema_document_with_mode, parse_selected_standalone_schema_document, parse_standalone_schema_document,
     parse_standalone_schema_document_with_mode, parse_standalone_schema_document_setting_aside,
 };
 pub use types::{
+    CategoryAnnotation,
     CallExample, CompositionOperand, Constraint, DynamicElement, DynamicKind, DynamicList, ExampleOutcome, Extends, FunctionParameter,
     FunctionParameters, FunctionType, InlineSpread, KeyDeclarations, LOCAL_REFERENCE, ObjectComposition, NarrowsClause, NarrowsKind, OperandForm, PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, RecordContract, Requiredness, SchemaArm, SchemaShape,
     SchemaRoot, SimplifiedType, Slot, SuggestionCandidate, TupleElement, TupleType, TypeExpr, TemplateConstraintKind, operands_verb,

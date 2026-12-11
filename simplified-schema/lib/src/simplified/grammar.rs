@@ -1428,7 +1428,7 @@ impl<'a> Parser<'a> {
                     returns = Some(arms_to_def(arms));
                 }
                 ("category", true) => {
-                    constraints.push(Constraint::Category(self.read_category_name(keyword_span)?));
+                    constraints.push(Constraint::Category(self.read_category_name(keyword_span)?.into()));
                 }
                 ("narrows", true) => {
                     narrows = Some(
@@ -3269,7 +3269,7 @@ impl<'a> Parser<'a> {
                 ExampleForm::Files(refs) => Constraint::Example(refs),
                 ExampleForm::Inline(_) => unreachable!("an inline example outside a signature is an error"),
             },
-            ("category", true) => Constraint::Category(self.read_category_name(kw_span)?),
+            ("category", true) => Constraint::Category(self.read_category_name(kw_span)?.into()),
             ("operands", true) => Constraint::Operands(self.read_operands_name(kw_span)?),
             ("min-keys", true) => {
                 self.lex.pos += 1;

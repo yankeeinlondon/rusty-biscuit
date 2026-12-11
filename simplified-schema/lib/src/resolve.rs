@@ -438,7 +438,10 @@ pub struct PreparedNamespaceDocument {
 #[derive(Debug)]
 pub enum NamespaceDocumentError {
     /// The envelope, a label, or the payload or `types` grammar is invalid
-    /// ([`crate::parse_namespace_schema_document`]); located by its span.
+    /// ([`crate::parse_namespace_schema_document`]); located by its span. A
+    /// `categories:` entry, or an annotation its effective schema or local
+    /// `types` carry that the list does not name, is a
+    /// [`SchemaError::NamespaceCategory`] located at its own sites.
     Invalid(SchemaError),
     /// `$schema` does not resolve.
     Unresolved(SchemaError),
@@ -501,12 +504,39 @@ pub fn resolve_namespace_document(
     let Some(document) = crate::parse_namespace_schema_document(text, path).map_err(NamespaceDocumentError::Invalid)? else {
         return Ok(None);
     };
-    let resolved =
-        resolve_namespace_payload(text, path, request_context, shipped).map_err(NamespaceDocumentError::Unresolved)?;
+    let own = SchemaSourceId::File(path.to_path_buf());
+    let resolve = || resolve_namespace_payload(text, path, request_context, shipped);
+    // With a list, the annotations are stamped and the texts resolution
+    // reads are kept, so a refusal is located without reading again.
+    let (resolved, reads) = if document.categories.is_some() {
+        buffers::recording(|| namespace_categories::stamping(own.clone(), resolve))
+    } else {
+        (resolve(), Vec::new())
+    };
+    let resolved = resolved.map_err(NamespaceDocumentError::Unresolved)?;
     let Some(SchemaRoot::Single(shape)) = resolved.simplified.clone() else {
         return Err(NamespaceDocumentError::NotOneObject);
     };
-    Ok(Some(PreparedNamespaceDocument { document, shape, resolved }))
+    let prepared = PreparedNamespaceDocument { document, shape, resolved };
+    let lookup = |source: &SchemaSourceId| match source {
+        SchemaSourceId::File(file) => reads
+            .iter()
+            .find(|(read, _)| read == file || canonical_path(read) == *file)
+            .map(|(_, text)| Arc::clone(text)),
+        _ => None,
+    };
+    finish_namespace_categories(&prepared, &namespace_categories::PreparedTexts { own, own_file: path, own_text: text, lookup: &lookup })?;
+    Ok(Some(prepared))
+}
+
+/// The one category verdict of a prepared namespace, on every preparation
+/// path ([`namespace_categories`]).
+fn finish_namespace_categories(
+    prepared: &PreparedNamespaceDocument,
+    texts: &namespace_categories::PreparedTexts<'_>,
+) -> Result<(), NamespaceDocumentError> {
+    namespace_categories::verdict(&prepared.document, &prepared.shape, &prepared.resolved.definitions, texts)
+        .map_err(NamespaceDocumentError::Invalid)
 }
 
 /// [`prepare_namespace_document`] for a namespace compiled into a binary:
@@ -543,8 +573,10 @@ pub fn prepare_embedded_namespace_document(
         })?;
     let local_types = document.local_types.as_ref();
     let payload = SchemaRoot::Single(document.schema.clone());
-    let (resolved, _) = lower_embedded_schema(payload, local_types, path, documents, "", sharing, shipped, mode)
-        .map_err(NamespaceDocumentError::Unresolved)?;
+    let own = SchemaSourceId::Embedded(path.to_string());
+    let lower = || lower_embedded_schema(payload, local_types, path, documents, "", sharing, shipped, mode);
+    let lowered = if document.categories.is_some() { namespace_categories::stamping(own.clone(), lower) } else { lower() };
+    let (resolved, _) = lowered.map_err(NamespaceDocumentError::Unresolved)?;
     if let Some(types) = local_types {
         let root = SchemaSourcePath::root().property("types");
         let declared = SchemaRoot::Single(types.clone());
@@ -554,7 +586,22 @@ pub fn prepare_embedded_namespace_document(
     let Some(SchemaRoot::Single(shape)) = resolved.simplified.clone() else {
         return Err(NamespaceDocumentError::NotOneObject);
     };
-    Ok(PreparedNamespaceDocument { document, shape, resolved })
+    let prepared = PreparedNamespaceDocument { document, shape, resolved };
+    let shipped_documents = shipped.documents();
+    let lookup = |source: &SchemaSourceId| match source {
+        SchemaSourceId::Embedded(virtual_path) => documents
+            .iter()
+            .find(|document| document.path == virtual_path)
+            .map(|document| document.text)
+            .or_else(|| shipped_documents.iter().find(|document| document.path == virtual_path).map(|document| document.text))
+            .map(Arc::from),
+        _ => None,
+    };
+    finish_namespace_categories(
+        &prepared,
+        &namespace_categories::PreparedTexts { own, own_file: Path::new(path), own_text: text, lookup: &lookup },
+    )?;
+    Ok(prepared)
 }
 
 /// A trigger's `types` table as the named types its payload resolves with.
@@ -2939,6 +2986,10 @@ struct ImportEngine<'a> {
     /// Each composition target's assembled members, by definition and the
     /// depth it was assembled at (a shallower assembly has more depth left).
     assembled_cache: HashMap<(DefKey, usize), Arc<composition::Assembled>>,
+    /// Whether each expanded atom's `category(...)` annotations are stamped
+    /// with the file that wrote them: only while a namespace with a
+    /// `categories:` list is prepared ([`namespace_categories`]).
+    stamp_categories: bool,
 }
 
 /// Where an expansion reads the namespaces its imports name. This is all that
@@ -2988,6 +3039,7 @@ impl<'a> ImportEngine<'a> {
             template_gate: crate::slots::reads::current_gate(),
             composition_stack: Vec::new(),
             assembled_cache: HashMap::new(),
+            stamp_categories: namespace_categories::stamped_namespace().is_some(),
         }
     }
 }
@@ -3387,9 +3439,26 @@ fn expand_imports(
     shipped: ShippedSources,
 ) -> Result<(SchemaRoot, Vec<PathBuf>, DefaultFiles), SchemaError> {
     let mut schema = schema;
+    let types_root = SchemaSourcePath::root().property("types");
+    // A namespace being prepared stamps its own annotations, even when
+    // nothing is imported, under the carrier that wrote them.
+    let stamped_types;
+    let local_types = match namespace_categories::stamped_namespace() {
+        Some(own) if matches!(key, DefNamespace::TriggerPayload(_)) || key.source_id() == own => {
+            let payload_root = if root.segments().is_empty() { SchemaSourcePath::root().property("$schema") } else { root.clone() };
+            if let SchemaRoot::Single(shape) = &mut schema {
+                namespace_categories::stamp_shape(shape, &own, &payload_root);
+            }
+            stamped_types = local_types.cloned().map(|mut types| {
+                namespace_categories::stamp_shape(&mut types, &own, &types_root);
+                types
+            });
+            stamped_types.as_ref()
+        }
+        _ => local_types,
+    };
     // The document's own declarations keep their examples as written; a
     // definition inlined from a file records its own when it is rehomed.
-    let types_root = SchemaSourcePath::root().property("types");
     if let Some(types) = local_types {
         example_sites.read_shape(types, &key.source_id(), &types_root);
     }
@@ -3646,10 +3715,15 @@ impl ImportEngine<'_> {
 
     fn expand_atom(
         &mut self,
-        atom: PropertyAtom,
+        mut atom: PropertyAtom,
         current: &Namespace,
         path: &SchemaSourcePath,
     ) -> Result<ExpandedDef, SchemaError> {
+        // Stamped before a use-site postfix merges into an imported
+        // definition, so each annotation keeps the file that wrote it.
+        if self.stamp_categories {
+            namespace_categories::stamp_atom(&mut atom, &current.key.source_id(), path);
+        }
         let PropertyAtom {
             ty,
             is_array,
@@ -8389,6 +8463,7 @@ mod composition;
 mod example_sites;
 mod graph;
 mod inspect;
+mod namespace_categories;
 pub mod presentation;
 mod select;
 mod recursive;

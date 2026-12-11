@@ -1141,7 +1141,7 @@ fn atom_fragment_without_null_wrap(
     let mut operands: Option<&str> = None;
     for c in atom.property_constraints() {
         match c {
-            Constraint::Category(name) => category = Some(name),
+            Constraint::Category(name) => category = Some(name.as_str()),
             Constraint::Operands(name) => operands = Some(name),
             Constraint::Default(v) => {
                 let value = normalize_json_number(v.clone());

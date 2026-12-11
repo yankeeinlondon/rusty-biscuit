@@ -238,6 +238,39 @@ fn first_non_string_key(value: &YamlValue, at: &mut Vec<String>) -> Option<Vec<S
     }
 }
 
+/// The problem with a namespace document's written `categories:` value,
+/// `categories` (`None` when omitted), by
+/// [`crate::member_envelope::written_category_list`], unlocated: a value
+/// that is not a list is a type mismatch at `/categories`, an empty list a
+/// constraint violation there, and an entry that is not a written YAML
+/// string a type mismatch at its index. `None` when the value is omitted,
+/// `null`, or well formed. Checked before any soft conversion, which would
+/// read `- 5` as `"5"`.
+pub fn namespace_category_list_problem(categories: Option<&YamlValue>) -> Option<ValidationProblem> {
+    use crate::member_envelope::CategoryListFault;
+    let fault = crate::member_envelope::written_category_list(categories).err()?;
+    let (segments, kind, code) = match fault {
+        CategoryListFault::NotAList { .. } => {
+            (vec!["categories".to_string()], crate::ValidationProblemKind::Type, crate::ValidationProblemCode::TypeMismatch)
+        }
+        CategoryListFault::Empty => (
+            vec!["categories".to_string()],
+            crate::ValidationProblemKind::Invalid,
+            crate::ValidationProblemCode::ConstraintViolation,
+        ),
+        CategoryListFault::NotAString { index, .. } => (
+            vec!["categories".to_string(), index.to_string()],
+            crate::ValidationProblemKind::Type,
+            crate::ValidationProblemCode::TypeMismatch,
+        ),
+    };
+    let mut problem = locating_problem(&segments);
+    problem.message = fault.to_string();
+    problem.kind = kind;
+    problem.code = code;
+    Some(problem)
+}
+
 /// A problem whose only purpose is to be located: the value at `segments`.
 pub fn locating_problem(segments: &[String]) -> ValidationProblem {
     let pointer = crate::JsonPointer::parse(&pointer_string(segments));

@@ -36,6 +36,7 @@ mod list_rendering_envelope;
 mod located_failures;
 mod located_schema_errors;
 mod member_envelope;
+mod namespace_categories;
 mod no_coerce_strings;
 mod not_empty_values;
 mod object_composition;

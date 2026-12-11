@@ -159,7 +159,7 @@ A standalone YAML file can be a SimplifiedSchema authoring document, recognized 
 | [informal](#informal-envelope) (`StandaloneSchemaEnvelope::Pure`) | a mapping with `$schema` and no key other than `$schema`, `types`, `description`, `categories` | `$schema`, and optionally `types`, `description`, `categories` | `schema.yaml`, judged as if it declared `kind: schema` | yes |
 | [`kind: schema`](#kind-schema) (`Tagged`) | `kind: schema` | `$schema`, `types`, or both, and optionally `description`, `categories`; a `types`-only file may also carry a `name` | `schema.yaml` | yes; a `types`-only file is an import source only |
 | [`kind: yaml-schema`](#kind-yaml-schema) (`YamlSchema`) | `kind: yaml-schema` | `$schema` (required), and optionally `types`, `description`, `categories` | `yaml-schema.yaml` | no: [selected by `kind`](#a-yaml-schema-is-selected-by-kind-never-referenced) |
-| [`kind: namespace-schema`](#kind-namespace-schema) (`NamespaceSchema`) | `kind: namespace-schema` | `namespace` and `$schema` (required), and optionally `extend`, `description`, `types` | `namespace-schema.yaml` | no: [a host's catalog input](#kind-namespace-schema) |
+| [`kind: namespace-schema`](#kind-namespace-schema) (`NamespaceSchema`) | `kind: namespace-schema` | `namespace` and `$schema` (required), and optionally `extend`, `description`, `categories`, `types` | `namespace-schema.yaml` | no: [a host's catalog input](#kind-namespace-schema) |
 | [`kind: expression-schema`](#callable-catalogs-kind-expression-schema-and-kind-mutation-schema) (`ExpressionSchema`) | `kind: expression-schema` | `categories` and `types` (required), and optionally `description` | `expression-schema.yaml` | no: a callable catalog |
 | [`kind: mutation-schema`](#callable-catalogs-kind-expression-schema-and-kind-mutation-schema) (`MutationSchema`) | `kind: mutation-schema` | `categories` and `types` (required), and optionally `description` | `mutation-schema.yaml` | no: a callable catalog |
 
@@ -534,10 +534,43 @@ types:
 | `$schema` | required, written as one mapping (an object schema, so `$extends` and `$constraints` compose as usual); `$schema: {}` declares a namespace with no properties. A reference string or a root-union list is refused |
 | `extend` | optional YAML boolean; `true` [adds members to an existing root](#extending-an-existing-root) instead of declaring a new one. Omitted or `false` is an ordinary declaration |
 | `description` | optional string |
+| `categories` | optional list of display headings in order, each `Name` or `Name -> description`; when written, every `category(...)` the namespace carries must name one of them ([below](#namespace-categories)). Omitted or `null` leaves category names unrestricted |
 | `types` | optional mapping of named types, `{}` included; private to this file |
 
 No other key is allowed, and neither `description` nor `types` may be written
-as `null`: omit the key instead. Which names a host reserves (its own
+as `null`: omit the key instead.
+
+#### Namespace categories
+
+A namespace that writes `categories:` limits the `category(...)` names its
+members may carry. A written list must be nonempty and hold only YAML
+strings: `- "5"` is the name `5`, while a bare `- 5` is a number and is
+refused at that entry, on every reader alike (`md schema validate`, the
+editor, and a host's registration). Each entry is trimmed; a blank name, a
+blank description after `->`, and a name repeating an earlier entry are
+refused at the entry, the repeat with a link to the first.
+
+```yaml
+kind: namespace-schema
+namespace: ctx
+categories:
+    - Invocation
+    - Repository -> facts about the Git checkout
+$schema:
+    $extends: context@./partials/context-variables.yaml
+```
+
+Names are compared exactly, letter case included. The check covers the
+annotations written in the file's own `types`, used or not, and those that
+survive in its effective `$schema` after imports and `$extends`: nested
+members, patterns, list items, union alternatives, and named types a member
+reaches. An imported library's declarations count only where the namespace
+reaches them, and a member the namespace declares itself replaces an
+inherited member's annotation. If `context-variables.yaml` above writes
+`branch: string(category(repository))`, preparation refuses the namespace
+with `SchemaError::NamespaceCategory`: the error is located at
+`category(repository)` in the library, which is where to fix it, and relates
+to this file's `categories:` list, where the other fix is to add the name. Which names a host reserves (its own
 globals, expression roots) is the host's check, not this library's.
 
 #### Extending an existing root

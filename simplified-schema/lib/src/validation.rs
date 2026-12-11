@@ -179,6 +179,12 @@ pub enum ValidationEvidence {
     DefaultPreparationFailed,
     /// A SimplifiedSchema keyword refused the value, for this reason.
     Keyword(KeywordFault),
+    /// A namespace file's category rule refused it
+    /// ([`crate::SchemaError::NamespaceCategory`]), with both of its sites:
+    /// the problem is placed in the validated document, at the entry or
+    /// annotation itself or, for an annotation another file wrote, at the
+    /// document's `categories:` list.
+    NamespaceCategory(Box<crate::NamespaceCategoryError>),
 }
 
 /// Why one of this crate's own JSON Schema keywords refused a value. The

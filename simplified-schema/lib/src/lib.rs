@@ -97,7 +97,7 @@ pub use claims::{ClaimCause, ClaimProblem, claimed_values};
 pub use defaults::{AppliedDefault, DefaultPlan, DefaultPreparation};
 pub use discriminant::select_literal_discriminant_arm;
 pub use errors::{
-    CatalogFault, CatalogRule, CompositionTargetKind, ConvertCause, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NotSchemaReason, PathPatternFailure, SchemaError, SlotRelated, SlotResolutionFailure, SlotResultKind, TriggerMatchRule, UnresolvedSlots,
+    CatalogFault, CatalogRule, CategorySite, CompositionTargetKind, ConvertCause, CycleReference, DRAFT_2020_12_DIALECT, GrammarRelated, HostTriggerConflict, KindSelectionCause, NamespaceCategoryError, NamespaceCategoryReason, NotSchemaReason, PathPatternFailure, SchemaError, SitePosition, SlotRelated, SlotResolutionFailure, SlotResultKind, TriggerMatchRule, UnresolvedSlots,
 };
 pub use frontmatter_shape::{
     FrontmatterExpressionValue, expression_atom, frontmatter_expression_values,
@@ -129,7 +129,7 @@ pub use simplified::{
     Extends, InlineSpread, KeyDeclarations, ObjectComposition,
     DynamicElement, DynamicKind, DynamicList, Slot, TemplateConstraintKind,
     DefKey, DefNamespace, Definition, DefinitionOuter, DefinitionTable, DefinitionTableError, LocatedDefinitionFailure, LocatedRelated,
-    PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, Requiredness, SchemaArm, SchemaCategory, SchemaConstraintConflictKind,
+    PatternKey, PatternKeyDef, PropertyAtom, PropertyDef, Requiredness, SchemaArm, SchemaCategory, NamespaceCategory, CategoryAnnotation, SchemaConstraintConflictKind,
     SchemaConstraintOrigin, SchemaConstraintParticipant, SchemaCursor, SchemaCursorRole, CompositionOperandPart, SchemaDeclaration,
     SchemaReferenceSite, SchemaRoot, SchemaShape, SchemaSourceId, SchemaSourceMap, SchemaSourcePath,
     SchemaSourcePathSegment, SchemaSpanKind, SchemaUnionRejection, SchemaValueEntry, SchemaValueKind,

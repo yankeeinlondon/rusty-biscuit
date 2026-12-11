@@ -1342,6 +1342,68 @@ impl RecordContract {
     }
 }
 
+/// The name a `category(Name)` annotation gives, with where it was written
+/// when the resolution that produced it records that.
+///
+/// It serializes as the bare name, and two annotations are equal when their
+/// names are: the origin is transient, set only while a namespace with a
+/// `categories:` list is prepared, so a namespace's category check can
+/// locate an annotation inherited through imports, aliases, lists, and
+/// unions in the file that wrote it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(transparent)]
+pub struct CategoryAnnotation {
+    name: String,
+    #[serde(skip)]
+    origin: Option<Box<super::source::SchemaConstraintOrigin>>,
+}
+
+impl CategoryAnnotation {
+    #[allow(missing_docs)]
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.name
+    }
+
+    /// The declaration that wrote this annotation, when recorded.
+    #[must_use]
+    pub fn origin(&self) -> Option<&super::source::SchemaConstraintOrigin> {
+        self.origin.as_deref()
+    }
+
+    /// Records `origin` as the writer, unless one is already recorded: the
+    /// first stamp is the authored one.
+    pub(crate) fn stamp(&mut self, origin: impl FnOnce() -> super::source::SchemaConstraintOrigin) {
+        if self.origin.is_none() {
+            self.origin = Some(Box::new(origin()));
+        }
+    }
+}
+
+impl PartialEq for CategoryAnnotation {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+impl From<String> for CategoryAnnotation {
+    fn from(name: String) -> Self {
+        Self { name, origin: None }
+    }
+}
+
+impl From<&str> for CategoryAnnotation {
+    fn from(name: &str) -> Self {
+        name.to_string().into()
+    }
+}
+
+impl std::fmt::Display for CategoryAnnotation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.name)
+    }
+}
+
 /// One constraint applied to a [`PropertyAtom`].
 ///
 /// Every constraint variant maps to either a JSON Schema keyword or an
@@ -1547,7 +1609,7 @@ pub enum Constraint {
     /// name is the trimmed raw text and is case-sensitive. On a data type it
     /// lowers to the `x-darkmatter-category` annotation; a schema file that
     /// declares `categories:` rejects a name it does not list.
-    Category(String),
+    Category(CategoryAnnotation),
 
     // ── lifecycle ──────────────────────────────────────────────────────────
     /// `operands(<verb>-short)` or `operands(<verb>-long)`: the value is the

@@ -156,6 +156,140 @@ impl PathPatternFailure {
     }
 }
 
+/// A `kind: namespace-schema` file's `categories:` list, or a
+/// `category(...)` its effective schema carries, broke a namespace category
+/// rule ([`SchemaError::NamespaceCategory`]).
+///
+/// `site` is where the author fixes it: the list entry for a blank or
+/// repeated name, the annotation for an undeclared category (in the file
+/// that wrote it, which for an inherited annotation is the imported
+/// library). `related` is the first entry a duplicate repeats, or the
+/// namespace's `categories:` list an annotation was checked against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamespaceCategoryError {
+    #[allow(missing_docs)]
+    pub reason: NamespaceCategoryReason,
+    #[allow(missing_docs)]
+    pub site: CategorySite,
+    #[allow(missing_docs)]
+    pub related: Vec<CategorySite>,
+}
+
+/// Which namespace category rule a [`NamespaceCategoryError`] broke.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NamespaceCategoryReason {
+    /// A `categories:` entry whose name is blank once trimmed.
+    BlankName,
+    /// A `categories:` entry with nothing after its `->`.
+    BlankDescription,
+    /// A `categories:` entry repeating an earlier entry's trimmed name.
+    DuplicateName {
+        #[allow(missing_docs)]
+        name: String,
+    },
+    /// A `category(...)` the namespace's list does not name, compared
+    /// exactly and case-sensitively.
+    Undeclared {
+        /// The annotation's category name.
+        category: String,
+        /// The authored member path of the annotation in the file that
+        /// wrote it (`types.context.branch`).
+        property: String,
+        /// The namespace file whose `categories:` list was checked.
+        namespace_file: PathBuf,
+    },
+}
+
+/// One location of a [`NamespaceCategoryError`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CategorySite {
+    /// The file that holds it: a path read from disk, or an embedded
+    /// document's virtual path.
+    pub file: PathBuf,
+    /// The authored path of the located node in `file`
+    /// (`categories[2]`, `types.context.branch`).
+    pub path: String,
+    /// Where it is in `file`'s text, when that text was held.
+    pub position: Option<SitePosition>,
+}
+
+/// A located token in a source text, in the forms a host's reports and an
+/// editor's position encoding need.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SitePosition {
+    /// Byte range in the original text, its byte-order mark included.
+    pub span: Range<usize>,
+    /// One-based line.
+    pub line: usize,
+    /// One-based byte column, as
+    /// [`line_col_of_offset`](crate::line_col_of_offset) counts it.
+    pub column: usize,
+    /// The text of the line before the token, so an editor can count the
+    /// column in its own encoding.
+    pub line_prefix: String,
+}
+
+impl SitePosition {
+    /// The position of `span` in `text`, the whole original text.
+    #[must_use]
+    pub fn in_text(text: &str, span: Range<usize>) -> Self {
+        let start = span.start.min(text.len());
+        let (line, column) = crate::line_col_of_offset(text, start);
+        let line_start = text[..start].rfind(['\n', '\r']).map_or(0, |index| index + 1);
+        Self { span, line, column, line_prefix: text[line_start..start].to_string() }
+    }
+
+    /// The one-based column counted in characters, a leading byte-order
+    /// mark excluded: how a host's report and an event count it.
+    #[must_use]
+    pub fn character_column(&self) -> usize {
+        self.line_prefix.trim_start_matches('\u{feff}').chars().count() + 1
+    }
+}
+
+impl CategorySite {
+    /// The site at `span` of `text` (`file`'s whole text), when located.
+    #[must_use]
+    pub fn at(file: &Path, path: impl Into<String>, text: Option<&str>, span: Option<Range<usize>>) -> Self {
+        let position = text.zip(span).map(|(text, span)| SitePosition::in_text(text, span));
+        Self { file: file.to_path_buf(), path: path.into(), position }
+    }
+
+    /// What this site is as a related location of a
+    /// [`NamespaceCategoryError`], as a report or an editor labels it: the
+    /// `categories:` list an annotation was checked against, or the first
+    /// entry a duplicate repeats.
+    #[must_use]
+    pub fn related_note(&self) -> String {
+        if self.path == "categories" {
+            "the namespace's `categories:` list".to_string()
+        } else {
+            format!("the first declaration, `{}`", self.path)
+        }
+    }
+}
+
+impl std::fmt::Display for NamespaceCategoryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let at = &self.site.path;
+        match &self.reason {
+            NamespaceCategoryReason::BlankName => write!(formatter, "`{at}`: a category name cannot be blank"),
+            NamespaceCategoryReason::BlankDescription => {
+                write!(formatter, "`{at}`: `->` must be followed by a description")
+            }
+            NamespaceCategoryReason::DuplicateName { name } => match self.related.first() {
+                Some(first) => write!(formatter, "`{at}`: duplicate category `{name}` (first declared at `{}`)", first.path),
+                None => write!(formatter, "`{at}`: duplicate category `{name}`"),
+            },
+            NamespaceCategoryReason::Undeclared { category, property, namespace_file } => write!(
+                formatter,
+                "`{property}`: category `{category}` is not declared in the `categories:` list of `{}`",
+                namespace_file.display()
+            ),
+        }
+    }
+}
+
 /// Another location a [`SchemaError::CallableCatalog`] failure involves,
 /// such as the first of two declarations with the same binding contract.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1051,6 +1185,13 @@ pub enum SchemaError {
         related: Vec<CatalogRelated>,
         fault: Box<CatalogFault>,
     },
+
+    /// A namespace's `categories:` list holds a blank or repeated entry, or
+    /// its effective schema carries a `category(...)` the list does not
+    /// name. Kept apart from [`Self::CallableCatalog`], whose category rules
+    /// are a callable catalog's own.
+    #[error("{0}")]
+    NamespaceCategory(Box<NamespaceCategoryError>),
 
     /// A `$schema` value is a remote URL; v1 only supports local references.
     #[error("remote $schema references are not supported in this version: `{reference}`")]
@@ -1962,6 +2103,37 @@ impl biscuit_terminal::errors::BlockError for SchemaError {
                     .collect::<Vec<_>>(),
                 )
                 .hint("Fix the declaration at the reported location; a callable catalog is checked by the host that reads it."),
+
+            SchemaError::NamespaceCategory(error) => {
+                let place = |site: &CategorySite| match &site.position {
+                    Some(position) => format!("{}:{}:{}", site.file.display(), position.line, position.column),
+                    None => site.file.display().to_string(),
+                };
+                let hint = match &error.reason {
+                    NamespaceCategoryReason::Undeclared { .. } => {
+                        "Add the category to the namespace's `categories:` list, or change the annotation to a listed name; names match exactly."
+                    }
+                    _ => "Give each `categories:` entry a nonblank, unique name and, after `->`, a description.",
+                };
+                StatusBlock::new(StatusState::Error)
+                    .error_header(ErrorHeader::new("SchemaError", "namespace category invalid"))
+                    .body(
+                        std::iter::once(Prose::new(format!(
+                            "<cyan>{}</cyan>: {}",
+                            Prose::escape_text(&place(&error.site)),
+                            Prose::escape_text_outside_code_spans(&error.to_string())
+                        )))
+                        .chain(error.related.iter().map(|related| {
+                            Prose::new(format!(
+                                "<dim>Related:</dim> `{}` <dim>({})</dim>",
+                                Prose::escape_text(&related.path),
+                                Prose::escape_text(&place(related))
+                            ))
+                        }))
+                        .collect::<Vec<_>>(),
+                    )
+                    .hint(hint)
+            }
 
             SchemaError::SchemaDocument { path, message, .. } => StatusBlock::new(StatusState::Error)
                 .error_header(ErrorHeader::new(

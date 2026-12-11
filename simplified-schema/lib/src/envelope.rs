@@ -288,6 +288,16 @@ fn admit_with(
         }
         Err(failure) => (document.clone(), failure.into_problems()),
     };
+    // A namespace's category entries are names compared exactly: soft
+    // admission would read `- 5` as `"5"`, so the written list is judged
+    // as written and its verdict replaces the definition's for that key.
+    if recognized.envelope == StandaloneSchemaEnvelope::NamespaceSchema
+        && let Some(problem) = crate::yaml_documents::namespace_category_list_problem(recognized.mapping().get("categories"))
+    {
+        problems.retain(|problem| problem.instance_path.first() != Some("categories"));
+        problems.insert(0, problem);
+        value = document.clone();
+    }
     if informal && let Value::Object(map) = &mut value {
         map.shift_remove("kind");
     }
