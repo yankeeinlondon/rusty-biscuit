@@ -5,12 +5,15 @@ findings:
   - id: R1-F1
     priority: high
     description: Built-in namespace registration and source relocation are not implemented
+    result: fixed
   - id: R1-F2
     priority: high
     description: Public error schemas do not enforce the selected event contract
+    result: fixed
   - id: R1-F3
     priority: high
     description: Runtime handler checks omit the event types used by editor checks
+    result: fixed
 human-review: false
 human-in-the-loop: null
 has-blocked-findings: false
@@ -19,9 +22,12 @@ reviewed-by: codex/gpt-6.1-sol
 recurrence: false
 created: 2026-12-05T23:27:52+00:00
 spec: 2026-12-05-built-in-schema-registration/spec.md
-implemented: false
+implemented: true
 description: A **fix** review of `2026-12-05-built-in-schema-registration/spec.md`
 fix: 2026-12-05-built-in-schema-registration/review-1.md
+next: 2026-12-05-built-in-schema-registration/review-2.md
+implemented-by: claude/opus
+repaired-on: "2026-12-11T08:16:18-08:00"
 ---
 
 # Review 1: built-in schema registration
@@ -219,3 +225,101 @@ established for this fix. Running generators against the unchanged layout would
 not prove the required migration. No L2/L3 terminal or browser checks are needed
 for these requirements, and cross-OS proof remains part of normal CI. There are
 no previous review findings and no recorded unresolved slow tests for this fix.
+
+## Repair
+
+> **started at:** 2026-12-11T08:16:18-08:00
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R1-F1 | Built-in namespace registration and source relocation | fixed | Class: a built-in source's declaration, consumer, or reference still follows the aggregate layout or its own preparation rule. Scan: `git grep -nE 'darkmatter/schemas/\|schemas/partials\|schemas/darkmatter\.yaml\|DARKMATTER_CATALOG_PATH'` outside specs and generated files; 81 hits read, 4 stale All 16 child rows closed: 9 already fixed, 6 fixed, 1 clean. |
+| R1-F1.1 | Six namespace files, shared passive preparation, order and positions | already fixed | Built-in path `builtin_namespaces.rs`; `builtin_namespaces::{the_namespace_files_are_the_built_in_catalog, a_missing_or_unexpected_file_is_refused, a_current_that_differs_from_ctx_is_refused, every_global_and_member_is_located_where_it_is_authored, an_invalid_private_type_is_refused_and_a_valid_table_loads}` pass (108 in slice). The whole-YAML half of the shared check was missing: R1-F1.11 |
+| R1-F1.2 | `env` admits `$schema: {}`; the other five roots refuse an empty shape | already fixed | `registration/env.yaml` is `$schema: {}`; `an_empty_env_is_an_open_object_naming_no_member`, `an_empty_root_other_than_env_is_refused` pass |
+| R1-F1.3 | Ten libraries embedded from `registration/partials/`, no disk fallback | already fixed | `embedded.rs` `SHIPPED` names `registration/partials/`; a planted on-disk `zzz.yaml` is not found by `zzz@darkmatter:zzz`; `schema_validate_shipped_artifacts::shipped_schemas_resolve_outside_any_checkout` passes |
+| R1-F1.4 | `config`, `host`, `list` moved; aliases and list role preserved | already fixed | `SHIPPED_ALIASES`, `KIND_DEFINITIONS`; `the_kind_definition_table_holds_the_list_definition_outside_the_reserved_namespace` |
+| R1-F1.5 | Expression and effect catalogs and four examples moved | already fixed | `compose/expression/catalog/mod.rs`, `effects/types.rs`; all in `shipped::sources()` |
+| R1-F1.6 | Artifact identity `darkmatter:globals`, six namespace identities, revision | already fixed | Artifact identity `darkmatter:globals`, six namespace sources and provenance, revision 9; `shipped_artifacts::{shipped_artifact_is_fresh, fresh_generation_is_deterministic_and_ignores_checked_in_artifacts, a_source_mismatch_falls_back, malformed_json_falls_back, another_preparation_revision_falls_back}` pass; `just shipped-schemas --check` passes in all three areas |
+| R1-F1.7 | Event-template trigger imports the embedded payload | already fixed | `schemas/user-event-template.trigger.yaml` imports `@darkmatter:user-event-template`; CLI `event_template_authoring_uses_the_shipped_passive_contract`, DMLS `shipped_template_in_memory_edit_checks_detail_and_completes_facts_only`, discovery `the_package_area_schema_root_holds_the_trigger_and_no_registration_file` |
+| R1-F1.8 | Permission comparison input points at the moved config schema | already fixed | `.github/ci/permission-inputs.json` names `darkmatter/registration/darkmatter-config.yaml`; the file is byte-identical to the pre-move source, so resolved defaults are equal; `test_permission_scope` 21/21. The base checker's report for the move itself can only appear in CI |
+| R1-F1.9 | References, guides, skills, and navigation provenance | fixed | Navigation already worked: `built_in_definitions::{built_in_globals_define_in_the_files_of_a_matching_checkout, an_unrelated_file_at_the_same_path_is_no_definition, a_host_member_of_current_defines_in_the_hosts_file_beside_the_built_in_ones}`. The stale references are fixed in R1-F1.12–15; the repeated scan leaves only frozen fixtures, history, and deliberate old-identity tests |
+| R1-F1.10 | Base `ctx`/`current` parity and the standalone aggregate API preserved | already fixed | `global_catalog::an_aggregate_catalog_loads_from_texts_alone_and_declares_the_built_in_globals`; Claudine `host_catalog::current_is_extended_with_the_two_pid_members` |
+| R1-F1.11 | Whole-YAML validation (`md schema validate` and DMLS) refuses an unused invalid namespace `types` entry, through the preparation registration uses | fixed | `simplified_schema::resolve::prepare_namespace_document` now runs `check_declared_types`. Registration calls the new `resolve_namespace_document` and keeps its single located `declared_types` check, so nothing is checked twice. The error is located at the `types` entry, including through a non-canonical path (fixed in `yaml_documents/semantic.rs`). Tests: `kind_semantic_checks::{an_unused_namespace_type_that_does_not_resolve_is_located_at_its_declaration, an_unused_namespace_import_is_located_through_another_spelling_of_the_path, an_unused_namespace_type_that_resolves_is_accepted, preparing_a_namespace_checks_its_unused_types_and_resolving_it_does_not}`, CLI `schema_validate_yaml::a_namespace_with_an_unused_type_that_does_not_resolve_exits_1_at_its_declaration`, DMLS `yaml_document_editor::an_unused_namespace_type_that_does_not_resolve_is_published_at_its_declaration`, `host_registration_locations::an_unused_mistyped_declaration_refuses_the_host_at_it_in_every_member_kind`. Each fails with the repair reverted. Docs: `simplified-schema/docs/topics/language/schema-documents.md` and the simplified-schema skill |
+| R1-F1.12 | `docs/topics/schemas/definition.md` names the moved callable catalog in its JSON output | fixed | Names `darkmatter/registration/partials/functions.yaml`, as `schema_validate_yaml.rs` pins |
+| R1-F1.13 | `docs/inline/call-check.md` names the declarations that now exist | fixed | Names the six namespace files under `darkmatter/registration/` |
+| R1-F1.14 | The comment in `registration/partials/context-variables.yaml` names the two namespace files | fixed | Comment corrected; artifacts regenerated with `just shipped-schemas`, `--check` passes in all three areas. Two stale test comments in `simplified-schema` corrected too |
+| R1-F1.15 | `content_policy_baseline.rs` guard can fail again: it names sources that exist | fixed | The test client never enabled file watching, so the guard compared `[]`. It now watches, requires the trigger import folder, and refuses `darkmatter/registration` and `content-policy/schemas`; pointing the fixture at `darkmatter/registration` fails it |
+| R1-F1.16 | Found late: an unused namespace type that only lowering refuses (for example a callable type) | clean | `md schema validate` refuses `u: "() -> string"`, `enum()`, and an unknown constraint, whether used or unused, at `types/u`; the parser refuses them before lowering |
+| R1-F2 | Public error schemas enforce the selected event contract | fixed | Class: an error fact is validated, typed, or offered by something broader than the contract its exact code selects. Scan over 158 templates and 172 active codes: 24 direct and 25 nested integer facts declared `number`; no active code without a contract; no bare `object`/`array` All 20 child rows closed: 8 already fixed, 10 fixed, 2 clean. |
+| R1-F2.1 | Finished `user_event`: four invalid one-field variants rejected | already fixed | `contracts.rs`; `error_record_contracts::{a_code_and_its_segments_agree, detail_follows_the_codes_own_declaration}`, CLI `schema_error_records::*`; `md schema validate` refuses a wrong subtype and `1.5` |
+| R1-F2.2 | `user_event_cause`: the same four variants rejected | already fixed | `error_record_contracts::an_immediate_cause_has_its_own_contract`, which also covers `cause.cause` and a cause given the outer code's field |
+| R1-F2.3 | Shell template: fractional `exit_code` rejected, other outcomes kept | already fixed | `shell/failed` declares an integer; `detail_follows_the_codes_own_declaration` covers 1.5, string, null, and omitted |
+| R1-F2.4 | `app` required with a finite domain on event and cause | already fixed | `error_record_contracts::the_envelope_fields_hold_*` and the cause test |
+| R1-F2.5 | Optional `location`: omission accepted, null refused | already fixed | `contracts.rs` envelope null check; null refused and omission accepted; SimplifiedSchema null rules unchanged |
+| R1-F2.6 | Handler-facing `err` shares the selected contract | already fixed | `inspection.rs` index, `scope/mod.rs`; `error_contract_guards::a_code_guard_selects_its_own_records_detail_and_no_other`, DMLS `record_types::the_calls_preflight_rejects_are_flagged`. `error.yaml` `detail` stays an open shape on purpose; the index narrows it by code |
+| R1-F2.7 | Typed `composition.cancelled` contract, including nesting | already fixed | `user-event.yaml` `cancellation_error`; `error_record_contracts::a_cancellation_record_wraps_*`; Claudine `container_regressions::a_sibling_failure_reaches_every_cancelled_descendant*` and `container_runtime::cancellation_records` through the real runner, with nesting |
+| R1-F2.8 | Record serialization and template inheritance controls kept and extended | fixed | Controls pass; extended by R1-F2.10–15 and R1-F2.18 |
+| R1-F2.9 | Saved diagnostic format and names-only metadata unchanged | already fixed | `lifecycle/envelope.rs` is unchanged; Claudine snapshot round-trip tests pass; `error_contract_index::an_external_host_publishes_codes_and_names_only` passes |
+| R1-F2.10 | 24 direct detail facts with integer producers declare an integer | fixed | All 24 are `number(integer)`; every producer value is a Rust integer. Guarded by `error_contract_handlers::every_declared_fact_has_a_precise_type` |
+| R1-F2.11 | 25 nested `keyword.limit` facts declare an integer | fixed | All `keyword.limit` lines are integers, edited in place (templates have no shared-type mechanism); same guard |
+| R1-F2.12 | Finite detail domains (`failure`, `resolution.kind`/`effective_kind`, `keyword.*`) are enums in every template | fixed | Enums for `failure`, `resolution.*`, `keyword.*`, `via`, `construct`, `consequence`, validation `code`, and grant `kind`/`scope`. Two resolver vocabularies (kebab-case and snake_case) are both listed rather than renaming public values. Host-owned or open strings stay `string`. New `error_contract_domains.rs` in Darkmatter and Claudine compares each enum with its Rust source. Consequence: `user_event_sentences` lost 16 allowlist rows for `failure`, which is now an enum, and its floor is 80 |
+| R1-F2.13 | DMLS does not complete a planned, inactive code in a `user_event` property | fixed | `Classification::as_schema` emits only active codes and segments for `code`/`type`/`subtype`/`kind`; `prefix` keeps the planned ones, and planned templates still check through `template/schema.rs`. `registered_error_codes::a_record_property_completes_no_planned_classification` covers `user_event`, `user_event_cause`, and `err`; regenerated `registration_baseline/err.json` and `a3_fault_item_hovers.json` |
+| R1-F2.14 | Format-4 host state codes are typed the same by DMLS and by preflight | fixed | The Claudine runtime maps legacy state codes to classifications, so nothing raises them. DMLS no longer merges sequence-state codes into a built-in host's table; this also stopped them replacing real contracts such as `sequence/not-allowed`. External hosts and the artifact format are unchanged. `lifecycle_host_profile::sequence_state_codes_do_not_type_a_built_in_hosts_error`, `error_codes::tests::an_external_documents_state_errors_join_that_documents_table_only` |
+| R1-F2.15 | A test holds every active built-in code to typed, producer-proven handling facts | fixed | (a) `every_declared_fact_has_a_precise_type` walks every active contract; its 9-entry allowlist fails on an unused entry. (b) `producer_contracts::check_occurrence` validates the finished record as `user_event` and `user_event_cause`, and `check_record` does the same for CLI JSON rows; the 11 producer IDs no test quoted are now exercised (`frontmatter.rs`, `render_style.rs`, `icmp.rs`, `get_set_rm.rs`, Claudine tests). `just user-event-catalog --check` fails on an unquoted ID. Found late: `darkmatter.icmp_refusal` and `darkmatter.expression_glob` now claim `certain`, which both producers send. Found late: Claudine `runtime_facts` kept fractional values for integer facts, so the message was lost; they are now dropped (`a_fraction_where_an_integer_is_declared_is_dropped`) |
+| R1-F2.16 | Live producer refusal path (`finished()` fallback) | clean | `EventOccurrence::finished` publishes the original facts when preparation refuses, so the author still sees the error; `user_event_catalog::preparation_failure_preserves_original_facts_and_severity`. The live check still applies, and the producer tests (R1-F2.15) prove every producer passes it, so this path is never reached by a built-in producer |
+| R1-F2.17 | Envelope scalars in an authored document are converted before the record check | clean | A document's frontmatter follows the general conversion rule (`error_record_contracts::a_scalar_written_*`). Captured facts go through `validate_facts` and then `validate_strict`; `user_event_templates::facts_lists_nulls_closed_detail_and_derived_fields_are_checked` refuses `{"name": 123}` |
+| R1-F2.18 | Child templates keep parent constraints; `/resume-setting` is covered | fixed | `user_event_templates::a_child_keeps_every_inherited_value_constraint`; `error_contract_index` asserts `lifecycle/not-allowed/resume-setting` beside `/resume` and `/shell` |
+| R1-F2.19 | Found late: Claudine `runtime_facts` kept a fraction for an integer fact, so the message was lost | fixed | Integer facts keep only `i64`/`u64`; `diagnostics::user_events::tests::agent_session_proofs::a_fraction_where_an_integer_is_declared_is_dropped` |
+| R1-F2.20 | Found late: the `icmp_refusal` and `expression_glob` producer claims omitted `certain` | fixed | Both claims now list it; their occurrence tests pass through `check_occurrence` |
+| R1-F3 | Runtime handler checks use the host's event contracts | fixed | Class: a reader of a lifecycle handler reaches a verdict without the event contracts (or without the check at all), so editor and runtime disagree. Scan: every caller of `lifecycle_call_checks*` and `reject_incompatible_calls`, and every lifecycle parse that calls neither All 17 child rows closed: 4 already fixed, 11 fixed, 2 clean. |
+| R1-F3.1 | Runtime outer error: object-only call on a numeric field rejected | already fixed | `validate.rs` selects `EventTypeCatalog::builtin(host)`; `error_contract_guards::preflight_rejects_a_call_the_guarded_record_can_never_satisfy`, CLI `compose_call_warnings::a_call_the_guarded_error_can_never_satisfy_is_refused_before_anything_runs` (proves `initialize` never ran) pass |
+| R1-F3.2 | Runtime cause: the same, selected independently | already fixed | Same tests' cause rows, and Claudine `call_check::a_call_the_guarded_error_can_never_satisfy_fails_preparation` |
+| R1-F3.3 | Editor checker, outer error: rejection preserved | already fixed | `registered_error_codes::record_types::the_calls_preflight_rejects_are_flagged` |
+| R1-F3.4 | Editor checker, cause: rejection preserved | already fixed | Same test's cause row; `a_guarded_cause_number_is_an_integer_in_hover_completion_and_calls` |
+| R1-F3.5 | A sequence file reached by `sequence: ./x.yaml` is call-checked before anything runs | fixed | `prepare_container_events` runs the shared check through the new `darkmatter::lifecycle::reject_incompatible_calls_at` and Claudine `reject_incompatible_container_calls`, located at the authoring file and property; warnings become dry-run rows, reported once per container. `preflight/tests/container_calls.rs` (4 tests, 8 placements); CLI `sequence_errors_cli::a_referenced_containers_impossible_handler_is_refused_before_any_task_runs` (live and dry run, with an accepting control). Found late: a rejected lifecycle call's event had no line; fixed in `report_diagnostics/failure.rs` |
+| R1-F3.6 | A group file reached by `group: ./g.yaml` is call-checked before anything runs | fixed | Same check, group branch; `container_calls` group placements |
+| R1-F3.7 | Inline nested sequence and group events are call-checked by the runtime | fixed | Same check, inline sequence and group placements |
+| R1-F3.8 | Inline nested events: DMLS types `err`, with no false undeclared-property warning | fixed | `overlay/event_views.rs` finds nested stacks only where the host schema types a key as lifecycle actions (no Claudine hard-coding). Tests: `registered_error_codes::container_events::{reads,judged}::*` (one test per place: inline group, inline sequence, group file, task file, catalog file, catalog document), `a_key_named_like_an_event_is_no_stack` |
+| R1-F3.9 | A called Markdown sequence is call-checked | fixed | `load_markdown_sequence` passes its events to the same check |
+| R1-F3.10 | A `$( … )` value in `set:` gets one verdict from runtime and DMLS | fixed | DMLS reports the runtime's `expression/not-allowed` for an `err` read in a preflight shell text (`set:` `$( … )`, `shell:`, `on_error`) instead of a fallback call check; `registered_error_codes::an_error_read_in_a_preflight_shell_text_is_refused`. Found late: `shell:` texts were silent in DMLS; covered by the same change |
+| R1-F3.11 | A null check written before the code guard narrows like one written after it | fixed | A fact is retyped once a later conjunct proves its record; `error_contract_guards::the_order_of_true_conditions_does_not_matter`. A fact already typed another way (for example `is_string`) keeps its looser type, which avoids an exponential pass |
+| R1-F3.12 | A family guard claims no constraint only one of its codes states | fixed | `shared_definition` and `shared_object` keep only rules, nested members, and nullability that every definition states; 3 tests in `user_events::inspection::tests`, including a pair where neither is a subset of the other |
+| R1-F3.13 | DMLS request tests: host with no inventory; family guard with differing nested members | fixed | `registered_error_codes::a_host_without_an_inventory_judges_no_code_or_member`; `overlay::error_codes::tests::a_family_guard_offers_and_types_only_the_nested_members_every_code_declares`. No shipped pair has the shape, so the test adds synthetic members to a copy of the `md` catalog |
+| R1-F3.14 | `loop.while` / `loop.until` | clean | `err` is not bound in loop conditions: `LoopExpressionLookup::get` never binds it, and `LifecycleSignal::can_carry_error` excludes `Loop`. DMLS reports it as unavailable, so both sides agree |
+| R1-F3.15 | Every other caller: `md compose`, compose, inline-compose, root sequences, state rows, loop gate, `with` sites | clean | `md compose`, `claudine compose`/`inline-compose`, root sequences, Markdown state rows, the loop gate, and `set`/`proxy`/`prep`/`retry` `with` values all reach `reject_incompatible_calls` with the host's contracts (traced, and run for compose, inline-compose, and sequence). A referenced group file gets no document schema at runtime, while DMLS types it by its kind. A probe showed only category 3 warnings for reading a file's own structural keys, never an `err` verdict, because error typing is independent of the document schema |
+| R1-F3.16 | Found late: a rejected lifecycle call's event named no line | fixed | `claudine/lib/src/composition/report_diagnostics/failure.rs` copies the check's location; the `sequence_errors_cli` test asserts it |
+| R1-F3.17 | Found late: DMLS said nothing about `err` in `shell:`/`on_error` text, which runtime refuses | fixed | Covered by the R1-F3.10 change and test |
+
+> **inventory complete:** 51 rows
+
+### Outcome
+
+**Complete**, in 3 h 36 min (08:16 to 11:52, 2026-12-11).
+
+The review predates the implementation: its observed defects had all landed in the committed phases, and every reproduced instance was verified as already fixed. The class sweeps then found further instances in each class, and those are repaired above.
+
+- **Parent findings:** 3 = 3 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed.
+- **Child rows:** 53 (48 from the inventory, 5 found late) = 21 already fixed + 27 fixed + 5 clean.
+- **Open findings:** none.
+
+| Check | Result |
+| --- | --- |
+| `just lint` in `simplified-schema/`, `darkmatter/`, `claudine/` | pass |
+| `just test` in `simplified-schema/` | pass |
+| `just test` in `darkmatter/`, after the final change | 20,664 passed, none slow |
+| `just test` in `claudine/` | 17,851 passed, none slow |
+| `just shipped-schemas --check` in all three areas; `just user-event-catalog --check`; `just check-tier-coverage` for all three areas | pass |
+| `just cross-check` for `simplified-schema`, `darkmatter`, `darkmatter-cli`, `darkmatter-lsp`, `claudine`, `claudine-cli` on macOS, Windows, and WSL2 | every package suite passes on every OS |
+
+Notes on the runs:
+
+- **A load-sensitive test.** The first full `darkmatter` run failed `router::logging_tests::a_slow_hover_logs_one_warn_slow_request`, in code this repair did not touch. It passed alone three times and in the next three full runs.
+- **One slow test, fixed.** `registered_error_codes::container_events::a_container_handler_reads_the_error_like_a_root_one`, new in this repair, took 5.2 s in a Linux package run and 3.9 s alone. Attempt 1 split it into one test per place (`container_events::{reads,judged}::*`). The largest is now 3.0 s alone, and the following package runs had no slow test.
+- **WSL2 rig ran out of disk.** The rig filled during `claudine`; all 8,232 tests had already passed. `just sweep build-wsl` freed 35 GiB, after which `claudine` and `claudine-cli` passed in full.
+- **Remaining slow tests are rig load.** `claudine-cli` recorded slow tests on Windows (279 of 7,896) and WSL2 (423 of 9,298); macOS and Linux had none.
+    - The same rigs recorded 572 (Windows) and 835 (WSL2) slow tests for this suite earlier today, before this repair, and 1 in the next Windows run.
+    - Attempt 1 measured the worst module, `dry_run_task_turn_writes`, alone on Windows: 240 tests, 87 s. Only the first ten, the cold start of a fresh binary, took 5.1–5.4 s, against 11.3 s and 8.9 s in the package run.
+    - Per the two-attempt rule, no further attempt was made.
+
+No performance measurement was deferred.
